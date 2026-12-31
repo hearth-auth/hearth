@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::Timestamp;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
+use crate::identity::federation::fresh::auth_time;
 use crate::identity::federation::http::{FedHttpRequest, FederationHttpTransport};
 use crate::identity::federation::oidc::{
     audience_contains, verify_rs256, IdpAudience, Jwk, JwksDoc,
@@ -157,6 +158,7 @@ impl IdpConnector for AppleConnector {
             idp_id: self.config.id.clone(),
             issuer: self.config.issuer.clone(),
             session_until: None,
+            authenticated_at: auth_time(&payload_bytes, now),
             external_sub: claims.sub.clone(),
             email,
             email_verified,
@@ -492,6 +494,7 @@ mod tests {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
+            fresh: None,
         }
     }
 

@@ -15,21 +15,18 @@
   <p class="mt-1 text-sm text-ht-content-muted">
     Read-only &mdash; manage via
     <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 font-mono text-xs">realms.{{ realm_name }}.claims.mappings</code>
-    in <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 font-mono text-xs">hearth.yaml</code>
+    in <code class="rounded-sm bg-ht-surface-elevated px-1.5 py-0.5 font-mono text-xs">hearth.yaml</code>.
+    Built-in mappings always apply. Where a configured mapping has the same claim name and its conditions are met, it wins.
   </p>
 </div>
 
 <div class="rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle overflow-hidden">
-  {% if mappings.is_empty() %}
-  <p class="px-6 py-10 text-center text-sm text-ht-content-muted">
-    No claim mappings configured for this realm.
-  </p>
-  {% else %}
   <div class="overflow-x-auto">
     <table class="w-full text-sm">
       <thead>
         <tr class="border-b border-divider-subtle">
           <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Claim Name</th>
+          <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Set by</th>
           <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Source</th>
           <th scope="col" class="px-4 py-3 text-center font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Access Token</th>
           <th scope="col" class="px-4 py-3 text-center font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">ID Token</th>
@@ -44,6 +41,7 @@
           <td class="px-4 py-3">
             <code class="rounded-sm bg-ht-surface-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ m.claim }}</code>
           </td>
+          <td class="px-4 py-3 text-xs text-ht-content-secondary">{% if m.built_in %}Built-in{% else %}hearth.yaml{% endif %}</td>
           <td class="px-4 py-3 font-mono text-xs text-ht-content-secondary">{{ m.source }}</td>
           <td class="px-4 py-3 text-center">
             {% if m.include_in_access_token %}
@@ -85,6 +83,5 @@
       </tbody>
     </table>
   </div>
-  {% endif %}
 </div>
 {% endblock %}

@@ -308,7 +308,7 @@ email:
 
   # --- Custom templates -----------------------------------------------------
   # Directory containing Tera templates that override the compiled defaults.
-  # templates_dir: "./templates/email"
+  # templates_dir: "/etc/hearth/mail"
 
 # --- OIDC / OAuth 2.0 -------------------------------------------------------
 # Controls the OIDC Discovery document and authorization code behaviour.
@@ -349,6 +349,7 @@ oidc:
 #     admin_per_minute: 100   # default: 100; per admin user
 #     token_per_minute: 200   # default: 200; per confidential client, else per
 #                             #   source address, on the OAuth endpoints
+#     registration_per_hour: 10  # default: 10; registrations per source address
 
 # --- Metrics endpoint (A-26) ------------------------------------------------
 # The /metrics Prometheus scrape endpoint is DISABLED by default. Enable it and

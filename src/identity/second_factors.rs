@@ -65,6 +65,7 @@ pub struct SecondFactors {
     pub(crate) email_otp_enrolled: bool,
     pub(crate) offered: OfferedMethods,
     pub(crate) passkey_required: bool,
+    pub(crate) passkey_is_the_way_in: bool,
 }
 
 impl SecondFactors {
@@ -122,10 +123,34 @@ impl SecondFactors {
         if let Some(factor) = self.owed(sign_in, proof, mfa_required) {
             return SignInStep::Prove(factor);
         }
+        if self.lacks_the_way_in(sign_in) {
+            return if self.withdrawn_totp() && !proof.satisfies_mfa_required() {
+                SignInStep::Prove(SecondFactor::WithdrawnTotp)
+            } else {
+                SignInStep::Enrol(FactorEnrolment::Passkey)
+            };
+        }
         if self.policy_met(proof, mfa_required) {
             return SignInStep::Done;
         }
         self.set_up()
+    }
+
+    #[must_use]
+    pub fn lacks_the_way_in(self, sign_in: SignInMethod) -> bool {
+        self.passkey_is_the_way_in && !self.passkey_enrolled && sign_in == SignInMethod::Inbox
+    }
+
+    #[must_use]
+    pub fn passkey_instead_of_code(self, sign_in: SignInMethod) -> bool {
+        self.totp() && self.passkey() && !self.passkey_required && sign_in != SignInMethod::Passkey
+    }
+
+    #[must_use]
+    pub fn passkey_instead_of_new_app(self) -> bool {
+        self.enrolment() == Some(FactorEnrolment::Totp)
+            && self.offered.passkey
+            && !self.passkey_enrolled
     }
 
     #[must_use]
@@ -237,8 +262,13 @@ impl SecondFactors {
     #[must_use]
     pub fn replacement_for_withdrawn_totp(self, mfa_required: bool) -> Option<FactorEnrolment> {
         self.enrolment().or_else(|| {
-            (!mfa_required && !self.passkey_required && self.offered.email_otp)
-                .then_some(FactorEnrolment::EmailOtp)
+            if mfa_required || self.passkey_required {
+                None
+            } else if self.passkey_is_the_way_in && !self.passkey_enrolled {
+                Some(FactorEnrolment::Passkey)
+            } else {
+                self.offered.email_otp.then_some(FactorEnrolment::EmailOtp)
+            }
         })
     }
 }

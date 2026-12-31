@@ -16,8 +16,9 @@ use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
     AgentOwner, AuthorizationRequest, CodeChallengeMethod, CreateAgentRequest,
-    DeviceAuthorizationRequest, MfaProof, RegistrationOptions, RequiredAction, SessionContext,
-    TokenExchangeRequest, TokenIssuanceContext, UpdateUserRequest,
+    CreateInvitationRequest, DeviceAuthorizationRequest, MfaProof, OrganizationRole,
+    RegistrationOptions, RequiredAction, SessionContext, TokenExchangeRequest,
+    TokenIssuanceContext, UpdateUserRequest,
 };
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 
@@ -90,6 +91,10 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
         "passkey-login-admin" => admin_passkey_login(fx, v).await,
         "magic-link" => magic_link(fx, "/ui/magic-link", v).await,
         "magic-link-realm" => magic_link(fx, &format!("{realm_ui}/magic-link"), v).await,
+        "accept-invitation" => accept_invitation(fx, "/ui/accept-invitation", v).await,
+        "accept-invitation-realm" => {
+            accept_invitation(fx, &format!("{realm_ui}/accept-invitation"), v).await
+        }
         "totp-step" => totp_step(fx, v).await,
         "email-otp-step" => email_otp_step(fx, v).await,
         "passkey-step" => passkey_step(fx, v).await,
@@ -360,6 +365,27 @@ async fn magic_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
     let first = b.get(&link).await;
     let (_, html) = follow(&mut b, first, link).await;
     let fields = hidden_fields(&html, path);
+    fx.violate(v, None, fx.uid());
+    let resp = b.post_form(path, &fields).await;
+    sets_session(&resp)
+}
+
+async fn accept_invitation(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
+    fx.edit_realm(|c| c.allowed_auth_methods = Some(vec!["magic_link".to_string()]));
+    let request = CreateInvitationRequest {
+        org_id: fx.org.clone(),
+        email: "invited@example.com".to_string(),
+        role: OrganizationRole::Member,
+        invited_by: fx.uid().clone(),
+    };
+    let created = fx.h.identity().create_invitation(&fx.realm, &request);
+    let mut b = fx.browser(None);
+    let link = format!("{path}?token={}", created.expect("invitation").1);
+    let first = b.get(&link).await;
+    let (_, html) = follow(&mut b, first, link).await;
+    let mut fields = hidden_fields(&html, path);
+    fields.push(("first_name".to_string(), "Invited".to_string()));
+    fields.push(("last_name".to_string(), "Person".to_string()));
     fx.violate(v, None, fx.uid());
     let resp = b.post_form(path, &fields).await;
     sets_session(&resp)
@@ -798,6 +824,7 @@ fn upstream_login(fx: &Fx, idp: &IdpId) -> Browser {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(i64::MAX),
             apple_user_json: None,
+            fresh: None,
         })
         .expect("seed federation state");
     let key = upstream_key();
@@ -910,6 +937,7 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
             idp_id: idp.clone(),
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
+            fresh: None,
         })
         .expect("seed SAML state");
     let sp = format!("http://localhost:8420/ui/realms/{}", fx.realm_name);

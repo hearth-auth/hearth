@@ -101,9 +101,10 @@ pub async fn admin_rbac_debug(
                     } else {
                         Some(scope_input.clone())
                     };
-                    match state.rbac.resolve_permissions(
+                    match crate::protocol::permission_preview::permissions_of_a_first_party_token(
+                        state.rbac.as_ref(),
+                        &target.0,
                         &user_id,
-                        target.id(),
                         org_id.as_ref(),
                         scope.as_deref(),
                     ) {
@@ -111,8 +112,11 @@ pub async fn admin_rbac_debug(
                             has_result = true;
                             roles = resolved.roles;
                             groups = resolved.groups;
-                            permissions =
-                                permission_names_after_denies(&target.0, resolved.permissions);
+                            permissions = resolved
+                                .permissions
+                                .into_iter()
+                                .map(Permission::into_string)
+                                .collect();
                             if let Ok(Some(user)) = state.identity.get_user(target.id(), &user_id) {
                                 resolved_user = Some((
                                     user.display_name().to_string(),

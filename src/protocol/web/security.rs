@@ -16,6 +16,7 @@ pub struct SecurityConfig {
 #[derive(Clone)]
 pub struct SecurityHeadersLayer {
     config: Arc<SecurityConfig>,
+    images: ImageOrigins,
 }
 
 impl SecurityHeadersLayer {
@@ -23,7 +24,59 @@ impl SecurityHeadersLayer {
     pub fn new(config: SecurityConfig) -> Self {
         Self {
             config: Arc::new(config),
+            images: ImageOrigins::default(),
         }
+    }
+
+    #[must_use]
+    pub fn with_image(mut self, url: &str) -> Self {
+        self.images.add(url);
+        self
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+struct ImageOrigins(Vec<String>);
+
+impl ImageOrigins {
+    fn add(&mut self, url: &str) {
+        if let Some(origin) = remote_origin(url).filter(|o| !self.0.iter().any(|known| known == o))
+        {
+            self.0.push(origin.to_string());
+        }
+    }
+}
+
+fn remote_origin(url: &str) -> Option<&str> {
+    let scheme = ["https://", "http://"]
+        .iter()
+        .find(|scheme| url.starts_with(**scheme))?;
+    let host = url[scheme.len()..].split(['/', '?', '#']).next()?;
+    let plain = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']');
+    (!host.is_empty() && host.bytes().all(plain)).then(|| &url[..scheme.len() + host.len()])
+}
+
+pub(crate) fn allow_image(resp: &mut axum::response::Response, url: Option<&str>) {
+    if let Some(url) = url {
+        resp.extensions_mut()
+            .get_or_insert_default::<ImageOrigins>()
+            .add(url);
+    }
+}
+
+const OWN_IMAGES: &str = "img-src 'self' data:";
+
+fn admit_images(headers: &mut axum::http::HeaderMap, images: &ImageOrigins) {
+    if images.0.is_empty() {
+        return;
+    }
+    let name = axum::http::header::CONTENT_SECURITY_POLICY;
+    let widened = headers
+        .get(&name)
+        .and_then(|policy| policy.to_str().ok())
+        .map(|policy| policy.replace(OWN_IMAGES, &format!("{OWN_IMAGES} {}", images.0.join(" "))));
+    if let Some(value) = widened.and_then(|policy| HeaderValue::from_str(&policy).ok()) {
+        headers.insert(name, value);
     }
 }
 
@@ -34,6 +87,7 @@ impl<S> Layer<S> for SecurityHeadersLayer {
         SecurityHeadersService {
             inner,
             config: Arc::clone(&self.config),
+            images: self.images.clone(),
         }
     }
 }
@@ -42,6 +96,7 @@ impl<S> Layer<S> for SecurityHeadersLayer {
 pub struct SecurityHeadersService<S> {
     inner: S,
     config: Arc<SecurityConfig>,
+    images: ImageOrigins,
 }
 
 impl<S, ReqBody, ResBody> Service<Request<ReqBody>> for SecurityHeadersService<S>
@@ -63,9 +118,15 @@ where
         let hsts_enabled = self.config.hsts_enabled
             || (self.config.hsts_on_forwarded_proto && forwarded_proto_is_https(req.headers()));
         let coop_coep_enabled = self.config.coop_coep_enabled;
+        let mut images = self.images.clone();
         let fut = self.inner.call(req);
         Box::pin(async move {
             let mut resp = fut.await?;
+            if let Some(ImageOrigins(of_the_page)) = resp.extensions_mut().remove() {
+                for origin in &of_the_page {
+                    images.add(origin);
+                }
+            }
             let headers = resp.headers_mut();
             insert(headers, "x-frame-options", "DENY");
             insert(headers, "x-content-type-options", "nosniff");
@@ -80,6 +141,7 @@ where
             if !headers.contains_key(&csp_name) {
                 headers.insert(csp_name, HeaderValue::from_static(STRICT_CSP));
             }
+            admit_images(headers, &images);
             if hsts_enabled {
                 insert(
                     headers,
@@ -90,9 +152,14 @@ where
             if coop_coep_enabled {
                 insert(headers, "cross-origin-opener-policy", "same-origin");
                 let embedder = HeaderName::from_static("cross-origin-embedder-policy");
+                let policy = if images.0.is_empty() {
+                    "require-corp"
+                } else {
+                    "credentialless"
+                };
                 headers
                     .entry(embedder)
-                    .or_insert(HeaderValue::from_static("require-corp"));
+                    .or_insert(HeaderValue::from_static(policy));
                 insert(
                     headers,
                     "permissions-policy",
@@ -112,7 +179,7 @@ where
     }
 }
 
-fn forwarded_proto_is_https(headers: &axum::http::HeaderMap) -> bool {
+pub(crate) fn forwarded_proto_is_https(headers: &axum::http::HeaderMap) -> bool {
     headers
         .get("x-forwarded-proto")
         .and_then(|v| v.to_str().ok())

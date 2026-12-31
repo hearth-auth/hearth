@@ -62,6 +62,7 @@ proptest! {
             return_to,
             expires_at: Timestamp::from_micros(exp),
             apple_user_json: None,
+            fresh: None,
         };
         let json = serde_json::to_string(&bag).unwrap();
         let back: StateBag = serde_json::from_str(&json).unwrap();

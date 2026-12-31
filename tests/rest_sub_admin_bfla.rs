@@ -700,3 +700,29 @@ async fn a_sub_admin_cannot_put_somebody_who_outranks_them_into_a_group() {
     let (status, answer) = f.call("POST", &uri, &full, Some(&body)).await;
     assert_eq!(status, StatusCode::CREATED, "full admin: {answer}");
 }
+
+#[tokio::test]
+async fn only_a_full_administrator_rotates_the_signing_key_of_the_realm() {
+    let f = Fixture::new().await;
+    let full = f.admin("realm.admin");
+    let uri = format!("/admin/realms/{}/rotate-signing-key", f.realm.as_uuid());
+
+    for role in ["hearth.realm.admin", "hearth.users.admin"] {
+        let sub_admin = f.admin(role);
+        for query in ["", "?grace_period_secs=3600"] {
+            let (status, body) = f
+                .call("POST", &format!("{uri}{query}"), &sub_admin, None)
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
+            assert_eq!(
+                body["error_description"], "hearth.admin permission required",
+                "{role}"
+            );
+        }
+    }
+    let (status, _) = f.call("GET", "/admin/users", &full, None).await;
+    assert_eq!(status, StatusCode::OK, "nobody was signed out");
+
+    let (status, body) = f.call("POST", &uri, &full, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}

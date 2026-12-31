@@ -133,12 +133,9 @@ fn apply_config_diff(
         }
     };
 
-    let baseline = prev_snapshot.clone().unwrap_or_else(|| {
-        hearth::config::ConfigSnapshot::from_config(
-            &hearth::config::Config::default(),
-            node.clock.now(),
-        )
-    });
+    let baseline = prev_snapshot
+        .clone()
+        .unwrap_or_else(|| hearth::config::ConfigSnapshot::before_first_start(config));
     let config_diffs = hearth::config::compute_diff(&baseline, config);
     if !config_diffs.is_empty() {
         info!(

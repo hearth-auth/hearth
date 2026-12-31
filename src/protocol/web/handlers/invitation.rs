@@ -1,3 +1,4 @@
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use askama::Template;
@@ -7,19 +8,22 @@ use axum::response::Response;
 use axum::Form;
 use serde::Deserialize;
 
-use crate::core::FormSecret;
+use crate::core::{FormSecret, UserId};
 use crate::identity::{
     gate, CleartextPassword, IdentityError, InvitationAcceptor, InvitationDetails, KdfGateError,
-    NewMember,
+    MagicLinkSignIn, NewMember,
 };
+use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::{self, UiSession};
 use super::super::link_token;
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
-use super::login::{kdf_shed_html_response, with_return_to};
+use super::login::kdf_shed_html_response;
+use super::login_page::with_return_to;
+use super::magic_link::sign_in_from_mailbox;
 use super::password_reset::MIN_BROWSER_PASSWORD_LENGTH;
-use super::realm_resolution::{resolve_pre_auth_realm, PreAuthRealm};
+use super::realm_resolution::{internal_error_response, resolve_pre_auth_realm, PreAuthRealm};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -34,6 +38,7 @@ enum Step {
 #[template(path = "ui/accept_invitation.html")]
 struct AcceptInvitationTemplate {
     step: Step,
+    asks_password: bool,
     org_name: String,
     invited_email: String,
     signed_in_as: Option<String>,
@@ -93,21 +98,23 @@ pub async fn accept_invitation_page_scoped(
 
 pub async fn accept_invitation_submit(
     State(state): State<Arc<WebState>>,
+    PeerAddr(peer_addr): PeerAddr,
     session: MaybeSession,
     headers: HeaderMap,
     Form(form): Form<AcceptInvitationForm>,
 ) -> Response {
-    accept_invitation_confirmed(state, session, headers, None, form).await
+    accept_invitation_confirmed(state, session, headers, peer_addr, None, form).await
 }
 
 pub async fn accept_invitation_submit_scoped(
     State(state): State<Arc<WebState>>,
+    PeerAddr(peer_addr): PeerAddr,
     Path(realm_name): Path<String>,
     session: MaybeSession,
     headers: HeaderMap,
     Form(form): Form<AcceptInvitationForm>,
 ) -> Response {
-    accept_invitation_confirmed(state, session, headers, Some(realm_name), form).await
+    accept_invitation_confirmed(state, session, headers, peer_addr, Some(realm_name), form).await
 }
 
 struct Invitation {
@@ -139,6 +146,7 @@ impl Invitation {
         let prefix = &self.place.action_prefix;
         AcceptInvitationTemplate {
             step,
+            asks_password: self.asks_password(),
             org_name: String::new(),
             invited_email: String::new(),
             signed_in_as: None,
@@ -160,6 +168,10 @@ impl Invitation {
             realm_theme_url: self.state.realm_theme_url_for(self.place.realm.id()),
             inline_theme_css: self.state.inline_theme_css(),
         }
+    }
+
+    fn asks_password(&self) -> bool {
+        !self.place.realm.config().first_sign_in_is_by_mail()
     }
 
     fn invalid(&self, error: &str) -> Response {
@@ -250,6 +262,7 @@ async fn accept_invitation_confirmed(
     state: Arc<WebState>,
     session: MaybeSession,
     headers: HeaderMap,
+    peer_addr: SocketAddr,
     path_realm: Option<String>,
     form: AcceptInvitationForm,
 ) -> Response {
@@ -277,19 +290,26 @@ async fn accept_invitation_confirmed(
         Ok(invited) => invited,
         Err(e) => return page.refused(&e),
     };
-    let acceptor = match (page.step(&invited), &page.session) {
-        (Step::CreateAccount, _) => match new_member(&form) {
+    let step = page.step(&invited);
+    let acceptor = match (step, &page.session) {
+        (Step::CreateAccount, _) => match new_member(&form, page.asks_password()) {
             Ok(new) => InvitationAcceptor::NewMember(new),
             Err(message) => return page.open(&token, invited, form, Some(message)),
         },
         (Step::Accept, Some(session)) => InvitationAcceptor::SignedIn(session.user_id.clone()),
         _ => return page.open(&token, invited, form, None),
     };
+    let new_account = matches!(acceptor, InvitationAcceptor::NewMember(_));
     let accepted = page
         .state
         .identity
         .accept_invitation(realm_id, &token, acceptor);
-    let accepted = match gate().admitted_to_create(accepted).await {
+    let accepted = if new_account {
+        gate().admitted_to_create(accepted).await
+    } else {
+        Ok(accepted.await)
+    };
+    let accepted = match accepted {
         Ok(Err(IdentityError::KdfOverloaded { retry_after }))
         | Err(KdfGateError::Overloaded { retry_after }) => {
             let retry_url = format!("{}/accept-invitation", page.place.action_prefix);
@@ -301,6 +321,9 @@ async fn accept_invitation_confirmed(
         Ok(accepted) => accepted,
     };
     match accepted {
+        Ok(membership) if step == Step::CreateAccount && !page.asks_password() => {
+            link_token::mark_spent(first_sign_in(&page, peer_addr, membership.user_id()).await)
+        }
         Ok(_) => {
             let mut joined = page.page(Step::Joined);
             joined.org_name = invited.org_name;
@@ -323,7 +346,47 @@ async fn accept_invitation_confirmed(
     }
 }
 
-fn new_member(form: &AcceptInvitationForm) -> Result<NewMember, String> {
+async fn first_sign_in(page: &Invitation, peer_addr: SocketAddr, user_id: &UserId) -> Response {
+    let realm = &page.place.realm;
+    let access_generation = match page.state.identity.access_generation(realm.id(), user_id) {
+        Ok(generation) => generation,
+        Err(e) => {
+            tracing::warn!(error = %e, "accept_invitation: account lookup failed");
+            return internal_error_response();
+        }
+    };
+    let sign_in = MagicLinkSignIn {
+        user_id: user_id.clone(),
+        access_generation,
+        return_to: None,
+    };
+    let prefix = &page.place.action_prefix;
+    sign_in_from_mailbox(
+        &page.state,
+        &page.headers,
+        peer_addr,
+        realm,
+        prefix,
+        sign_in,
+    )
+    .await
+}
+
+fn new_member(form: &AcceptInvitationForm, asks_password: bool) -> Result<NewMember, String> {
+    let password = if asks_password {
+        Some(chosen_password(form)?)
+    } else {
+        None
+    };
+    Ok(NewMember {
+        display_name: String::new(),
+        first_name: form.first_name.clone(),
+        last_name: form.last_name.clone(),
+        password,
+    })
+}
+
+fn chosen_password(form: &AcceptInvitationForm) -> Result<CleartextPassword, String> {
     let (Some(password), Some(confirm)) = (&form.password, &form.password_confirm) else {
         return Err("Choose a password.".to_string());
     };
@@ -335,10 +398,5 @@ fn new_member(form: &AcceptInvitationForm) -> Result<NewMember, String> {
             "Password must be at least {MIN_BROWSER_PASSWORD_LENGTH} characters."
         ));
     }
-    Ok(NewMember {
-        display_name: String::new(),
-        first_name: form.first_name.clone(),
-        last_name: form.last_name.clone(),
-        password: CleartextPassword::new(password.as_bytes().to_vec()),
-    })
+    Ok(CleartextPassword::new(password.as_bytes().to_vec()))
 }

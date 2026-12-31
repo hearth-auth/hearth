@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::{ClaimValue, CustomClaims, Timestamp};
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
+use crate::identity::federation::fresh::auth_time;
 use crate::identity::federation::http::{FedHttpRequest, FedHttpResponse, FederationHttpTransport};
 use crate::identity::federation::state::pkce_s256_challenge;
 use crate::identity::federation::types::{ExternalIdentity, IdpConfig, IdpKind, StateBag};
@@ -140,6 +141,9 @@ fn build_authorize_url(cfg: &IdpConfig, redirect_uri: &str, state: &StateBag) ->
         .append_pair("nonce", &state.nonce)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
+    if let Some(fresh) = state.fresh {
+        fresh.ask(&cfg.issuer, &mut url);
+    }
     let query = url.finish();
     let sep = if cfg.authorization_endpoint.contains('?') {
         "&"
@@ -220,7 +224,10 @@ fn exchange_code(
         .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
     verify_id_token_claims(&claims, cfg, state, now.as_secs())?;
 
-    Ok(claims_to_identity(&claims, cfg))
+    Ok(ExternalIdentity {
+        authenticated_at: auth_time(&payload_bytes, now),
+        ..claims_to_identity(&claims, cfg)
+    })
 }
 
 #[derive(Deserialize)]
@@ -422,6 +429,7 @@ fn claims_to_identity(claims: &IdTokenClaims, cfg: &IdpConfig) -> ExternalIdenti
         idp_id: cfg.id.clone(),
         issuer: cfg.issuer.clone(),
         session_until: None,
+        authenticated_at: None,
         external_sub: claims.sub.clone(),
         email: claims.email.clone().unwrap_or_default(),
         email_verified: claims.email_verified.unwrap_or(false),
@@ -496,6 +504,7 @@ mod tests {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
+            fresh: None,
         }
     }
 

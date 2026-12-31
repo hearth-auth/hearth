@@ -165,19 +165,19 @@ fn a_newer_link_supersedes_a_set_password_link() {
 }
 
 #[test]
-fn a_realm_without_password_sign_in_is_refused() {
+fn a_realm_that_no_mail_opens_is_refused() {
     let (_dir, engine, _clock) = setup_engine();
     let realm = realm_with(
         &engine,
         RealmConfig {
-            allowed_auth_methods: Some(vec!["passkey".to_string()]),
+            allowed_auth_methods: Some(vec!["federation".to_string()]),
             ..RealmConfig::default()
         },
     );
     let user = create_test_user(&engine, &realm);
     let err = engine
         .request_password_email(&realm, user.id())
-        .expect_err("no password email in a passkey-only realm");
+        .expect_err("no password email in a federation-only realm");
     assert!(
         matches!(err, IdentityError::AuthMethodNotAllowed { .. }),
         "{err:?}"

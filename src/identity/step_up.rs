@@ -4,8 +4,8 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::tokens::CLOCK_SKEW_SECS;
 use crate::identity::webauthn::CompleteAuthenticationParams;
 use crate::identity::{
-    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, KdfGateError, MfaProof,
-    SecondFactors, Session, SignInMethod,
+    is_totp_code, AuthTime, CleartextPassword, IdentityError, IdentityFacade, KdfGateError,
+    MfaProof, SecondFactors, Session, SignInMethod,
 };
 
 #[derive(Debug)]
@@ -129,15 +129,36 @@ impl SignedIn {
             sign_in: SignInMethod::Password,
         }
     }
+
+    #[must_use]
+    pub fn through(
+        session_began_at: Timestamp,
+        auth_time: AuthTime,
+        proof: MfaProof,
+        sign_in: SignInMethod,
+    ) -> Self {
+        let at = match auth_time {
+            AuthTime::AtProvider(at) if proof == MfaProof::None => at,
+            _ => session_began_at,
+        };
+        Self { at, proof, sign_in }
+    }
+
+    #[must_use]
+    pub fn is_recent(self, now: Timestamp) -> bool {
+        let age = now.as_micros().saturating_sub(self.at.as_micros());
+        (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age)
+    }
 }
 
 impl From<&Session> for SignedIn {
     fn from(session: &Session) -> Self {
-        Self {
-            at: session.signed_in_at().unwrap_or(Timestamp::from_micros(0)),
-            proof: session.mfa_proof(),
-            sign_in: session.sign_in(),
-        }
+        Self::through(
+            session.signed_in_at().unwrap_or(Timestamp::from_micros(0)),
+            session.auth_time(),
+            session.mfa_proof(),
+            session.sign_in(),
+        )
     }
 }
 
@@ -173,10 +194,9 @@ fn standing(
     now: Timestamp,
 ) -> Result<Standing, IdentityError> {
     let factors = identity.engine.second_factors(realm_id, user_id)?;
-    let age = now.as_micros().saturating_sub(signed_in.at.as_micros());
     Ok(Standing {
         factors,
-        recent: (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age),
+        recent: signed_in.is_recent(now),
         proof: signed_in.proof,
     })
 }

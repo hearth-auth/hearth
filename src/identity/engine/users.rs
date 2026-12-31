@@ -880,7 +880,11 @@ impl UserEngine for EmbeddedIdentityEngine {
             password: Some(declared.password),
             no_required_actions: declared.email_verified,
             before_write: Some(before_write),
-            ..NewUser::with_status(UserStatus::Active)
+            ..NewUser::with_status(if declared.email_verified {
+                UserStatus::Active
+            } else {
+                UserStatus::PendingVerification
+            })
         };
         let created = self.create_user_record(realm_id, user, &new, None)?;
         self.record_audit(

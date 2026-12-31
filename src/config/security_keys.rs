@@ -231,6 +231,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/cli/serve/identity.rs (per-IP login limiter)",
     ),
     key(
+        "security.rate_limiting.registration_per_hour",
+        "src/identity/engine/registration.rs (per-IP registration limiter), src/cli/serve/identity.rs",
+    ),
+    key(
         "security.rate_limiting.token_per_minute",
         "src/protocol/admin_auth.rs (TokenRateLimiter), src/cli/serve/guards.rs",
     ),

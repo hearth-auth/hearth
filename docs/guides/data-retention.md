@@ -247,7 +247,7 @@ Hearth's user deletion API satisfies a GDPR erasure request for the core identit
 
 ### What it is
 
-When a user account is deleted, Hearth reserves the email address for **90 days** under the key `email:reserved:{normalized_email}`. During this window, the same email address cannot be used to register a new account. The old address of a user whose address changes is reserved in the same way, together with the ID of the user; the user can go back to it. Deleting the user removes the ID and starts the 90 days again.
+When a user account is deleted, Hearth reserves the email address for **90 days** under the key `email:reserved:{normalized_email}`. During this window, the same email address cannot be used to register a new account. The old address of a user whose address changes is reserved in the same way, together with the ID of the user; the user can go back to it. Deleting the user removes the ID and starts the 90 days again. An invitation is the exception: a person whom an administrator invites again after the deletion can accept with the same address. The address that a living user left stays reserved for that user, also against an invitation.
 
 ### Why it exists
 

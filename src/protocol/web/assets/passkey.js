@@ -49,10 +49,10 @@
 
   function initPasskeyLogin() {
     var root = document.getElementById('passkey-login-root');
-    if (!root) return;
+    if (!root || !root.dataset.beginUrl) return;
 
     var ds = root.dataset;
-    var beginUrl      = ds.beginUrl      || '';
+    var beginUrl      = ds.beginUrl;
     var completeUrl   = ds.completeUrl   || '';
     var unavailableMsg = ds.unavailableMsg || 'Passkey sign-in is not available on this device.';
     var cancelledMsg  = ds.cancelledMsg  || 'Sign-in cancelled.';
@@ -163,30 +163,52 @@
       });
     }
 
-    function tryConditionalMediation() {
-      if (!PublicKeyCredential.isConditionalMediationAvailable) return;
-      PublicKeyCredential.isConditionalMediationAvailable().then(function (available) {
-        if (!available) return;
-        fetchBeginOptions().then(function (opts) {
-          if (!opts) return;
-          return navigator.credentials.get({ publicKey: opts, mediation: 'conditional' });
-        }).then(function (assertion) {
-          if (assertion) return completeAuthentication(assertion);
-        }).catch(function (e) {
-          if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') {
-            console.debug('Conditional mediation unavailable:', e);
-          }
-        });
-      }).catch(function () {});
+    // The autofill request that waits in the background. A browser allows one
+    // passkey request at a time, so the button ends this one first.
+    var waiting = null;
+
+    function stopWaiting() {
+      if (waiting) waiting.abort();
+      waiting = null;
     }
 
-    if (!window.PublicKeyCredential) return;
+    function tryConditionalMediation() {
+      if (!PublicKeyCredential.isConditionalMediationAvailable) return;
+      if (!document.querySelector('input[autocomplete~="webauthn"]')) return;
+      stopWaiting();
+      var controller = new AbortController();
+      waiting = controller;
+      PublicKeyCredential.isConditionalMediationAvailable().then(function (available) {
+        if (!available || controller.signal.aborted) return null;
+        return fetchBeginOptions();
+      }).then(function (opts) {
+        if (!opts || controller.signal.aborted) return null;
+        return navigator.credentials.get({
+          publicKey: opts, mediation: 'conditional', signal: controller.signal,
+        });
+      }).then(function (assertion) {
+        if (!assertion) return null;
+        return completeAuthentication(assertion).catch(function (e) {
+          showError(e.message || failedMsg);
+        });
+      }).catch(function (e) {
+        if (e.name !== 'NotAllowedError' && e.name !== 'AbortError') {
+          console.debug('Conditional mediation unavailable:', e);
+        }
+      });
+    }
+
+    if (!window.PublicKeyCredential) {
+      if ('onlyWay' in ds) showError(unavailableMsg);
+      return;
+    }
     if (sectionEl) sectionEl.hidden = false;
     tryConditionalMediation();
 
     if (!btn) return;
     btn.addEventListener('click', function () {
       clearError();
+      stopWaiting();
       setAuthenticating(true);
       fetchBeginOptions().then(function (opts) {
         if (!opts) { showError(unavailableMsg); return; }
@@ -196,6 +218,7 @@
         });
       }).catch(function (e) {
         if (e.name !== 'NotAllowedError') showError(e.message || failedMsg);
+        tryConditionalMediation();
       }).then(function () {
         setAuthenticating(false);
       });
@@ -517,7 +540,7 @@
     if (!root) return;
     root.addEventListener('submit', function (e) {
       var form = e.target;
-      var btn = form.querySelector('button[type="submit"]');
+      var btn = e.submitter || form.querySelector('button[type="submit"]');
       if (!btn || btn.disabled) return;
       btn.disabled = true;
       btn.setAttribute('aria-busy', 'true');
@@ -681,6 +704,9 @@
           });
         })
         .then(function (resp) {
+          if (resp.status === 429) {
+            return resp.text().then(function (t) { throw new Error(t); });
+          }
           if (!resp.ok) {
             throw new Error('That passkey could not be registered. Try again or use another one. It must be able to confirm you with a PIN, fingerprint or face.');
           }

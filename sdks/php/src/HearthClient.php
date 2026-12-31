@@ -436,17 +436,22 @@ final class HearthClient
      *
      * Throws `RateLimitException` on HTTP 429.
      *
+     * @param string|null $returnTo An authorization URL of the realm. After the link is
+     *                              opened, the browser continues there and the sign-in
+     *                              ends in your application.
+     *
      * @throws RateLimitException When the server returns HTTP 429.
      * @throws NetworkException   When the magic-link endpoint is unreachable.
      * @throws \RuntimeException  When the server returns any non-2xx/non-429 status.
      */
-    public function requestMagicLink(string $email): void
+    public function requestMagicLink(string $email, ?string $returnTo = null): void
     {
         $realmSlug = $this->extractRealmSlug();
         $baseUrl   = $this->extractBaseUrl();
         $url       = "{$baseUrl}/v1/{$realmSlug}/auth/magic-link";
 
-        $encoded = json_encode(['email' => $email], JSON_THROW_ON_ERROR);
+        $fields  = ['email' => $email] + ($returnTo === null ? [] : ['return_to' => $returnTo]);
+        $encoded = json_encode($fields, JSON_THROW_ON_ERROR);
         $request = $this->requestFactory
             ->createRequest('POST', $url)
             ->withHeader('Content-Type', 'application/json')

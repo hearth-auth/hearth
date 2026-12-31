@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
 use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::identity::federation::fresh::FreshSignIn;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum IdpKind {
@@ -137,6 +138,8 @@ pub struct ExternalIdentity {
     pub issuer: String,
     #[serde(default)]
     pub session_until: Option<Timestamp>,
+    #[serde(default)]
+    pub authenticated_at: Option<Timestamp>,
     pub external_sub: String,
     pub email: String,
     pub email_verified: bool,
@@ -159,6 +162,8 @@ pub struct StateBag {
     pub expires_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub apple_user_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<FreshSignIn>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -220,6 +225,7 @@ mod tests {
             idp_id: IdpId::generate(),
             issuer: "https://idp.example".to_string(),
             session_until: None,
+            authenticated_at: None,
             external_sub: "sub-123".to_string(),
             email: email.to_string(),
             email_verified: verified,
@@ -364,6 +370,7 @@ mod tests {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(1),
             apple_user_json: None,
+            fresh: None,
         };
         let j = serde_json::to_string(&bag).expect("ser");
         let back: StateBag = serde_json::from_str(&j).expect("deser");
@@ -382,6 +389,7 @@ mod tests {
             return_to: "/".to_string(),
             expires_at: Timestamp::from_micros(0),
             apple_user_json: Some(r#"{"name":{"firstName":"Alice"}}"#.to_string()),
+            fresh: None,
         };
         let j = serde_json::to_string(&bag).expect("ser");
         let back: StateBag = serde_json::from_str(&j).expect("deser");

@@ -94,12 +94,21 @@ The following behaviors are enforced unconditionally and cannot be disabled via 
 
 ### Attestation limitations
 
-Hearth's WebAuthn implementation does not validate TPM or FIDO MDS attestation chains.
-Only `none` and `packed` self-attestation are supported. This is a deliberate design choice:
-- TPM/x5c attestation requires a live X.509 chain validation against the FIDO Metadata Service
-  (MDS), which adds significant complexity and an external runtime dependency.
-- `packed` self-attestation is the correct choice for most deployments; it verifies the
-  authenticator's signature without requiring knowledge of the authenticator's make and model.
+Hearth takes the attestation formats `none` (unless the realm sets `allow_none: false`),
+`packed` and `fido-u2f`. It refuses `tpm`, `android-key`, `apple` and all others.
+
+For `packed` and `fido-u2f` with a certificate, Hearth checks that:
+
+- the key of the certificate signed this registration;
+- the certificate has the form of an authenticator certificate (`packed`), and names the same
+  model (AAGUID) as the authenticator when it names one.
+
+Hearth does **not** check who issued the certificate. It has no list of trusted makers and does
+not use the FIDO Metadata Service. Anyone can make such a certificate, so software can claim to
+be any model.
+
+**What `allow_none: false` and `aaguid_allowlist` give you:** they keep honest users on the kind
+of authenticator that you hand out. They do not stop a user who wants to get around the rule.
 
 **Impact:** Hearth cannot enforce "only hardware authenticators from certified vendors"
 policies. If your threat model requires attestation-level authenticator verification
@@ -343,6 +352,15 @@ on a production bind).
 Applies to token issuance, introspection, and device-authorization requests. Same zero-warning
 behaviour as `admin_per_minute`.
 
+### Registration rate limit
+
+| Config key | Default | Effect |
+|---|---|---|
+| `registration_per_hour` | `10` | Registrations per hour from one source address (IPv6 per /64), over all realms |
+
+Behind a proxy, set `server.trusted_proxies`, or everybody shares one count. Raise the limit when many
+people register from one office address. `0` disables it and logs a `WARN` at startup.
+
 ### Rate-limit durability across restarts
 
 | Limiter | Restart-safe? |
@@ -350,6 +368,7 @@ behaviour as `admin_per_minute`.
 | Per-account lockout (`login_per_account`) | **Yes** — WAL-persisted |
 | Per-IP login flood (`login_per_ip`) | **No** — in-memory only |
 | Magic-link / password-reset request rate | **No** — in-memory only |
+| Registrations from one address (`registration_per_hour`) | **No** — in-memory only |
 | Self-registration rate | **No** — in-memory only |
 
 An attacker who triggers or waits for a server restart can transiently bypass the in-memory

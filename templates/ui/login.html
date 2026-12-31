@@ -2,6 +2,7 @@
 {% block title %}{{ product_name }} · Sign in{% endblock %}
 {% block body %}
 <div id="passkey-login-root"
+     {% if passkey && !show_totp %}
      data-begin-url="{{ passkey_begin_url }}"
      data-complete-url="{{ passkey_complete_url }}"
      data-unavailable-msg="{{ passkey_unavailable_error }}"
@@ -9,6 +10,8 @@
      data-failed-msg="{{ passkey_failed_error }}"
      data-authenticating-label="{{ passkey_authenticating_label }}"
      data-sign-in-label="{{ passkey_sign_in_label }}"
+     {% if !password && !magic_link && federation_buttons.is_empty() %}data-only-way{% endif %}
+     {% endif %}
      class="rounded-md bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle">
   <div class="mb-6 flex items-center justify-center">
     <a href="/ui" class="flex items-center" aria-label="Home" data-crawl-skip>
@@ -29,7 +32,7 @@
           {% when Some with (url) %}
             <p class="mt-2">
               <a href="{{ url }}" class="font-semibold underline underline-offset-2 hover:no-underline focus:outline-none focus-visible:ring-1 focus-visible:ring-danger-fg rounded">
-                Request a new magic link
+                Request a new sign-in link
               </a>
             </p>
           {% when None %}
@@ -62,7 +65,8 @@
   {# Phase 1 — Email + password                                            #}
   {# ────────────────────────────────────────────────────────────────────── #}
   {% if !show_totp %}
-  <form method="post" action="{{ form_action }}" class="space-y-4">
+  {% if password || magic_link %}
+  <form method="post" action="{% if password %}{{ form_action }}{% else %}{{ magic_link_url }}{% endif %}" class="space-y-4">
     {% match return_to %}
       {% when Some with (r) %}
         <input type="hidden" name="return_to" value="{{ r }}">
@@ -77,11 +81,12 @@
 
     <div>
       <label for="email" class="block text-sm font-medium text-ht-content-secondary">{{ email_label }}</label>
-      <input type="email" id="email" name="email" required autocomplete="email webauthn"
+      <input type="email" id="email" name="email" required autocomplete="email{% if passkey %} webauthn{% endif %}"
              value="{{ email }}"
              class="mt-1 input">
     </div>
 
+    {% if password %}
     <div>
       <div class="flex items-center justify-between gap-2">
         <label for="password" class="block text-sm font-medium text-ht-content-secondary">{{ password_label }}</label>
@@ -94,6 +99,7 @@
              {% if !email.is_empty() %}autofocus{% endif %}
              class="mt-1 input">
     </div>
+    {% endif %}
 
     <!-- captcha-widget-slot -->
     {% if !captcha_widget_html.is_empty() %}
@@ -102,9 +108,28 @@
 
     <button type="submit"
             class="w-full btn-ember rounded px-4 py-2.5 text-sm font-semibold">
-      {{ submit_label }}
+      {% if password %}{{ submit_label }}{% else %}{{ magic_link_label }}{% endif %}
     </button>
+    {% if password && magic_link %}
+    <button type="submit" formaction="{{ magic_link_url }}" formnovalidate
+            class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand">
+      {{ magic_link_label }}
+    </button>
+    {% endif %}
   </form>
+  {% else %}
+    {% match return_to %}
+      {% when Some with (r) %}
+        <input type="hidden" name="return_to" value="{{ r }}">
+      {% when None %}
+    {% endmatch %}
+    {% if !captcha_widget_html.is_empty() %}
+    <div class="captcha-widget">{{ captcha_widget_html|safe }}</div>
+    {% endif %}
+    {% if !passkey && federation_buttons.is_empty() %}
+    <p class="text-center text-sm text-ht-content-secondary">{{ no_method_label }}</p>
+    {% endif %}
+  {% endif %}
   {% endif %}
 
   {# ────────────────────────────────────────────────────────────────────── #}
@@ -159,6 +184,14 @@
         Use a recovery code instead
       </a>
     </div>
+    {% if passkey_instead %}
+    <div class="text-center">
+      <a href="/ui/mfa-passkey-challenge"
+         class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+        Use a passkey instead
+      </a>
+    </div>
+    {% endif %}
   </form>
   {% endif %}
 
@@ -169,7 +202,9 @@
   {# Passkey sign-in (phase 1 only, requires JS).
      Hidden by default; passkey.js reveals #passkey-section when
      PublicKeyCredential is available on this device. #}
+  {% if passkey %}
   <div id="passkey-section" hidden class="mt-4">
+    {% if password || magic_link || !federation_buttons.is_empty() %}
     <div class="relative my-4">
       <div class="absolute inset-0 flex items-center">
         <div class="w-full border-t border-divider-subtle"></div>
@@ -178,6 +213,7 @@
         <span class="bg-ht-surface-elevated px-2 text-ht-content-muted">{{ or_label }}</span>
       </div>
     </div>
+    {% endif %}
     <button id="passkey-btn"
             class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors flex items-center justify-center gap-2 focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand disabled:opacity-60">
       <svg id="passkey-spinner" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true" hidden>
@@ -190,6 +226,7 @@
       <span id="passkey-label">{{ passkey_sign_in_label }}</span>
     </button>
   </div>
+  {% endif %}
 
   {% if show_register %}
   <div class="mt-4 text-center text-sm font-medium">

@@ -1,9 +1,9 @@
 {% extends "email/base.html" %}
 {% block title %}Welcome to {{ product_name }}{% endblock %}
 {% block content %}
-<p>An account for {{ user_email }} is ready. Click the button below to set your password.</p>
+<p>An account for {{ user_email }} is ready. Click the button below to {% if signs_in %}sign in for the first time{% else %}set your password{% endif %}.</p>
 <div class="btn-wrapper">
-  <a href="{{ set_password_url }}" class="btn">Set your password</a>
+  <a href="{{ set_password_url }}" class="btn">{% if signs_in %}Sign in{% else %}Set your password{% endif %}</a>
 </div>
 <p class="url-fallback">If the button doesn't work, copy and paste this URL into your browser:<br>{{ set_password_url }}</p>
 <p>The link works once. If you did not expect this account, you can ignore this message.</p>

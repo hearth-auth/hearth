@@ -49,6 +49,7 @@ fn sweep_auth_codes_deletes_expired() {
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
         auth_time: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
     let key = keys::encode_oauth_code("hash1");
@@ -88,6 +89,7 @@ fn sweep_auth_codes_keeps_valid() {
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
         auth_time: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
     let key = keys::encode_oauth_code("hash2");
@@ -123,6 +125,7 @@ fn sweep_device_codes_deletes_expired() {
         amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
 
@@ -166,6 +169,7 @@ fn sweep_device_codes_keeps_valid() {
         amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
 
@@ -398,6 +402,7 @@ fn sweep_respects_max_per_type() {
             authorizing_session_id: None,
             issued_session_id: None,
             auth_time: None,
+            auth_time_source: crate::identity::AuthTime::default(),
             access_generation: uuid::Uuid::nil(),
             code_hash: format!("expired_hash_{i}"),
             client_id: crate::core::ClientId::generate(),
@@ -1029,6 +1034,7 @@ fn seed_saml_state(s: &EmbeddedStorageEngine, realm: &RealmId, token: &str, crea
         idp_id: crate::core::IdpId::generate(),
         return_to: None,
         created_at: Timestamp::from_micros(created_at_secs * 1_000_000),
+        fresh: None,
     };
     let key = keys::encode_saml_state_key(token);
     s.put(
@@ -1315,6 +1321,7 @@ fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
             return_to: "/".to_string(),
             expires_at: Timestamp::from_micros(expires_at),
             apple_user_json: None,
+            fresh: None,
         })
         .expect("state");
         let state = keys::encode_federation_state_key(name);

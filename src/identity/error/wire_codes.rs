@@ -51,7 +51,7 @@ impl IdentityError {
             Self::AuthMethodNotAllowed { .. } => Some("HEARTH_AUTH_METHOD_NOT_ALLOWED"),
             Self::MfaMethodNotAllowed { .. } => Some("HEARTH_MFA_METHOD_NOT_ALLOWED"),
             Self::RequiredActionsBlocking { .. } => Some("HEARTH_REQUIRED_ACTIONS_PENDING"),
-            Self::InvalidEmailOtp => Some("HEARTH_INVALID_EMAIL_OTP"),
+            Self::InvalidEmailOtp | Self::EmailOtpSpent => Some("HEARTH_INVALID_EMAIL_OTP"),
 
             Self::RealmNotFound
             | Self::UserNotFound
@@ -125,6 +125,7 @@ impl IdentityError {
             Self::FederationLinkConfirmationRequired { .. } => {
                 Some("HEARTH_FEDERATION_LINK_CONFIRMATION_REQUIRED")
             }
+            Self::FederationSignInNotFresh => Some("HEARTH_FEDERATION_SIGN_IN_NOT_FRESH"),
             Self::FederationNotLinked => Some("HEARTH_FEDERATION_NOT_LINKED"),
             Self::FederationAlreadyLinked => Some("HEARTH_FEDERATION_ALREADY_LINKED"),
 

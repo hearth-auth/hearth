@@ -1,6 +1,6 @@
 {{ product_name }} — Welcome
 
-An account for {{ user_email }} is ready. Click the link below to set your password:
+An account for {{ user_email }} is ready. Click the link below to {% if signs_in %}sign in for the first time{% else %}set your password{% endif %}:
 
 {{ set_password_url }}
 

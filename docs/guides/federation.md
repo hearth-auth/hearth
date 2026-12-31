@@ -48,7 +48,8 @@ that initiates federation is:
 These addresses work for every provider type, SAML included. The buttons also appear on the
 registration page when anyone may register. After the sign-in, the user returns to the app they
 came from. If they cancel at the provider, or the sign-in fails, they return to the realm's login
-page, which says what happened.
+page, which says what happened and still knows the app. A SAML address answers a caller that does
+not accept `text/html` with a JSON error instead.
 
 After the upstream IdP completes authentication it redirects back to the Hearth callback:
 
@@ -451,8 +452,8 @@ signed in there, so this usually ends without a question, on the account page.
 - The `RelayState` of the tile is ignored.
 - Exactly one connector of the realm with `portal_sign_in: true` may have that `entity_id`.
 - If the IdP answers with another portal message in place of an answer to Hearth's request,
-  Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
-  try again after one minute.
+  Hearth refuses it, so that the browser does not go round in circles. The user returns to the
+  login page and can try again after one minute.
 
 ### How long a SAML session lasts
 
@@ -467,8 +468,9 @@ everywhere.
 
 ### When a SAML sign-in fails
 
-The audit log has a `saml_login_failed` event with a `reason`, and the server log has a line with
-the details:
+The user returns to the realm's login page, which says that the sign-in did not finish. It does not
+say why: the audit log has a `saml_login_failed` event with a `reason`, and the server log has a line
+with the details:
 
 | `reason` | Meaning |
 |---|---|
@@ -478,6 +480,7 @@ the details:
 | `algorithm` | The signature uses an algorithm that Hearth refuses, such as SHA-1. |
 | `issuer`, `audience`, `destination` | `entity_id`, the audience or the ACS URL differs between Hearth and the IdP. |
 | `expired` | The answer is too old, or the clocks differ by more than a minute. |
+| `not_fresh` | The app asked for a new sign-in, and the assertion's `AuthnInstant` is too old or missing. The IdP ignores `ForceAuthn`. |
 
 ### When the provider's certificate expires
 
@@ -545,6 +548,41 @@ The page of a refused sign-in does not say whether an account exists. The reason
 that would change it, are in the server's log (`federation: first sign-in refused`). A frequent
 one: the person has an account, but the provider did not say that the address is verified, so
 Hearth cannot offer to connect the two.
+
+### Users without an email address
+
+A provider may send no address for a user. Or `link_existing_accounts` is `disabled`, and the address
+already belongs to another account. Hearth then makes the account with an address of its own,
+`<uuid>@fed.<connector-id>.local`. Nobody receives mail there.
+
+**For app developers:** the ID token and `/userinfo` of such a user hold no `email`, no
+`email_verified` and no claim that you map to the address. Do not need `email`: identify a user by
+`sub`. The user can add a real address on the account page, and later tokens then hold it.
+
+---
+
+## When an app asks for a new sign-in
+
+An app asks for one with `prompt=login` or `max_age` ([OpenID Connect
+Core](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)). Hearth asks for one
+itself when the account page sends a user with an old session to sign in again, for example before a
+change of a passkey. A user who picks a provider is then asked there too, and Hearth checks the
+answer. When Hearth itself asks, it accepts an answer that does not say the time.
+
+| Provider | What Hearth sends | What Hearth checks |
+|---|---|---|
+| OIDC | `max_age`, and `prompt=login` when only a new sign-in will do | `auth_time` in the ID token |
+| Google | `prompt=select_account` and a request for `auth_time`; Google has no `prompt=login` | `auth_time` in the ID token |
+| Apple | nothing; Apple has no such parameter | `auth_time` in the ID token |
+| SAML | `ForceAuthn="true"` | `AuthnInstant` in the assertion |
+| GitHub | nothing | GitHub never says when the user signed in, so Hearth refuses GitHub when an app asks for a new sign-in |
+
+If the time is older than the app allows, or the provider sends none, the user returns to the login
+page, which says so, and can sign in another way. The provider's clock may differ by
+`leeway_seconds` (60 by default).
+
+`auth_time` in Hearth's ID token is the time of the sign-in at the provider. If the provider does not
+say it, the ID token has no `auth_time`.
 
 ---
 

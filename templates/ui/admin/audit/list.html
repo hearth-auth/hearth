@@ -23,7 +23,7 @@
 
 {# Filter form #}
 <div class="mb-6 rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-  <form method="get" action="/ui/admin/realms/{{ realm_name }}/audit"
+  <form method="get" id="audit-filters" action="/ui/admin/realms/{{ realm_name }}/audit"
         hx-get="/ui/admin/realms/{{ realm_name }}/audit" hx-target="#table-body" hx-swap="innerHTML"
         hx-indicator="#audit-spinner"
         class="flex flex-wrap items-end gap-4">
@@ -48,6 +48,22 @@
           <option value="{{ tag }}"{% if is_selected %} selected{% endif %}>{{ label }}</option>
         {% endfor %}
       </select>
+    </div>
+    <div class="min-w-0 flex-1">
+      <label for="agent_id" class="block text-xs font-medium text-ht-content-muted">Agent</label>
+      <input type="text" id="agent_id" name="agent_id" value="{{ form_agent_id }}" placeholder="agent ID"
+             hx-get="/ui/admin/realms/{{ realm_name }}/audit" hx-target="#table-body" hx-swap="innerHTML"
+             hx-indicator="#audit-spinner" hx-include="closest form"
+             hx-trigger="change delay:200ms"
+             class="mt-1 input rounded py-1.5">
+    </div>
+    <div class="min-w-0 flex-1">
+      <label for="tool" class="block text-xs font-medium text-ht-content-muted">Tool</label>
+      <input type="text" id="tool" name="tool" value="{{ form_tool }}" placeholder="tool name"
+             hx-get="/ui/admin/realms/{{ realm_name }}/audit" hx-target="#table-body" hx-swap="innerHTML"
+             hx-indicator="#audit-spinner" hx-include="closest form"
+             hx-trigger="change delay:200ms"
+             class="mt-1 input rounded py-1.5">
     </div>
     <div class="min-w-0 w-36">
       <label for="start_date" class="block text-xs font-medium text-ht-content-muted">Start date</label>
@@ -91,11 +107,13 @@
         Verify integrity
       </button>
     </form>
-    <a href="/ui/admin/realms/{{ realm_name }}/audit/export?format=json&actor={{ form_actor }}&action={{ form_action }}&start_date={{ form_start_date }}&end_date={{ form_end_date }}"
+    <a href="/ui/admin/realms/{{ realm_name }}/audit/export?format=json&{{ export_query }}"
+       data-component="form-link" data-form="#audit-filters" data-without="limit"
        class="rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
       Export JSON
     </a>
-    <a href="/ui/admin/realms/{{ realm_name }}/audit/export?format=csv&actor={{ form_actor }}&action={{ form_action }}&start_date={{ form_start_date }}&end_date={{ form_end_date }}"
+    <a href="/ui/admin/realms/{{ realm_name }}/audit/export?format=csv&{{ export_query }}"
+       data-component="form-link" data-form="#audit-filters" data-without="limit"
        class="rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
       Export CSV
     </a>

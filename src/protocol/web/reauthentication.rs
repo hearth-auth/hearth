@@ -8,7 +8,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::core::{RealmId, Timestamp};
-use crate::identity::ResponseMode;
+use crate::identity::{ResponseMode, SignInMethod};
 
 use super::auth::{cookie_secret_bytes, login_url_for_realm, CookieSecret, UiSession};
 use super::authorize_gate::{refuse_if_silent, AuthorizeParams};
@@ -48,6 +48,43 @@ impl SignInFreshness {
     }
 }
 
+pub(super) fn demanded_by(return_to: &str) -> Option<i64> {
+    let (path, query) = return_to.split_once('?')?;
+    if !path.ends_with("/oauth/authorize") {
+        return None;
+    }
+    let (mut prompt, mut max_age) = (String::new(), None);
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "prompt" => prompt = value.into_owned(),
+            "max_age" => max_age = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    let demand = SignInFreshness::parse(&prompt, max_age.as_deref()).ok()?;
+    if demand.prompt_login {
+        Some(0)
+    } else {
+        demand.max_age
+    }
+}
+
+async fn proven_at(state: &WebState, realm: &RealmId, session: &UiSession) -> Timestamp {
+    let never = Timestamp::from_micros(0);
+    let provider = match session.sign_in {
+        SignInMethod::Federated => return never,
+        SignInMethod::FederatedBy(provider) => provider,
+        _ => return session.authenticated_at,
+    };
+    let Some(at) = provider.authenticated_at() else {
+        return never;
+    };
+    let connector = state.identity.get_idp(realm, &provider.connector()).await;
+    let leeway = connector.ok().flatten().map_or(0, |idp| idp.leeway_seconds);
+    at.add_micros(i64::from(leeway) * 1_000_000)
+        .min(session.authenticated_at)
+}
+
 pub(super) async fn reauthentication_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -57,12 +94,16 @@ pub(super) async fn reauthentication_gate(
     raw_query: &str,
     now: Timestamp,
 ) -> Option<Response> {
-    if !freshness.needs_sign_in(session.authenticated_at, now) {
+    if freshness.max_age.is_none() && !freshness.prompt_login {
+        return None;
+    }
+    let proven_at = proven_at(state, realm, session).await;
+    if !freshness.needs_sign_in(proven_at, now) {
         return None;
     }
     let (binding, marker) = split_marker(raw_query);
     if let Some(marker) = marker {
-        match admit_marker(state, realm, session, &binding, &marker, now).await {
+        match admit_marker(state, realm, proven_at, &binding, &marker, now).await {
             Ok(true) => return None,
             Ok(false) => {}
             Err(()) => return Some(handlers_common::server_error()),
@@ -160,7 +201,7 @@ fn issue_marker(
 async fn admit_marker(
     state: &Arc<WebState>,
     realm: &RealmId,
-    session: &UiSession,
+    proven_at: Timestamp,
     binding: &str,
     marker: &str,
     now: Timestamp,
@@ -183,7 +224,7 @@ async fn admit_marker(
     if now.as_micros() > expires || issued > now.as_micros() {
         return Ok(false);
     }
-    if session.authenticated_at.as_micros() < issued {
+    if proven_at.as_micros() < issued {
         return Ok(false);
     }
     let expires_secs = u64::try_from(expires / 1_000_000).unwrap_or(0);
@@ -298,6 +339,22 @@ mod tests {
     fn no_prompt_and_no_max_age_needs_nothing() {
         let f = SignInFreshness::parse("consent", None).expect("parse");
         assert!(!f.needs_sign_in(at(0), at(1_000_000)));
+    }
+
+    #[test]
+    fn a_demand_is_read_from_the_request_that_waits_only() {
+        let app = "/ui/realms/demo/oauth/authorize";
+        for (return_to, demand) in [
+            (format!("{app}?client_id=a&prompt=login"), Some(0)),
+            (format!("{app}?prompt=consent%20login&max_age=60"), Some(0)),
+            (format!("{app}?max_age=60&hearth_reauth=m"), Some(60)),
+            (format!("{app}?client_id=a&hearth_reauth=m"), None),
+            (format!("{app}?max_age=-1"), None),
+            ("/ui/account?prompt=login".to_string(), None),
+            (app.to_string(), None),
+        ] {
+            assert_eq!(demanded_by(&return_to), demand, "{return_to}");
+        }
     }
 
     #[test]

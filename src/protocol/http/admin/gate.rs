@@ -43,6 +43,15 @@ impl AdminPermission for RealmAdmin {
 }
 
 #[derive(Debug)]
+pub(crate) struct FullAdmin;
+
+impl AdminPermission for FullAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.admin")
+    }
+}
+
+#[derive(Debug)]
 pub(crate) struct UsersAdmin;
 
 impl AdminPermission for UsersAdmin {

@@ -180,7 +180,8 @@ type PasswordEmailKind int32
 
 const (
 	PasswordEmailKind_PASSWORD_EMAIL_KIND_UNSPECIFIED PasswordEmailKind = 0
-	// The user has no password: the welcome email with a set-password link.
+	// The user has no password: the welcome email with a set-password link, or,
+	// in a realm without passwords, with a link that signs in once.
 	PasswordEmailKind_PASSWORD_EMAIL_KIND_SETUP PasswordEmailKind = 1
 	// The user has a password: the password-reset email.
 	PasswordEmailKind_PASSWORD_EMAIL_KIND_RESET PasswordEmailKind = 2

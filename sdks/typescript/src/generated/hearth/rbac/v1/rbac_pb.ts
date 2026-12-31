@@ -1188,7 +1188,7 @@ export type ResolveEffectivePermissionsRequest = Message<"hearth.rbac.v1.Resolve
   orgId: string;
 
   /**
-   * optional; empty means no narrowing
+   * optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`
    *
    * @generated from field: string scope = 4;
    */

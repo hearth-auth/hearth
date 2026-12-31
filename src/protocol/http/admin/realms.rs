@@ -14,7 +14,7 @@ use crate::protocol::proto::identity::v1 as pb;
 
 use super::super::{identity_error_to_response, proto_to_rest_json, AppState};
 use super::common::{require_realm, PaginationParams};
-use super::gate::{Admin, OperatorPathRealm, PathRealm, RealmAdmin};
+use super::gate::{Admin, FullAdmin, OperatorPathRealm, PathRealm, RealmAdmin};
 
 pub(super) async fn admin_list_realms(
     Admin { auth, .. }: Admin<RealmAdmin>,
@@ -164,7 +164,7 @@ fn parse_grace_period_secs(query: Option<&str>) -> Result<u64, Response> {
 }
 
 pub(super) async fn admin_rotate_realm_signing_key(
-    Admin { auth, realm_id, .. }: Admin<RealmAdmin, PathRealm>,
+    Admin { auth, realm_id, .. }: Admin<FullAdmin, PathRealm>,
     State(state): State<Arc<AppState>>,
     RawQuery(query): RawQuery,
 ) -> impl IntoResponse {

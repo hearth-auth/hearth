@@ -16,7 +16,7 @@
 
   <h1 class="mb-2 text-center font-display text-xl font-medium text-ht-content-primary">Register a passkey</h1>
   <p class="mb-6 text-center text-sm text-ht-content-muted">
-    Signing in here requires a passkey. Register one now with your device's
+    {% if code_instead %}Your sign-in needs a second step. Register a passkey now{% else %}Signing in here requires a passkey. Register one now{% endif %} with your device's
     screen lock, fingerprint or face, or a security key with a PIN.
   </p>
 
@@ -29,5 +29,13 @@
   <noscript>
     <p class="mt-4 text-center text-sm text-ht-content-muted">Passkey registration needs JavaScript.</p>
   </noscript>
+  {% if code_instead %}
+  <p class="mt-4 text-center text-sm">
+    <a href="/required-action/enroll-mfa"
+       class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+      Use an authenticator app instead
+    </a>
+  </p>
+  {% endif %}
 </div>
 {% endblock %}

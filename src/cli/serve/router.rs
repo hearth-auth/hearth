@@ -76,6 +76,7 @@ pub(super) fn build_router(
     .with_config(Arc::new(config.clone()))
     .with_webhook(Arc::clone(&audit_chain.webhook_engine))
     .with_abuse_guards(Arc::clone(&guards.abuse_guards))
+    .with_export_rate_limiter(Arc::clone(&app_state.export_rate_limiter))
     .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
         &config.security,
     )))

@@ -552,3 +552,62 @@ async fn a_realm_logo_is_served_for_that_realm_only() {
         assert_eq!(resp.status(), status);
     }
 }
+
+async fn page_policy(state: WebState, uri: &str) -> (String, String) {
+    let req = Request::builder()
+        .uri(uri)
+        .body(Body::empty())
+        .expect("build request");
+    let resp = web::router(state).oneshot(req).await.expect("oneshot");
+    let header = |name: &str| {
+        let value = resp.headers().get(name).expect("header");
+        value.to_str().expect("ascii").to_string()
+    };
+    (
+        header("content-security-policy"),
+        header("cross-origin-embedder-policy"),
+    )
+}
+
+#[tokio::test]
+async fn the_page_policy_admits_the_origin_of_a_remote_logo_and_nothing_wider() {
+    let (own, embedder) = page_policy(minimal_web_state(), "/ui/login").await;
+    assert!(own.contains("img-src 'self' data:;"), "{own}");
+    assert_eq!(embedder, "require-corp");
+
+    for (logo, origin) in [
+        (
+            "https://cdn.example.com:8443/brand/logo.png?v=2",
+            "https://cdn.example.com:8443",
+        ),
+        ("http://127.0.0.1:9000/logo.svg", "http://127.0.0.1:9000"),
+        (
+            "https://CDN.example.com/logo.png",
+            "https://CDN.example.com",
+        ),
+    ] {
+        let state = minimal_web_state().with_logo_url(logo.to_string());
+        let (policy, embedder) = page_policy(state, "/ui/login").await;
+        assert_eq!(
+            policy,
+            own.replace(
+                "img-src 'self' data:;",
+                &format!("img-src 'self' data: {origin};")
+            )
+        );
+        assert_eq!(embedder, "credentialless");
+    }
+
+    for logo in [
+        "/ui/static/custom-logo",
+        "https://user@cdn.example.com/logo.png",
+        "https://*.example.com/logo.png",
+        "https://a.example;script-src *",
+        "javascript:alert(1)",
+    ] {
+        let state = minimal_web_state().with_logo_url(logo.to_string());
+        let (policy, embedder) = page_policy(state, "/ui/login").await;
+        assert_eq!(policy, own, "{logo}");
+        assert_eq!(embedder, "require-corp", "{logo}");
+    }
+}

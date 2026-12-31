@@ -457,6 +457,30 @@
   register('audit-expand', AuditExpand);
 
   // =========================================================================
+  // FormLink — a link that carries the current values of a form
+  //
+  // data-form="#id"             form whose values replace those of the link
+  // data-without="name"         field that stays out (optional)
+  // =========================================================================
+
+  class FormLink extends Component {
+    constructor(root) {
+      super(root);
+      const form = document.querySelector(root.dataset.form);
+      if (!form) return;
+      this.on(root, 'click', () => {
+        const url = new URL(root.href);
+        for (const [name, value] of new FormData(form)) {
+          if (value && name !== root.dataset.without) url.searchParams.set(name, value);
+          else url.searchParams.delete(name);
+        }
+        root.href = url.href;
+      });
+    }
+  }
+  register('form-link', FormLink);
+
+  // =========================================================================
   // AutocompleteInput — show a dropdown on focus/input; optionally sync
   // the typed value to a hidden field
   //

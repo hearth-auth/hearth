@@ -10,7 +10,7 @@
 {% block body %}
 <div class="mb-8">
   <h1 class="font-display text-2xl font-medium text-ht-content-primary">My sessions</h1>
-  <p class="mt-1 text-sm text-ht-content-muted">Every device currently signed into your account. Revoke any you don't recognise.</p>
+  <p class="mt-1 text-sm text-ht-content-muted">Every device currently signed into your account, with the apps you opened from it. Revoke any you don't recognise.</p>
 </div>
 
 <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
@@ -42,7 +42,11 @@
       {% for s in sessions %}
       <tr class="border-b border-divider-faint"{% if s.is_current %} data-current-session="true"{% endif %}>
         <td class="px-3 py-2 text-sm text-ht-content-secondary">
+          {% if s.is_app %}
+          <div class="ml-6 break-words"><bdi>{{ s.device_label }}</bdi> <span class="text-xs text-ht-content-muted">App</span></div>
+          {% else %}
           {{ s.device_label }}
+          {% endif %}
           {% if s.is_current %}
           <span class="ml-2 inline-flex items-center rounded-full bg-ht-content-brand/[0.18] px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-ht-content-brand">This device</span>
           {% endif %}

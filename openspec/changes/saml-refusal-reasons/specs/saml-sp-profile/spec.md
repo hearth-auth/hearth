@@ -6,7 +6,7 @@ If a Response carries no `Assertion`, the SP SHALL refuse it, and the server log
 - If the `StatusCode` is not `Success`, the reason SHALL be `provider_refused`, and the log SHALL name the status and the status inside it. A status that is not a SAML 2.0 status name SHALL be logged as "unknown status", because this part of the answer is not signed.
 - If the Response carries an `EncryptedAssertion`, or no assertion at all, the reason SHALL be `parse`, and the log SHALL say which.
 
-The answer to the browser SHALL be the same for each cause, with the error code `HEARTH_SAML_INVALID`.
+The answer SHALL be the same for each cause: the realm's login page for a browser, `HEARTH_SAML_INVALID` for a caller that does not accept `text/html`.
 
 #### Scenario: The provider refuses the request
 - **WHEN** the IdP posts a Response with the status `Requester` and the inner status `InvalidNameIDPolicy`, and no assertion

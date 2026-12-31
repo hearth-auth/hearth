@@ -262,6 +262,10 @@ identity_facade! {
             user_id: &UserId,
             page: &PageRequest,
         ) -> Result<PagedResult<Session>, IdentityError>;
+        fn names_of_opened_apps(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<std::collections::HashMap<SessionId, String>, IdentityError>;
         fn count_live_sessions() -> Result<u64, IdentityError>;
         fn list_sessions_by_realm(
             realm_id: &RealmId,
@@ -591,9 +595,10 @@ identity_facade! {
             credential_id: &[u8],
             name: &str,
         ) -> Result<(), IdentityError>;
-        fn request_magic_link(
+        fn request_magic_link_to(
             realm_id: &RealmId,
             email: &str,
+            return_to: Option<&str>,
         ) -> Result<MagicLinkResponse, IdentityError>;
         fn redeem_magic_link(
             realm_id: &RealmId,
@@ -950,6 +955,10 @@ identity_facade! {
             realm_id: &RealmId,
             ticket: &str,
         ) -> Result<federation::ConfirmLinkTicket, IdentityError>;
+        fn get_federation_state(
+            realm_id: &RealmId,
+            state_token: &str,
+        ) -> Result<federation::StateBag, IdentityError>;
         fn get_confirm_link_ticket(
             realm_id: &RealmId,
             ticket: &str,
@@ -1463,6 +1472,7 @@ identity_facade! {
         ) -> Result<ra_token::RaClaims, ra_token::RaTokenError>;
     }
     effect_only {
+        fn verification_mail_not_sent(realm_id: &RealmId, email: &str);
         fn dummy_verify_password(password: CleartextPassword);
         fn dummy_verify_password_for_realm(realm_id: &RealmId, password: CleartextPassword);
         fn record_ip_login_attempt(realm_id: &RealmId, ip: &str);

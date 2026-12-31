@@ -2,6 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::core::{IdpId, Timestamp};
+use crate::identity::federation::fresh::FreshSignIn;
 
 pub type AttributeMap = BTreeMap<String, String>;
 
@@ -60,6 +61,8 @@ pub struct SamlStateBag {
     pub idp_id: IdpId,
     pub return_to: Option<String>,
     pub created_at: Timestamp,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fresh: Option<FreshSignIn>,
 }
 
 #[cfg(test)]

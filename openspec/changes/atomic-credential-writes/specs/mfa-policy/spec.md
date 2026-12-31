@@ -18,6 +18,10 @@ A registration SHALL be refused when its credential ID is already registered as 
 - **WHEN** a user registers a credential ID that another user registered as a discoverable passkey
 - **THEN** the registration is refused and the first user can still sign in with the passkey
 
+#### Scenario: The second registration does not report a discoverable passkey
+- **WHEN** a user registers a credential ID that another user registered as a discoverable passkey, and the browser does not report the new one as discoverable
+- **THEN** the registration is refused
+
 ### Requirement: The limit on mailed sign-in codes counts simultaneous requests
 Hearth SHALL mail at most five sign-in codes to one address in one resend window, also when the requests arrive at the same moment.
 

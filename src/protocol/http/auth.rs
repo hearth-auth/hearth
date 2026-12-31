@@ -215,7 +215,7 @@ pub(super) fn check_admin_rate_limit(
 
 #[must_use]
 pub fn has_export_capability(permissions: &[String]) -> bool {
-    permissions.iter().any(|p| p == "hearth.export")
+    crate::protocol::admin_auth::may_export(permissions.iter().map(String::as_str))
 }
 
 pub(crate) fn check_export_capability(
@@ -242,7 +242,10 @@ pub(crate) fn require_admin_permission(
             StatusCode::FORBIDDEN,
             Json(serde_json::json!({
                 "error": "forbidden",
-                "error_description": format!("{required} or hearth.admin permission required")
+                "error_description": match required {
+                    "hearth.admin" => "hearth.admin permission required".to_string(),
+                    _ => format!("{required} or hearth.admin permission required"),
+                }
             })),
         ));
     }
@@ -342,7 +345,7 @@ pub(crate) fn check_export_rate_limit(
 }
 
 pub(crate) fn emit_export_watermark(
-    state: &AppState,
+    audit: &dyn crate::audit::AuditEngine,
     realm_id: &RealmId,
     user_id: &UserId,
     export_type: &str,
@@ -357,7 +360,7 @@ pub(crate) fn emit_export_watermark(
         metadata["realm_slug"] = serde_json::Value::String(slug.to_string());
     }
     crate::protocol::audit_log::record(
-        state.audit.as_ref(),
+        audit,
         &crate::audit::CreateAuditEvent {
             realm_id: realm_id.clone(),
             actor: user_id.as_uuid().to_string(),
@@ -643,6 +646,10 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             StatusCode::CONFLICT,
             "federation link confirmation required",
         ),
+        IdentityError::FederationSignInNotFresh => (
+            StatusCode::UNAUTHORIZED,
+            "the provider did not confirm a new sign-in",
+        ),
         IdentityError::FederationNotLinked => {
             (StatusCode::NOT_FOUND, "external identity not linked")
         }
@@ -712,7 +719,9 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::RequiredActionsBlocking { .. } => {
             (StatusCode::BAD_REQUEST, "required_actions_pending")
         }
-        IdentityError::InvalidEmailOtp => (StatusCode::UNAUTHORIZED, "invalid_email_otp"),
+        IdentityError::InvalidEmailOtp | IdentityError::EmailOtpSpent => {
+            (StatusCode::UNAUTHORIZED, "invalid_email_otp")
+        }
         IdentityError::InvalidPushedAuthorizationRequest => {
             (StatusCode::BAD_REQUEST, "invalid_request")
         }

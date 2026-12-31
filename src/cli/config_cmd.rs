@@ -295,6 +295,14 @@ pub(crate) fn config_validation_report(
     let mut issues = config.validate_all();
 
     config_validate_tls_files(&config, &mut issues);
+    if let Some(dir) = config.email.templates_dir.as_ref() {
+        if let Err(e) = hearth::identity::email::load_custom_templates(std::path::Path::new(dir)) {
+            issues.push(ValidationIssue {
+                field: "email.templates_dir".to_string(),
+                reason: e.to_string(),
+            });
+        }
+    }
 
     if issues.is_empty() {
         return Ok(config);
@@ -434,6 +442,11 @@ fn config_validate_print_summary(
     {
         writeln!(out)?;
         writeln!(out, "  ! cluster.join_existing: {warning}")?;
+    }
+
+    for warning in hearth::config::registration_warnings(config) {
+        writeln!(out)?;
+        writeln!(out, "  ! registration: {warning}")?;
     }
     Ok(())
 }

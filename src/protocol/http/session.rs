@@ -74,10 +74,7 @@ async fn realm_end_session(
     if let Ok(val) = axum::http::HeaderValue::from_str(&realm_id.as_uuid().to_string()) {
         h.insert("x-realm-id", val);
     }
-    let is_secure = headers
-        .get("x-forwarded-proto")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+    let is_secure = crate::protocol::web::security::forwarded_proto_is_https(&headers);
 
     let mut resp = end_session(State(state), h, Query(params))
         .await

@@ -32,6 +32,10 @@ pub struct Console {
 
 impl Console {
     pub async fn open() -> Self {
+        Self::open_with(|state| state).await
+    }
+
+    pub async fn open_with(settings: impl FnOnce(WebState) -> WebState) -> Self {
         let harness = TestHarness::in_process().await.expect("harness");
         let realm = harness.create_realm();
         let realm_name = harness
@@ -104,7 +108,7 @@ impl Console {
         .with_reload_notify(Arc::new(tokio::sync::Notify::new()))
         .with_dev_mode(true);
         Self {
-            app: web::router(state),
+            app: web::router(settings(state)),
             cookie: cookie(&session, &system),
             admin: admin.as_uuid().to_string(),
             harness,

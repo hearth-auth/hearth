@@ -118,7 +118,7 @@ pub use tokens::{
 };
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
-    canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
+    canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType, AuthTime,
     AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, ChangedEmail, CidrPolicy,
     ConsentDecision, ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry,
     ConsentPreview, ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
@@ -158,7 +158,7 @@ pub use validation::fuzz_validate_redirect_uri;
 pub(crate) use validation::{
     validate_cors_origin, validate_logout_uri, validate_realm_name, validate_redirect_uri,
 };
-pub(crate) use webauthn::PASSKEY_ALGORITHMS;
+pub(crate) use webauthn::{attestation_to_ask_for, PASSKEY_ALGORITHMS};
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

@@ -108,6 +108,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("passkey-login-admin", WEB, ("POST", "/admin/login/passkey-complete", "passkey_login_complete_admin"), "/ui/admin/login/passkey-complete", Session, Always),
     ep("magic-link", WEB, ("POST", "/magic-link", "magic_link_redeem"), "/ui/magic-link", Session, Always),
     ep("magic-link-realm", WEB, ("POST", "/realms/{realm}/magic-link", "magic_link_redeem_scoped"), "/ui/realms/{realm}/magic-link", Session, Always),
+    ep("accept-invitation", WEB, ("POST", "/accept-invitation", "accept_invitation_submit"), "/ui/accept-invitation", Session, Always),
+    ep("accept-invitation-realm", WEB, ("POST", "/realms/{realm}/accept-invitation", "accept_invitation_submit_scoped"), "/ui/realms/{realm}/accept-invitation", Session, Always),
     ep("totp-step", WEB, ("POST", "/mfa-challenge", "mfa_challenge_submit"), "/ui/mfa-challenge", Session, Always),
     ep("email-otp-step", WEB, ("POST", "/mfa-otp-challenge", "mfa_otp_challenge_submit"), "/ui/mfa-otp-challenge", Session, Always),
     ep("passkey-step", WEB, ("POST", "/mfa-passkey-challenge/complete", "mfa_passkey_challenge_complete"), "/ui/mfa-passkey-challenge/complete", Session, Always),
@@ -526,6 +528,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /verify-email verify_email",
             "POST /verify-email verify_email_submit",
             "GET /login login_form",
+            "POST /login/magic-link magic_link_request",
             "GET /login/passkey-begin passkey_login_begin",
             "GET /mfa-challenge mfa_challenge_form",
             "GET /mfa-recovery mfa_recovery_form",
@@ -536,7 +539,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /forgot-password forgot_password_form",
             "POST /forgot-password forgot_password_submit",
             "GET /accept-invitation accept_invitation_page",
-            "POST /accept-invitation accept_invitation_submit",
             "GET /forgot-password/sent forgot_password_sent",
             "GET /reset-password reset_password_form",
             "POST /reset-password reset_password_submit",
@@ -545,6 +547,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /register register_submit",
             "GET /register/sent register_sent",
             "GET /realms/{realm}/login login_form_scoped",
+            "POST /realms/{realm}/login/magic-link magic_link_request_scoped",
             "GET /realms/{realm}/login/passkey-begin passkey_login_begin_scoped",
             "GET /realms/{realm}/register register_form_scoped",
             "POST /realms/{realm}/register register_submit_scoped",
@@ -560,7 +563,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm}/verify-email verify_email_scoped",
             "POST /realms/{realm}/verify-email verify_email_submit_scoped",
             "GET /realms/{realm}/accept-invitation accept_invitation_page_scoped",
-            "POST /realms/{realm}/accept-invitation accept_invitation_submit_scoped",
             "GET /admin/login admin_login_form",
             "GET /admin/login/passkey-begin passkey_login_begin_admin",
             "GET /admin/change-email admin_change_link",
@@ -1347,6 +1349,8 @@ const SESSION_ONLY: &[&str] = &[
     "passkey-login-realm",
     "magic-link",
     "magic-link-realm",
+    "accept-invitation",
+    "accept-invitation-realm",
     "totp-step",
     "email-otp-step",
     "passkey-step",
@@ -1378,6 +1382,8 @@ const SECOND_FACTOR_STEPS: &[&str] = &[
 const FACTOR_ENROLMENTS: &[&str] = &["ra-email-otp-verify", "ra-enroll-mfa", "ra-enroll-passkey"];
 
 const AFTER_FACTOR: &[&str] = &["ra-email-otp-page", "ra-enroll-mfa-page"];
+
+const ACCOUNT_OPENERS: &[&str] = &["accept-invitation", "accept-invitation-realm"];
 
 const OPERATOR: &[&str] = &[
     "password-login-admin",
@@ -1457,6 +1463,7 @@ const PASSKEY_UV: &str = "a user-verified passkey is a multi-factor proof by its
 const DEV_ONLY: &str = "dev-endpoints builds only; never in a release build";
 const SYSTEM_REALM: &str = "the system realm cannot be suspended";
 const ENROLS_FACTOR: &str = "the entry point enrols the second factor";
+const NO_ACCOUNT_YET: &str = "the entry point creates the account that it signs in";
 const FACTOR_PROVED: &str = "the login proved a second factor before this entry point";
 const NO_SIGN_IN: &str = "an admin API call for an agent: no user signs in";
 const STEP_UP: &str = "the form asks for the password and the second factor itself";
@@ -1518,6 +1525,7 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::OrgStatus if case.org() => Applies,
         Invariant::OrgStatus => Na(NO_ORG),
         Invariant::UserStatus if machine => Na(NO_USER),
+        Invariant::UserStatus if ACCOUNT_OPENERS.contains(&e) => Na(NO_ACCOUNT_YET),
         Invariant::UserStatus => Applies,
         Invariant::ClientStatus
             if SESSION_ONLY.contains(&e)

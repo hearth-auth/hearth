@@ -31,7 +31,7 @@
 
 ## 5. `rbac-admin-api`
 
-- [ ] 5.1 the effective-permissions preview narrows with `narrow_by_scope` (an OIDC scope cancels narrowing, an unmapped scope empties the set) instead of the granted-scope rule issuance uses, so it does not show what a token would carry (`src/protocol/http/admin.rs:3094`). Test: Regression — the preview matches the issued token
+- [x] 5.1 the effective-permissions preview narrows with `narrow_by_scope` (an OIDC scope cancels narrowing, an unmapped scope empties the set) instead of the granted-scope rule issuance uses, so it does not show what a token would carry (`src/protocol/http/admin.rs:3094`). Test: Regression — the preview matches the issued token
 
 ## 6. `custom-permissions`
 

@@ -526,6 +526,9 @@ while True:
 client.request_magic_link("user@example.com")
 # Returns None whether or not the email is registered (enumeration resistance)
 # Raises HearthError on HTTP 429
+
+# The sign-in ends in your application instead of on the account page:
+client.request_magic_link("user@example.com", return_to=authorization_url)
 ```
 
 ## Admin client
