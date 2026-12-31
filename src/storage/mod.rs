@@ -3,6 +3,7 @@ pub(crate) mod block_cache;
 mod compaction_worker;
 mod conditional;
 mod counter;
+mod dead_ranges;
 mod disk_reserve;
 mod durability;
 pub mod encryption;
