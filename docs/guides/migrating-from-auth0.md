@@ -110,7 +110,7 @@ hearth migrate auth0 \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of the tenant's `id` field (or a fresh UUID). Useful for predictable realm IDs that your apps reference. |
-| `--config <path>` | Read `security.key_encryption_key`, `auth.password_memory_cost` and `auth.password_time_cost` from this `hearth.yaml`. `HEARTH_KEK` takes precedence for the key. |
+| `--config <path>` | Read `security.key_encryption_key` and the password costs (`password_memory_cost` and `password_time_cost`, from `auth` or from the entry in `realms` with the name of the imported realm) from this `hearth.yaml`. A higher Argon2id cost raises the [import limit](./admin-api.md#bulk-import). `HEARTH_KEK` takes precedence for the key. |
 | `--dry-run` | Validate without writing. |
 
 An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. To give up the import instead, take the realm out of `hearth.yaml`, reload Hearth and delete the realm. The unfinished realm cannot be unsuspended (`409`, `HEARTH_REALM_IMPORT_UNFINISHED`). It never deletes another realm: when a finished import or any other realm has the name, the command stops, names the realm and writes nothing.

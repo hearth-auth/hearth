@@ -26,9 +26,14 @@ pub(crate) fn run_migrate_keycloak(
         refuse_cluster_node_store(dir, "hearth migrate keycloak", dry_run)?;
     }
     let export: KeycloakRealmExport = KeycloakImporter::parse(&std::fs::read(file)?)?;
-    run_import(data_dir, config, realm, dry_run, |identity, rbac, realm| {
-        KeycloakImporter::new(identity, rbac).import_realm(&export, realm)
-    })
+    run_import(
+        &export.realm,
+        data_dir,
+        config,
+        realm,
+        dry_run,
+        |identity, rbac, realm| KeycloakImporter::new(identity, rbac).import_realm(&export, realm),
+    )
 }
 
 pub(crate) fn run_migrate_auth0(
@@ -42,12 +47,51 @@ pub(crate) fn run_migrate_auth0(
         refuse_cluster_node_store(dir, "hearth migrate auth0", dry_run)?;
     }
     let bundle: Auth0Bundle = Auth0Importer::parse(&std::fs::read(file)?)?;
-    run_import(data_dir, config, realm, dry_run, |identity, rbac, realm| {
-        Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm)
-    })
+    run_import(
+        &bundle.tenant.name,
+        data_dir,
+        config,
+        realm,
+        dry_run,
+        |identity, rbac, realm| Auth0Importer::new(identity, rbac).import_bundle(&bundle, realm),
+    )
+}
+
+fn credential_config_of(
+    path: &std::path::Path,
+    realm_name: &str,
+) -> Result<CredentialConfig, Box<dyn std::error::Error>> {
+    let config = hearth::config::Config::from_file_unchecked(path)
+        .map_err(|e| format!("failed to read {}: {e}", path.display()))?;
+    let costs = ["password_memory_cost", "password_time_cost"];
+    let mut issues = config.validate_all().into_iter();
+    if let Some(issue) = issues.find(|issue| costs.iter().any(|cost| issue.field.ends_with(cost))) {
+        return Err(format!("{}: {}: {}", path.display(), issue.field, issue.reason).into());
+    }
+    let mut credential = config.base_credential_config(None);
+    if let Some(realm) = config.realms.as_ref().and_then(|all| all.get(realm_name)) {
+        credential.memory_cost_kib = realm
+            .password_memory_cost
+            .unwrap_or(credential.memory_cost_kib);
+        credential.time_cost = realm.password_time_cost.unwrap_or(credential.time_cost);
+    }
+    argon2::Params::new(
+        credential.memory_cost_kib,
+        credential.time_cost,
+        credential.parallelism,
+        None,
+    )
+    .map_err(|e| {
+        format!(
+            "{}: password_memory_cost or password_time_cost of the realm '{realm_name}': {e}",
+            path.display()
+        )
+    })?;
+    Ok(credential)
 }
 
 fn run_import(
+    realm_name: &str,
     data_dir: Option<&std::path::Path>,
     config: Option<&std::path::Path>,
     realm: Option<&str>,
@@ -58,6 +102,10 @@ fn run_import(
         Option<RealmId>,
     ) -> Result<MigrationReport, MigrationError>,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    let credential = config.map_or_else(
+        || Ok(CredentialConfig::default()),
+        |path| credential_config_of(path, realm_name),
+    )?;
     let requested_realm = realm
         .map(uuid::Uuid::parse_str)
         .transpose()
@@ -81,15 +129,6 @@ fn run_import(
     } else {
         resolve_cli_kek(config)?
     };
-    let credential = config
-        .map(|path| {
-            hearth::config::Config::from_file_unchecked(path)
-                .map_err(|e| format!("failed to read {}: {e}", path.display()))
-        })
-        .transpose()?
-        .map_or_else(CredentialConfig::default, |config| {
-            config.base_credential_config(None)
-        });
     let (identity, _, rbac) = build_all_engines_with(
         &storage,
         IdentityConfig {

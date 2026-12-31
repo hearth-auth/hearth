@@ -107,14 +107,14 @@ The import limit SHALL be:
 
 | Format | Import limit |
 |--------|--------------|
-| Argon2id | `m` (KiB) × `t` of 311 296, 8 times the default parameters; or the Argon2id cost of the realm when that is higher |
+| Argon2id | `m` of 155 648 KiB and `m` × `t` of 311 296, each 8 times the default parameters; or the Argon2id cost of the realm when that is higher |
 | bcrypt | cost 13 |
 | scrypt | N × r × p of `ln=17,r=8,p=1` |
-| PBKDF2-SHA256 | 1 200 000 iterations × started 32-byte blocks of the digest |
+| PBKDF2-SHA256 | 1 200 000 rounds (iterations × started 32-byte blocks of the digest), a salt of 64 bytes and a digest of 64 bytes |
 
-`hearth migrate keycloak` and `hearth migrate auth0` SHALL apply the same check. They SHALL import a user whose hash fails it without a password, and SHALL name the user in the report.
+`hearth migrate keycloak` and `hearth migrate auth0` SHALL apply the same check. They SHALL import a user whose hash fails it without a password, and SHALL name the user in the report. With `--config`, the cost of the realm SHALL come from `auth` and from the entry in `realms` with the name of the imported realm; a cost that the server refuses at start-up SHALL stop the import before it writes anything.
 
-The import limit SHALL NOT apply to a stored hash: sign-in verifies it up to the ceilings of sign-in. A restore of a Hearth backup SHALL keep every hash.
+The import limit SHALL NOT apply to a stored hash: sign-in verifies it up to the ceilings of sign-in. For PBKDF2-SHA256, these ceilings SHALL be 2 000 000 iterations, 4 000 000 rounds, a salt of 1024 bytes and a digest of 1024 bytes, and sign-in SHALL check them before any derivation. A restore of a Hearth backup SHALL keep every hash.
 
 #### Scenario: A hash in another format
 - **WHEN** an import entry carries an unsalted MD5 digest

@@ -105,7 +105,7 @@ hearth migrate keycloak \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of using the one from the export. Useful when you need a predictable realm ID to match pre-configured applications. |
-| `--config <path>` | Read `security.key_encryption_key`, `auth.password_memory_cost` and `auth.password_time_cost` from this `hearth.yaml`. `HEARTH_KEK` takes precedence for the key. |
+| `--config <path>` | Read `security.key_encryption_key` and the password costs (`password_memory_cost` and `password_time_cost`, from `auth` or from the entry in `realms` with the name of the imported realm) from this `hearth.yaml`. A higher Argon2id cost raises the [import limit](./admin-api.md#bulk-import). `HEARTH_KEK` takes precedence for the key. |
 | `--dry-run` | Validate without writing (see Step 2). |
 
 The command prints the same migration report as the dry run, but this time all records are written to the store.

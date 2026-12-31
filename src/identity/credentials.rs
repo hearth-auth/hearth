@@ -347,9 +347,11 @@ mod work_factor {
 
 mod import_limit {
     pub(super) const ARGON2_KIB_PASSES: u64 = 8 * 19_456 * 2;
+    pub(super) const ARGON2_KIB: u64 = 8 * 19_456;
     pub(super) const BCRYPT_COST: u32 = 13;
     pub(super) const SCRYPT_N_R_P: u64 = (1 << 17) * 8;
     pub(super) const PBKDF2_ROUNDS: u64 = 1_200_000;
+    pub(super) const PBKDF2_BYTES: usize = 64;
 }
 
 fn phc_param_within(
@@ -458,6 +460,8 @@ fn matches_hash(password: &[u8], hash_str: &str) -> Result<bool, IdentityError> 
 }
 
 const PBKDF2_MAX_ITERATIONS: u32 = 2_000_000;
+const PBKDF2_MAX_ROUNDS: u64 = 2 * PBKDF2_MAX_ITERATIONS as u64;
+const PBKDF2_MAX_BYTES: usize = 1024;
 
 fn pbkdf2_iterations(params: &str) -> Result<u32, IdentityError> {
     let iterations = params
@@ -493,9 +497,33 @@ struct Pbkdf2Sha256Hash {
     digest: Vec<u8>,
 }
 
+impl Pbkdf2Sha256Hash {
+    fn rounds(&self) -> u64 {
+        u64::from(self.iterations).saturating_mul(self.digest.len().div_ceil(32) as u64)
+    }
+
+    fn within_sign_in_limits(&self) -> Result<(), IdentityError> {
+        pbkdf2_iterations_within_limit(self.iterations)?;
+        let above = |what: String| {
+            Err(IdentityError::InvalidInput {
+                reason: format!("{what} exceeds the maximum this server will verify"),
+            })
+        };
+        for (name, bytes) in [("salt", self.salt.len()), ("digest", self.digest.len())] {
+            if bytes > PBKDF2_MAX_BYTES {
+                return above(format!("pbkdf2 {name} of {bytes} bytes"));
+            }
+        }
+        if self.rounds() > PBKDF2_MAX_ROUNDS {
+            return above(format!("pbkdf2 cost of {} rounds", self.rounds()));
+        }
+        Ok(())
+    }
+}
+
 fn verify_pbkdf2_sha256(password: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
     let parsed = parse_pbkdf2_sha256(hash_str)?;
-    pbkdf2_iterations_within_limit(parsed.iterations)?;
+    parsed.within_sign_in_limits()?;
     let mut derived = vec![0u8; parsed.digest.len()];
     pbkdf2::<Hmac<Sha256>>(password, &parsed.salt, parsed.iterations, &mut derived).map_err(
         |e| IdentityError::InvalidInput {
@@ -588,8 +616,13 @@ fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), Iden
     }
     if hash_str.starts_with("$pbkdf2-sha256$") {
         let parsed = parse_pbkdf2_sha256(hash_str)?;
+        for (name, bytes) in [("salt", parsed.salt.len()), ("digest", parsed.digest.len())] {
+            within_import_limit(bytes, import_limit::PBKDF2_BYTES, || {
+                format!("pbkdf2-sha256 {name} of {bytes} bytes")
+            })?;
+        }
         let (iterations, bytes) = (parsed.iterations, parsed.digest.len());
-        let rounds = u64::from(iterations).saturating_mul(bytes.div_ceil(32) as u64);
+        let rounds = parsed.rounds();
         return within_import_limit(rounds, import_limit::PBKDF2_ROUNDS, || {
             format!(
                 "pbkdf2-sha256 with {iterations} iterations for a {bytes}-byte digest \
@@ -606,6 +639,7 @@ fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), Iden
             ));
         }
         if parsed.algorithm == argon2::ARGON2ID_IDENT {
+            phc_param_within(&parsed, "p", work_factor::MAX_ARGON2_P, "argon2")?;
             let params = argon2::Params::try_from(&parsed)
                 .map_err(|e| invalid(format!("invalid argon2 parameters: {e}")))?;
             argon2_within_import_limit(&params, config)?;
@@ -643,7 +677,7 @@ fn argon2_within_import_limit(
     )?;
     within_import_limit(
         memory.into(),
-        import_limit::ARGON2_KIB_PASSES.max(config.memory_cost_kib.into()),
+        import_limit::ARGON2_KIB.max(config.memory_cost_kib.into()),
         || format!("argon2id memory m={memory} KiB"),
     )
 }
