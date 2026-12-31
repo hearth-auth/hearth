@@ -18,7 +18,7 @@ Work through this list for every upgrade, including patch releases.
 - [ ] **Check your file with the new version, before you stop the old server.** Put the new binary beside the old one and run it on your file, with the server's environment variables. It writes nothing. Fix what it names and run it again until it passes:
 
   ```bash
-  ./hearth-<version>-linux-x86_64 config validate /etc/hearth/hearth.yaml
+  ./hearth-linux-amd64 config validate /etc/hearth/hearth.yaml
   ```
 
   A file with your fixes may not load in the old version, so keep the old file until the new version runs.
@@ -48,7 +48,8 @@ Work through this list for every upgrade, including patch releases.
   > encrypted at rest, and the command cannot read them without the KEK. Export
   > `HEARTH_KEK`, or pass `--config` pointing at the `hearth.yaml` that carries
   > `security.key_encryption_key`. `HEARTH_MASTER_KEY` must be set as well, just
-  > as it is for `serve`.
+  > as it is for `serve`. `HEARTH_BACKUP_PASSPHRASE` protects the archive; without
+  > it the command refuses to run. Keep the passphrase: a restore needs it.
 
   > **Sign it now, not during a recovery.** If you ever need
   > this archive, a restore refuses an unsigned archive outside dev mode
@@ -63,7 +64,8 @@ Work through this list for every upgrade, including patch releases.
   > [Signed archives](./backup.md#signed-archives).
 
   ```bash
-  export HEARTH_KEK=$(cat /etc/hearth/kek.hex)
+  # HEARTH_MASTER_KEY, HEARTH_KEK and HEARTH_BACKUP_PASSPHRASE
+  set -a; . /etc/hearth/hearth.env; set +a
   PRE_UPGRADE=/backups/pre-upgrade-$(date +%Y%m%d-%H%M%S).hearth-backup
 
   hearth backup create \
@@ -96,7 +98,7 @@ Work through this list for every upgrade, including patch releases.
   hearth backup inspect \
     --input /backups/pre-upgrade-<timestamp>.hearth-backup
   # Archive:           /backups/pre-upgrade-<timestamp>.hearth-backup
-  #   format version : 2
+  #   format version : 4
   #   hearth version : 1.6.11-143-gcfb6c4f5   ← the binary that wrote the archive
   #   created at     : 2026-09-21T16:57:00Z
   #   signing key DEK: present (passphrase-protected)
@@ -104,7 +106,7 @@ Work through this list for every upgrade, including patch releases.
   #   realms (2): …
   ```
 
-  `format version` is the **archive** format (currently `2`). It is unrelated to the store format
+  `format version` is the **archive** format (currently `4`). It is unrelated to the store format
   and the WAL format versions checked below.
 
   The `signing key DEK` line reports `present (passphrase-protected)` on every archive this
@@ -252,7 +254,7 @@ This procedure replaces the binary while the service is managed by systemd. Tota
 
    ```bash
    # From GitHub Releases:
-   sudo install -m 755 hearth-<version>-linux-x86_64 /usr/local/bin/hearth
+   sudo install -m 755 hearth-linux-amd64 /usr/local/bin/hearth
 
    # Verify the binary is in place:
    hearth --version
@@ -290,11 +292,6 @@ This procedure replaces the binary while the service is managed by systemd. Tota
    ```bash
    docker pull ghcr.io/hearth-auth/hearth:<new-version>
    ```
-
-   > **Known gap:** re-checked 2026-09-21, an anonymous manifest fetch for this package returns
-   > **401** for every tag. Run `docker login ghcr.io` with a token carrying `read:packages`
-   > first, or upgrade via the release binary and the systemd path below. Tracked as remediation
-   > task 3.4.
 
 2. **Update the image tag** in your `docker-compose.yml` (or `.env` file, if you parameterise the tag):
 
@@ -414,10 +411,13 @@ Run these checks immediately after bringing the new binary up, regardless of dep
 - [ ] **Admin API is reachable.**
 
   ```bash
-  curl -fsS -H "Authorization: Bearer <admin-token>" \
-    -H "X-Realm-ID: <realm-uuid>" \
+  curl -fsS -H "Authorization: Bearer <system-token>" \
+    -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
     http://localhost:8420/admin/realms | jq .
   ```
+
+  Create the token in the console under **API Tokens**; see
+  [System-realm tokens](./clustering.md#system-realm-tokens).
 
   `X-Realm-ID` is mandatory on every `/admin/*` route. Omit it and the call answers
   `400 {"error":"missing X-Realm-ID header"}` — which is easy to misread as an upgrade
@@ -488,7 +488,7 @@ upgrade Hearth or restore from backup
 4. **Reinstall the previous binary.**
 
    ```bash
-   sudo install -m 755 hearth-<old-version>-linux-x86_64 /usr/local/bin/hearth
+   sudo install -m 755 hearth-linux-amd64 /usr/local/bin/hearth   # the file of the old release
    hearth --version  # confirm
    ```
 
@@ -611,7 +611,7 @@ Every key of an application in `hearth.yaml` is now applied on each start and re
 application changes nowhere else. Before the upgrade:
 
 1. An application without `trust_level` becomes third party: its users see a consent page, its
-   tokens carry only what the granted scopes allow, and each token request must name a scope. For
+   tokens carry the granted scopes but no roles or permissions, and each token request must name a scope. For
    your own applications, add `trust_level: first_party`. This includes an application whose token a
    script or tool uses for the admin API: as a third party it gets `403`, because its token no longer
    carries the user's permissions.
@@ -696,7 +696,9 @@ moved.
 2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
    into `hearth.yaml`, also those that were made in the console or over the API. Take the old realm
    out of the file and run `hearth config validate`.
-3. Start the new version of Hearth and run `hearth realm move-users <old-name> --to <new-name>`.
+3. Start the new version of Hearth and run
+   `hearth realm move-users <old-name> --to <new-name> --url https://auth.example.com --token-env SYSTEM_TOKEN`.
+   The variable holds a [system-realm token](./clustering.md#system-realm-tokens).
 4. The command names each user who could not move, with the reason, and everything of a user that
    stays behind. Add what is missing and run it again: the other users have moved already.
 
@@ -758,8 +760,9 @@ hand. A pepper can change with every node ready. See
 
 `archive_drop`, `rotate_signing_key` and `token.signing_key_rotation_grace_period` left
 `hearth.yaml`, and a file with one of them is refused. Remove them. To delete a realm for good,
-remove it from the file, reload, and run `hearth realm delete <name>`. To rotate a signing key, run
-`hearth realm rotate-signing-key <name> --grace-period 7d`. A rotation that the file asked for
+remove it from the file, reload, and run
+`hearth realm delete <name> --url https://auth.example.com --token-env SYSTEM_TOKEN`. To rotate a signing
+key, run `hearth realm rotate-signing-key <name> --grace-period 7d` with the same two options. A rotation that the file asked for
 before the upgrade is not repeated. See
 [Config-Driven Data Migration](./config-migration.md#signing-key-rotation).
 
@@ -769,7 +772,8 @@ is refused. What to do depends on the move:
 - **It is finished** (the console shows it as completed under **Migration History**): remove the keys.
 - **It is not finished, or has not started:** either start 4.18.7 with the file until the console
   shows the move as completed, and upgrade then. Or remove the keys, upgrade, and run
-  `hearth realm move-users <source> --to <destination>` (for `copy_from`: `copy-users`). The command
+  `hearth realm move-users <source> --to <destination>` (for `copy_from`: `copy-users`), also with
+  `--url` and `--token-env`. The command
   goes on with a move that stopped half way, as long as it names the same destination.
 
 `orgs: false` is now `--without-organizations`, and `on_conflict: skip` is `--skip-existing`. A move

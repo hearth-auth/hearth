@@ -12,8 +12,8 @@ A **required action** is a user-level gate on authentication and token issuance.
 
 | Flow | Enforcement |
 |---|---|
-| OIDC authorization code (`GET /ui/oauth/authorize`) | Intercepted via browser redirect to the interstitial page |
-| Hearth Admin UI browser login (`/ui/login`) | Not enforced — this is a current limitation of the browser login form |
+| OIDC authorization code (`GET /realms/{realm}/authorize`) | Intercepted via browser redirect to the interstitial page |
+| Sign-in page of Hearth (`/ui/login`, `/ui/realms/{realm}/login`) | Intercepted in the same way |
 
 Required actions are stored on the user record in the `required_actions` array and cleared individually when each action is completed. All pending actions must be cleared before a full access token is issued.
 
@@ -53,6 +53,10 @@ The `VERIFY_EMAIL` page sends its mail when it is opened, at most once an hour. 
 
 `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions`
 
+`<admin-token>` is an access token of an administrator of the realm. With a
+[system-realm token](./clustering.md#system-realm-tokens), send
+`X-Realm-ID: 00000000-0000-0000-0000-000000000000` instead of the realm's ID.
+
 The body takes an `add` list and a `remove` list. Only the listed actions are modified — omitted actions are unchanged. Duplicates in `add` are silently ignored.
 
 **Assign `VERIFY_EMAIL` and `UPDATE_PASSWORD`:**
@@ -81,9 +85,9 @@ curl -X PATCH https://auth.example.com/admin/realms/<realm-id>/users/<user-id>/r
 
 | Status | Body | Cause |
 |---|---|---|
-| `400` | `{"error": "invalid input"}` | Unknown or misspelled action string |
+| `400` | `{"error": "unknown action type: <action>"}` | Unknown or misspelled action string |
 | `401` | — | Missing or invalid admin token |
-| `404` | `{"error": "not found"}` | User or realm UUID not found |
+| `404` | `{"error": "not found", "error_code": "HEARTH_NOT_FOUND"}` | User or realm UUID not found |
 
 Every assignment and removal emits an audit event (`RequiredActionAssigned` / `RequiredActionRemoved`) tagged with the admin user ID.
 
@@ -110,7 +114,7 @@ The change affects only users created **after** it — existing users are not mo
 
 When a user with pending required actions visits the authorization endpoint:
 
-1. `GET /ui/oauth/authorize?client_id=...&response_type=code&...`
+1. `GET /realms/{realm}/authorize?client_id=...&response_type=code&...`
 2. Hearth intercepts and issues a `302` redirect to `/required-action/{first_action}` (lowest priority number first).
 3. A short-lived required-action cookie (`hearth_ra_session`) is set. This cookie carries the pending actions list and the original OAuth state, so the flow can resume after all actions are completed.
 4. The user completes each action via the interstitial page. After each completion, Hearth redirects to the next pending action.
@@ -155,7 +159,7 @@ Call `GET /admin/users/{id}`. There is no separate read endpoint for required ac
   "id": "<uuid>",
   "email": "alice@example.com",
   "display_name": "Alice Example",
-  "status": "active",
+  "status": "USER_STATUS_ACTIVE",
   "required_actions": ["VERIFY_EMAIL", "UPDATE_PASSWORD"]
 }
 ```
@@ -174,7 +178,7 @@ Operators migrating from Keycloak will find this feature conceptually identical.
 | `UPDATE_PASSWORD` | `UPDATE_PASSWORD` | `UPDATE_PASSWORD` |
 | `VERIFY_EMAIL` | `VERIFY_EMAIL` | `VERIFY_EMAIL` |
 | MFA enrollment | `CONFIGURE_TOTP` | `ENROLL_MFA` (covers TOTP and WebAuthn) |
-| **Admin assignment API** | `PUT /admin/realms/{realm}/users/{id}` — `requiredActions` field replaces the full list | `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions` — diff model with explicit `add`/`remove` |
+| **Admin assignment API** | `PUT` on the user resource — `requiredActions` field replaces the full list | `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions` — diff model with explicit `add`/`remove` |
 | **Realm defaults** | Admin UI → Authentication → Required Actions tab | `auth.default_required_actions` of the realm in `hearth.yaml` |
 
 > **Diff model vs. replace model:** Keycloak's `requiredActions` replaces the entire list in one PUT. Hearth uses an explicit `add`/`remove` diff to prevent race conditions when concurrent admin operations modify the same user. Migration scripts that set `requiredActions` directly should be converted to send only the delta against the current state.

@@ -146,7 +146,7 @@ The same client can be declared in `hearth.yaml` with `jwks:` and
 ## Example 41 — Full enterprise kitchen sink
 
 **Audience:** operators who need to validate a complete production configuration covering
-multiple realms, MFA, social login, SCIM, SAML, custom RBAC, branding, SMTP, TLS, and
+multiple realms, MFA, social login, SCIM, custom RBAC, branding, SMTP, TLS, and
 observability in a single file. Use as a template, not as a copy-paste-and-go config.
 
 ```yaml
@@ -238,7 +238,7 @@ realms:
           - profile
           - email
 
-  # ── Enterprise realm: invite-only, MFA, SCIM, SAML, RBAC, orgs ────────────
+  # ── Enterprise realm: invite-only, MFA, SCIM, RBAC, orgs ──────────────────
   enterprise:
     session_ttl: "8h"
     web:
@@ -339,8 +339,8 @@ realms:
 - `auth.token.*` inside a realm overrides global `token.*` TTLs for that realm only.
 - `scim.bearer_token` and `federation.providers` can coexist; each handles a different
   enterprise integration path (SCIM = provisioning, federation = authentication).
-- `claims.mappings` with the source `org_context` injects the user's active organization ID
-  (`oid` claim) so downstream services can make org-scoped authorization decisions without
+- `claims.mappings` with the source `org_context` puts the user's active organization ID
+  into the claim `org_id`, so downstream services can make org-scoped authorization decisions without
   querying Hearth.
 - Organizations, their members and invitations are data: manage them with the Admin API or in the
   Admin console.

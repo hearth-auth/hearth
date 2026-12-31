@@ -19,10 +19,10 @@ hearth.yaml removes "legacy" slug
 
 Re-adding the same slug later **restores** the realm exactly as it was. The slug is the permanent identity of a realm — Hearth will never create a second realm with the same slug while an archived one exists.
 
-To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI:
+To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI. The command needs a token for the system realm: create it in the console under **API Tokens** ([System-realm tokens](./clustering.md#system-realm-tokens)).
 
 ```bash
-export HEARTH_ADMIN_TOKEN=$(hearth admin token --user ops@example.com)
+read -rs HEARTH_ADMIN_TOKEN; export HEARTH_ADMIN_TOKEN   # paste the token
 hearth realm delete legacy --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
 ```
 
@@ -56,9 +56,9 @@ The user quota of the destination realm (`quotas.max_users`) counts for both com
 1. Make a backup.
 2. Declare the destination realm in `hearth.yaml` with everything that the users need there (see "Roles, groups, permissions and organizations"), and run `hearth config reload`.
 3. Take the source realm out of `hearth.yaml` and run `hearth config reload`, which archives it. Or suspend it with `POST /admin/realms/{id}/suspend`. From now on nobody can sign in to it, so that no change to a user gets lost during the move.
-4. Run `hearth realm move-users <source> --to <destination>`.
+4. Run `hearth realm move-users <source> --to <destination>` with `--url` and `--token-env` as above.
 5. If the command names users who did not move, solve the reasons and run it again. The exit code is 0 only when nobody is left.
-6. The source realm stays archived or suspended. When you no longer need it, delete it with `hearth realm delete <source>`.
+6. The source realm stays archived or suspended. When you no longer need it, delete it with `hearth realm delete <source>` (also with `--url` and `--token-env`).
 
 A move out of a realm that is in use is refused by the server. When somebody resumes the realm during the move, the move stops, and the users who have not moved stay complete in the source realm.
 

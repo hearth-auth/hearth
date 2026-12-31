@@ -114,7 +114,7 @@ You can override auto-sizing by setting `hot_tier_capacity` explicitly in
 
 ```yaml
 storage:
-  hot_tier_capacity: 500000   # explicit override; 0 = auto-size
+  hot_tier_capacity: 500000   # explicit override; leave the key out to auto-size
 ```
 
 ## Allocator
@@ -172,18 +172,17 @@ cleared for publication; the measured p50 for a hot-tier session lookup is 0.118
 ### Datasets that exceed hot tier but fit in RAM
 
 Entries evicted from the hot tier via the clock-sweep algorithm fall through to
-the memtable (a `BTreeMap` protected by a read lock). The memtable is bounded by
-`memtable_flush_threshold_bytes` (default 64 MiB); entries beyond that threshold
+the memtable (a lock-free `SkipMap`). The memtable is bounded by
+`storage.memtable_flush_bytes` (default 64 MiB); entries beyond that threshold
 are flushed to SST files.
 
-At this scale, p99 climbs to 50–200 µs depending on memtable size and lock
-contention.
+At this scale, p99 climbs to 50–200 µs depending on memtable size.
 
 ### Datasets ≥ 10× RAM (single node)
 
 When the on-disk dataset is an order of magnitude larger than physical RAM, the
 OS page cache becomes the primary performance lever. SST files are mapped with
-`memmap2` using `MAP_SHARED | MAP_POPULATE` and served by the kernel page cache.
+`memmap2`, without `MAP_POPULATE`, and served by the kernel page cache.
 
 **Memory-mapping assumptions:**
 

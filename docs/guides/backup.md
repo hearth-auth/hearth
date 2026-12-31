@@ -89,7 +89,7 @@ wherever the damage is in the archive. All realms of the archive are checked,
 and compared with the target, before the first one is written. `hearth backup
 restore` does this before it creates the data directory. The settings of a
 realm that the restore creates must be ones that the admin API accepts. One record can be at
-most 16 MiB and the manifest at most 256 MiB. A restore holds one decrypted chunk of
+most 16 MiB and the manifest at most 16 MiB. A restore holds one decrypted chunk of
 64 KiB, one record and one chunk of 512 audit events at a time; its extra
 memory is a few MiB, whatever the number of users in the archive. A restore
 into a realm that already holds data needs more: it keeps the id of each
@@ -431,7 +431,7 @@ band. `verify` passing does not establish it (see
 
 ### Signing key encryption
 
-Every backup includes an AES-256-GCM encrypted copy of each realm's Ed25519 signing key, protected by a random 32-byte **DEK** (Data Encryption Key). The DEK itself is stored base64-encoded in `manifest.json`.
+Every backup includes an AES-256-GCM encrypted copy of each realm's Ed25519 signing key, protected by a random 32-byte **DEK** (Data Encryption Key). The DEK itself is stored in `manifest.json`, encrypted with the backup passphrase.
 
 A realm in which any client selected RS256 ID tokens (`id_token_signed_response_alg: RS256`) also has an RSA ID-token signing key. It travels the same way — `id_token_signing_key.json`, plus `retiring_id_token_signing_keys.json` for keys still inside a rotation grace window — and is re-sealed under the destination's KEK on restore, so ID tokens issued before the backup keep verifying against the restored JWKS. An archive whose clients receive RS256 ID tokens but which carries no restorable RSA key fails closed exactly like a missing Ed25519 key, with the same `--allow-missing-signing-key` override.
 
@@ -477,13 +477,13 @@ client as a public client. If you restored an archive with an earlier 1.x
 build, restore it again with this build (or re-register the affected
 clients).
 
-When `--encrypt` is passed, the DEK is additionally wrapped with a passphrase using **Argon2id** (m=65536, t=3, p=4) so that the archive is self-contained and the passphrase is the only external secret needed to restore signing keys. KDF parameters (algorithm, memory, iterations, parallelism, salt) are stored alongside the wrapped DEK in `manifest.json`.
+The DEK is wrapped with the backup passphrase (`HEARTH_BACKUP_PASSPHRASE`, or the one that `--encrypt` asks for) using **Argon2id** (m=65536, t=3, p=4) so that the archive is self-contained and the passphrase is the only external secret needed to restore signing keys. KDF parameters (algorithm, memory, iterations, parallelism, salt) are stored alongside the wrapped DEK in `manifest.json`.
 
 #### What an unencrypted archive does *not* contain
 
-The `signing_key.json` member is only restorable when the archive is encrypted (the DEK is present and, for `--encrypt` archives, unwrappable with the passphrase). An **unencrypted** archive — one with no wrapped DEK, or opened without the passphrase — carries **no usable signing key**: the realm records, users, credentials, clients, RBAC model, organizations, and (optionally) audit events are all present, but the Ed25519 signing key is not.
+The `signing_key.json` member is only restorable when the archive is encrypted and you have its passphrase. An **unencrypted** archive (only old releases wrote one), or one opened without the passphrase, carries **no usable signing key**: the realm records, users, credentials, clients, RBAC model, organizations, and (optionally) audit events are all present, but the Ed25519 signing key is not.
 
-Restoring such an archive would generate a **fresh** signing key, which invalidates every JWT and session issued before the backup. Because that is a silent, data-loss-adjacent outcome, **restore fails closed** on a missing signing key (see [`hearth backup restore`](#hearth-backup-restore) below): it aborts with an actionable error rather than degrading. Produce a restorable archive by exporting with encryption enabled (`--encrypt`, or set `HEARTH_MASTER_KEY`), which the `hearth backup create` command now requires.
+Restoring such an archive would generate a **fresh** signing key, which invalidates every JWT and session issued before the backup. Because that is a silent, data-loss-adjacent outcome, **restore fails closed** on a missing signing key (see [`hearth backup restore`](#hearth-backup-restore) below): it aborts with an actionable error rather than degrading. `hearth backup create` always writes an encrypted archive: it refuses to run without `HEARTH_BACKUP_PASSPHRASE` or `--encrypt`.
 
 ---
 
@@ -611,9 +611,9 @@ hearth backup restore \
 > `hearth backup sign` works the same way, so it signs exactly the members it
 > verified.
 
-> **Signing-key continuity.** Restore preserves each realm's Ed25519 signing key by default (HEA-745). Every JWT issued before backup keeps validating after restore, and the realm's published JWKS `kid` is unchanged. If you need a fresh key after restore — for example because the original key is suspected compromised — rotate it explicitly with `POST /admin/realms/{id}/rotate-signing-key`. From the command line: `hearth realm rotate-signing-key <name> --grace-period 0s`. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation) for the rotation procedure.
+> **Signing-key continuity.** Restore preserves each realm's Ed25519 signing key by default (HEA-745). Every JWT issued before backup keeps validating after restore, and the realm's published JWKS `kid` is unchanged. If you need a fresh key after restore — for example because the original key is suspected compromised — rotate it explicitly with `POST /admin/realms/{id}/rotate-signing-key`. From the command line: `hearth realm rotate-signing-key <name> --grace-period 0s --url https://auth.example.com --token-env SYSTEM_TOKEN`. See the [Disaster Recovery Guide](./disaster-recovery.md#post-incident-signing-key-rotation) for the rotation procedure.
 >
-> **Fail-closed on a missing signing key (HEA-2168).** If the archive carries no restorable signing key (an unencrypted archive, one produced before signing-key export, or an encrypted archive opened without the passphrase), restore **refuses** with a clear error rather than silently minting a fresh key that would invalidate every pre-backup JWT and session. The remedy is to restore from an encrypted archive whose key round-trips (`hearth backup create --encrypt` / `HEARTH_MASTER_KEY`). If you genuinely intend to start the realm on a new key, pass `--allow-missing-signing-key` to acknowledge that every token issued before the backup will stop validating. The HTTP restore endpoint always fails closed and has no override.
+> **Fail-closed on a missing signing key (HEA-2168).** If the archive carries no restorable signing key (an unencrypted archive, one produced before signing-key export, or an encrypted archive opened without the passphrase), restore **refuses** with a clear error rather than silently minting a fresh key that would invalidate every pre-backup JWT and session. The remedy is to restore from an encrypted archive whose key round-trips and to give its passphrase in `HEARTH_BACKUP_PASSPHRASE`. If you genuinely intend to start the realm on a new key, pass `--allow-missing-signing-key` to acknowledge that every token issued before the backup will stop validating. The HTTP restore endpoint always fails closed and has no override.
 >
 > **Declared applications.** A restore does not replace an application that `hearth.yaml` declares,
 > also with `--mode overwrite`: the next start applies the file again.
@@ -710,8 +710,8 @@ hearth backup restore \
 >   the realm would be a mix of two backups.
 > - Unsuspend the realm, to open it without the missing records. This does not work for a realm that
 >   was archived meanwhile: restore again, or delete it.
-> - Delete the realm: take it out of `realms:` in `hearth.yaml`, restart, then send
->   `DELETE /admin/realms/{id}`, as for every realm.
+> - Delete the realm: take it out of `realms:` in `hearth.yaml`, reload or restart, then use
+>   `hearth realm delete` or `DELETE /admin/realms/{id}`, as for every realm.
 >
 > While a restore works on a realm, the realm cannot be suspended, unsuspended or deleted: the
 > server answers `409` with `HEARTH_REALM_RESTORE_RUNNING`.
@@ -749,7 +749,7 @@ hearth backup verify --input <archive>
 
 ```bash
 hearth backup verify --input /backups/prod-2026-05-19.hearth-backup
-# → OK: all 14 files verified
+# → OK — all checksums match (13 files verified)
 # → exits 0 (pass) or 3 (integrity failure)
 ```
 
@@ -849,8 +849,12 @@ Time a real backup on production-shaped data:
 
 ```bash
 time curl -fsS -X POST -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
-  "http://127.0.0.1:8420/admin/backup" -o /tmp/timing-probe.hearth-backup
+  -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
+  "https://auth.example.com/admin/backup" -o timing-probe.hearth-backup
 ```
+
+`$HEARTH_ADMIN_TOKEN` is a token for the system realm: create it in the console under
+**API Tokens** (see [System-realm tokens](./clustering.md#system-realm-tokens)).
 
 In the [restore drill](#restore-drill), `POST /admin/backup` of a realm with
 1,000,000 users took 9.7 s, so the interval is the dominant term. The
@@ -935,11 +939,10 @@ EXPERIMENTAL — see the clustering guide). The offline CLI (`hearth backup
 create` against a stopped node's data directory) reads a snapshot in the same
 way; it has no concurrent writer.
 
-### Roadmap
+### Not available
 
-PITR, WAL archiving, and incremental backup are designed but **not in 1.x** —
-see the [design spike](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/plans/HEA-2170-pitr-wal-archiving-design.md) for the
-approach, the phasing, and an explicit list of what will not be built.
+You cannot restore to an arbitrary point in time. A restore brings back the
+moment of one backup. There is no WAL archiving and no incremental backup.
 
 ---
 
@@ -957,35 +960,53 @@ To back up a **live** server, use the admin HTTP endpoint, which runs inside the
 server process and needs no lock:
 
 ```bash
-# /etc/cron.d/hearth-backup
-0 * * * * hearth curl -fsS -X POST \
+read -rs HEARTH_ADMIN_TOKEN   # paste the token from the console page API Tokens
+curl -fsS -X POST \
   -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
-  "http://127.0.0.1:8420/admin/backup" \
-  -o /backups/hearth-$(date +\%FT\%H).hearth-backup \
-  >> /var/log/hearth/backup.log 2>&1
+  -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
+  "https://auth.example.com/admin/backup" \
+  -o /backups/hearth-$(date +%FT%H).hearth-backup
 ```
+
+:::warning An unattended job cannot use this endpoint
+It needs a [system-realm token](./clustering.md#system-realm-tokens). Such a token lives for at
+most 60 minutes, and a person must create it with a password and a second factor. So a cron job
+cannot keep a valid one. For a schedule without a person, use the CLI with a short stop of the
+server (below).
+:::
 
 The endpoint requires the `hearth.export` capability in addition to an admin
 permission — `hearth.admin` itself for a system-realm caller, whose export
 covers every realm — and is rate-limited to **10 calls per hour per user**, which
-caps how tight a cadence you can schedule. Note that `POST /admin/backup` has
-no equivalent of the CLI's `--encrypt` flag; encrypt the resulting archive at
-rest yourself, or take encrypted archives from a stopped node with the CLI.
+caps how often you can call it. The server encrypts the archive with the
+`HEARTH_BACKUP_PASSPHRASE` from its own environment, and answers `503` when that
+variable is not set.
 
 The server holds no signing key, so these archives are **unsigned**, and a
 production restore refuses them until they are signed. Sign each one on the
 backup host as part of the same job (see
 [Verifying backups](#verifying-backups)).
 
-Use the CLI form only against a data directory no server is using:
+Use the CLI form only against a data directory no server is using. As a script
+for a nightly job of root, with the unit from `deploy/systemd`:
 
 ```bash
+#!/bin/sh
 systemctl stop hearth
-hearth backup create --data-dir /var/lib/hearth/data \
-  --output /backups/hearth-$(date +%F).hearth-backup --encrypt \
+systemd-run --pipe --wait --uid=hearth --gid=hearth \
+  --property=EnvironmentFile=/etc/hearth/hearth.env \
+  /usr/local/bin/hearth backup create --config /etc/hearth/hearth.yaml \
+  --data-dir /var/lib/hearth/data \
+  --output "/backups/hearth-$(date +%F).hearth-backup" \
   --sign-key /etc/hearth/backup-signing.pem
+status=$?
 systemctl start hearth
+exit $status
 ```
+
+The server is down for as long as the command runs. `hearth.env` must hold
+`HEARTH_MASTER_KEY`, `HEARTH_KEK` and `HEARTH_BACKUP_PASSPHRASE`. The user
+`hearth` must be able to read the signing key and to write to `/backups`.
 
 Rotate old archives with a retention tool (e.g., `find /backups -name "*.hearth-backup" -mtime +30 -delete`).
 
@@ -1001,7 +1022,7 @@ the leader refuses the admin token with `503`
 while it was in contact runs to the end.
 
 Find the leader with `GET /admin/cluster/status` (`"role":"leader"`), then
-point the `POST /admin/backup` call at that node's own admin listener. A
+point the `POST /admin/backup` call at that node's own address. A
 running node holds the exclusive lock on its data directory, so the CLI form
 does not work against it.
 
@@ -1019,7 +1040,8 @@ trap 'rm -rf "$STAGE"' EXIT
 ARCHIVE="$STAGE/hearth-$(date +%F-%H%M%S).hearth-backup"
 
 curl -fsS -X POST -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
-  "http://127.0.0.1:8420/admin/backup" -o "$ARCHIVE" \
+  -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
+  "https://auth.example.com/admin/backup" -o "$ARCHIVE" \
   && hearth backup verify --input "$ARCHIVE" \
   && hearth backup sign --input "$ARCHIVE" \
        --key-file /etc/hearth/backup-signing.pem \
@@ -1027,12 +1049,12 @@ curl -fsS -X POST -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
 ```
 
 `verify` and `sign` here establish integrity and then origin only because this
-job downloaded the archive itself, over the loopback admin listener, into a
+job downloaded the archive itself, over HTTPS from the server, into a
 directory only it can write. Do not point `sign` at an archive you did not
 produce this way.
 
 An unverified backup is not a backup. Fold the `verify` step into the same
-scheduled job so a corrupt archive fails the run loudly instead of sitting
+job so a corrupt archive fails the run loudly instead of sitting
 undetected until a restore.
 
 ### Monitoring backups
@@ -1171,7 +1193,6 @@ one that costs you data.
 | Excluded | Why |
 |---|---|
 | Active sessions | Sessions are short-lived; users re-authenticate after restore |
-| Revoked JTI blocklist | Intentionally excluded — restored server accepts previously-revoked tokens; rotate signing keys after a restore if this is a concern |
 | Raft log (`raft.db`) | It belongs to one node of one cluster; the writes in it are in the store too, or in the store of the other nodes |
 | Audit events | Excluded by default; use `--include-audit` if compliance requires it |
 

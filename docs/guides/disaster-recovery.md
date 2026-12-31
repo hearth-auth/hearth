@@ -60,8 +60,15 @@ yourself about to break one, stop and escalate before continuing.
 3. **Signing-key continuity.** Restores preserve the realm's Ed25519
    signing key by design (see HEA-745). Every issued JWT keeps validating
    after restore. If you intentionally need a fresh key — for example after
-   suspected key leak — do this explicitly with `rotate_realm_signing_key`,
+   suspected key leak — do this explicitly with
+   [`hearth realm rotate-signing-key`](#post-incident-signing-key-rotation),
    never by deleting the archive's `signing_key.json`.
+
+4. **Keys in the environment.** `hearth backup create`, `restore` and
+   `verify` need the same `HEARTH_MASTER_KEY`, `HEARTH_KEK` and
+   `HEARTH_BACKUP_PASSPHRASE` as the server that made the data or the archive.
+   Load them (for example from `/etc/hearth/hearth.env`) before you run the
+   commands below.
 
 ---
 
@@ -69,12 +76,11 @@ yourself about to break one, stop and escalate before continuing.
 
 ### Failure shape
 
-On startup, Hearth opens every SST file in the data directory and verifies the
-CRC32 of its decrypted contents. A mismatch surfaces as:
+On startup, Hearth opens every SST file in the data directory, decrypts it and
+verifies its contents. A damaged file stops the start with:
 
 ```
-ERROR storage: ChecksumMismatch { offset: <N> }
-ERROR hearth: failed to open storage engine
+ERROR hearth: error: storage error: cryptographic operation failed: data decryption failed — wrong DEK or corrupted data
 ```
 
 This usually indicates one of:
@@ -95,8 +101,8 @@ This usually indicates one of:
    cp -a /var/lib/hearth/data /var/lib/hearth/data.pre-recovery.$(date +%s)
    ```
 
-2. **Identify the affected SST.** The CRC error currently surfaces only
-   the byte offset within the file. Find the file by running:
+2. **Identify the affected SST.** The error does not name the file. List the
+   files by running:
 
    ```bash
    ls -la /var/lib/hearth/data/*.sst
@@ -162,12 +168,17 @@ This usually indicates one of:
    holds the whole index — if that SST is the corrupt one, restore from
    backup is mandatory.
 
-5. **Verify** by running a checksum scan on the now-clean data dir:
+5. **Verify** by running a checksum scan on the now-clean data dir. The
+   server must be stopped for it:
 
    ```bash
-   hearth backup create --data-dir /var/lib/hearth/data --output /tmp/post-recovery.hearth-backup
+   systemctl stop hearth
+   hearth backup create --config /etc/hearth/hearth.yaml --data-dir /var/lib/hearth/data \
+     --output /tmp/post-recovery.hearth-backup
    hearth backup verify --input /tmp/post-recovery.hearth-backup
    rm /tmp/post-recovery.hearth-backup
+   chown -R hearth:hearth /var/lib/hearth/data   # the user that runs the service
+   systemctl start hearth
    ```
 
    This archive is a checksum scan, not a restore point: it is unsigned, so
@@ -240,8 +251,7 @@ WARN storage: WAL replay: CRC mismatch with trailing data but no surviving
               acknowledged writes can be missing
 ```
 
-This is **handled automatically**: Hearth's WAL reader (see
-`src/storage/wal.rs:656`) stops at the first CRC failure and truncates
+This is **handled automatically**: Hearth's WAL reader stops at the first CRC failure and truncates
 everything after the last fully-verified record. Operators do not
 intervene for the normal torn-write case.
 
@@ -765,8 +775,11 @@ tokens fail. Never use a window after a compromise.
 
    `X-Realm-ID` is **mandatory** on every `/admin` route — without it the
    server answers `400 {"error":"missing X-Realm-ID header"}`, not `401`.
-   The token must carry `hearth.realm.admin` and be scoped to the same
-   realm named in the path; a token from another realm gets `403`.
+   `$ADMIN_TOKEN` is an access token of an administrator of that realm (it
+   carries `hearth.realm.admin`). An operator uses a
+   [system-realm token](./clustering.md#system-realm-tokens) instead, with
+   `X-Realm-ID: 00000000-0000-0000-0000-000000000000`; it can rotate the key
+   of every realm. `X-Realm-ID` always names the realm that issued the token.
 
    The response reports `"grace_period_secs":0` — the retired key is
    revoked. This is the correct call for an incident.
@@ -981,10 +994,7 @@ drill](#test-restore-drill-checklist).
 > **Hearth has no point-in-time recovery, no WAL archiving, and no
 > incremental backup.** Your recovery point is the last successful full
 > backup. See the [backup guide's RPO
-> statement](./backup.md#recovery-point-objective-rpo) for the canonical
-> operator-facing wording and the [design
-> spike](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/docs/plans/HEA-2170-pitr-wal-archiving-design.md) for the post-1.x
-> plan.
+> statement](./backup.md#recovery-point-objective-rpo).
 
 Worst-case data loss is **the backup interval plus the duration of one
 backup run** — the recovery point is the *start* of a run, not its end:
@@ -1011,8 +1021,8 @@ directory, is truncated in place on rotation rather than retained as
 history, and is never shipped off-host. It recovers a crashed process, not
 a lost disk.
 
-Cluster mode is experimental and is not a recovery plan: there is no
-supported way to replace a failed node, so plan your RPO on backups alone.
+Cluster mode is experimental and is not a recovery plan: plan your RPO on
+backups alone.
 
 An archive reflects one point in time across all its realms: the exporter
 reads one storage snapshot, taken when the backup starts — see [Referential
@@ -1117,6 +1127,7 @@ Run this drill quarterly. An untested backup is not a backup.
    exit code:
 
    ```bash
+   set -o pipefail   # else the exit code below is that of `tee`
    hearth backup restore \
      --input /backups/latest.hearth-backup \
      --config /etc/hearth/hearth.yaml \
@@ -1131,14 +1142,32 @@ Run this drill quarterly. An untested backup is not a backup.
 4. **Start a drill server** against the restored data:
 
    `hearth serve` has no `--data-dir` flag — the data directory comes from
-   the config file only. Write a throwaway config pointing at the drill
-   directory, then bind with `--bind`/`--port`:
+   the config file only. Copy the production `hearth.yaml` to
+   `/tmp/drill.yaml` and change these keys. Keep the `realms:` section: a
+   realm that the file does not declare is archived at the start.
+
+   - `storage.data_dir`: the drill directory.
+   - `server`: remove `tls_cert_path`, `tls_key_path` and every other key,
+     and set the two below. The drill then runs over plain HTTP on this
+     machine.
+   - `oidc.issuer`: the address of the drill server, else its sign-in page
+     refuses every sign-in.
+   - `email`: only the two keys below, so that the drill sends no mail.
+
+   ```yaml
+   server:
+     trust_forwarded_proto: true
+     trusted_proxies: ["127.0.0.1"]
+   oidc:
+     issuer: "http://127.0.0.1:8080"
+   email:
+     transport: log
+     allow_log_transport_in_production: true
+   ```
+
+   Set the same environment variables as in production, then start it:
 
    ```bash
-   cat > /tmp/drill.yaml <<EOF
-   storage:
-     data_dir: "$DRILL_DIR"
-   EOF
    hearth serve --config /tmp/drill.yaml --bind 127.0.0.1 --port 8080 &
    DRILL_PID=$!
    sleep 5
@@ -1165,28 +1194,25 @@ Run this drill quarterly. An untested backup is not a backup.
      password (run against the drill server, not prod) — navigate to the
      browser login UI and sign in manually:
      ```
-     http://127.0.0.1:8080/ui/admin/login
+     http://127.0.0.1:8080/ui/realms/<realm>/login
      ```
      Hearth does not support `grant_type=password` (ROPC was removed in HEA-1862).
      Use the browser-based authorization code flow for user credential verification.
    - [ ] At least one OAuth client can complete `client_credentials` and
      the returned access token validates:
      ```bash
-     TOKEN=$(curl -fsS -X POST http://127.0.0.1:8080/oauth/token \
+     TOKEN=$(curl -fsS -X POST http://127.0.0.1:8080/realms/<realm>/token \
        -d grant_type=client_credentials -d client_id=<id> -d client_secret=<secret> \
-       | jq -r .access_token)
-     curl -fsS -H "Authorization: Bearer $TOKEN" \
-       -H "X-Realm-ID: <realm-uuid>" \
-       http://127.0.0.1:8080/admin/realms
+       -d scope=<scope> | jq -r .access_token)
+     curl -fsS http://127.0.0.1:8080/realms/<realm>/introspect \
+       -d token="$TOKEN" -d client_id=<id> -d client_secret=<secret>
+     # expect "active":true
      ```
-     `X-Realm-ID` is required on `/admin` routes; omitting it returns `400`,
-     which `-fsS` surfaces as a drill failure indistinguishable from a real
-     backup-integrity bug. Use the UUID of the realm the client belongs to.
    - [ ] The same client is still **refused without its secret** — a restore
      that dropped the credential would turn it into a public client that
      anyone knowing its `client_id` can act as:
      ```bash
-     curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8080/oauth/token \
+     curl -s -o /dev/null -w '%{http_code}\n' -X POST http://127.0.0.1:8080/realms/<realm>/token \
        -d grant_type=client_credentials -d client_id=<id>
      # expect 401
      ```
