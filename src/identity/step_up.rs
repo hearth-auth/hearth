@@ -115,7 +115,8 @@ const RECENT_SIGN_IN_MICROS: i64 = 5 * 60 * 1_000_000;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SignedIn {
-    pub at: Timestamp,
+    at: Timestamp,
+    session_began_at: Timestamp,
     pub proof: MfaProof,
     pub sign_in: SignInMethod,
 }
@@ -125,8 +126,9 @@ impl SignedIn {
     pub fn never() -> Self {
         Self {
             at: Timestamp::from_micros(0),
+            session_began_at: Timestamp::from_micros(0),
             proof: MfaProof::None,
-            sign_in: SignInMethod::Password,
+            sign_in: SignInMethod::Unknown,
         }
     }
 
@@ -141,7 +143,21 @@ impl SignedIn {
             AuthTime::AtProvider(at) if proof == MfaProof::None => at,
             _ => session_began_at,
         };
-        Self { at, proof, sign_in }
+        Self {
+            at,
+            session_began_at,
+            proof,
+            sign_in,
+        }
+    }
+
+    #[must_use]
+    fn on_the_providers_clock(self, leeway_seconds: u32) -> Self {
+        let at = self.at.add_micros(i64::from(leeway_seconds) * 1_000_000);
+        Self {
+            at: at.min(self.session_began_at),
+            ..self
+        }
     }
 
     #[must_use]
@@ -194,6 +210,14 @@ fn standing(
     now: Timestamp,
 ) -> Result<Standing, IdentityError> {
     let factors = identity.engine.second_factors(realm_id, user_id)?;
+    let connector = match signed_in.sign_in {
+        SignInMethod::FederatedBy(provider) => {
+            identity.engine.get_idp(realm_id, &provider.connector())?
+        }
+        _ => None,
+    };
+    let leeway_seconds = connector.map_or(0, |idp| idp.leeway_seconds);
+    let signed_in = signed_in.on_the_providers_clock(leeway_seconds);
     Ok(Standing {
         factors,
         recent: signed_in.is_recent(now),

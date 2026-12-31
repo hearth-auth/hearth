@@ -420,6 +420,8 @@ oidc:
 #   backup:
 #     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
 #     export_rate_limit: 10                       # default: 10/hr per admin
+#     tokens:                                     # tokens that only make backups
+#       nightly: "<SHA-256>"                      # from `hearth backup token`
 
 # --- Return-to redirect allowlist (A-52) -----------------------------------
 # Relative paths (/ui/…) are always accepted. Absolute URLs require a match here.

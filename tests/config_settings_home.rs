@@ -15,6 +15,7 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
     "realms.*.federation.providers.*.attribute_map",
     "realms.*.federation.providers.*.claim_mappings",
     "realms.*.tool_registry.groups",
+    "security.backup.tokens",
 ];
 
 const APPLIED_OUTSIDE_THE_REALM_RECORD: &[&str] = &[

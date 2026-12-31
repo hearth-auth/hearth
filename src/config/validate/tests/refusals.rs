@@ -67,6 +67,40 @@ fn an_empty_secret_is_refused_when_the_whole_file_is_checked() {
 }
 
 #[test]
+fn a_captcha_block_that_could_not_work_is_refused() {
+    let (_, security) = BASE[2];
+    for (turnstile, expected) in [
+        (", turnstile: { site_key: a, secret_key: b }", vec![]),
+        ("", vec!["security.captcha.turnstile"]),
+        (
+            ", turnstile: { site_key: ' ', secret_key: b }",
+            vec!["security.captcha.turnstile.site_key"],
+        ),
+        (
+            ", turnstile: { site_key: a }",
+            vec!["security.captcha.turnstile.secret_key"],
+        ),
+    ] {
+        let captcha = format!(", captcha: {{ provider: turnstile{turnstile} }} }}");
+        let found = refused_fields("security", &security.replace(" }", &captcha));
+        assert_eq!(found, expected, "{turnstile}");
+    }
+}
+
+#[test]
+fn the_default_realm_of_a_file_without_realms_must_meet_its_second_factor() {
+    let methods = "realms.default.auth.mfa_methods";
+    assert_fields(
+        "auth",
+        &[
+            ("{ mfa_methods: [totp] }", &[]),
+            ("{ mfa_methods: [email_otp] }", &[methods]),
+            ("{ mfa_required: false, mfa_methods: [email_otp] }", &[]),
+        ],
+    );
+}
+
+#[test]
 fn half_of_a_tls_setup_is_refused() {
     let proxy = "trust_forwarded_proto: true, trusted_proxies: [10.0.0.1]";
     for (tls, expected) in [

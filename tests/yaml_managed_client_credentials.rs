@@ -75,10 +75,16 @@ fn find_client(h: &common::TestHarness) -> Option<OAuthClient> {
 }
 
 fn refused(report: &ReconcileReport) -> Option<&str> {
-    report.applications.iter().find_map(|e| match &e.action {
-        AppReconcileAction::Refused { reason } => Some(reason.as_str()),
+    let refused = report.applications.iter().find_map(|e| match &e.action {
+        AppReconcileAction::Refused { reason } => Some((e.app_key.as_str(), reason.as_str())),
         _ => None,
-    })
+    });
+    let (app, reason) = refused?;
+    let part = report.left_out.iter().find(|part| part.contains(reason));
+    let part = part.expect("the file does not count as applied");
+    let app = format!("applications.{app}: ");
+    assert!(part.contains(&app), "{part}");
+    Some(reason)
 }
 
 fn admin_token(h: &common::TestHarness, realm: &RealmId) -> String {

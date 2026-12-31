@@ -265,7 +265,7 @@ pub(super) async fn admin_export_users(
     emit_export_watermark(
         state.audit.as_ref(),
         &auth.realm_id,
-        &auth.user_id,
+        &auth.user_id.as_uuid().to_string(),
         "users",
         None,
         &export_id,

@@ -238,25 +238,7 @@ impl HttpApi {
         token_env: &str,
         ca_cert: Option<&Path>,
     ) -> Result<Self, String> {
-        let raw = match std::env::var(token_env) {
-            Ok(token) => Zeroizing::new(token),
-            Err(std::env::VarError::NotPresent) => {
-                return Err(format!(
-                    "the environment variable {token_env} (--token-env) is not set"
-                ))
-            }
-            Err(std::env::VarError::NotUnicode(_)) => {
-                return Err(format!(
-                    "the environment variable {token_env} (--token-env) is not valid UTF-8"
-                ))
-            }
-        };
-        let token = Zeroizing::new(raw.trim().to_string());
-        if token.is_empty() {
-            return Err(format!(
-                "the environment variable {token_env} (--token-env) is empty"
-            ));
-        }
+        let token = token_from_env(token_env)?;
         let base = checked_base(url)?;
         let mut tls = ureq::tls::TlsConfig::builder();
         if let Some(path) = ca_cert {
@@ -268,6 +250,29 @@ impl HttpApi {
             .build();
         Ok(Self { calls, base, token })
     }
+}
+
+pub(crate) fn token_from_env(token_env: &str) -> Result<Zeroizing<String>, String> {
+    let raw = match std::env::var(token_env) {
+        Ok(token) => Zeroizing::new(token),
+        Err(std::env::VarError::NotPresent) => {
+            return Err(format!(
+                "the environment variable {token_env} (--token-env) is not set"
+            ))
+        }
+        Err(std::env::VarError::NotUnicode(_)) => {
+            return Err(format!(
+                "the environment variable {token_env} (--token-env) is not valid UTF-8"
+            ))
+        }
+    };
+    let token = Zeroizing::new(raw.trim().to_string());
+    if token.is_empty() {
+        return Err(format!(
+            "the environment variable {token_env} (--token-env) is empty"
+        ));
+    }
+    Ok(token)
 }
 
 fn checked_base(url: &str) -> Result<String, String> {
@@ -304,7 +309,7 @@ fn checked_base(url: &str) -> Result<String, String> {
     }
 }
 
-fn read_roots(path: &Path) -> Result<ureq::tls::RootCerts, String> {
+pub(crate) fn read_roots(path: &Path) -> Result<ureq::tls::RootCerts, String> {
     let fail = |e: &dyn std::fmt::Display| format!("--ca-cert {}: {e}", path.display());
     let pem = std::fs::read(path).map_err(|e| fail(&e))?;
     let mut certs = Vec::new();

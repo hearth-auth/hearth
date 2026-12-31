@@ -12,6 +12,7 @@ use super::types::{
     TokenYamlConfig, ValidationIssue,
 };
 use crate::cluster::ClusterConfig;
+use crate::core::hide_backup_tokens;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 use crate::identity::email::transport::{EmailConfig, EmailTransport};
 use crate::identity::mfa_can_be_met;
@@ -126,8 +127,7 @@ impl Config {
         {
             return Err(err);
         }
-        serde_norway::from_str::<serde_norway::Value>(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
+        serde_norway::from_str::<serde_norway::Value>(&substituted)?;
         if yaml_declares_dev_mode(&substituted) {
             return Err(ConfigError::ValidationError {
                 field: "dev_mode".to_string(),
@@ -135,8 +135,7 @@ impl Config {
                     .to_string(),
             });
         }
-        let mut config: Self = serde_norway::from_str(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
+        let mut config: Self = serde_norway::from_str(&substituted)?;
         config.config_warnings = warnings;
         config.key_liveness_issues = security_key_issues(&substituted);
         config.validate()?;
@@ -229,10 +228,8 @@ impl Config {
         {
             return Err(err);
         }
-        serde_norway::from_str::<serde_norway::Value>(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
-        let mut config: Self = serde_norway::from_str(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
+        serde_norway::from_str::<serde_norway::Value>(&substituted)?;
+        let mut config: Self = serde_norway::from_str(&substituted)?;
         config.config_warnings = warnings;
         config.key_liveness_issues = security_key_issues(&substituted);
         if let Ok(dm) = serde_norway::from_str::<DevModeYaml>(&substituted) {
@@ -320,6 +317,10 @@ impl Config {
             });
         }
 
+        for issue in &mut issues {
+            issue.field = hide_backup_tokens(&issue.field, "***");
+            issue.reason = hide_backup_tokens(&issue.reason, "***");
+        }
         issues
     }
 
@@ -1249,8 +1250,8 @@ fn validate_mfa_is_satisfiable(
     realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    let Some(realms) = realms else { return };
-    for (name, cfg) in realms {
+    let default_realm = HashMap::from([("default".to_string(), RealmYamlConfig::default())]);
+    for (name, cfg) in realms.unwrap_or(&default_realm) {
         let auth = cfg.auth.as_ref();
         let required = auth
             .and_then(|a| a.mfa_required)

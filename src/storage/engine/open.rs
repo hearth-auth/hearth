@@ -190,6 +190,11 @@ pub(super) fn open_sst_readers(
             Err(StorageError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
                 return Err(manifest.mismatch(format!("{number:06}.sst is missing")));
             }
+            Err(StorageError::InvalidSstFormat { reason }) => {
+                return Err(StorageError::InvalidSstFormat {
+                    reason: format!("{}: {reason}", path.display()),
+                });
+            }
             header => header?,
         };
         if FileId::of(&enc_header) != *id {

@@ -6,7 +6,8 @@ const MARGIN_FLOOR_BYTES: usize = 2 * 1024 * 1024 * 1024;
 
 const CGROUP_V1_UNLIMITED_THRESHOLD: usize = 100 * 1024 * 1024 * 1024 * 1024;
 
-pub(crate) fn detect_available_memory() -> Option<usize> {
+#[must_use]
+pub fn detect_available_memory() -> Option<usize> {
     let read = |path| std::fs::read_to_string(path).ok();
     available_memory(
         read("/proc/meminfo").as_deref(),

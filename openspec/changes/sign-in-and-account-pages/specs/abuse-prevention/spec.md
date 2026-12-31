@@ -19,7 +19,7 @@ When the transport refuses a verification mail, the server SHALL NOT count it ag
 - **THEN** a new verification mail is sent
 
 ### Requirement: Registration in a realm without passwords
-In a realm whose `allowed_auth_methods` has no `password`, the registration page SHALL ask for no password, and registration SHALL NOT store one, also when the request carries one. After the address is verified, the person SHALL sign in with a magic link where `magic_link` is allowed. Where the realm allows `passkey` and neither `password` nor `magic_link`, the server SHALL lead the person from the verification to the set-up of a passkey. A person who left that page SHALL get a new verification mail by registering again, with the same answer on the page as for every address. An account that is linked to an outside provider SHALL NOT be opened in this way.
+In a realm whose `allowed_auth_methods` has no `password`, the registration page SHALL ask for no password, and registration SHALL NOT store one, also when the request carries one. After the address is verified, the person SHALL sign in with a magic link where `magic_link` is allowed. Where the realm allows `passkey` and neither `password` nor `magic_link`, the server SHALL lead the person from the verification to the set-up of a passkey. In a realm with open registration, a person who left that page SHALL get a new verification mail by registering again, with the same answer on the page as for every address. In an invite-only realm the code is spent, and an administrator SHALL be able to send the person a new mail. An account that is linked to an outside provider SHALL NOT be opened in this way.
 
 #### Scenario: Only mail links are allowed
 - **WHEN** a person registers and verifies the address
