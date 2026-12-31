@@ -496,7 +496,7 @@ mod tests {
         rig.fail(&value, START + SEC);
         for i in 0..2_000 {
             let other = rig.value(ANN, START + DAY);
-            rig.fail(&other, START + DAY + i);
+            rig.fail(&other, START + DAY + i * SEC);
         }
         assert!(!rig.is_trusted(&value, START + 2 * DAY));
         let fresh = rig.value(ANN, START + 2 * DAY + 61 * SEC);
