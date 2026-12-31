@@ -558,7 +558,8 @@ impl AuditEngine for EmbeddedAuditEngine {
 
     fn on_replicated_snapshot(&self) {
         self.hmac_key_cache.lock_unpoisoned().clear();
-        let map = self.chain_locks.lock_unpoisoned();
+        let mut map = self.chain_locks.lock_unpoisoned();
+        map.retain(|_, lock| Arc::strong_count(lock) > 1);
         let locks: Vec<Arc<Mutex<Option<ChainHead>>>> = map.values().map(Arc::clone).collect();
         drop(map);
         for lock in locks {

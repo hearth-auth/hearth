@@ -95,3 +95,31 @@ async fn an_install_removes_the_failed_logins_of_a_deleted_realm() {
     install(&mut follower, snap).await.unwrap();
     assert_eq!(keys_of(&follower, &deleted), Vec::<Vec<u8>>::new());
 }
+
+#[tokio::test]
+async fn a_snapshot_holds_no_row_of_one_node_and_an_install_takes_none() {
+    use tokio::io::AsyncWriteExt;
+    let dir = tempdir().unwrap();
+    let realm = make_realm();
+    let mut snap =
+        snapshot_of_a_leader_that_counted(&dir.path().join("a"), b"leader: 5", &[&realm]).await;
+    let rows = snapshot_rows(&mut snap.snapshot).await;
+    assert!(rows.iter().any(|(_, key, _)| key == PROMPT_NONE));
+    assert!(rows.iter().all(|(_, key, _)| key != FAILED_LOGINS));
+
+    let mut with_a_local_row = StreamWriter::new(Vec::new(), &snap.meta).unwrap();
+    with_a_local_row.begin_realm(&realm).unwrap();
+    for key in [PROMPT_NONE, FAILED_LOGINS] {
+        with_a_local_row.row(key, b"of the leader").unwrap();
+    }
+    let mut follower = open_sm(&dir.path().join("b"));
+    let mut received = follower.begin_receiving_snapshot().await.unwrap();
+    let bytes = with_a_local_row.finish().unwrap();
+    received.write_all(&bytes).await.unwrap();
+    received.shutdown().await.unwrap();
+    follower
+        .install_snapshot(&snap.meta, received)
+        .await
+        .unwrap();
+    assert_eq!(keys_of(&follower, &realm), [PROMPT_NONE.to_vec()]);
+}

@@ -405,9 +405,14 @@ so that no message a node builds exceeds what its peers accept (`src/cluster/wir
 
 Each send to a follower must be answered within 250 ms. An entry that needs longer, such as a write
 of 4 MiB on a link below about 150 Mbit/s, is sent in pieces, each with a heartbeat of the leader.
+After the first piece that does not arrive in time, the pieces are 64 KiB and grow only while they
+arrive quickly.
 The follower puts it together before it writes it to its log, so a large write on a slow link takes
 longer but does not stop the copy or cost the leader its place. The smallest piece is 64 KiB, so each
-link needs at least 3 Mbit/s. A follower that cannot be reached is
+link needs at least 3 Mbit/s. Measured with a write of 4 MiB in a three-node cluster on one machine
+with 4 cores: at 5, 10 and 20 Mbit/s no node refused a read, and the leader waited at most 0.65 s for the
+answer of a majority. At 5 Mbit/s the write takes longer than `cluster.write_timeout_ms` and answers
+`503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. A follower that cannot be reached is
 tried again after a pause of 50 ms, which grows to 500 ms.
 
 Measured with three nodes, 60,000 users and 1 ms delay: at 60 Mbit/s a follower that was away for

@@ -99,7 +99,8 @@ async fn a_single_multi_mib_write_replicates_to_every_node() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_write_too_large_for_one_heartbeat_crosses_slow_links_and_the_leader_stays() {
     const BYTES_PER_MS: u64 = 2_500;
-    let cluster = ThreeNodes::start().await;
+    const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = 1_250;
+    let cluster = ThreeNodes::start_with_read_lag_threshold(DEFAULT_READ_LAG_THRESHOLD_MS).await;
     let realm = realm();
     let leader = Arc::clone(&cluster.leader().cluster);
     let led = |engine: &ClusterEngine| {

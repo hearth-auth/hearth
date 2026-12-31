@@ -873,6 +873,31 @@ async fn an_entry_too_large_for_one_heartbeat_crosses_a_slow_link() {
 }
 
 #[tokio::test]
+async fn a_peer_hears_from_the_leader_all_the_time_that_a_large_entry_is_on_the_way() {
+    use openraft::network::RaftNetworkFactory;
+    let in_time = Duration::from_millis(crate::cluster::ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS);
+    let (peer, mut factory, node, server) = serve_stamping_peer();
+    peer.bytes_per_ms
+        .store(600, std::sync::atomic::Ordering::SeqCst);
+    let mut client = factory.new_client(2, &node).await;
+    let (mut sends, mut lost) = (0, 0);
+    let arrived = || peer.entries.lock().unwrap().iter().any(|e| !e.is_empty());
+    while !arrived() {
+        let large = request(vec![entry(1, 9 << 18)]);
+        let sending = client.append_entries(large, RPCOption::new(in_time));
+        let answer = tokio::time::timeout(in_time, sending).await;
+        sends += 1;
+        lost += u32::from(answer.is_err());
+        assert!(sends < 60, "the entry does not arrive");
+    }
+    server.abort();
+    assert!(
+        lost <= 2,
+        "{lost} of {sends} sends were too large for the link"
+    );
+}
+
+#[tokio::test]
 async fn a_peer_that_does_not_take_pieces_gets_a_large_entry_whole() {
     use openraft::network::RaftNetworkFactory;
     let largest = || request(vec![entry(1, 3 * 1024 * 1024)]);
