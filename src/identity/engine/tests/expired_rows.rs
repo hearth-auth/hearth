@@ -560,6 +560,23 @@ fn an_expired_invitation_does_not_block_a_new_one() {
 }
 
 #[test]
+fn an_invitation_that_expired_and_was_sent_again_goes_with_the_user() {
+    let (rig, mut request) = invitation_rig();
+    let user = create_test_user(&rig.engine, &rig.realm);
+    request.email = user.email().to_string();
+    invite(&rig, &request).expect("first");
+    rig.go_to(START + 7 * DAY);
+    invite(&rig, &request).expect("after the first expired");
+    assert_eq!(rig.count(&rig.realm, b"orgi:id:"), 2);
+
+    rig.engine
+        .delete_user(&rig.realm, user.id())
+        .expect("delete");
+
+    assert_eq!(rig.count(&rig.realm, b"orgi:"), 0);
+}
+
+#[test]
 fn an_old_signing_key_goes_after_its_grace_period_and_stays_marked() {
     let rig = Rig::new();
     let old = rig.engine.get_or_load_realm_signing_key(&rig.realm);

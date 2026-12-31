@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use super::unfinished::{restore_with, rows, Source};
+use super::unfinished::{restore, restore_with, rows, write_archive, Source};
 use super::*;
 use crate::identity::RegisterClientRequest;
 use crate::webhook::CreateWebhookRequest;
@@ -127,4 +127,48 @@ fn a_restore_into_a_live_realm_keeps_the_saml_key_of_the_realm() {
         saml_key(&empty, &source.realm),
         saml_key(&source.rig, &source.realm)
     );
+}
+
+#[test]
+fn a_dry_run_sees_that_the_role_of_a_member_has_another_name_now() {
+    for mode in [RestoreMode::Skip, RestoreMode::Merge] {
+        for (renamed, name_taken) in [(true, false), (true, true), (false, false)] {
+            let source = make_rig();
+            let (realm, user) = realm_with_user(&source);
+            let role = |rig: &TestRig, name: &str| {
+                let request = CreateRoleRequest {
+                    name: name.to_string(),
+                    scope_kind: RoleScopeKind::Any,
+                    ..CreateRoleRequest::default()
+                };
+                rig.rbac.create_role(&realm, &request).expect("role").id
+            };
+            let billing = role(&source, "billing");
+            grant_in_an_organization(&source, &realm, &user);
+            let dir = TempDir::new().expect("dir");
+            let path = dir.path().join("a.bak");
+            write_archive(&source, &realm, &path);
+            let target = make_rig();
+            restore(&target, &path, RestoreMode::Skip).expect("restore");
+            let org = target.identity.get_organization_by_slug(&realm, "acme");
+            let org = org.expect("read").expect("organization").id().clone();
+            let removed = target
+                .rbac
+                .remove_additional_role(&realm, &org, &user, "billing");
+            removed.expect("remove");
+            if renamed {
+                let name = UpdateRoleRequest {
+                    name: Some("finance".to_string()),
+                    ..UpdateRoleRequest::default()
+                };
+                let result = target.rbac.update_role(&realm, &billing, &name);
+                result.expect("rename");
+            }
+            if name_taken {
+                role(&target, "billing");
+            }
+
+            dry_run_then_restore(&target, &realm, &path, &mode);
+        }
+    }
 }

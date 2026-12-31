@@ -698,9 +698,7 @@ impl EmbeddedIdentityEngine {
             &keys::invitation_id_scan_prefix(),
             &mut |key, value| {
                 if let Ok(invitation) = serde_json::from_slice::<OrganizationInvitation>(value) {
-                    if invitation.email() == email
-                        && invitation.status() != InvitationStatus::Pending
-                    {
+                    if invitation.email() == email {
                         doomed.extend([
                             key.to_vec(),
                             keys::encode_invitation_token(invitation.token_hash()),

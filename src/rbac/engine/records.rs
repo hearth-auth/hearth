@@ -333,10 +333,12 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
                     keys::encode_user_permission(realm_id, &g.user_id, &g.scope, permission)
                 })
                 .collect(),
-            RbacImportRecords::OrganizationRoles(grants) => grants
-                .iter()
-                .map(|g| keys::encode_org_extra_role(realm_id, &g.org_id, &g.user_id, &g.role_name))
-                .collect(),
+            RbacImportRecords::OrganizationRoles(grants) => {
+                return grants
+                    .iter()
+                    .map(|grant| self.preview_organization_role(realm_id, grant, overwrite))
+                    .collect();
+            }
         };
         keys.iter()
             .map(|key| match self.store.get(realm_id, key)? {
@@ -396,6 +398,38 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
 }
 
 impl EmbeddedRbacEngine {
+    fn preview_organization_role(
+        &self,
+        realm_id: &RealmId,
+        grant: &OrganizationRoleGrant,
+        overwrite: bool,
+    ) -> Result<ImportOutcome, RbacError> {
+        let name = &grant.role_name;
+        let key = keys::encode_org_extra_role(realm_id, &grant.org_id, &grant.user_id, name);
+        let exists = self.store.get(realm_id, &key)?.is_some();
+        if exists && !overwrite {
+            return Ok(ImportOutcome::Skipped);
+        }
+        let Some(role_id) = &grant.role_id else {
+            return Err(RbacError::RoleNotFound);
+        };
+        let gets_the_name = match self.load_role_id_by_name(realm_id, name)? {
+            Some(holder) => holder == *role_id,
+            None => {
+                overwrite
+                    || self
+                        .store
+                        .get(realm_id, &keys::encode_role(role_id))?
+                        .is_none()
+            }
+        };
+        if gets_the_name {
+            Ok(Self::outcome(exists))
+        } else {
+            Err(RbacError::RoleNotFound)
+        }
+    }
+
     fn import_definition(
         &self,
         realm_id: &RealmId,

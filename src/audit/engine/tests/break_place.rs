@@ -62,6 +62,18 @@ fn a_failed_check_names_the_first_event_that_is_missing() {
 }
 
 #[test]
+fn a_failed_check_names_the_event_that_is_there_twice() {
+    let (_, place) = place_after(|engine, realm, rows| {
+        let mut address = keys::decode_event_key(&rows[1].0).expect("key");
+        address.id = uuid::Uuid::from_u128(u128::MAX);
+        let value = serde_json::to_vec(&rows[1].1).expect("event");
+        let added = engine.storage.put(realm, &address.key(), &value);
+        added.expect("put");
+    });
+    assert!(place.contains("has the number 2"), "{place}");
+}
+
+#[test]
 fn a_failed_check_says_that_the_newest_events_are_missing() {
     let (_, place) = place_after(|engine, realm, rows| {
         for (key, _) in &rows[3..] {

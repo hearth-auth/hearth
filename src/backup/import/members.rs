@@ -293,14 +293,15 @@ impl RealmRestore<'_> {
         let plaintext = read_small(member, path)?;
         let identity = &self.importer.identity;
         let realm_id = self.realm.id();
+        let overwrite = self.overwrites() || !matches!(self.target, Target::Live | Target::Done);
         let outcome = if self.only_counts() {
             Ok(ImportOutcome::Created)
         } else if self.opts.dry_run {
             identity
                 .export_realm_saml_key(realm_id)
-                .map(|key| preview(key.is_some(), self.overwrites()))
+                .map(|key| preview(key.is_some(), overwrite))
         } else {
-            identity.import_realm_saml_key(realm_id, &plaintext, self.overwrites())
+            identity.import_realm_saml_key(realm_id, &plaintext, overwrite)
         };
         match outcome {
             Ok(outcome) => tally(&mut self.report.saml_signing_key, outcome),

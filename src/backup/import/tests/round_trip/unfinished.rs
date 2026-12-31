@@ -267,7 +267,7 @@ impl Source {
     }
 }
 
-fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
+pub(super) fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
     let dek = BackupExporter::generate_dek().expect("dek");
     let mut writer = BackupArchive::create(path).expect("create");
     let realm = BackupExporter::new(
@@ -289,7 +289,11 @@ fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
     writer.finish(manifest).expect("finish");
 }
 
-fn restore(rig: &TestRig, path: &Path, mode: RestoreMode) -> Result<ImportReport, BackupError> {
+pub(super) fn restore(
+    rig: &TestRig,
+    path: &Path,
+    mode: RestoreMode,
+) -> Result<ImportReport, BackupError> {
     restore_with(
         rig,
         path,
@@ -417,6 +421,45 @@ fn a_restore_that_stopped_anywhere_can_be_repeated() {
             );
         }
     }
+}
+
+#[test]
+fn a_continued_restore_brings_back_the_saml_key_of_the_archive() {
+    let source = Source::new();
+    let sp = "https://sp.example.com";
+    let key_of = |rig: &TestRig| {
+        let key = rig.identity.export_realm_saml_key(&source.realm);
+        key.expect("export").map(|key| key.to_vec())
+    };
+    let made = |rig: &TestRig| {
+        let made = rig
+            .identity
+            .get_or_create_saml_signing_key(&source.realm, sp);
+        made.expect("saml key");
+    };
+    made(&source.rig);
+    let archive = source.archive("a.bak");
+    let (_, writes) = complete_restore(&archive, &source.realm);
+    let mut continued = 0;
+    for write in 0..writes {
+        let (rig, faults) = failing_rig();
+        faults.fail(write, NEVER);
+        let _ = restore(&rig, &archive, RestoreMode::Skip);
+        faults.fail(NEVER, NEVER);
+        if status(&rig, &source.realm) != Some(RealmStatus::Suspended) {
+            continue;
+        }
+        made(&rig);
+
+        restore(&rig, &archive, RestoreMode::Skip).expect("continue");
+
+        continued += 1;
+        assert!(
+            key_of(&rig) == key_of(&source.rig),
+            "after write {write}: the providers trust the certificate of the archive"
+        );
+    }
+    assert!(continued > 10, "{continued} restores were continued");
 }
 
 #[test]

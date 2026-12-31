@@ -64,7 +64,7 @@ A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stor
 | `realms/<slug>/identity_providers.ndjson` | External IdP connector configurations, under their original `IdpId` |
 | `realms/<slug>/federation_links.ndjson` | User-to-IdP account links (both index directions rebuilt on import) |
 | `realms/<slug>/webhook_subscriptions.ndjson` | Webhook subscriptions (made under `/admin/webhooks` or in the admin console), HMAC signing secret included |
-| `realms/<slug>/webhooks.ndjson` | **Older archives only.** Webhooks from a store that the dispatcher never read, so they never delivered. A restore skips them, counts them as `old webhooks` in the restore summary, and logs a warning; it never fails the restore. Archives from those releases also do not carry the subscriptions that did deliver: create them again after the restore |
+| `realms/<slug>/webhooks.ndjson` | **Older archives only.** Webhooks from a store that the dispatcher never read, so they never delivered. A restore skips them, counts them as `webhooks` in the restore summary, and logs a warning; it never fails the restore. Archives from those releases also do not carry the subscriptions that did deliver: create them again after the restore |
 | `realms/<slug>/saml_service_providers.ndjson` | **Retired in 3.0.0.** Written by earlier releases for the SAML IdP side. Hearth refuses an archive with this member and names it |
 | `realms/<slug>/saml_signing_key.json` | The realm's SAML RSA key and certificate (AES-256-GCM encrypted with the DEK; re-sealed under the destination's KEK on import) |
 | `realms/<slug>/scim_mappings.ndjson` | SCIM `externalId` mappings for users and groups |
@@ -345,7 +345,9 @@ instance recorded. Into a realm with no audit event yet (a fresh data directory)
 events keep their original timestamps; into a realm that already has events
 each is stamped with the restore time, the original kept in the marker. An event
 the realm already holds (same id) is skipped, so restoring the same archive
-twice adds nothing. The `BackupRestored` event of `POST /admin/backup/restore`
+twice adds nothing. One exception: an event that 6.0.0 or an older version
+moved between two realms that both held events, and that now returns to the
+first one, is stored a second time. The `BackupRestored` event of `POST /admin/backup/restore`
 is recorded after the import, in the caller's realm.
 
 **A restore does not stall live audit writes.** Events are imported in atomic

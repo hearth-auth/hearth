@@ -1,3 +1,4 @@
+use std::cmp::Ordering;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -177,15 +178,20 @@ impl EmbeddedAuditEngine {
             if linked {
                 return ControlFlow::Continue(());
             }
-            wrong = Some(if address.number == number {
-                format!(
+            wrong = Some(match address.number.cmp(&number) {
+                Ordering::Equal => format!(
                     "event {} (number {number}, time {}) was changed, or does not follow the \
                      event before it",
                     address.id,
                     address.time.as_micros()
-                )
-            } else {
-                format!("event number {number} is missing or not in its place")
+                ),
+                Ordering::Less => format!(
+                    "event {} has the number {}, and number {number} comes next",
+                    address.id, address.number
+                ),
+                Ordering::Greater => {
+                    format!("event number {number} is missing or not in its place")
+                }
             });
             ControlFlow::Break(())
         });
