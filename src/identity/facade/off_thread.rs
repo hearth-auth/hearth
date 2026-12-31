@@ -27,9 +27,9 @@ type Job = Box<dyn FnOnce() + Send>;
 
 static IDLE_THREADS: Mutex<Vec<(ThreadId, SyncSender<Job>)>> = Mutex::new(Vec::new());
 
-// INVARIANT: the thread that became idle last gets the next job. Tokio's blocking pool wakes the
-// one that waited longest, so under a steady load no thread of it is ever idle long enough to end.
 fn run_on_a_thread(job: Job) -> std::io::Result<()> {
+    // INVARIANT: the thread that became idle last gets the next job. In Tokio's blocking pool the
+    // one that waited longest gets it, so under a steady load none is idle long enough to end.
     let idle = IDLE_THREADS.lock_unpoisoned().pop();
     let job = match idle {
         Some((_, thread)) => match thread.send(job) {
