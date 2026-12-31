@@ -44,14 +44,25 @@ impl FreshSignIn {
     }
 }
 
-pub(super) fn auth_time(id_token_payload: &[u8], now: Timestamp) -> Option<Timestamp> {
-    #[derive(Deserialize)]
-    struct Claims {
-        auth_time: i64,
-    }
-    let claims: Claims = serde_json::from_slice(id_token_payload).ok()?;
-    let at = claims.auth_time.checked_mul(MICROS_PER_SEC)?;
+pub(super) fn auth_time(seconds: Option<i64>, now: Timestamp) -> Option<Timestamp> {
+    let at = seconds?.checked_mul(MICROS_PER_SEC)?;
     Some(Timestamp::from_micros(at).min(now))
+}
+
+pub(super) fn whole_seconds<'de, D>(value: D) -> Result<Option<i64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Seconds {
+        Whole(i64),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Seconds::deserialize(value)? {
+        Seconds::Whole(seconds) => Some(seconds),
+        Seconds::Other(_) => None,
+    })
 }
 
 #[cfg(test)]
@@ -95,7 +106,15 @@ mod tests {
     #[test]
     fn auth_time_is_a_whole_number_and_never_in_the_future() {
         let now = secs(500);
-        let read = |json: &str| auth_time(json.as_bytes(), now);
+        let read = |json: &str| {
+            #[derive(Deserialize)]
+            struct Claims {
+                #[serde(default, deserialize_with = "whole_seconds")]
+                auth_time: Option<i64>,
+            }
+            let claims: Claims = serde_json::from_str(json).expect("claims");
+            auth_time(claims.auth_time, now)
+        };
         assert_eq!(read(r#"{"auth_time":400}"#), Some(secs(400)));
         assert_eq!(read(r#"{"auth_time":900}"#), Some(now));
         for unknown in [

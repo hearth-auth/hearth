@@ -5,11 +5,16 @@ use base64::Engine;
 use hearth::core::{Clock, SystemClock};
 use hearth::core::{IdpId, RealmId, Timestamp};
 use hearth::identity::federation::{
-    verify_id_token_claims, verify_rs256, FederationSecret, IdTokenClaims, IdpConfig, IdpKind, Jwk,
+    verify_id_token_claims, verify_jws, FederationSecret, IdTokenClaims, IdpConfig, IdpKind, Jwk,
     StateBag,
 };
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::IdentityError;
+
+fn verify_rs256(jwt: &str, key: &Jwk) -> Result<(), String> {
+    let (signed, signature) = jwt.rsplit_once('.').expect("a signed token");
+    verify_jws("RS256", key, signed, signature)
+}
 
 fn sample_cfg() -> IdpConfig {
     IdpConfig {
@@ -68,6 +73,7 @@ fn rejects_mismatched_issuer() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -78,7 +84,7 @@ fn rejects_mismatched_issuer() {
     };
     assert!(matches!(
         verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_000),
-        Err(IdentityError::FederationTokenVerificationFailed)
+        Err(IdentityError::FederationTokenVerificationFailed { .. })
     ));
 }
 
@@ -96,6 +102,7 @@ fn accepts_audience_as_string() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -123,6 +130,7 @@ fn accepts_audience_as_array_containing_client() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -146,6 +154,7 @@ fn rejects_audience_array_without_client() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -156,7 +165,7 @@ fn rejects_audience_array_without_client() {
     };
     assert!(matches!(
         verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_000),
-        Err(IdentityError::FederationTokenVerificationFailed)
+        Err(IdentityError::FederationTokenVerificationFailed { .. })
     ));
 }
 
@@ -174,6 +183,7 @@ fn rejects_missing_nonce_when_expected() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: None,
         email: None,
         email_verified: None,
@@ -184,7 +194,7 @@ fn rejects_missing_nonce_when_expected() {
     };
     assert!(matches!(
         verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_000),
-        Err(IdentityError::FederationTokenVerificationFailed)
+        Err(IdentityError::FederationTokenVerificationFailed { .. })
     ));
 }
 
@@ -202,6 +212,7 @@ fn rejects_exp_past_skew_tolerance() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -212,7 +223,7 @@ fn rejects_exp_past_skew_tolerance() {
     };
     assert!(matches!(
         verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_120),
-        Err(IdentityError::FederationTokenVerificationFailed)
+        Err(IdentityError::FederationTokenVerificationFailed { .. })
     ));
 }
 
@@ -230,6 +241,7 @@ fn accepts_exp_within_skew_tolerance() {
         nbf: None,
         exp: 2_000_000_000,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -255,6 +267,7 @@ fn rejects_nbf_in_the_future_past_skew() {
         nbf: Some(2_000_000_120),
         exp: 2_000_000_600,
         iat: Some(2_000_000_000 - 60),
+        auth_time: None,
         nonce: Some("n".into()),
         email: None,
         email_verified: None,
@@ -265,7 +278,7 @@ fn rejects_nbf_in_the_future_past_skew() {
     };
     assert!(matches!(
         verify_id_token_claims(&claims, &cfg, &bag, 2_000_000_000),
-        Err(IdentityError::FederationTokenVerificationFailed)
+        Err(IdentityError::FederationTokenVerificationFailed { .. })
     ));
 }
 
@@ -305,10 +318,7 @@ fn rs256_signature_verify_round_trip() {
     tampered[0] ^= 0x01;
     let bad_sig_b64 = URL_SAFE_NO_PAD.encode(&tampered);
     let bad_jwt = format!("{signing_input}.{bad_sig_b64}");
-    assert!(matches!(
-        verify_rs256(&bad_jwt, &rsa_jwk),
-        Err(IdentityError::FederationTokenVerificationFailed)
-    ));
+    verify_rs256(&bad_jwt, &rsa_jwk).expect_err("refused");
 
     let other_key =
         RsaSigningKey::generate("rs256-other", 1, SystemClock.now()).expect("another key");
@@ -323,10 +333,7 @@ fn rs256_signature_verify_round_trip() {
         crv: None,
         y: None,
     };
-    assert!(matches!(
-        verify_rs256(&jwt, &other_rsa_jwk),
-        Err(IdentityError::FederationTokenVerificationFailed)
-    ));
+    verify_rs256(&jwt, &other_rsa_jwk).expect_err("refused");
 }
 
 #[test]
@@ -342,10 +349,7 @@ fn rs256_rejects_non_rsa_jwk() {
         y: None,
     };
     let dummy_jwt = "aGVhZGVy.cGF5bG9hZA.c2ln";
-    assert!(matches!(
-        verify_rs256(dummy_jwt, &jwk),
-        Err(IdentityError::FederationTokenVerificationFailed)
-    ));
+    verify_rs256(dummy_jwt, &jwk).expect_err("refused");
 }
 
 #[test]
@@ -361,10 +365,7 @@ fn rs256_rejects_jwk_missing_components() {
         y: None,
     };
     let dummy_jwt = "aGVhZGVy.cGF5bG9hZA.c2ln";
-    assert!(matches!(
-        verify_rs256(dummy_jwt, &jwk),
-        Err(IdentityError::FederationTokenVerificationFailed)
-    ));
+    verify_rs256(dummy_jwt, &jwk).expect_err("refused");
 }
 
 fn audience(value: serde_json::Value) -> hearth::identity::federation::IdpAudience {

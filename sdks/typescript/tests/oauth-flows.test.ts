@@ -430,6 +430,7 @@ describe("HearthClient.exchangeMagicLink()", () => {
     expect(body.get("grant_type")).toBe("urn:hearth:grant-type:magic-link");
     expect(body.get("token")).toBe("magic-token-xyz");
     expect(body.get("client_id")).toBe("client1");
+    expect(body.get("client_secret")).toBe("secret1");
     // opaque token must not leak into the URL
     expect(tokenUrl).not.toContain("magic-token-xyz");
   });

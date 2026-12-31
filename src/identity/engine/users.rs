@@ -9,12 +9,13 @@ use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BeforeUserWrite, BulkResult, CreateScimUserRequest, CreateUserRequest,
     DeclaredUser, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange, OrganizationMembership,
-    UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
+    ScimUserChange, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::OperatorTurn;
 
 use super::access_cut::{Made, RowChange};
+use super::profile::{ask_for_missing_details, keep_asked_details, stop_asking_when_complete};
 use super::scim_ids::ScimSubject;
 use super::user_write::{AddressOfRemoved, Row};
 use super::{user_search, EmbeddedIdentityEngine};
@@ -189,6 +190,7 @@ impl EmbeddedIdentityEngine {
         if new.email_verified {
             user.set_email_verified(true);
         }
+        ask_for_missing_details(&mut user, realm_config.attribute_definitions.as_ref());
         Ok(user)
     }
 
@@ -318,17 +320,18 @@ impl EmbeddedIdentityEngine {
         let _ending = ending_access_with(request.status);
         let change = |user: &mut User| self.apply_user_update(realm_id, user, request);
         let link = || self.rows_of_the_turn(realm_id, turn);
-        self.update_user_and(realm_id, user_id, change, link, audit_ctx)
+        let updated = self.update_user_and(realm_id, user_id, change, link, audit_ctx)?;
+        Ok(updated.map(|(_, user)| user))
     }
 
-    fn update_user_and(
+    pub(super) fn update_user_and(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
         linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
-    ) -> Result<Made<User>, IdentityError> {
+    ) -> Result<Made<(User, User)>, IdentityError> {
         self.require_active_or_importing_realm(realm_id)?;
 
         let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
@@ -342,8 +345,7 @@ impl EmbeddedIdentityEngine {
                 rows.ends_access |= waiting.ends_access;
                 Ok(rows)
             })?
-            .ok_or(IdentityError::UserNotFound)?
-            .map(|(_, user)| user);
+            .ok_or(IdentityError::UserNotFound)?;
 
         updated = updated
             .and(self.record_audit(
@@ -355,7 +357,7 @@ impl EmbeddedIdentityEngine {
             ))
             .and(self.record_removed_sign_in(realm_id, user_id));
 
-        if updated.change.status() == UserStatus::Disabled {
+        if updated.change.1.status() == UserStatus::Disabled {
             let owner = AgentOwner::User(user_id.clone());
             updated = updated.and(self.cut_off_owned_agents(realm_id, &owner));
         }
@@ -397,12 +399,12 @@ impl EmbeddedIdentityEngine {
         }
 
         if let Some(attributes) = &request.attributes {
-            let user_attr_defs = self
-                .get_realm(realm_id)?
-                .and_then(|r| r.config().attribute_definitions.clone())
-                .map(|d| d.users);
-            validation::validate_attributes(attributes, user_attr_defs.as_deref())?;
+            let definitions = self.attribute_definitions(realm_id)?;
+            let user_attr_defs = definitions.as_ref().map(|d| d.users.as_slice());
+            validation::validate_attributes(attributes, user_attr_defs)?;
+            keep_asked_details(user, attributes, definitions.as_ref())?;
             user.set_attributes(attributes.clone());
+            stop_asking_when_complete(user, definitions.as_ref());
         }
 
         let mut actions = user.required_actions().to_vec();
@@ -862,7 +864,7 @@ impl UserEngine for EmbeddedIdentityEngine {
                 .map_or(ExternalIdChange::Keep, ExternalIdChange::Set),
             ..NewUser::with_status(request.status)
         };
-        self.create_user_record(realm_id, &request.user, &new, None)
+        self.create_user_record(realm_id, &request.user, &new, request.audit.as_ref())
     }
 
     fn create_declared_user(
@@ -903,8 +905,9 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateScimUserRequest,
         turn: Option<&OperatorTurn>,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<ScimUserChange, IdentityError> {
         let _ending = ending_access_with(request.user.status);
+        let external_id_changed = std::cell::Cell::new(false);
         self.update_user_and(
             realm_id,
             user_id,
@@ -920,13 +923,19 @@ impl UserEngine for EmbeddedIdentityEngine {
             || {
                 let subject = ScimSubject::User(user_id);
                 let mut rows = self.external_id_rows(realm_id, subject, &request.external_id)?;
+                external_id_changed.set(!rows.changes_nothing());
                 let taken = self.rows_of_the_turn(realm_id, turn)?;
                 rows.conditions.extend(taken.conditions);
                 rows.puts.extend(taken.puts);
                 Ok(rows)
             },
-            None,
+            request.audit.as_ref(),
         )?
+        .map(|(before, after)| ScimUserChange {
+            before,
+            after,
+            external_id_changed: external_id_changed.get(),
+        })
         .answer()
     }
 
@@ -1005,6 +1014,15 @@ impl UserEngine for EmbeddedIdentityEngine {
     ) -> Result<User, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.update_user_in_turn(realm_id, user_id, request, Some(audit_ctx), None)
+    }
+
+    fn complete_profile(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        answers: &BTreeMap<String, String>,
+    ) -> Result<bool, IdentityError> {
+        self.complete_profile_impl(realm_id, user_id, answers)
     }
 
     fn delete_user_attributed(

@@ -44,12 +44,6 @@
       "spec": "RFC 9728 §3"
     }
   ],
-  "mcp_scopes_required_in_response": [
-    "mcp:tools:invoke",
-    "mcp:tools:list",
-    "mcp:resources:read",
-    "mcp:resources:write",
-    "mcp:prompts:read"
-  ],
+  "scopes_of_hearth": ["openid", "profile", "email"],
   "bearer_methods_valid_values": ["header", "form", "query"]
 }

@@ -554,6 +554,7 @@ async fn a_required_attribute_is_named_as_the_reason_and_tells_nothing_about_an_
                 label: None,
                 type_: AttributeType::String,
                 required: true,
+                ask_user: false,
                 description: None,
                 enum_values: Vec::new(),
             }],

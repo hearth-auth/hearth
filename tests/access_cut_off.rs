@@ -206,6 +206,7 @@ impl Rig {
                 MfaProof::None,
                 Some(&self.browser),
                 None,
+                false,
             )
             .map(|answer| answer.code().to_string())
     }

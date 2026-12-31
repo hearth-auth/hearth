@@ -195,6 +195,7 @@ fn claims_with(iss: &str, aud: serde_json::Value, exp: i64, nonce: &str) -> IdTo
         nbf: None,
         exp,
         iat: Some(exp - 60),
+        auth_time: None,
         nonce: Some(nonce.to_string()),
         email: Some("alice@example.com".to_string()),
         email_verified: Some(true),
@@ -232,7 +233,7 @@ async fn tampered_issuer_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -249,7 +250,7 @@ async fn tampered_audience_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -266,7 +267,7 @@ async fn tampered_nonce_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -284,7 +285,7 @@ async fn absent_nonce_in_id_token_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -315,7 +316,7 @@ async fn expired_id_token_beyond_skew_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_120).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 

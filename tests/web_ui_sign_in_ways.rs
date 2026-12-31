@@ -7,10 +7,11 @@ use hearth::core::{RealmId, UserId};
 use hearth::identity::email::EmailBranding;
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, ClientExtensionResults, CreateInvitationRequest, CreateOrganizationRequest,
-    CreateRealmRequest, CreateUserRequest, EmailError, EmailMessage, EmailSender, EmailService,
-    OrganizationRole, RealmConfig, RealmQuotaConfig, RegistrationOptions, RegistrationPolicy,
-    SessionContext, UpdateRealmRequest, UpdateUserRequest, UserStatus,
+    CleartextPassword, ClientExtensionResults, ClientTrustLevel, CreateInvitationRequest,
+    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, EmailError, EmailMessage,
+    EmailSender, EmailService, OrganizationRole, RealmConfig, RealmQuotaConfig,
+    RegisterClientRequest, RegistrationOptions, RegistrationPolicy, SessionContext,
+    UpdateRealmRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::AppState;
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -486,9 +487,18 @@ async fn a_first_sign_in_link_buys_no_tokens() {
         mail.expect("mail").token.clone()
     };
     let realm = rig.realm.as_uuid().to_string();
+    let app = RegisterClientRequest {
+        client_name: "Shop".to_string(),
+        redirect_uris: vec!["https://shop.example/callback".to_string()],
+        trust_level: ClientTrustLevel::FirstParty,
+        ..Default::default()
+    };
+    let app = rig.h.identity().register_client(&rig.realm, &app);
+    let app = app.expect("client").client_id().as_uuid().to_string();
     let grant = async |token: &str| {
         let body = serde_json::json!({
             "grant_type": "urn:hearth:grant-type:magic-link",
+            "client_id": app,
             "token": token,
         });
         let mut client = Browser::new(rig.api.clone());
@@ -499,7 +509,7 @@ async fn a_first_sign_in_link_buys_no_tokens() {
 
     rig.configure(ways(&["passkey"]));
     let token = first_link();
-    assert_eq!(grant(&token).await, StatusCode::UNAUTHORIZED);
+    assert_eq!(grant(&token).await, StatusCode::BAD_REQUEST);
     let link = format!("/ui/realms/acme/magic-link?token={token}");
     let done = follow(&mut rig.browser(), &link).await;
     assert_eq!(

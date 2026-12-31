@@ -338,6 +338,7 @@ pub struct ScopeRequest<'a> {
     pub resource: Option<&'a crate::core::Uri>,
     pub mode: ScopeMode,
     pub narrowed: bool,
+    pub user_follows: bool,
     pub tool_groups: &'a crate::rbac::tool_permissions::ToolGroupMap,
 }
 

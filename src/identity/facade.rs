@@ -22,15 +22,14 @@ use super::{
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
-    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
-    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
-    UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
-    User, UserId, UserInfoResponse, UserStatus, VerificationOrigin, WebAuthnAuthResult,
-    WebAuthnCredentialInfo, Webhook, WebhookId,
+    RevocationExport, ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session,
+    SessionContext, SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims,
+    TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext, TokenPair,
+    TokenRevocationRequest, TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
+    UpdateWebhookRequest, User, UserId, UserInfoResponse, UserStatus, VerificationOrigin,
+    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
 };
-use crate::rbac::tool_permissions::ToolAccessDecision;
 use crate::storage::Precondition;
 
 #[macro_use]
@@ -164,7 +163,7 @@ identity_facade! {
             user_id: &UserId,
             request: &UpdateScimUserRequest,
             turn: Option<&crate::rbac::OperatorTurn>,
-        ) -> Result<User, IdentityError>;
+        ) -> Result<ScimUserChange, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn update_user_in_turn(
             realm_id: &RealmId,
@@ -190,6 +189,11 @@ identity_facade! {
             request: &UpdateUserRequest,
             audit_ctx: &AuditContext,
         ) -> Result<User, IdentityError>;
+        fn complete_profile(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            answers: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IdentityError>;
         fn delete_user_attributed(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -341,6 +345,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             session_id: Option<&SessionId>,
             client_ip: Option<&str>,
+            scope_narrowed: bool,
         ) -> Result<AuthorizationResponse, IdentityError>;
         fn authorize_non_interactive(
             realm_id: &RealmId,
@@ -434,7 +439,7 @@ identity_facade! {
             realm_id: &RealmId,
             claims: &TokenClaims,
             tool: &str,
-        ) -> Result<ToolAccessDecision, IdentityError>;
+        ) -> Result<crate::rbac::tool_permissions::ToolAccessDecision, IdentityError>;
         fn live_token_authority(
             realm_id: &RealmId,
             claims: &TokenClaims,
@@ -606,6 +611,10 @@ identity_facade! {
             email: &str,
             return_to: Option<&str>,
         ) -> Result<MagicLinkResponse, IdentityError>;
+        fn magic_link_user(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<Option<UserId>, IdentityError>;
         fn redeem_magic_link(
             realm_id: &RealmId,
             token: &str,
@@ -1174,10 +1183,7 @@ identity_facade! {
             agent_id: &AgentId,
             caller: Option<&crate::core::UserId>,
         ) -> Result<types::Agent, IdentityError>;
-        fn serve_token_agent(
-            realm_id: &RealmId,
-            claims: &TokenClaims,
-        ) -> Result<(), IdentityError>;
+        fn serve_token_agent(realm_id: &RealmId, claims: &TokenClaims) -> Result<(), IdentityError>;
         fn update_agent_login(
             realm_id: &RealmId,
             agent_id: &AgentId,

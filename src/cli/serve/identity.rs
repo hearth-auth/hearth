@@ -212,6 +212,7 @@ async fn identity_config(
     }
 
     install_admission_gates(config);
+    install_login_provider_policy(config)?;
 
     let base_credential = config.base_credential_config(pepper);
     info!(
@@ -258,6 +259,19 @@ async fn identity_config(
 
     size_password_memory(&identity_config.credential);
     Ok(identity_config)
+}
+
+fn install_login_provider_policy(config: &Config) -> Result<(), hearth::config::ConfigError> {
+    let named = &config.security.login_providers;
+    named.policy()?.install();
+    if !named.allowed_networks.is_empty() || named.ca_file.is_some() {
+        info!(
+            allowed_networks = ?named.allowed_networks,
+            ca_file = ?named.ca_file,
+            "calls to login providers may reach the networks named under security.login_providers"
+        );
+    }
+    Ok(())
 }
 
 fn install_admission_gates(config: &Config) {

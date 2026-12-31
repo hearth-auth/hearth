@@ -11,6 +11,8 @@ Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityErr
 | Outside the validity window, or missing `NotOnOrAfter` | `Expired` | `HEARTH_SAML_INVALID` |
 | Replayed assertion ID | `Replay` | `HEARTH_SAML_INVALID` |
 | Audience, Issuer, Destination or `InResponseTo` mismatch | `AudienceMismatch`, `IssuerMismatch`, `DestinationMismatch`, `InvalidAuthnRequest` | `HEARTH_SAML_INVALID` |
+| The provider answered that it refused the sign-in | `ProviderRefused` | `HEARTH_SAML_INVALID` |
+| A step that does not fit the state of the realm's SAML signing key | `NoSigningKey`, `NoKeyWaiting`, `KeyWaiting` | `HEARTH_SAML_KEY_STEP` |
 | IdP metadata fetch failed | `MetadataFetch` | `HEARTH_SAML_METADATA_FETCH_FAILED` |
 | Unknown IdP for the realm | `UnknownIdp` | `HEARTH_SAML_ENTITY_NOT_FOUND` |
 

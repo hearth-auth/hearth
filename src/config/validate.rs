@@ -636,10 +636,10 @@ pub fn registration_warnings(config: &Config) -> Vec<String> {
         if open && realm.requires_a_user_attribute() {
             warnings.push(format!(
                 "realms.{name}.auth.registration lets people register, and \
-                 realms.{name}.attribute_definitions.users has a required attribute. The \
+                 realms.{name}.attribute_definitions.users has a required attribute without `ask_user`. The \
                  registration page cannot ask for it, so the realm offers no registration, and a \
-                 first sign-in with a mail link or a provider creates no account. Remove \
-                 `required`, or set `registration` to `disabled` and create the accounts yourself"
+                 first sign-in with a mail link or a provider creates no account. Set \
+                 `ask_user: true` on it, or set `registration` to `disabled` and create the accounts yourself"
             ));
         }
     }

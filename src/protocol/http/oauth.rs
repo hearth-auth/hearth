@@ -27,7 +27,7 @@ use super::{auth, require_app_admin};
 use authorize::{authorize, authorize_browser_redirect, pushed_authorization_request};
 use client_auth::{
     backfill_client_id, invalid_client_response, parse_basic_auth, refresh_error_to_response,
-    resolve_client_credentials, screen_presented_assertion, token_error_to_response,
+    resolve_client_credentials, screen_presented_assertion, token_error_response,
     verify_assertion_client, verify_endpoint_client_or_assertion, RequestBudget,
     GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
 };
@@ -117,8 +117,8 @@ fn endpoints() -> axum::Router<Arc<AppState>> {
                 .route_layer(DefaultBodyLimit::max(super::BODY_LIMIT_SMALL))
                 .route_layer(axum::middleware::map_response(allow_any_origin)),
         )
-        .route("/userinfo", get(userinfo).post(userinfo))
-        .route("/v1/me/permissions", get(me_permissions))
+        .route("/userinfo", get(userinfo).post(userinfo).options(preflight))
+        .route("/v1/me/permissions", get(me_permissions).options(preflight))
         .route(
             "/oauth/authorize",
             post(oauth_decide_permission)
@@ -198,6 +198,26 @@ fn is_form_urlencoded(headers: &HeaderMap) -> bool {
         })
 }
 
+fn invalid_request(description: &str) -> Response {
+    refused_body(StatusCode::BAD_REQUEST, description)
+}
+
+fn refused_body(status: StatusCode, description: &str) -> Response {
+    let status = match status {
+        StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE => status,
+        _ => StatusCode::BAD_REQUEST,
+    };
+    (
+        status,
+        Json(serde_json::json!({
+            "error": "invalid_request",
+            "error_description": description,
+            "error_code": crate::protocol::error_codes::INVALID_INPUT,
+        })),
+    )
+        .into_response()
+}
+
 pub(super) struct JsonOrForm<T>(pub(super) T);
 
 impl<T, S> axum::extract::FromRequest<S> for JsonOrForm<T>
@@ -211,22 +231,16 @@ where
         if is_form_urlencoded(req.headers()) {
             let bytes = axum::body::Bytes::from_request(req, state)
                 .await
-                .map_err(axum::response::IntoResponse::into_response)?;
-            let value = serde_urlencoded::from_bytes::<T>(&bytes).map_err(|e| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": e.to_string(),
-                    })),
-                )
-                    .into_response()
-            })?;
+                .map_err(|e| refused_body(e.status(), &e.body_text()))?;
+            let value = serde_urlencoded::from_bytes::<T>(&bytes)
+                .map_err(|e| invalid_request(&e.to_string()))?;
             Ok(JsonOrForm(value))
+        } else if !req.headers().contains_key(axum::http::header::CONTENT_TYPE) {
+            Err(invalid_request("the request has no Content-Type"))
         } else {
             let Json(value) = Json::<T>::from_request(req, state)
                 .await
-                .map_err(axum::response::IntoResponse::into_response)?;
+                .map_err(|e| refused_body(e.status(), &e.body_text()))?;
             Ok(JsonOrForm(value))
         }
     }
@@ -234,10 +248,17 @@ where
 
 const MAGIC_LINK_GRANT_TYPE: &str = "urn:hearth:grant-type:magic-link";
 
+struct MagicLinkRedemption<'a> {
+    token: &'a str,
+    client_id: crate::core::ClientId,
+    scope: &'a str,
+    dpop_jkt: Option<String>,
+}
+
 async fn exchange_magic_link(
     state: &Arc<AppState>,
     realm_id: &crate::core::RealmId,
-    token: &str,
+    link: MagicLinkRedemption<'_>,
     client_ip: Option<&str>,
     user_agent: Option<&str>,
 ) -> Result<crate::identity::TokenPair, crate::identity::IdentityError> {
@@ -249,11 +270,31 @@ async fn exchange_magic_link(
     if !realm.is_some_and(|realm| realm.config().allows_auth_method("magic_link")) {
         return Err(crate::identity::IdentityError::MagicLinkTokenInvalid);
     }
+    let requested: Vec<String> = link.scope.split_whitespace().map(str::to_string).collect();
+    let check_scope = |user_id: crate::core::UserId| {
+        let (app, scope) = (&link.client_id, link.scope);
+        let named = !requested.is_empty();
+        async move {
+            if named {
+                state
+                    .identity
+                    .authorization_scopes(realm_id, &user_id, app, scope, None, None)
+                    .await?;
+            }
+            Ok::<_, crate::identity::IdentityError>(())
+        }
+    };
+    if let Ok(Some(user_id)) = state.identity.magic_link_user(realm_id, link.token).await {
+        check_scope(user_id).await?;
+    }
     let crate::identity::MagicLinkSignIn {
         user_id,
         access_generation,
         ..
-    } = state.identity.redeem_magic_link(realm_id, token).await?;
+    } = state
+        .identity
+        .redeem_magic_link(realm_id, link.token)
+        .await?;
     let user = state
         .identity
         .get_user(realm_id, &user_id)?
@@ -263,6 +304,14 @@ async fn exchange_magic_link(
             actions: user.required_actions().to_vec(),
         });
     }
+    if state
+        .identity
+        .effective_mfa_requirement(realm_id, &user_id, Some(&link.client_id))
+        .await?
+    {
+        return Err(crate::identity::IdentityError::MfaRequired);
+    }
+    check_scope(user_id.clone()).await?;
     let session = state
         .identity
         .start_session(
@@ -279,7 +328,17 @@ async fn exchange_magic_link(
         .await?;
     let tokens = state
         .identity
-        .issue_tokens(realm_id, &user_id, session.id())
+        .issue_tokens_with_context(
+            realm_id,
+            &user_id,
+            session.id(),
+            &crate::identity::TokenIssuanceContext {
+                client_id: Some(link.client_id),
+                granted_scopes: requested.into_iter().collect(),
+                dpop_jkt: link.dpop_jkt,
+                ..Default::default()
+            },
+        )
         .await?;
     crate::metrics::metrics()
         .tokens_issued_total

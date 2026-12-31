@@ -1,7 +1,18 @@
+use axum::extract::{FromRequestParts, Query};
+use axum::http::request::Parts;
+use axum::http::{header, HeaderValue};
+use axum::response::{IntoResponse, Response};
+use axum::Json;
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::protocol::scim::error::ScimError;
+
+pub const MEDIA_TYPE: HeaderValue = HeaderValue::from_static("application/scim+json");
+
 pub const USER_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:User";
+
+pub const ENTERPRISE_SCHEMA: &str = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
 
 pub const GROUP_SCHEMA: &str = "urn:ietf:params:scim:schemas:core:2.0:Group";
 
@@ -167,6 +178,49 @@ impl<T: Serialize> ListResponse<T> {
         }
     }
 }
+
+impl<T: Serialize> IntoResponse for ListResponse<T> {
+    fn into_response(self) -> Response {
+        scim_json(&self)
+    }
+}
+
+pub fn scim_json(body: &impl Serialize) -> Response {
+    ([(header::CONTENT_TYPE, MEDIA_TYPE)], Json(body)).into_response()
+}
+
+#[derive(Deserialize)]
+struct ListParameters {
+    filter: Option<String>,
+    #[serde(rename = "startIndex")]
+    start_index: Option<i64>,
+    count: Option<i64>,
+}
+
+#[derive(Debug)]
+pub struct ListQuery {
+    pub filter: Option<String>,
+    pub start: usize,
+    pub count: usize,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ListQuery {
+    type Rejection = ScimError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ScimError> {
+        let Query(asked) = Query::<ListParameters>::from_request_parts(parts, state)
+            .await
+            .map_err(|e| ScimError::invalid_value(e.body_text()))?;
+        Ok(Self {
+            filter: asked.filter,
+            start: usize::try_from(asked.start_index.unwrap_or(1).max(1)).unwrap_or(usize::MAX),
+            count: usize::try_from(asked.count.unwrap_or(100).clamp(0, MAX_COUNT))
+                .unwrap_or_default(),
+        })
+    }
+}
+
+const MAX_COUNT: i64 = 200;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct PatchOp {

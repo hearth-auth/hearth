@@ -134,8 +134,8 @@ pub async fn sp_acs(
         let for_browser =
             |answer| for_browser(&headers, &realm_name, bag.return_to.as_deref(), answer);
 
-        if let Ok(false) = parse_response(&xml).map(|answer| answer.is_success()) {
-            audit_saml_failure(&caller, &realm, "status", "").await;
+        if let Some(reason) = refused_by_provider(&xml, &idp_cfg.name) {
+            audit_saml_failure(&caller, &realm, reason, "").await;
             return super::federation::login_error(
                 &realm_name,
                 "federation_denied",
@@ -276,6 +276,12 @@ fn saml_idp_config(
     }
 }
 
+fn refused_by_provider(xml: &[u8], idp: &str) -> Option<&'static str> {
+    let refusal = parse_response(xml).ok()?.refusal()?;
+    tracing::warn!(idp, error = %refusal, "SAML sign-in refused");
+    Some(refusal.category())
+}
+
 async fn accept_saml_assertion(
     state: &Arc<WebState>,
     caller: &IdentityFacade,
@@ -322,7 +328,9 @@ async fn accept_saml_assertion(
         Ok(o) => o,
         Err(e) => {
             tracing::warn!(error = %e, "SAML identity resolution failed");
-            audit_saml_failure(caller, realm, "link", &assertion.id).await;
+            if e.is_refusal() {
+                audit_saml_failure(caller, realm, "link", &assertion.id).await;
+            }
             let code = super::federation::link_error_code(&e);
             return super::federation::login_error(realm_name, code, Some(&return_to));
         }
@@ -356,7 +364,7 @@ async fn accept_saml_assertion(
             assertion_id = %assertion.id,
             "SAML assertion accepted; login pending a further step"
         );
-    } else {
+    } else if !response.status().is_server_error() {
         audit_saml_failure(caller, realm, "session", &assertion.id).await;
     }
     response
@@ -375,10 +383,14 @@ async fn consume_saml_assertion(
             noa.as_micros() / 1_000_000
         })
         .saturating_add(SAML_ASSERTION_SENTINEL_SKEW_SECS);
-    if let Err(_e) = caller
+    if let Err(e) = caller
         .mark_saml_assertion_consumed(realm, &bag.idp_id, &assertion.id, sentinel_expiry_secs)
         .await
     {
+        if !e.is_refusal() {
+            tracing::error!(error = %e, "the SAML assertion could not be marked as used");
+            return Err(saml_endpoint_error(&e));
+        }
         audit_saml_failure(caller, realm, "replay", &assertion.id).await;
         return Err(saml_refusal(SamlError::Replay));
     }
@@ -764,21 +776,12 @@ fn loopback_base_url_from_host(headers: &axum::http::HeaderMap) -> Option<String
     }
 }
 
-fn realm_base_url_from_headers(
+pub(super) fn realm_base_url_from_headers(
     state: &WebState,
     headers: &axum::http::HeaderMap,
     realm_name: &str,
 ) -> Option<String> {
     trusted_base_url(state, headers).map(|base| format!("{base}/ui/realms/{realm_name}"))
-}
-
-pub(crate) fn acs_url(
-    state: &WebState,
-    headers: &axum::http::HeaderMap,
-    realm_name: &str,
-) -> Option<String> {
-    realm_base_url_from_headers(state, headers, realm_name)
-        .map(|realm_url| format!("{realm_url}/federation/saml/acs"))
 }
 
 #[cfg(test)]

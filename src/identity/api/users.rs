@@ -3,8 +3,8 @@ use crate::core::{PageRequest, PagedResult, RealmId, UserId};
 use crate::identity::federation::{ExternalIdentity, FederatedAddress};
 use crate::identity::{
     BeforeUserWrite, BulkResult, CleartextPassword, CreateScimUserRequest, CreateUserRequest,
-    DeclaredUser, DemoSeedOutcome, DemoSeedSpec, IdentityError, UpdateScimUserRequest,
-    UpdateUserRequest, User, UserStatus,
+    DeclaredUser, DemoSeedOutcome, DemoSeedSpec, IdentityError, ScimUserChange,
+    UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::rbac::OperatorTurn;
 
@@ -88,7 +88,7 @@ pub trait UserEngine: Send + Sync {
         user_id: &UserId,
         request: &UpdateScimUserRequest,
         turn: Option<&OperatorTurn>,
-    ) -> Result<User, IdentityError>;
+    ) -> Result<ScimUserChange, IdentityError>;
 
     fn delete_user(&self, realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
 
@@ -123,6 +123,13 @@ pub trait UserEngine: Send + Sync {
         request: &UpdateUserRequest,
         audit_ctx: &AuditContext,
     ) -> Result<User, IdentityError>;
+
+    fn complete_profile(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        answers: &std::collections::BTreeMap<String, String>,
+    ) -> Result<bool, IdentityError>;
 
     fn delete_user_attributed(
         &self,

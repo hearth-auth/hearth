@@ -50,7 +50,8 @@ pub(super) fn build_router(
             Arc::clone(&onboarding.email_service),
             onboarding.data_dir.clone(),
         )
-        .with_dev_mode(config.dev_mode),
+        .with_dev_mode(config.dev_mode)
+        .with_enabled(config.onboarding.enabled),
     );
     let app_state = app_state(config, node, engines, audit_chain, &guards, onboarding);
 
@@ -105,14 +106,9 @@ pub(super) fn build_router(
 
     let reload_notify = Arc::new(Notify::new());
 
-    let reload_config_path: Option<PathBuf> = config_path.map(PathBuf::from).or_else(|| {
-        let default = PathBuf::from("hearth.yaml");
-        if default.exists() {
-            Some(default)
-        } else {
-            None
-        }
-    });
+    let reload_config_path: Option<PathBuf> = config_path
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("hearth.yaml")).filter(|path| path.exists()));
 
     web_state = web_state
         .with_theme_css(global_theme_css)

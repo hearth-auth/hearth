@@ -1090,6 +1090,12 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
                 .route_layer(cont.clone()),
         )
         .route(
+            "/required-action/COMPLETE_PROFILE",
+            axum::routing::get(required_action::complete_profile_page)
+                .post(required_action::complete_profile_submit)
+                .route_layer(cont.clone()),
+        )
+        .route(
             "/required-action/ENROLL_EMAIL_OTP",
             axum::routing::get(required_action::enroll_email_otp_page),
         )

@@ -1,6 +1,6 @@
 # Hearth REST API Error Codes
 
-All Hearth REST error responses include a stable `error_code` field alongside the human-readable `error` message. Clients should branch on `error_code`, not on the `error` string.
+Hearth's REST error responses have an `error` and, for almost every refusal, a stable `error_code`. Branch on `error_code` where the answer has one. At the OAuth endpoints (`/token`, `/as/par`, `/revoke`, `/introspect`, `/device_authorization`) the `error` is the value that the OAuth standards name, such as `invalid_grant`, so an OAuth library can branch on it.
 
 ## Response Shape
 
@@ -33,7 +33,13 @@ For server-side (5xx) errors, `error_code` is `null` — internal detail is neve
 | `HEARTH_INVALID_CLIENT` | OAuth client not recognized or misconfigured. |
 | `HEARTH_INVALID_GRANT` | Authorization grant is invalid, expired, or already consumed. |
 | `HEARTH_INVALID_REDIRECT_URI` | Redirect URI does not match any registered URI for the client. |
-| `HEARTH_UNSUPPORTED_GRANT_TYPE` | Grant type not supported for this client. |
+| `HEARTH_UNSUPPORTED_GRANT_TYPE` | With `error=unauthorized_client`: the client may not use this grant type. With `error=unsupported_grant_type`: Hearth does not know the grant type. |
+| `HEARTH_INVALID_CLIENT_ASSERTION` | The `client_assertion` of a `private_key_jwt` client is not valid. |
+| `HEARTH_JWT_BEARER_ASSERTION_INVALID` | The `assertion` of a `jwt-bearer` grant is not valid. |
+| `invalid_scope` | The request names a scope that the realm does not know, or that the client did not declare. |
+| `invalid_target` | The `resource` or `audience` is not one that the client may ask for. |
+| `invalid_dpop_proof` | The DPoP proof is missing, not valid, or made with another key. |
+| `use_dpop_nonce` | Send the DPoP proof again with the nonce of the `DPoP-Nonce` response header. |
 
 ### MFA
 
@@ -241,5 +247,5 @@ whose target state already holds is not refused: it answers success.
 
 - Error codes are **additive** — new codes are added without breaking existing clients.
 - `error_code` is `null` for all 5xx server errors. Clients should treat `null` as an opaque server failure.
-- The `error` string is for display purposes only and may change. Always branch on `error_code`.
+- Outside the OAuth endpoints the `error` string is for display only and may change.
 - Source of truth: [`src/protocol/error_codes.rs`](../../src/protocol/error_codes.rs).

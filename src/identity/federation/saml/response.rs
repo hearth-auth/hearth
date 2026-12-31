@@ -472,17 +472,25 @@ impl SamlResponse {
         self.status_code.ends_with("status:Success")
     }
 
+    #[must_use]
+    pub fn refusal(&self) -> Option<SamlError> {
+        if self.is_success() {
+            return None;
+        }
+        let codes = [Some(&self.status_code), self.status_detail.as_ref()];
+        let names: Vec<&str> = codes
+            .into_iter()
+            .flatten()
+            .map(|c| status_name(c))
+            .collect();
+        Some(SamlError::ProviderRefused {
+            status: names.join(", "),
+        })
+    }
+
     pub(super) fn assertions_of_success(&self) -> Result<&[Assertion], IdentityError> {
-        if !self.is_success() {
-            let codes = [Some(&self.status_code), self.status_detail.as_ref()];
-            let names: Vec<&str> = codes
-                .into_iter()
-                .flatten()
-                .map(|c| status_name(c))
-                .collect();
-            return Err(IdentityError::Saml(SamlError::ProviderRefused {
-                status: names.join(", "),
-            }));
+        if let Some(refusal) = self.refusal() {
+            return Err(IdentityError::Saml(refusal));
         }
         if self.assertions.is_empty() {
             return Err(parse_err("no assertion in Response"));

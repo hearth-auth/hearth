@@ -2,7 +2,9 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::config::ConfigError;
 use crate::core::hide_backup_tokens;
+use crate::webhook::OutboundPolicy;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -49,6 +51,50 @@ pub struct SecurityYaml {
     pub cross_realm_aggregation_cap: CrossRealmAggCapYaml,
     #[serde(default)]
     pub adaptive_backoff: AdaptiveBackoffYaml,
+    #[serde(default)]
+    pub login_providers: LoginProvidersYaml,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginProvidersYaml {
+    #[serde(default)]
+    pub allowed_networks: Vec<String>,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
+
+fn read_ca_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::metadata(path)?;
+    if !file.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    if file.len() > MAX_CA_FILE_BYTES {
+        return Err(std::io::Error::other("the file is larger than 1 MiB"));
+    }
+    std::fs::read(path)
+}
+
+impl LoginProvidersYaml {
+    pub fn policy(&self) -> Result<OutboundPolicy, ConfigError> {
+        let refused = |key: &str, reason: String| ConfigError::ValidationError {
+            field: format!("security.login_providers.{key}"),
+            reason,
+        };
+        OutboundPolicy::new(&self.allowed_networks, None)
+            .map_err(|e| refused("allowed_networks", e))?;
+        let ca =
+            match &self.ca_file {
+                None => None,
+                Some(path) => Some(read_ca_file(path).map_err(|e| {
+                    refused("ca_file", format!("cannot read {}: {e}", path.display()))
+                })?),
+            };
+        OutboundPolicy::new(&self.allowed_networks, ca.as_deref())
+            .map_err(|e| refused("ca_file", e))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -322,6 +368,7 @@ impl Default for SecurityYaml {
             outbound_volume_shield: OutboundVolumeShieldYaml::default(),
             cross_realm_aggregation_cap: CrossRealmAggCapYaml::default(),
             adaptive_backoff: AdaptiveBackoffYaml::default(),
+            login_providers: LoginProvidersYaml::default(),
         }
     }
 }

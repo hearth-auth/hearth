@@ -135,6 +135,7 @@ outside = [
     "src/identity/engine/passkeys.rs",
     "src/identity/engine/password_reset.rs",
     "src/identity/engine/passwords.rs",
+    "src/identity/engine/profile.rs",
     "src/identity/engine/prompt_none.rs",
     "src/identity/engine/protected_resources.rs",
     "src/identity/engine/rate_limit.rs",
@@ -146,6 +147,7 @@ outside = [
     "src/identity/engine/registration.rs",
     "src/identity/engine/required_actions.rs",
     "src/identity/engine/restore_records.rs",
+    "src/identity/engine/passkey_prompt.rs",
     "src/identity/engine/retired_keys.rs",
     "src/identity/engine/saml.rs",
     "src/identity/engine/scim_ids.rs",
@@ -182,6 +184,7 @@ outside = [
     "src/identity/operator_token.rs",
     "src/identity/otp.rs",
     "src/identity/paging.rs",
+    "src/identity/passkey_prompt.rs",
     "src/identity/prelude.rs",
     "src/identity/ra_token.rs",
     "src/identity/realm_limits.rs",
@@ -633,6 +636,7 @@ files = [
     "src/config/durations.rs",
     "src/config/editor.rs",
     "src/config/logo.rs",
+    "src/config/provider_advice.rs",
     "src/config/restart.rs",
 ]
 lib_tests = ["config"]

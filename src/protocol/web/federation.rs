@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::identity::federation::http::provider_text;
 use crate::identity::federation::{
     compute_federation_state_mac, placeholder_address, verify_federation_state_mac,
     ExternalIdentity, FederatedAddress, FederationOutcome, FederationService, FreshSignIn, IdpKind,
@@ -65,6 +66,8 @@ pub struct CallbackQuery {
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
+    pub error_description: Option<String>,
+    #[serde(default)]
     pub iss: Option<String>,
 }
 
@@ -75,6 +78,8 @@ pub struct CallbackForm {
     pub code: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
     #[serde(default)]
     pub iss: Option<String>,
     #[serde(default)]
@@ -251,7 +256,7 @@ pub async fn callback_scoped(
         &idp_name,
         q.state,
         q.code,
-        q.error,
+        q.error.map(|error| (error, q.error_description)),
         q.iss,
         None,
     )
@@ -284,7 +289,7 @@ pub async fn callback_scoped_post(
         &idp_name,
         f.state,
         f.code,
-        f.error,
+        f.error.map(|error| (error, f.error_description)),
         f.iss,
         f.user,
     )
@@ -301,13 +306,19 @@ async fn callback_impl(
     idp_name: &str,
     state_token: String,
     code: Option<String>,
-    error: Option<String>,
+    error: Option<(String, Option<String>)>,
     iss: Option<String>,
     user_json: Option<String>,
 ) -> Response {
     let begun_here = began_in_this_browser(&state, headers, &state_token);
-    if error.is_some() {
+    if let Some((error, description)) = error {
         let begun = if begun_here {
+            tracing::warn!(
+                realm = realm_name,
+                idp = idp_name,
+                error = %provider_text(&error, description.as_deref()),
+                "the provider sent the user back without a sign-in"
+            );
             state
                 .identity
                 .take_federation_state(&realm_id, &state_token)
@@ -318,7 +329,12 @@ async fn callback_impl(
         };
         let return_to = begun.as_ref().map(|bag| bag.return_to.as_str());
         let answer = login_error(realm_name, "federation_denied", return_to);
-        return refused(&realm_id, "denied", answer);
+        let reason = if error == "access_denied" {
+            "denied"
+        } else {
+            "provider_refused"
+        };
+        return refused(&realm_id, reason, answer);
     }
 
     let secure = state.is_secure_request(headers);
@@ -365,9 +381,20 @@ async fn callback_impl(
     {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!(error = %e, "federation callback failed");
+            tracing::warn!(
+                realm = realm_name,
+                idp = idp_name,
+                error = %e,
+                "federation callback failed"
+            );
             let answer = login_error(realm_name, link_error_code(&e), None);
-            return refused_by(&e, &realm_id, "rejected", answer);
+            let reason = match &e {
+                IdentityError::FederationTokenVerificationFailed { reason, .. } => reason,
+                IdentityError::FederationUpstreamError { .. } => "provider_error",
+                IdentityError::FederationSignInNotFresh => "not_fresh",
+                _ => "rejected",
+            };
+            return refused_by(&e, &realm_id, reason, answer);
         }
     };
 
@@ -816,7 +843,7 @@ fn jit_display_name(identity: &ExternalIdentity) -> String {
 
 pub(super) fn build_service(state: &WebState, realm_name: &str) -> FederationService {
     let redirect_uri = state.federation_callback_url(realm_name);
-    FederationService::new(&state.identity.clone(), state.outgoing_http(), redirect_uri)
+    FederationService::new(&state.identity.clone(), state.provider_http(), redirect_uri)
 }
 
 async fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name: &str) -> bool {

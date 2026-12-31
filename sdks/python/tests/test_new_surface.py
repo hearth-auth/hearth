@@ -820,11 +820,15 @@ class TestMagicLink:
         from hearth.client import HearthClient
 
         HearthClient(
-            "http://localhost:8420", realm_id="realm-1", client_id="cid"
+            "http://localhost:8420",
+            realm_id="realm-1",
+            client_id="cid",
+            client_secret="sec",
         ).exchange_magic_link("magic-token-xyz")
         assert "grant_type=urn%3Ahearth%3Agrant-type%3Amagic-link" in captured["body"]
         assert "token=magic-token-xyz" in captured["body"]
         assert "client_id=cid" in captured["body"]
+        assert "client_secret=sec" in captured["body"]
 
     def test_exchange_raises_hearth_error_on_invalid_token(self, respx_mock):
         from hearth.errors import HearthError

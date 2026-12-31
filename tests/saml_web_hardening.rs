@@ -1437,6 +1437,7 @@ fn a_cancelled_saml_sign_in_returns_to_the_login_page() {
         location_of(&resp),
         "/ui/realms/demo/login?error=federation_denied&return_to=%2Fui%2Faccount"
     );
+    one_failure(&corp, "refused by the provider", "provider_refused");
 }
 
 fn failures(corp: &Corp) -> Vec<hearth::audit::AuditEvent> {

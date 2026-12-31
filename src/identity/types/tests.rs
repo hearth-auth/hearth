@@ -572,6 +572,7 @@ fn user_with_empty_required_actions_omits_field_in_json() {
 #[test]
 fn pending_authorization_request_serde_round_trip() {
     let pending = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: RealmId::generate(),

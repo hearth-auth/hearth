@@ -437,6 +437,7 @@ fn pushed_uri(rig: &Rig, prompt: Option<&str>, max_age: Option<u32>) -> String {
                 prompt: prompt.map(str::to_string),
                 max_age,
                 id_token_hint: None,
+                login_hint: None,
             },
         )
         .expect("push");

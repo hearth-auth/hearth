@@ -145,6 +145,16 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         Ok(MagicLinkResponse::new(token))
     }
 
+    fn magic_link_user(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Option<UserId>, IdentityError> {
+        let mut named = None;
+        self.live_magic_link(realm_id, &Self::sha256_hex(token.as_bytes()), &mut named)?;
+        Ok(named)
+    }
+
     fn redeem_magic_link(
         &self,
         realm_id: &RealmId,
@@ -529,25 +539,20 @@ impl EmbeddedIdentityEngine {
         Ok(mapping)
     }
 
-    fn redeem_link_of(
+    fn live_magic_link(
         &self,
         realm_id: &RealmId,
-        token: &str,
+        token_hash: &str,
         named: &mut Option<UserId>,
-    ) -> Result<MagicLinkSignIn, IdentityError> {
-        let token_hash = Self::sha256_hex(token.as_bytes());
-        let key = keys::encode_magic_link_token(&token_hash);
-
-        let lock = self.token_redemption_lock(&token_hash);
-        let _guard = lock.hold();
-
+    ) -> Result<StoredMagicLink, IdentityError> {
+        let key = keys::encode_magic_link_token(token_hash);
         let bytes = self
             .storage
             .get(realm_id, &key)
             .map_err(Self::storage_err)?
             .ok_or(IdentityError::MagicLinkTokenInvalid)?;
 
-        let mut stored: StoredMagicLink =
+        let stored: StoredMagicLink =
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
@@ -563,7 +568,7 @@ impl EmbeddedIdentityEngine {
 
         if stored.used
             || !self.realm_admits_magic_link(realm_id, stored.purpose)?
-            || self.magic_link_is_overtaken(realm_id, &stored.email, &token_hash)?
+            || self.magic_link_is_overtaken(realm_id, &stored.email, token_hash)?
         {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
@@ -582,7 +587,22 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::MagicLinkTokenInvalid);
             }
         }
+        Ok(stored)
+    }
 
+    fn redeem_link_of(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+        named: &mut Option<UserId>,
+    ) -> Result<MagicLinkSignIn, IdentityError> {
+        let token_hash = Self::sha256_hex(token.as_bytes());
+
+        let lock = self.token_redemption_lock(&token_hash);
+        let _guard = lock.hold();
+
+        let mut stored = self.live_magic_link(realm_id, &token_hash, named)?;
+        let expiry_micros = self.magic_link_expiry_micros(realm_id, stored.purpose)?;
         if !self.claim_single_use(
             realm_id,
             &keys::encode_consumed_magic_link(&token_hash),
@@ -597,7 +617,11 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
         self.storage
-            .put(realm_id, &key, &updated_bytes)
+            .put(
+                realm_id,
+                &keys::encode_magic_link_token(&token_hash),
+                &updated_bytes,
+            )
             .map_err(Self::storage_err)?;
 
         if let Some(user_id) = named {

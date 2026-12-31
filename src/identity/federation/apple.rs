@@ -7,10 +7,8 @@ use serde::{Deserialize, Serialize};
 use crate::core::Timestamp;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::fresh::auth_time;
-use crate::identity::federation::http::{FedHttpRequest, FederationHttpTransport};
-use crate::identity::federation::oidc::{
-    audience_contains, verify_rs256, IdpAudience, Jwk, JwksDoc,
-};
+use crate::identity::federation::http::{post_form, request_json, FederationHttpTransport};
+use crate::identity::federation::oidc::{signed_payload, verify_id_token_claims, IdTokenClaims};
 use crate::identity::federation::types::{
     AppleConfig, ExternalIdentity, IdpConfig, IdpKind, StateBag,
 };
@@ -97,68 +95,30 @@ impl IdpConnector for AppleConnector {
             .append_pair("client_id", &self.config.client_id)
             .append_pair("client_secret", &client_secret)
             .finish();
-        let token_resp = self.http.send(&FedHttpRequest {
-            method: "POST",
-            url: self.config.token_endpoint.clone(),
-            headers: vec![("Accept".to_string(), "application/json".to_string())],
-            body: body.into_bytes(),
-            content_type: Some("application/x-www-form-urlencoded".to_string()),
-        })?;
-        if token_resp.status < 200 || token_resp.status >= 300 {
-            return Err(IdentityError::FederationUpstreamError {
-                provider: IdpKind::Apple.label().to_string(),
-                reason: format!("token endpoint returned {}", token_resp.status),
-            });
-        }
-
         #[derive(Deserialize)]
         struct TokenResponse {
             id_token: String,
         }
-        let parsed: TokenResponse = serde_json::from_str(&token_resp.body).map_err(|e| {
-            IdentityError::FederationUpstreamError {
-                provider: IdpKind::Apple.label().to_string(),
-                reason: format!("invalid token response: {e}"),
-            }
-        })?;
-
-        let (header_b64, payload_b64, _) = split_jwt(&parsed.id_token)?;
-        let header: JwtHeader = serde_json::from_slice(
-            &URL_SAFE_NO_PAD
-                .decode(header_b64)
-                .map_err(|_| IdentityError::FederationTokenVerificationFailed)?,
-        )
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-        if header.alg != "RS256" {
-            return Err(IdentityError::FederationTokenVerificationFailed);
-        }
-
-        let jwks = fetch_apple_jwks(&self.config, &*self.http)?;
-        let key = select_jwk(&jwks, header.kid.as_deref())
-            .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-        verify_rs256(&parsed.id_token, key)
-            .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-        let payload_bytes = URL_SAFE_NO_PAD
-            .decode(payload_b64)
-            .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-        let claims: AppleIdTokenClaims = serde_json::from_slice(&payload_bytes)
-            .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-        verify_apple_claims(&claims, &self.config, state, now.as_secs())?;
+        let tokens: TokenResponse = request_json(
+            &*self.http,
+            IdpKind::Apple,
+            "token endpoint",
+            &post_form(&self.config.token_endpoint, body),
+        )?;
+        let claims: IdTokenClaims = signed_payload(&self.config, &*self.http, &tokens.id_token)?;
+        verify_id_token_claims(&claims, &self.config, state, now.as_secs())?;
 
         let (first_name, last_name) = extract_name(state.apple_user_json.as_deref());
 
         let email = claims.email.clone().unwrap_or_default();
-        let email_verified = claims.email_verified_as_bool().unwrap_or(false);
+        let email_verified = claims.email_verified.unwrap_or(false);
         let display_name = build_display_name(first_name.as_deref(), last_name.as_deref(), &email);
 
         Ok(ExternalIdentity {
             idp_id: self.config.id.clone(),
             issuer: self.config.issuer.clone(),
             session_until: None,
-            authenticated_at: auth_time(&payload_bytes, now),
+            authenticated_at: auth_time(claims.auth_time, now),
             external_sub: claims.sub.clone(),
             email,
             email_verified,
@@ -266,116 +226,6 @@ fn pem_to_der(pem: &str) -> Result<Vec<u8>, IdentityError> {
         })
 }
 
-fn select_jwk<'a>(jwks: &'a JwksDoc, kid: Option<&str>) -> Option<&'a Jwk> {
-    if let Some(k) = kid {
-        jwks.keys.iter().find(|j| j.kid.as_deref() == Some(k))
-    } else if jwks.keys.len() == 1 {
-        jwks.keys.first()
-    } else {
-        None
-    }
-}
-
-fn fetch_apple_jwks(
-    cfg: &IdpConfig,
-    http: &dyn FederationHttpTransport,
-) -> Result<JwksDoc, IdentityError> {
-    let url = cfg
-        .jwks_uri
-        .as_deref()
-        .ok_or_else(|| IdentityError::FederationUpstreamError {
-            provider: IdpKind::Apple.label().to_string(),
-            reason: "Apple IdP config has no jwks_uri".to_string(),
-        })?;
-    let resp = http.send(&FedHttpRequest {
-        method: "GET",
-        url: url.to_string(),
-        headers: vec![("Accept".to_string(), "application/json".to_string())],
-        body: Vec::new(),
-        content_type: None,
-    })?;
-    if resp.status < 200 || resp.status >= 300 {
-        return Err(IdentityError::FederationUpstreamError {
-            provider: IdpKind::Apple.label().to_string(),
-            reason: format!("JWKS endpoint returned {}", resp.status),
-        });
-    }
-    serde_json::from_str(&resp.body).map_err(|e| IdentityError::FederationUpstreamError {
-        provider: IdpKind::Apple.label().to_string(),
-        reason: format!("invalid JWKS document: {e}"),
-    })
-}
-
-#[derive(Debug, Deserialize)]
-struct AppleIdTokenClaims {
-    iss: String,
-    sub: String,
-    #[serde(default)]
-    aud: Option<IdpAudience>,
-    exp: i64,
-    #[serde(default)]
-    nbf: Option<i64>,
-    #[serde(default)]
-    azp: Option<String>,
-    #[serde(default)]
-    nonce: Option<String>,
-    #[serde(default)]
-    email: Option<String>,
-    #[serde(default)]
-    email_verified: Option<AppleEmailVerified>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum AppleEmailVerified {
-    Flag(bool),
-    Text(String),
-    Other(serde::de::IgnoredAny),
-}
-
-impl AppleIdTokenClaims {
-    fn email_verified_as_bool(&self) -> Option<bool> {
-        match &self.email_verified {
-            Some(AppleEmailVerified::Flag(b)) => Some(*b),
-            Some(AppleEmailVerified::Text(s)) => Some(s == "true"),
-            Some(AppleEmailVerified::Other(_)) | None => None,
-        }
-    }
-}
-
-fn verify_apple_claims(
-    claims: &AppleIdTokenClaims,
-    cfg: &IdpConfig,
-    state: &StateBag,
-    now_unix_secs: i64,
-) -> Result<(), IdentityError> {
-    if claims.iss != cfg.issuer {
-        return Err(IdentityError::FederationTokenVerificationFailed);
-    }
-    if !audience_contains(claims.aud.as_ref(), &cfg.client_id) {
-        return Err(IdentityError::FederationTokenVerificationFailed);
-    }
-    crate::identity::federation::oidc::verify_azp(
-        claims.aud.as_ref(),
-        claims.azp.as_deref(),
-        &cfg.client_id,
-    )?;
-    let leeway = i64::from(cfg.leeway_seconds);
-    if claims.exp.saturating_add(leeway) < now_unix_secs {
-        return Err(IdentityError::FederationTokenVerificationFailed);
-    }
-    if let Some(nbf) = claims.nbf {
-        if nbf > now_unix_secs + leeway {
-            return Err(IdentityError::FederationTokenVerificationFailed);
-        }
-    }
-    match claims.nonce.as_deref() {
-        Some(n) if n == state.nonce => {}
-        _ => return Err(IdentityError::FederationTokenVerificationFailed),
-    }
-    Ok(())
-}
-
 fn extract_name(user_json: Option<&str>) -> (Option<String>, Option<String>) {
     let json = match user_json {
         Some(j) if !j.is_empty() => j,
@@ -415,30 +265,6 @@ fn build_display_name(first: Option<&str>, last: Option<&str>, email: &str) -> S
             .map(|(local, _)| local.to_string())
             .unwrap_or_default(),
     }
-}
-
-fn split_jwt(jwt: &str) -> Result<(&str, &str, &str), IdentityError> {
-    let mut parts = jwt.splitn(3, '.');
-    let header = parts
-        .next()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let payload = parts
-        .next()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let sig = parts
-        .next()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    if parts.next().is_some() {
-        return Err(IdentityError::FederationTokenVerificationFailed);
-    }
-    Ok((header, payload, sig))
-}
-
-#[derive(Deserialize)]
-struct JwtHeader {
-    alg: String,
-    #[serde(default)]
-    kid: Option<String>,
 }
 
 #[cfg(test)]
@@ -739,7 +565,7 @@ mod tests {
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
         assert!(matches!(
             conn.exchange("code", &sample_state("n"), SystemClock.now()),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 
@@ -757,7 +583,7 @@ mod tests {
         let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
         assert!(matches!(
             conn.exchange("code", &sample_state("n"), SystemClock.now()),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 
@@ -787,18 +613,17 @@ mod tests {
         ));
     }
 
-    fn sample_apple_claims(nonce: &str, now: i64) -> AppleIdTokenClaims {
-        AppleIdTokenClaims {
-            iss: "https://appleid.apple.com".to_string(),
-            sub: "000abc.def123".to_string(),
-            aud: Some(IdpAudience::One("com.example.app".to_string())),
-            exp: now + 600,
-            nbf: None,
-            azp: None,
-            nonce: Some(nonce.to_string()),
-            email: Some("alice@privaterelay.appleid.com".to_string()),
-            email_verified: Some(AppleEmailVerified::Flag(true)),
-        }
+    fn sample_apple_claims(nonce: &str, now: i64) -> IdTokenClaims {
+        serde_json::from_value(serde_json::json!({
+            "iss": "https://appleid.apple.com",
+            "sub": "000abc.def123",
+            "aud": "com.example.app",
+            "exp": now + 600,
+            "nonce": nonce,
+            "email": "alice@privaterelay.appleid.com",
+            "email_verified": true,
+        }))
+        .expect("claims")
     }
 
     fn sample_apple_config_for_claims() -> IdpConfig {
@@ -812,7 +637,7 @@ mod tests {
         let cfg = sample_apple_config_for_claims();
         let state = sample_state("nnn");
         let claims = sample_apple_claims("nnn", 1_700_000_000);
-        verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).expect("valid");
+        verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).expect("valid");
     }
 
     #[test]
@@ -821,7 +646,7 @@ mod tests {
         let state = sample_state("nnn");
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
         claims.iss = "https://evil.example".to_string();
-        assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
+        assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
     #[test]
@@ -829,8 +654,10 @@ mod tests {
         let cfg = sample_apple_config_for_claims();
         let state = sample_state("nnn");
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
-        claims.aud = Some(IdpAudience::One("other.app".to_string()));
-        assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
+        claims.aud = Some(crate::identity::federation::oidc::IdpAudience::One(
+            "other.app".to_string(),
+        ));
+        assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
     #[test]
@@ -839,7 +666,7 @@ mod tests {
         let state = sample_state("nnn");
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
         claims.exp = 1_700_000_000;
-        assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_090).is_err());
+        assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_090).is_err());
     }
 
     #[test]
@@ -848,7 +675,7 @@ mod tests {
         let state = sample_state("nnn");
         let mut claims = sample_apple_claims("nnn", 1_700_000_000);
         claims.exp = i64::MAX;
-        verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).expect("not expired");
+        verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).expect("not expired");
     }
 
     #[test]
@@ -856,7 +683,7 @@ mod tests {
         let cfg = sample_apple_config_for_claims();
         let state = sample_state("expected");
         let claims = sample_apple_claims("different", 1_700_000_000);
-        assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
+        assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
     #[test]
@@ -865,38 +692,21 @@ mod tests {
         let state = sample_state("expected");
         let mut claims = sample_apple_claims("expected", 1_700_000_000);
         claims.nonce = None;
-        assert!(verify_apple_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
+        assert!(verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).is_err());
     }
 
     #[test]
-    fn email_verified_handles_string_true() {
-        let claims = AppleIdTokenClaims {
-            iss: "i".to_string(),
-            sub: "s".to_string(),
-            aud: None,
-            exp: 0,
-            nbf: None,
-            azp: None,
-            nonce: None,
-            email: None,
-            email_verified: Some(AppleEmailVerified::Text("true".to_string())),
-        };
-        assert_eq!(claims.email_verified_as_bool(), Some(true));
-    }
-
-    #[test]
-    fn email_verified_handles_string_false() {
-        let claims = AppleIdTokenClaims {
-            iss: "i".to_string(),
-            sub: "s".to_string(),
-            aud: None,
-            exp: 0,
-            nbf: None,
-            azp: None,
-            nonce: None,
-            email: None,
-            email_verified: Some(AppleEmailVerified::Text("false".to_string())),
-        };
-        assert_eq!(claims.email_verified_as_bool(), Some(false));
+    fn email_verified_may_be_a_flag_or_a_text() {
+        let cases = [
+            (r#""true""#, Some(true)),
+            (r#""false""#, Some(false)),
+            ("true", Some(true)),
+            ("1", None),
+        ];
+        for (sent, expected) in cases {
+            let json = format!(r#"{{"iss":"i","sub":"s","exp":0,"email_verified":{sent}}}"#);
+            let claims: IdTokenClaims = serde_json::from_str(&json).expect("claims");
+            assert_eq!(claims.email_verified, expected, "{sent}");
+        }
     }
 }

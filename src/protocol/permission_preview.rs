@@ -27,6 +27,7 @@ pub(crate) fn permissions_of_a_first_party_token(
             resource: None,
             mode: ScopeMode::Request,
             narrowed: false,
+            user_follows: false,
             tool_groups: &realm.config().tool_groups,
         },
     )?;

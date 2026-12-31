@@ -416,6 +416,7 @@ final class NewFlowsTest extends TestCase
         self::assertSame('urn:hearth:grant-type:magic-link', $params['grant_type']);
         self::assertSame('magic-token-xyz', $params['token']);
         self::assertSame('tc', $params['client_id']);
+        self::assertSame('sc', $params['client_secret']);
     }
 
     // -------------------------------------------------------------------------

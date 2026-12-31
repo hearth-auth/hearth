@@ -34,10 +34,10 @@ In a realm whose `allowed_auth_methods` has no `password`, the registration page
 - **THEN** the password is not stored
 
 ### Requirement: Registration is not offered when it cannot succeed
-In a realm with a required user attribute, no page SHALL offer registration, and the registration page SHALL say why it is closed. `hearth config validate` and the server start SHALL warn when such a realm has a registration policy other than `disabled`. When a first sign-in with a magic link cannot create the account for this reason, the page SHALL say so.
+In a realm with a required user attribute that does not have `ask_user`, no page SHALL offer registration, and the registration page SHALL say why it is closed. `hearth config validate` and the server start SHALL warn when such a realm has a registration policy other than `disabled`. When a first sign-in with a magic link cannot create the account for this reason, the page SHALL say so.
 
 #### Scenario: A required attribute and an open registration
-- **WHEN** a realm has `registration.mode: open` and a required user attribute
+- **WHEN** a realm has `registration.mode: open` and a required user attribute without `ask_user`
 - **THEN** the sign-in page has no "Create account", and `hearth config validate` prints a warning that names the realm
 
 ## MODIFIED Requirements

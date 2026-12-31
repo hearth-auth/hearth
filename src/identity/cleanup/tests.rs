@@ -194,6 +194,7 @@ fn sweep_pending_tickets_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let ticket = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
@@ -235,6 +236,7 @@ fn sweep_pending_tickets_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let ticket = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),

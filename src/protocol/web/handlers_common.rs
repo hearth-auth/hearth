@@ -235,10 +235,39 @@ const STALE_FORM: &str =
 
 pub(super) const EMAIL_CODE_SPENT: &str =
     "This code has expired or was used up. Choose \u{201c}Send a new code\u{201d} to get another one.";
+#[derive(Template)]
+#[template(path = "ui/errors/bad_request.html")]
+struct BadRequestTemplate {
+    message: String,
+    chrome: bool,
+    active: &'static str,
+    user_email: Option<String>,
+    is_admin: bool,
+    flash: Option<Flash>,
+    csrf: Option<String>,
+    narrow: bool,
+    product_name: String,
+    logo_url: String,
+    realm_theme_url: Option<String>,
+    inline_theme_css: Option<String>,
+}
 
 pub(crate) fn bad_request(msg: &str) -> Response {
     render_status(
-        &NotFoundTemplate::new(msg.to_string()),
+        &BadRequestTemplate {
+            message: msg.to_string(),
+            chrome: false,
+            active: "",
+            user_email: None,
+            is_admin: false,
+            flash: None,
+            csrf: None,
+            narrow: true,
+            product_name: "Hearth".to_string(),
+            logo_url: super::DEFAULT_LOGO_URL.to_string(),
+            realm_theme_url: None,
+            inline_theme_css: None,
+        },
         StatusCode::BAD_REQUEST,
     )
 }

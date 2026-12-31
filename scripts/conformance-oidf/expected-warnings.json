@@ -1,27 +1,5 @@
 [
   {
-    "test-name": "oidcc-discovery-endpoint-verification",
-    "variant": "*",
-    "configuration-filename": "/run-dir/plans/config.json",
-    "current-block": "*",
-    "condition": "CheckForUnexpectedParametersInServerMetadata",
-    "expected-result": "warning",
-    "unknown-properties": ["resource_indicators_supported"],
-    "decision": "KEEP (trusted-core-confidence design decision 3, Open Question 1 open for the owner). openspec/specs/agent-identity/spec.md requires resource_indicators_supported: true in the discovery document. A rename changes the wire format.",
-    "comment": "Hearth extension: an unregistered metadata name. scripts/conformance-oidf/check-export.py fails the run if this warning names any other property."
-  },
-  {
-    "test-name": "oidcc-discovery-endpoint-verification",
-    "variant": "*",
-    "configuration-filename": "/run-dir/plans/dynamic.json",
-    "current-block": "*",
-    "condition": "CheckForUnexpectedParametersInServerMetadata",
-    "expected-result": "warning",
-    "unknown-properties": ["resource_indicators_supported"],
-    "decision": "KEEP. Same decision as in the Config OP plan (Open Question 1).",
-    "comment": "The Dynamic OP plan checks the metadata in this module only."
-  },
-  {
     "test-name": "oidcc-server",
     "variant": "*",
     "configuration-filename": "/run-dir/plans/basic.json",

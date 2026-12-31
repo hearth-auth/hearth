@@ -110,29 +110,29 @@
         <div>
           <label for="attr-{{ loop.index }}" class="block text-sm font-medium text-ht-content-secondary">
             {{ def.display_label() }}
-            {% if def.required %}<span class="ml-0.5 text-danger-fg">*</span>{% endif %}
+            {% if def.required_of_an_administrator() %}<span class="ml-0.5 text-danger-fg">*</span>{% endif %}
           </label>
           {% if let Some(desc) = def.description_str() %}
             <p class="mt-0.5 text-xs text-ht-content-muted">{{ desc }}</p>
           {% endif %}
           <input type="hidden" name="attr_key" value="{{ def.key }}">
           {% if def.is_boolean() %}
-              <select id="attr-{{ loop.index }}" name="attr_val" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <select id="attr-{{ loop.index }}" name="attr_val" class="mt-1 input" {% if def.required_of_an_administrator() %}required{% endif %}>
                 <option value="" {% if current_val.is_empty() %}selected{% endif %}></option>
                 <option value="true" {% if current_val == "true" %}selected{% endif %}>true</option>
                 <option value="false" {% if current_val == "false" %}selected{% endif %}>false</option>
               </select>
             {% else if def.is_enum() %}
-              <select id="attr-{{ loop.index }}" name="attr_val" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <select id="attr-{{ loop.index }}" name="attr_val" class="mt-1 input" {% if def.required_of_an_administrator() %}required{% endif %}>
                 <option value="" {% if current_val.is_empty() %}selected{% endif %}></option>
                 {% for ev in def.enum_values %}
                   <option value="{{ ev }}" {% if current_val == ev.as_str() %}selected{% endif %}>{{ ev }}</option>
                 {% endfor %}
               </select>
             {% else if def.is_number() %}
-              <input type="number" id="attr-{{ loop.index }}" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <input type="number" id="attr-{{ loop.index }}" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required_of_an_administrator() %}required{% endif %}>
             {% else %}
-              <input type="text" id="attr-{{ loop.index }}" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required %}required{% endif %}>
+              <input type="text" id="attr-{{ loop.index }}" name="attr_val" value="{{ current_val }}" class="mt-1 input" {% if def.required_of_an_administrator() %}required{% endif %}>
           {% endif %}
         </div>
       {% endfor %}

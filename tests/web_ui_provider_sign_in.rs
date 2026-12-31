@@ -184,6 +184,7 @@ impl Rig {
     fn pushed(&self, prompt: &str) -> String {
         let challenge = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
         let request = PushedAuthorizationRequest {
+            login_hint: None,
             client_id: self.client.client_id().clone(),
             redirect_uri: APP.to_string(),
             scope: "openid".to_string(),

@@ -128,7 +128,7 @@ fn only(method: &str) -> RealmConfig {
     }
 }
 
-fn with_a_required_attribute() -> RealmConfig {
+fn with_a_required_attribute(ask_user: bool) -> RealmConfig {
     RealmConfig {
         attribute_definitions: Some(AttributeDefinitions {
             users: vec![AttributeDefinition {
@@ -136,6 +136,7 @@ fn with_a_required_attribute() -> RealmConfig {
                 label: None,
                 type_: AttributeType::String,
                 required: true,
+                ask_user,
                 description: None,
                 enum_values: Vec::new(),
             }],
@@ -375,7 +376,7 @@ async fn a_password_sent_to_a_realm_without_passwords_is_not_kept() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_realm_with_a_required_attribute_offers_no_registration() {
-    let rig = rig(with_a_required_attribute()).await;
+    let rig = rig(with_a_required_attribute(false)).await;
     let mut browser = rig.browser();
     let login = page(&mut browser, LOGIN).await;
     assert!(!login.contains(REGISTER), "{login}");
@@ -400,6 +401,16 @@ async fn a_realm_with_a_required_attribute_offers_no_registration() {
     );
     assert!(!refused.contains("expired"), "{refused}");
     assert!(rig.user("newcomer@example.com").is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_required_attribute_that_the_person_is_asked_for_keeps_registration_open() {
+    let rig = rig(with_a_required_attribute(true)).await;
+    let mut browser = rig.browser();
+    let login = page(&mut browser, LOGIN).await;
+    assert!(login.contains(REGISTER), "{login}");
+    let register = page(&mut browser, REGISTER).await;
+    assert!(register.contains("<form"), "{register}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
