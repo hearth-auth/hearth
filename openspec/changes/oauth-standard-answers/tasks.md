@@ -8,4 +8,4 @@
 - [x] 1.6 Accept native-app redirect addresses.
 - [x] 1.7 Send back-channel notices from session revocation, and read a form body at logout.
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

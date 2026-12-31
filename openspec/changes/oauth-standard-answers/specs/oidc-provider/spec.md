@@ -42,7 +42,7 @@ The ID token of a device grant SHALL carry the claims that the realm's claim pro
 - **THEN** it is sent to the sign-in page of the device's realm
 
 ### Requirement: A signed-out browser signs in once
-A browser with no session in the realm of an authorization request counts as signed out, also when it has a session in another realm. The endpoint SHALL check the request first. With `prompt=none` it SHALL redirect to the client with `error=login_required`, for plain, pushed and signed requests. Otherwise it SHALL send the browser to the sign-in page, and one sign-in SHALL satisfy `prompt=login` and `max_age`.
+A browser with no session in the realm of an authorization request counts as signed out, also when it has a session in another realm. The endpoint SHALL check the request first, except the request of a client that is named by the address of a metadata document, which it checks after the sign-in. With `prompt=none` it SHALL redirect to the client with `error=login_required`, for plain, pushed and signed requests. Otherwise it SHALL send the browser to the sign-in page, and one sign-in SHALL satisfy `prompt=login` and `max_age`.
 
 #### Scenario: A silent pushed request
 - **WHEN** a signed-out browser presents a pushed request that has `prompt=none`
@@ -72,6 +72,17 @@ A client MAY register `http` redirect URIs on `localhost`, `127.0.0.1` and `[::1
 
 ## MODIFIED Requirements
 
+### Requirement: The RSA key signs ID tokens and logout tokens only
+The RSA key SHALL sign only the ID tokens and the logout tokens of a client that registered `id_token_signed_response_alg: RS256`, and the signer SHALL refuse any other token. Every path that validates an access, refresh or required-action token (`validate_token`, introspection, `userinfo`, the refresh grant, SDK `verifyToken`) SHALL accept `EdDSA` alone. Hearth SHALL verify `RS256` only where it receives back an ID token it issued: an `id_token_hint` at RP-initiated logout, and an ID token presented to `/revoke`, which ends its session as an `EdDSA` ID token does.
+
+#### Scenario: An RS256 ID token is used as an access token
+- **WHEN** an RS256 ID token is presented as a Bearer token to `/userinfo`
+- **THEN** it is refused
+
+#### Scenario: An RS256 ID token is revoked
+- **WHEN** a client presents its RS256 ID token to `/revoke`
+- **THEN** the token's session ends
+
 ### Requirement: Tokens are signed with Ed25519 except RS256 ID tokens
 Hearth SHALL sign and validate access, refresh and required-action tokens with `EdDSA` (Ed25519) and the realm's own signing key. The single exception is the ID token and the logout token of a client that registered `id_token_signed_response_alg: RS256`, which Hearth SHALL sign with `RS256` (OIDC Core §15.1, Back-Channel Logout §2.4). For every other client both are signed with `EdDSA`. Hearth SHALL never issue or advertise `HS256` or `alg:none`. Discovery SHALL advertise `id_token_signing_alg_values_supported: ["RS256", "EdDSA"]` on both the global document and the realm-scoped document.
 
@@ -86,3 +97,8 @@ Hearth SHALL sign and validate access, refresh and required-action tokens with `
 #### Scenario: Discovery lists both ID token algorithms
 - **WHEN** a client fetches `/.well-known/openid-configuration` or `/realms/{realm}/.well-known/openid-configuration`
 - **THEN** `id_token_signing_alg_values_supported` is `["RS256", "EdDSA"]`
+
+## RENAMED Requirements
+
+- FROM: `### Requirement: The RSA key signs ID tokens only`
+- TO: `### Requirement: The RSA key signs ID tokens and logout tokens only`

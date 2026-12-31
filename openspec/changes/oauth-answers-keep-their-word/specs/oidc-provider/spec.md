@@ -58,7 +58,7 @@ The answers of `/userinfo` and `/v1/me/permissions`, refusals too, SHALL carry `
 - **THEN** the response carries no `Access-Control-Allow-Origin`
 
 ### Requirement: Discovery describes the realm
-The discovery document SHALL name `registration_endpoint` only when the realm accepts dynamic registration. The document at the root address SHALL follow the default realm, or the only realm of the server. It SHALL state `frontchannel_logout_supported` and `frontchannel_logout_session_supported` as `true`. The protected-resource document SHALL list in `scopes_supported` only scopes that the realm knows.
+The discovery document SHALL name `registration_endpoint` only when the realm accepts dynamic registration. In this, the document at the root address SHALL follow the default realm, or the only realm of the server. It SHALL state `frontchannel_logout_supported` and `frontchannel_logout_session_supported` as `true`. The protected-resource document SHALL list in `scopes_supported` only scopes that the realm knows.
 
 #### Scenario: Registration is off
 - **WHEN** the `dcr_policy` of the realm is `disabled`
@@ -73,6 +73,32 @@ The introspection answer of a delegated token SHALL carry the `act` claim of tha
 - **THEN** the answer carries `act.sub`, the client that performed the exchange
 
 ## MODIFIED Requirements
+
+### Requirement: Public metadata answers cross-origin reads
+Hearth SHALL send `Access-Control-Allow-Origin: *` on every response of its OIDC discovery, RFC 8414, RFC 9728 and JWKS documents (`/jwks` and `/certs` too), and of `/register`, for the server and for each realm. Hearth SHALL NOT send `Access-Control-Allow-Credentials` on these responses, and SHALL NOT add `Access-Control-Allow-Origin: *` to any other route.
+
+#### Scenario: An SPA on another origin reads the realm JWKS
+- **WHEN** a page on `https://app.example.com` sends `GET /realms/acme/.well-known/jwks.json` to Hearth on another origin
+- **THEN** the response carries `Access-Control-Allow-Origin: *` and no `Access-Control-Allow-Credentials`
+
+#### Scenario: An SPA on another origin reads discovery
+- **WHEN** a page on another origin sends `GET /realms/acme/.well-known/openid-configuration`
+- **THEN** the response carries `Access-Control-Allow-Origin: *`
+
+#### Scenario: A browser app registers itself
+- **WHEN** a page on `https://app.example.com` registers a client with the redirect address `https://app.example.com/cb`
+- **THEN** the page can read the registration, and later the token answers for that client
+
+#### Scenario: A credentialed endpoint stays closed
+- **WHEN** a page on an origin that the application of the presented token did not register sends `GET /userinfo` with an `Origin` header
+- **THEN** the response carries no `Access-Control-Allow-Origin`
+
+### Requirement: A missing grant parameter is an invalid request
+A token request that lacks a parameter its grant needs SHALL be refused with `400` and `error: "invalid_request"`, with the parameter named in `error_description` (RFC 6749 §5.2). A code that was issued with a `code_challenge` and is redeemed without `code_verifier` SHALL be refused with `invalid_grant`, and a request that has every other parameter but names no client with `401 invalid_client`, for each grant that needs a client. A refresh of a token of a public client needs none.
+
+#### Scenario: No refresh token
+- **WHEN** a client posts `grant_type=refresh_token` without `refresh_token`
+- **THEN** the response is `400` with `error: "invalid_request"`
 
 ### Requirement: Revocation is restricted to the caller's own tokens
 `/revoke` and its realm twin SHALL revoke a token only when it was issued to the authenticated client (RFC 7009 §2.1). The issuing client SHALL be resolved, in order:
