@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A required-action page does only the step that the flow asks for
-Hearth SHALL start or finish a step of the required-action flow only while that step is pending in the flow. A request for another step SHALL be redirected to the step that is next, and SHALL change nothing.
+Hearth SHALL start or finish a step of the required-action flow only while that step is pending in the flow. A page request for another step SHALL be redirected to the step that is next, a JSON request for another step SHALL answer `409`, and both SHALL change nothing.
 
 #### Scenario: Step that is not pending
 - **WHEN** a browser in a flow that asks only for `VERIFY_EMAIL` opens the page to set up an authenticator app

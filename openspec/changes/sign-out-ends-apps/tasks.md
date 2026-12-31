@@ -10,4 +10,4 @@
 - [x] 2.3 The separate rows that linked an app to its browser are no longer written.
 - [x] 2.4 Guides: `api-reference.md`, `admin-api.md`.
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive

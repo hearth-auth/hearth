@@ -45,7 +45,7 @@ Hearth SHALL put the `nonce` of an authorization request in the ID token unchang
 - **THEN** the app receives a new code each time
 
 ### Requirement: The sign-in page gets the login hint
-When an authorization request with a `login_hint` sends the browser to the sign-in page, the address of that page SHALL carry the `login_hint`. This SHALL hold for plain, pushed and signed requests. A hint outside a signed request SHALL be ignored.
+When an authorization request with a `login_hint` sends the browser to the sign-in page, the address of that page SHALL carry the `login_hint`. This SHALL hold for plain, pushed and signed requests. A hint outside a signed request SHALL be ignored. When Hearth does not know the realm yet, the hint stays in the request inside `return_to`, and the sign-in page fills in the address from there.
 
 #### Scenario: A signed-out user
 - **WHEN** a signed-out browser sends an authorization request with `login_hint=ada@example.com`

@@ -11,7 +11,7 @@ After a sign-in on the hosted pages completes, and after every required action, 
 - The account has no authenticator app, or the sign-in used it or a recovery code.
 - The account has an authenticator app or no password, or the sign-in used the password.
 - The sign-in ended at most 300 seconds ago.
-- When the sign-in goes on to an application that requires a second factor, the sign-in proved one.
+- When the sign-in goes on to the authorization request of an application that requires a second factor, the sign-in proved one.
 - When `passkey_prompt` is `interval`, the account chose "Not now" no less than `passkey_prompt_interval_days` days ago, or never.
 
 Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the authorization code, or follow the `return_to` redirect, only after the user leaves the prompt. A request with `prompt=none` SHALL never show the prompt.
@@ -51,7 +51,7 @@ Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the autho
 - **THEN** its users never see the passkey prompt
 
 ### Requirement: The realm controls how often the prompt appears
-Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, `interval` and `off`. The default SHALL be `every_login`. Each realm SHALL have a `passkey_prompt_interval_days` setting, used only by `interval`, with the default `7`. A value of `passkey_prompt_interval_days` below `1` SHALL be refused by `hearth.yaml` at startup. `hearth.yaml` SHALL accept both settings for the server (`auth`) and for a realm (`realms.<name>.auth`); a realm without its own value SHALL use the server's value, and so SHALL the admin console's sign-in and the realm that Hearth makes when `hearth.yaml` names none. The settings page of the admin console SHALL offer the server's values. The admin API SHALL NOT change them, as it changes no other realm setting that `hearth.yaml` holds.
+Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, `interval` and `off`. The default SHALL be `every_login`. Each realm SHALL have a `passkey_prompt_interval_days` setting, used only by `interval`, with the default `7`. A value of `passkey_prompt_interval_days` below `1` SHALL be refused by `hearth.yaml` at startup. `hearth.yaml` SHALL accept both settings for the server (`auth`) and for a realm (`realms.<name>.auth`); a realm without its own value SHALL use the server's value, and so SHALL the admin console's sign-in and the realm that Hearth makes when `hearth.yaml` names none. Any other realm that `hearth.yaml` does not declare has no policy, and its users SHALL NOT see the prompt. The settings page of the admin console SHALL offer the server's values. The admin API SHALL NOT change them, as it changes no other realm setting that `hearth.yaml` holds.
 
 #### Scenario: Every login
 - **WHEN** a realm uses `passkey_prompt: every_login` and a user without a passkey chooses "Not now"
@@ -75,7 +75,7 @@ Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, 
 - **THEN** no user in that realm sees the prompt
 
 ### Requirement: The prompt offers enrolment and a one-step dismissal
-The prompt page SHALL offer "Create a passkey" and "Not now". "Not now" SHALL continue the sign-in with one action. A successful enrolment SHALL continue the sign-in. A failed or cancelled enrolment SHALL return the user to the prompt page, where "Not now" still works. When the browser cannot create a passkey, the page SHALL NOT offer "Create a passkey" and SHALL offer "Continue". "Continue" SHALL NOT count as "Not now".
+The prompt page SHALL offer "Create a passkey" and "Not now". "Not now" SHALL continue the sign-in with one action. A successful enrolment SHALL continue the sign-in. A failed or cancelled enrolment SHALL return the user to the prompt page, where "Not now" still works; more than 300 seconds after the sign-in it SHALL continue the sign-in instead. When the browser cannot create a passkey, the page SHALL NOT offer "Create a passkey" and SHALL offer "Continue". "Continue" SHALL NOT count as "Not now".
 
 #### Scenario: The user creates a passkey
 - **WHEN** a user on the prompt page chooses "Create a passkey" and completes the browser's passkey ceremony
@@ -105,7 +105,7 @@ The prompt page SHALL offer "Create a passkey" and "Not now". "Not now" SHALL co
 - **AND** choosing "Continue" does not record a "Not now"
 
 ### Requirement: Enrolment from the prompt needs no second step-up proof
-When Hearth shows the prompt, it SHALL create an enrolment ticket for that sign-in. The ticket SHALL be random with at least 256 bits, SHALL be bound to the session the sign-in created, SHALL expire 300 seconds after the sign-in, and SHALL be valid for one enrolment. The ticket SHALL appear in the prompt page only. It SHALL NOT be set as a cookie. A passkey registration request that carries a valid ticket for its own session SHALL be accepted without a `password`, `totp_code` or `assertion` step-up proof. A ticket SHALL NOT be accepted as a step-up proof for any other operation, including passkey removal. Every other passkey registration request SHALL keep its current step-up rule.
+When Hearth shows the prompt, it SHALL create an enrolment ticket for that sign-in. The ticket SHALL be random with at least 256 bits, SHALL be bound to the session the sign-in created, SHALL expire 300 seconds after the sign-in, and SHALL be valid for one enrolment. The ticket SHALL appear in the prompt page only. It SHALL NOT be set as a cookie. A passkey registration request that carries a valid ticket for its own session SHALL be accepted without a `password`, `totp_code` or `assertion` step-up proof. A ticket SHALL NOT be accepted as a step-up proof for any other operation, including passkey removal. Every other passkey registration request SHALL keep its current step-up rule. The ticket is the one exception to the proof that `mfa-policy` asks for before a user adds a passkey.
 
 #### Scenario: Enrolment with the ticket
 - **WHEN** the prompt page sends a passkey registration with its ticket, within 300 seconds of the sign-in

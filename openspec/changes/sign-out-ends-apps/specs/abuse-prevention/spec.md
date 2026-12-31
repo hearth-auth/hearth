@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The end of a sign-in ends the apps opened from it
-When a sign-in ends because the user signs out, because the user or an administrator ends it, or because the limit of concurrent sessions evicts it, the sessions of all apps and devices that were approved in it SHALL end in the same write. An app that is being opened at that moment SHALL get no usable token. Ending the session of one app SHALL end only that session. When a session cannot be ended, the request SHALL answer with an error, and a retry SHALL end what is left.
+When a sign-in ends because the user signs out, because the user or an administrator ends it, or because the limit of concurrent sessions evicts it, the sessions of all apps and devices that were approved in it SHALL end in the same write. Two cases take more than one write: more than 500 sessions, and sessions that open during each of the first attempts. An app that is being opened at that moment SHALL get no usable token. Ending the session of one app SHALL end only that session. When a session cannot be ended, the request SHALL answer with an error, and a retry SHALL end what is left.
 
 An idle or an absolute timeout ends each session by its own deadlines.
 
@@ -22,7 +22,7 @@ When the same user signs in again in a browser that still holds a live session, 
 
 This SHALL also hold when the old sign-in has run out but an app opened from it is still signed in, and when the browser sends a sign-in that another one has already replaced: the sign-in that is current in that browser then takes its place. A new sign-in SHALL close a required action that is still open in the same browser.
 
-When an app needs a sign-in with a second factor, Hearth SHALL end the browser session, so that the next request asks for a sign-in, and SHALL keep the other apps signed in.
+When an app or a device approval needs a second factor that the user holds and the realm offers, and the sign-in did not prove it, Hearth SHALL end the browser session, so that the next request asks for a sign-in, and SHALL keep the other apps signed in. A request with `prompt=none` SHALL leave the browser session as it is.
 
 #### Scenario: The user confirms a sign-in
 - **WHEN** a user opened an app and signs in again in the same browser
@@ -50,5 +50,5 @@ When an app needs a sign-in with a second factor, Hearth SHALL end the browser s
 - **THEN** the old sign-in and its apps stay signed in
 
 #### Scenario: An app needs a second factor
-- **WHEN** a user who signed in without a second factor opens an app that needs one
+- **WHEN** a user who holds a second factor signed in without it and opens an app that needs one
 - **THEN** the browser session ends, and the apps opened from it stay signed in
