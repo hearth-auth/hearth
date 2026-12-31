@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
 import re
-from typing import Any
+from typing import Any, Self
 from urllib.parse import SplitResult, unquote, urlsplit, urlunsplit
 
 import httpx
@@ -23,6 +22,7 @@ from .errors import (
     TokenInvalidError,
     TokenIssuerError,
     TokenNotYetValidError,
+    answer_error,
 )
 from .jwks import JwksCache
 from .types import (
@@ -47,8 +47,37 @@ DEFAULT_AUDIENCE = "hearth"
 #: Clock-skew allowance for ``exp``, ``nbf`` and ``iat``, in seconds (SDK spec §2).
 _CLOCK_SKEW_SECONDS = 5
 
-#: Cap on a discovery document, so a misbehaving server cannot exhaust memory.
-_MAX_DISCOVERY_BYTES = 1 << 20
+#: Cap on one answer (1 MiB), so a misbehaving server cannot exhaust memory.
+_MAX_ANSWER_BYTES = 1 << 20
+
+
+class _CappedHttp(httpx.Client):
+    """An HTTP client that refuses an answer over ``_MAX_ANSWER_BYTES``, and cuts an error answer."""
+
+    def send(
+        self, request: httpx.Request, *, stream: bool = False, **kwargs: Any
+    ) -> httpx.Response:
+        resp = super().send(request, stream=True, **kwargs)
+        if stream:
+            return resp
+        body = bytearray()
+        try:
+            for chunk in resp.iter_bytes():
+                body += chunk
+                if len(body) > _MAX_ANSWER_BYTES:
+                    if resp.is_error:  # the status says enough
+                        del body[1024:]
+                        break
+                    raise httpx.RequestError(
+                        f"the answer exceeds {_MAX_ANSWER_BYTES} bytes", request=request
+                    )
+        finally:
+            resp.close()
+        # iter_bytes has unpacked the body.
+        resp.headers.pop("content-encoding", None)
+        return httpx.Response(
+            resp.status_code, headers=resp.headers, content=bytes(body), request=request
+        )
 
 
 def _claims_after_decode(token: str) -> dict[str, Any]:
@@ -105,7 +134,7 @@ class HearthClient:
             f"{self._issuer}/.well-known/jwks.json", ttl=jwks_ttl, timeout=timeout
         )
         self._realm_metadata: dict[str, Any] | None = None  # realm discovery, cached
-        self._http = httpx.Client(
+        self._http = _CappedHttp(
             timeout=timeout,
             follow_redirects=False,
         )
@@ -129,7 +158,7 @@ class HearthClient:
         _require_secure_base(base_url)
         resp = httpx.post(f"{base_url}/admin/bootstrap")
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return BootstrapResponse(**resp.json())
 
     # ------------------------------------------------------------------
@@ -140,6 +169,10 @@ class HearthClient:
         self,
         redirect_uri: str,
         scopes: str | None = None,
+        *,
+        organization: str | None = None,
+        prompt: str | None = None,
+        resource: str | None = None,
     ) -> LoginBeginResult:
         """Begin an authorization-code login: generate PKCE, build the authorization URL.
 
@@ -148,10 +181,19 @@ class HearthClient:
         1. Call ``begin_login(redirect_uri)`` — receive a :class:`LoginBeginResult`.
         2. Persist ``result.state`` and ``result.code_verifier`` in session storage.
         3. Redirect the browser to ``result.authorization_url``.
-        4. On the callback route, call ``complete_login(code, code_verifier, redirect_uri)``.
+        4. On the callback route, compare ``state``, then look for ``error`` (Hearth
+           sends ``error=access_denied`` and no ``code`` when the user refuses).
+        5. Call ``complete_login(code, code_verifier, redirect_uri)``.
 
         :param redirect_uri: Callback URL registered with the authorization server.
         :param scopes: Space-delimited scope string (defaults to ``"openid"``).
+        :param organization: ID or slug of the organization to sign in to. The tokens
+            then carry its ID as ``oid``. Hearth answers ``access_denied`` when the
+            user is not a member.
+        :param prompt: OIDC ``prompt``: ``"login"`` makes the user sign in again;
+            ``"none"`` shows no page, and the callback gets ``error=login_required``
+            when the user is not signed in.
+        :param resource: RFC 8707 resource URI of the API that the access token is for.
         :raises ConfigurationError: if ``client_id`` is not set.
         """
         import secrets
@@ -174,6 +216,8 @@ class HearthClient:
             "code_challenge": pkce.code_challenge,
             "code_challenge_method": "S256",
         }
+        options = {"organization": organization, "prompt": prompt, "resource": resource}
+        params.update({k: v for k, v in options.items() if v is not None})
         authorization_url = f"{self._issuer}/authorize?" + urllib.parse.urlencode(
             params
         )
@@ -205,6 +249,10 @@ class HearthClient:
             code, self._client_id, self._client_secret, redirect_uri, code_verifier
         )
 
+    def _secret_of(self, client_id: str) -> str | None:
+        """The configured secret, which only the configured client gets."""
+        return self._client_secret if client_id == self._client_id else None
+
     def exchange_code(
         self,
         code: str,
@@ -215,7 +263,8 @@ class HearthClient:
     ) -> TokenResponse:
         """Exchange an authorization code for tokens.
 
-        A public client has no secret: pass ``None`` for *client_secret*.
+        With ``None`` for *client_secret*, the configured secret is sent when
+        *client_id* is the configured client. A public client has none.
         """
         body = {
             "grant_type": "authorization_code",
@@ -223,14 +272,14 @@ class HearthClient:
             "client_id": client_id,
             "redirect_uri": redirect_uri,
         }
-        if client_secret:
-            body["client_secret"] = client_secret
+        if secret := client_secret or self._secret_of(client_id):
+            body["client_secret"] = secret
         if code_verifier:
             body["code_verifier"] = code_verifier
 
         resp = self._http.post(f"{self._issuer}/token", data=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     def refresh_tokens(
@@ -239,17 +288,20 @@ class HearthClient:
         client_id: str,
         client_secret: str | None = None,
     ) -> TokenResponse:
-        """Refresh an access token. A public client has no *client_secret*."""
+        """Refresh an access token.
+
+        *client_secret* defaults as in :meth:`exchange_code`.
+        """
         body = {
             "grant_type": "refresh_token",
             "refresh_token": refresh_token,
             "client_id": client_id,
         }
-        if client_secret:
-            body["client_secret"] = client_secret
+        if secret := client_secret or self._secret_of(client_id):
+            body["client_secret"] = secret
         resp = self._http.post(f"{self._issuer}/token", data=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     def register_client(
@@ -274,7 +326,7 @@ class HearthClient:
             headers={"Authorization": f"Bearer {token}"},
         )
         if resp.status_code not in (200, 201):
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return OAuthClient.model_validate(resp.json())
 
     # ------------------------------------------------------------------
@@ -290,7 +342,7 @@ class HearthClient:
             "GET", "/userinfo", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return UserInfoResponse(**resp.json())
 
     def permissions(self, access_token: str | None = None) -> MePermissionsResponse:
@@ -302,21 +354,21 @@ class HearthClient:
             "GET", "/v1/me/permissions", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return MePermissionsResponse(**resp.json())
 
     def jwks(self) -> JwksDocument:
-        """Fetch the JSON Web Key Set document."""
+        """Fetch the realm's Ed25519 keys. Keys of another kind are left out."""
         resp = self._http.get(f"{self._issuer}/.well-known/jwks.json")
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return JwksDocument(**resp.json())
 
     def discovery(self) -> dict[str, Any]:
         """Fetch the OIDC discovery document."""
         resp = self._http.get(f"{self._issuer}/.well-known/openid-configuration")
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def _realm_endpoint(self, name: str) -> str:
@@ -328,25 +380,13 @@ class HearthClient:
         """
         url = f"{self._issuer}/.well-known/openid-configuration"
         if self._realm_metadata is None:
-            request = self._http.build_request("GET", url)
             try:
-                resp = self._http.send(request, stream=True)
-                try:
-                    if resp.status_code != 200:
-                        raise DiscoveryError(
-                            f"discovery answered HTTP {resp.status_code}", url=url
-                        )
-                    body = b""
-                    for chunk in resp.iter_bytes():
-                        body += chunk
-                        if len(body) > _MAX_DISCOVERY_BYTES:
-                            raise DiscoveryError(
-                                f"discovery answer exceeds {_MAX_DISCOVERY_BYTES} bytes",
-                                url=url,
-                            )
-                finally:
-                    resp.close()
-                data = json.loads(body)
+                resp = self._http.get(url)
+                if resp.status_code != 200:
+                    raise DiscoveryError(
+                        f"discovery answered HTTP {resp.status_code}", url=url
+                    )
+                data = resp.json()
                 _validate_discovery_endpoints(data, self._base, url)
                 # RFC 8414 section 3.3: the issuer MUST equal the address the
                 # document was fetched for, or the data MUST NOT be used.
@@ -569,7 +609,7 @@ class HearthClient:
             headers=self._user_token_header(access_token),
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def webauthn_register_complete(
@@ -598,7 +638,7 @@ class HearthClient:
             headers=self._user_token_header(access_token),
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def webauthn_auth_begin(self, rp_id: str = "", user_id: str | None = None) -> dict:
@@ -608,7 +648,7 @@ class HearthClient:
             body["user_id"] = user_id
         resp = self._http.post(f"{self._issuer}/webauthn/auth/begin", json=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def webauthn_auth_complete(
@@ -636,7 +676,7 @@ class HearthClient:
             body["user_handle"] = user_handle
         resp = self._http.post(f"{self._issuer}/webauthn/auth/complete", json=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     # ------------------------------------------------------------------
@@ -781,7 +821,7 @@ class HearthClient:
             data=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     # ------------------------------------------------------------------
@@ -817,7 +857,7 @@ class HearthClient:
             data=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return DeviceAuthorizationResponse(**resp.json())
 
     def poll_device_token(
@@ -845,8 +885,8 @@ class HearthClient:
             "device_code": device_code,
             "client_id": cid,
         }
-        if self._client_secret and cid == self._client_id:
-            body["client_secret"] = self._client_secret
+        if secret := self._secret_of(cid):
+            body["client_secret"] = secret
 
         resp = self._http.post(
             f"{self._base}/realms/{self._realm}/token",
@@ -869,7 +909,7 @@ class HearthClient:
         if error == "expired_token":
             raise TokenExpiredError(0, "device code expired")
 
-        raise HearthError(resp.status_code, resp.text)
+        raise answer_error(resp)
 
     # ------------------------------------------------------------------
     # §4.5.3 — Magic Link initiation (passwordless)
@@ -889,7 +929,7 @@ class HearthClient:
         )
         if resp.status_code == 202:
             return
-        raise HearthError(resp.status_code, resp.text)
+        raise answer_error(resp)
 
     def exchange_magic_link(self, token: str) -> TokenResponse:
         """Exchange a magic-link token for tokens (§4.5.3 / §7.2 C-12).
@@ -914,19 +954,22 @@ class HearthClient:
             data=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
-    def close(self):
+    def close(self) -> None:
         """Close the underlying HTTP client."""
         self._http.close()
 
-    def __enter__(self):
+    def __enter__(self) -> Self:
         return self
 
-    def __exit__(self, *args):
+    def __exit__(self, *args: object) -> None:
         self.close()
 
+
+#: What Hearth accepts as a realm name.
+_REALM_NAME = re.compile(r"[A-Za-z0-9_-]+")
 
 _HYPHENATED_UUID = re.compile(
     r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$"
@@ -945,8 +988,8 @@ def _split_base(base: str, realm_setting: str) -> tuple[str, str, str]:
     root, ``{name}`` is decoded once), or the root address plus the realm name.
     A ``realm_setting`` in the form of a UUID is refused — the server knows no
     UUID in the path — as is a setting that is a different name from the one in
-    the address, or an address carrying a query or fragment. ``issuer`` is
-    ``{root}/realms/{realm}``; every realm call goes under it.
+    the address, a name that Hearth does not allow, or an address carrying a query
+    or fragment. ``issuer`` is ``{root}/realms/{realm}``; every realm call goes under it.
     """
     if _is_uuid(realm_setting):
         raise ConfigurationError(
@@ -972,6 +1015,10 @@ def _split_base(base: str, realm_setting: str) -> tuple[str, str, str]:
         realm = url_realm
     else:
         realm = realm_setting
+    if realm and not _REALM_NAME.fullmatch(realm):
+        raise ConfigurationError(
+            f"{realm!r} is not a realm name: use letters, digits, - and _ only"
+        )
     issuer = f"{root}/realms/{realm}" if realm else root
     return root, realm, issuer
 

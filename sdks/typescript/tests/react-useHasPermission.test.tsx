@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it } from "vitest";
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react";
 import * as React from "react";
 import type { HearthFacade } from "../src/hearth.js";
 import {
@@ -165,5 +165,41 @@ describe("react hooks", () => {
     expect(screen.getByTestId("perm").textContent).toBe("false");
     await new Promise((r) => setTimeout(r, 0));
     expect(screen.getByTestId("perm").textContent).toBe("false");
+  });
+
+  it("checks again when the token changes, without a render by the app", async () => {
+    const claims: { permissions: string[] } = { permissions: [] };
+    const listeners = new Set<() => void>();
+    const hearth: HearthFacade = {
+      ...stubFacade(claims),
+      onTokenChange: (listener) => {
+        const entry = () => listener();
+        listeners.add(entry);
+        return () => void listeners.delete(entry);
+      },
+    };
+    const tree = (client: HearthFacade) => (
+      <React.StrictMode>
+        <HearthProvider client={client}>
+          <Probe />
+        </HearthProvider>
+      </React.StrictMode>
+    );
+    const { rerender } = render(tree(hearth));
+    await act(async () => {});
+    expect(screen.getByTestId("perm").textContent).toBe("false");
+
+    claims.permissions = ["docs.edit"]; // login, or a restored session
+    await act(async () => listeners.forEach((changed) => changed()));
+    expect(screen.getByTestId("perm").textContent).toBe("true");
+
+    claims.permissions = []; // logout in another tab
+    await act(async () => listeners.forEach((changed) => changed()));
+    expect(screen.getByTestId("perm").textContent).toBe("false");
+
+    // One listener per hook, also after StrictMode's second run; none is left behind.
+    expect(listeners.size).toBe(4);
+    rerender(tree(stubFacade({})));
+    expect(listeners.size).toBe(0);
   });
 });

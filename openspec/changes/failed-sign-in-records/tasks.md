@@ -10,3 +10,5 @@
 ## 3. Account and fault
 
 - [x] 3.1 Test first: a refused passkey or link names the claimed account, a passkey as second factor is recorded as the second step, and a fault of the server is not recorded.
+
+- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

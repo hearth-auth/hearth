@@ -19,8 +19,8 @@ to case.
 - **THEN** the response is `401 invalid_token`
 
 ### Requirement: A token that cannot be checked does not skip the proof
-When the validation of an access token at an admin or SCIM route fails for any reason, and the token
-names a `cnf.jkt`, the request MUST be refused before the handler runs.
+An admin or SCIM request MUST be refused before the handler runs when the validation of its access token
+fails for any reason and the token names a `cnf.jkt`.
 
 #### Scenario: Storage does not answer during the check
 - **WHEN** a bound token reaches `GET /admin/users` without a proof while storage refuses the read
@@ -36,8 +36,8 @@ whether or not the subject token is bound. Without one it SHALL be refused with
 - **THEN** the response is `400 invalid_dpop_proof`
 
 ### Requirement: The first proof at refresh binds a public grant
-When a public client refreshes a grant family that has no key and sends a valid `DPoP` proof, Hearth
-SHALL bind the family to the key of that proof. Every later refresh MUST prove the same key.
+Hearth SHALL bind a grant family that has no key to the key of the valid `DPoP` proof that a public
+client sends when it refreshes. Every later refresh MUST prove the same key.
 
 #### Scenario: Another key after the first proof
 - **WHEN** a public client binds its grant at refresh and then refreshes with a proof from another key
