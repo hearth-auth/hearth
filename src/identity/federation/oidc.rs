@@ -218,7 +218,7 @@ fn exchange_code(
                     "the ID token leaves out details, and userinfo could not add them"
                 ),
             }
-            if let Some(sub) = cfg.claim_mappings.get("sub").filter(|s| !has(&payload, s)) {
+            if let Some(sub) = absent_source("sub", &payload, cfg) {
                 let missing = format!("`sub` is mapped to \"{sub}\", which the provider left out");
                 return Err(unverified("parse", missing));
             }
@@ -226,6 +226,13 @@ fn exchange_code(
         }
     }
 
+    if let Some(source) = absent_source("sub", &payload, cfg) {
+        tracing::warn!(
+            idp = %cfg.name,
+            source,
+            "`sub` is mapped to a claim that the ID token lacks, so the plain `sub` is used"
+        );
+    }
     Ok(claims_to_identity(&claims, cfg))
 }
 
@@ -264,8 +271,13 @@ fn userinfo(
 }
 
 fn lacks_identity(payload: &CustomClaims, cfg: &IdpConfig) -> bool {
-    let mut sources = cfg.claim_mappings.values();
-    address(payload, cfg).is_none() || sources.any(|source| !has(payload, source))
+    let absent = |field| absent_source(field, payload, cfg).is_some();
+    address(payload, cfg).is_none() || absent("email") || absent("sub")
+}
+
+fn absent_source<'a>(field: &str, payload: &CustomClaims, cfg: &'a IdpConfig) -> Option<&'a str> {
+    let source = cfg.claim_mappings.get(field)?;
+    (!has(payload, source)).then_some(source.as_str())
 }
 
 fn address(payload: &CustomClaims, cfg: &IdpConfig) -> Option<String> {

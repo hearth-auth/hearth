@@ -420,6 +420,15 @@ fn a_sign_in_waits_for_userinfo_that_says_who_the_person_is() {
         );
     }
 
+    for (field, source) in [
+        ("picture", "avatar"),
+        ("name", "cn"),
+        ("email_verified", "ok"),
+    ] {
+        let who = answer(503, &nobody, &complete_claims(), mapped(field, source));
+        assert_eq!(who.expect(field).email, "ann@corp.example", "{field}");
+    }
+
     let without = json!({"sub": "ann"});
     let refused = answer(200, &without, &complete_claims(), mapped("sub", "employee"))
         .expect_err("another identity than at the other sign-ins");

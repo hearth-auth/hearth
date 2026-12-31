@@ -305,10 +305,10 @@ For **PingFederate**, substitute Ping's base URL for `your-domain.okta.com` abov
 their userinfo endpoint. Set `userinfo_endpoint`, and Hearth asks there when the ID token has no
 `email`, `email_verified`, `name`, or claim that `claim_mappings` names. An answer adds what is
 missing and never replaces what the signed ID token says. If the endpoint fails, or answers about
-another user (`sub`), Hearth does not use the answer. The sign-in is then refused if the address or a
-claim from `claim_mappings` is still missing, so that nobody gets a second account by accident. If only
-the name or `email_verified` is missing, Hearth writes a warning to the server log and goes on with
-the ID token alone.
+another user (`sub`), Hearth does not use the answer. The sign-in is then refused if the address, or
+the claim that `claim_mappings` names for `email` or `sub`, is still missing, so that nobody gets a
+second account by accident. If only other details are missing, Hearth writes a warning to the server
+log and goes on with the ID token alone.
 
 **Signatures.** Hearth accepts ID tokens signed with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`,
 `PS512`, `ES256`, `ES384`, `ES512` or `EdDSA` (Ed25519). It refuses `none` and the shared-secret
@@ -736,6 +736,10 @@ own `email`. When `claim_mappings` takes the address from another claim and the 
 does not use it: the address is not linked to an existing account, and a new account has to verify
 it. If your provider guarantees the other claim too, say so by mapping `email_verified` as well, to
 the claim that proves it.
+
+**Map `sub` only to a claim that every user has.** Without a `userinfo_endpoint`, Hearth uses the
+plain `sub` for a user whose ID token lacks the mapped claim, and writes a warning to the server log.
+If that plain `sub` equals the mapped value of another user, Hearth takes the two for one person.
 
 Common remappings:
 
