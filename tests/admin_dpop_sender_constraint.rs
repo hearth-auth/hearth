@@ -277,6 +277,28 @@ async fn assert_dpop_rejected(resp: axum::response::Response, what: &str) {
     );
 }
 
+async fn assert_scim_dpop_rejected(resp: axum::response::Response, what: &str) {
+    assert_eq!(resp.status(), StatusCode::UNAUTHORIZED, "{what}");
+    let header = |name: &str| resp.headers()[name].to_str().expect("text").to_string();
+    assert_eq!(header("content-type"), "application/scim+json", "{what}");
+    let challenge = header("www-authenticate");
+    assert!(
+        challenge.starts_with("DPoP ") && challenge.contains("error=\"invalid_token\""),
+        "{what}: {challenge}"
+    );
+    let bytes = to_bytes(resp.into_body(), 1024 * 1024).await.unwrap();
+    let json: serde_json::Value = serde_json::from_slice(&bytes).expect("a JSON body");
+    assert_eq!(
+        json["schemas"][0], "urn:ietf:params:scim:api:messages:2.0:Error",
+        "{what}: {json}"
+    );
+    assert_eq!(json["status"], "401", "{what}: {json}");
+    assert!(
+        json["detail"].as_str().is_some_and(|d| d.contains("DPoP")),
+        "{what}: the refusal must come from the check of the proof: {json}"
+    );
+}
+
 fn scheme(proof: Option<&str>) -> &'static str {
     proof.map_or("Bearer", |_| "DPoP")
 }
@@ -348,7 +370,7 @@ async fn scim_rejects_bound_token_replayed_as_plain_bearer() {
         .oneshot(get("/scim/v2/Users", &f.bound_token, &f.realm, None))
         .await
         .unwrap();
-    assert_dpop_rejected(resp, "GET /scim/v2/Users").await;
+    assert_scim_dpop_rejected(resp, "GET /scim/v2/Users").await;
 }
 
 fn realm_name(f: &Fixture) -> String {
@@ -380,7 +402,7 @@ async fn scim_realm_path_rejects_bound_token_replayed_as_plain_bearer() {
         .oneshot(realm_path_get(&uri, &f.bound_token, None))
         .await
         .unwrap();
-    assert_dpop_rejected(resp, "GET /realms/{name}/scim/v2/Users").await;
+    assert_scim_dpop_rejected(resp, "GET /realms/{name}/scim/v2/Users").await;
 }
 
 #[tokio::test]

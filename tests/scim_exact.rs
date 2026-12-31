@@ -9,7 +9,7 @@ use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
     AttributeDefinition, AttributeDefinitions, AttributeType, CreateRealmRequest,
     CreateUserRequest, ImportUserRequest, OrganizationConfig, OrganizationRole, OrganizationStatus,
-    RealmConfig, SessionContext, TokenIssuanceContext, UpdateOrganizationRequest,
+    RealmConfig, RealmQuotaConfig, SessionContext, TokenIssuanceContext, UpdateOrganizationRequest,
     UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::http::{router, AppState};
@@ -1421,4 +1421,40 @@ async fn a_missing_required_attribute_is_named_and_not_a_server_error() {
     answer.refused(StatusCode::BAD_REQUEST, Some("invalidValue"));
     let detail = answer.body["detail"].as_str().expect("detail");
     assert!(detail.contains("cost_center"), "{detail}");
+}
+
+#[tokio::test]
+async fn a_full_realm_answers_429_with_the_code_and_no_time_to_wait() {
+    let d = Directory::new().await;
+    d.h.identity()
+        .update_realm(
+            &d.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    scim_bearer_token_hash: Some(hex::encode(Sha256::digest(TOKEN))),
+                    quotas: Some(RealmQuotaConfig {
+                        max_users: Some(0),
+                        max_orgs: Some(0),
+                        ..RealmQuotaConfig::default()
+                    }),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .expect("set the quotas");
+    let user = json!({"userName": "late@acme.test",
+        "emails": [{"value": "late@acme.test", "primary": true}]});
+    for (path, body) in [
+        ("/Users", user),
+        ("/Groups", json!({"displayName": "Late group"})),
+    ] {
+        let answer = d
+            .send("POST", path, &[], Body::from(body.to_string()))
+            .await;
+        answer.refused(StatusCode::TOO_MANY_REQUESTS, None);
+        let detail = answer.body["detail"].as_str().expect("detail");
+        assert!(detail.contains("HEARTH_QUOTA_EXCEEDED"), "{path}: {detail}");
+        assert!(!answer.headers.contains_key(header::RETRY_AFTER), "{path}");
+    }
 }
