@@ -158,7 +158,7 @@ groups:
         labels:
           severity: critical
         annotations:
-          summary: "Hearth {{ $labels.instance }} has revocations that other nodes do not enforce"
+          summary: "Hearth {{ $labels.instance }} cannot announce revocations to the other nodes"
           description: "{{ $value }} control(s), such as a token or session revocation, are not yet announced to the other cluster nodes."
 
       - alert: HearthRateLimitersDisabled
