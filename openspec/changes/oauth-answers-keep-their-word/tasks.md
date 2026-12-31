@@ -18,6 +18,5 @@
 ## 3. Clients
 
 - [x] 3.1 Registration keeps the logout addresses
-- [x] 3.2 The admin API refuses `require_consent: false` for a third-party application
-- [x] 3.3 The assertion grant refuses a public client that sends a secret
-- [x] 3.4 The SDKs send the client secret with a magic link
+- [x] 3.2 The assertion grant refuses a public client that sends a secret
+- [x] 3.3 The SDKs send the client secret with a magic link

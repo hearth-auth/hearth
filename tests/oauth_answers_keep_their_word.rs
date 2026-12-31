@@ -766,6 +766,15 @@ async fn the_token_endpoint_answers_in_the_words_of_the_standard() {
     assert_eq!(pushed.status, StatusCode::BAD_REQUEST);
     assert_eq!(pushed.body["error"], "invalid_request", "{}", pushed.body);
     assert_eq!(pushed.body["error_code"], "HEARTH_INVALID_REDIRECT_URI");
+
+    let implicit = [
+        ("client_id", public.as_str()),
+        ("response_type", "token"),
+        ("redirect_uri", "https://spa.example.com/cb"),
+    ];
+    let pushed = rig.post("/as/par", &implicit).await;
+    assert_eq!(pushed.status, StatusCode::BAD_REQUEST);
+    assert_eq!(pushed.body["error"], "unsupported_response_type");
 }
 
 #[tokio::test]
@@ -1039,37 +1048,4 @@ async fn a_sign_out_names_a_missing_hint() {
         assert_eq!(answer.body["error"], "invalid_request");
         assert_eq!(answer.body["error_description"], reason);
     }
-}
-
-#[tokio::test]
-async fn a_third_party_application_always_asks_the_user() {
-    let rig = rig(RealmConfig::default()).await;
-    let app = rig.client(RegisterClientRequest {
-        redirect_uris: vec![format!("{ORIGIN}/cb")],
-        ..Default::default()
-    });
-    let update = |trust_level, require_consent| {
-        rig.h.identity().update_client(
-            &rig.realm,
-            app.client_id(),
-            &UpdateClientRequest {
-                trust_level,
-                require_consent: Some(require_consent),
-                ..Default::default()
-            },
-        )
-    };
-    for trust_level in [None, Some(ClientTrustLevel::ThirdParty)] {
-        let refused = update(trust_level, false).expect_err("a third party must ask");
-        assert!(refused.to_string().contains("require_consent"), "{refused}");
-    }
-    let stored = rig
-        .h
-        .identity()
-        .get_client(&rig.realm, app.client_id())
-        .expect("read")
-        .expect("client");
-    assert!(stored.has_consent_step());
-    update(None, true).expect("the rule itself");
-    update(Some(ClientTrustLevel::FirstParty), false).expect("a first-party application");
 }

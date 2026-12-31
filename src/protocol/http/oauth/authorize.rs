@@ -494,6 +494,17 @@ async fn par_handler(
     if body.request_uri.is_some() {
         return invalid_request("request_uri cannot be pushed");
     }
+    if body.request.is_none() && body.response_type != "code" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "unsupported_response_type",
+                "error_description": "response_type must be 'code'",
+                "error_code": crate::protocol::error_codes::INVALID_INPUT,
+            })),
+        )
+            .into_response();
+    }
 
     let code_challenge_method = match body.code_challenge_method.as_deref() {
         _ if body.request.is_some() => None,

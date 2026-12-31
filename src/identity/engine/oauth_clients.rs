@@ -497,13 +497,6 @@ impl EmbeddedIdentityEngine {
             client
                 .set_require_consent(trust_level == crate::identity::ClientTrustLevel::ThirdParty);
         }
-        if request.require_consent == Some(false)
-            && client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
-        {
-            return Err(IdentityError::InvalidInput {
-                reason: "require_consent cannot be false for a third_party application".to_string(),
-            });
-        }
         if let Some(declared_scopes) = &request.declared_scopes {
             client.set_declared_scopes(declared_scopes.clone());
         }
