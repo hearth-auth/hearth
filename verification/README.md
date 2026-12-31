@@ -29,11 +29,16 @@ finds the bug again. The task numbers are those in
 
 | `Defence` | Code, in `src/identity/engine/` |
 |-----------|---------------------------------|
-| `RotationLocksFamily` | `rotate_grant_family` (`mod.rs`) holds the family lock from its read to its write |
+| `RotationLocksFamily` | `rotate_grant_family` (`grant_family.rs`) holds the family lock from its read to its write |
 | `RotationClaimsPresentedToken` | `commit_refresh_rotation` (`refresh_commit.rs`) claims the presented token in its conditional batch |
 | `CommitRechecksSession` | `commit_refresh_rotation` reads the session again before it writes |
-| `SessionCascadeLocksFamily` | `revoke_session` (`mod.rs`) takes the family lock for its cascade |
-| `RevokeEndpointLocksFamily` | `revoke_presented_token` (`oauth_endpoints.rs`) takes the family lock |
-| `RevocationWritesTombstoneAndClaim` | `mark_grant_family_revoked` (`grant_family_revocation.rs`) |
-| `ConsentRevocationRevokesFamilies` | `revoke_grant_families_for_consent` (`consent.rs`) |
+| `SessionCascadeLocksFamily` | `revoke_family` (`grant_family_revocation.rs`), called for each family of the session |
+| `RevokeEndpointLocksFamily` | `revoke_family`, called by `revoke_presented_token` (`oauth_endpoints.rs`) |
+| `RevocationWritesTombstoneAndClaim` | `revoke_family_as_seen` (`grant_family_revocation.rs`) |
+| `ConsentRevocationRevokesFamilies` | `end_client_grants` (`oauth.rs`), called by `revoke_consent` (`consent.rs`) |
 | `RefreshRequiresConsentRow` | `require_refresh_disclosure` (`consent.rs`), called by `rotate_grant_family` |
+
+The model takes the family lock for a revocation. The code does not: `revoke_family`
+writes only if the family row is still as it read it, and tries again if it is not. Its
+write also claims the current refresh token, so a rotation of that token at the same time
+is refused.

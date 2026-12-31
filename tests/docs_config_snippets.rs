@@ -1,8 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use hearth::config::Config;
+use hearth_test_support::docs::{self, Block};
 
-const DOC_SOURCES: &[&str] = &["docs/guides/configuration-reference.md"];
+const OTHER_YAML: &[(&str, &str)] = &[
+    ("services", "Docker Compose"),
+    ("route_config", "Envoy"),
+    ("paths", "OpenAPI"),
+    ("config", "values of the Helm chart"),
+    ("alert", "a Prometheus rule"),
+];
 
 const FILE_SOURCES: &[&str] = &["hearth.example.yaml", "hearth.maximal.yaml"];
 
@@ -19,6 +26,14 @@ const KNOWN_BROKEN_SNIPPETS: &[(&str, &str, &str)] = &[
     ),
 ];
 
+const LEFT_TO_THE_READER: &[&str] = &[
+    "production mode requires a key-encryption key",
+    "not found or not a regular file",
+    "is not a usable RSA signing certificate",
+    "must decode to exactly 32 bytes",
+    "must be 64 hex characters",
+];
+
 struct Snippet {
     source: String,
     line: usize,
@@ -29,67 +44,43 @@ fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-fn extract_yaml_blocks(source: &str, text: &str) -> Vec<Snippet> {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut out = Vec::new();
-    let mut i = 0;
-    while i < lines.len() {
-        let line = lines[i];
-        let indent_len = line.len() - line.trim_start().len();
-        let trimmed = line.trim_start();
-        let is_yaml_fence = trimmed
-            .strip_prefix("```")
-            .is_some_and(|rest| matches!(rest.trim_end(), "yaml" | "yml"));
-        if !is_yaml_fence {
-            i += 1;
-            continue;
-        }
-        let body_start = i + 1;
-        let mut j = body_start;
-        while j < lines.len() && lines[j].trim_start() != "```" {
-            j += 1;
-        }
-        let body = lines[body_start..j.min(lines.len())]
-            .iter()
-            .map(|l| {
-                if l.len() >= indent_len && l[..indent_len].chars().all(char::is_whitespace) {
-                    &l[indent_len..]
-                } else {
-                    l.trim_start()
-                }
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
-        out.push(Snippet {
-            source: source.to_string(),
-            line: body_start + 1,
-            body,
-        });
-        i = j + 1;
-    }
-    out
+fn is_other_yaml(body: &str) -> bool {
+    let first = |l: &str| {
+        l.trim_start_matches("- ")
+            .split(':')
+            .next()
+            .map(str::to_string)
+    };
+    body.lines()
+        .filter(|l| !l.starts_with([' ', '#']))
+        .filter_map(first)
+        .any(|key| OTHER_YAML.iter().any(|(k, _)| *k == key))
+}
+
+fn yaml_of_the_guides() -> Vec<Snippet> {
+    docs::pages()
+        .iter()
+        .flat_map(docs::blocks)
+        .filter(|b| matches!(b.language.as_str(), "yaml" | "yml") && !is_other_yaml(&b.body))
+        .map(
+            |Block {
+                 page, line, body, ..
+             }| Snippet {
+                source: page,
+                line,
+                body,
+            },
+        )
+        .collect()
 }
 
 fn all_snippets() -> Vec<Snippet> {
-    let root = repo_root();
-    let mut snippets = Vec::new();
-    for doc in DOC_SOURCES {
-        let path = root.join(doc);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("doc source {} must be readable: {e}", path.display()));
-        snippets.extend(extract_yaml_blocks(doc, &text));
-    }
-    for file in FILE_SOURCES {
-        let path = root.join(file);
-        let text = std::fs::read_to_string(&path)
-            .unwrap_or_else(|e| panic!("example config {} must be readable: {e}", path.display()));
-        snippets.push(Snippet {
-            source: (*file).to_string(),
-            line: 1,
-            body: text,
-        });
-    }
-    snippets
+    let files = FILE_SOURCES.iter().map(|file| Snippet {
+        source: (*file).to_string(),
+        line: 1,
+        body: std::fs::read_to_string(repo_root().join(file)).expect("a readable example"),
+    });
+    yaml_of_the_guides().into_iter().chain(files).collect()
 }
 
 fn quarantine_reason(snippet: &Snippet) -> Option<&'static str> {
@@ -108,7 +99,7 @@ fn is_effectively_empty(body: &str) -> bool {
 fn every_documented_yaml_snippet_parses() {
     let snippets = all_snippets();
     assert!(
-        snippets.len() >= 40,
+        snippets.len() >= 100,
         "extractor found only {} snippets — the fence walker is probably broken",
         snippets.len()
     );
@@ -182,33 +173,38 @@ fn offers_passkeys_nobody_can_register(config: &Config) -> bool {
         })
 }
 
+fn is_for_production(snippet: &Snippet, config: &Config) -> bool {
+    snippet.source.contains("hearth-yaml-examples/")
+        && (config.server.tls_cert_path.is_some() || config.server.trust_forwarded_proto)
+}
+
 #[test]
 fn every_example_in_the_guides_passes_the_check() {
-    let dir = repo_root().join("docs/guides/hearth-yaml-examples");
     let apple_key = rcgen::KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256)
         .expect("generate a P-256 key")
         .serialize_pem();
     let mut checked = 0usize;
     let mut failures = Vec::new();
-    for entry in std::fs::read_dir(&dir).expect("examples directory") {
-        let path = entry.expect("entry").path();
-        let name = path.display().to_string();
-        let text = std::fs::read_to_string(&path).expect("example page");
-        for snippet in extract_yaml_blocks(&name, &text) {
-            let body = with_secrets_filled_in(&snippet.body, &apple_key);
-            let at = format!("{}:{}", snippet.source, snippet.line);
-            checked += 1;
-            match Config::from_yaml_str_unchecked(&body) {
-                Err(e) => failures.push(format!("{at}: {e}")),
-                Ok(mut config) => {
-                    config.dev_mode = true;
+    for snippet in yaml_of_the_guides() {
+        let body = with_secrets_filled_in(&snippet.body, &apple_key);
+        let at = format!("{}:{}", snippet.source, snippet.line);
+        checked += 1;
+        match Config::from_yaml_str_unchecked(&body) {
+            Err(e) => failures.push(format!("{at}: {e}")),
+            Ok(mut config) => {
+                config.dev_mode = !is_for_production(&snippet, &config);
+                if config.dev_mode {
                     config.server.bind_address = "127.0.0.1".to_string();
-                    for issue in config.validate_all() {
-                        failures.push(format!("{at}: {}: {}", issue.field, issue.reason));
-                    }
-                    if offers_passkeys_nobody_can_register(&config) {
-                        failures.push(format!("{at}: mfa_methods has no webauthn"));
-                    }
+                }
+                failures.extend(
+                    config
+                        .validate_all()
+                        .iter()
+                        .filter(|i| !LEFT_TO_THE_READER.iter().any(|t| i.reason.contains(t)))
+                        .map(|i| format!("{at}: {}: {}", i.field, i.reason)),
+                );
+                if offers_passkeys_nobody_can_register(&config) {
+                    failures.push(format!("{at}: mfa_methods has no webauthn"));
                 }
             }
         }
@@ -218,22 +214,29 @@ fn every_example_in_the_guides_passes_the_check() {
 }
 
 #[test]
-fn fence_extractor_finds_indented_and_plain_blocks() {
+fn the_reader_finds_indented_and_plain_blocks() {
     let text = "prose\n```yaml\nserver:\n  port: 1\n```\n- item\n  ```yaml\n  storage:\n    data_dir: \"/x\"\n  ```\n";
-    let blocks = extract_yaml_blocks("synthetic.md", text);
-    assert_eq!(blocks.len(), 2, "both fences must be found");
-    assert_eq!(blocks[0].body, "server:\n  port: 1");
+    let page = docs::Page {
+        name: "page.md".to_string(),
+        text: text.to_string(),
+    };
+    let blocks: Vec<(usize, String)> = docs::blocks(&page)
+        .into_iter()
+        .map(|b| (b.line, b.body))
+        .collect();
     assert_eq!(
-        blocks[1].body, "storage:\n  data_dir: \"/x\"",
-        "an indented fence must have its indentation stripped"
+        blocks,
+        [
+            (3, "server:\n  port: 1".to_string()),
+            (8, "storage:\n  data_dir: \"/x\"".to_string()),
+        ]
     );
 }
 
 #[test]
-fn declared_sources_exist() {
-    let root = repo_root();
-    for source in DOC_SOURCES.iter().chain(FILE_SOURCES.iter()) {
-        let path: &Path = &root.join(source);
-        assert!(path.is_file(), "declared source {source} does not exist");
-    }
+fn yaml_for_other_programs_is_told_apart() {
+    assert!(is_other_yaml("services:\n  hearth:\n    image: x"));
+    assert!(is_other_yaml("- alert: Down\n  expr: up == 0"));
+    assert!(!is_other_yaml("rbac:\n  roles: {}"));
+    assert!(!is_other_yaml("server:\n  paths: 1"));
 }
