@@ -12,7 +12,7 @@ use crate::identity::prelude::*;
 use crate::storage::StorageEngine;
 
 use super::{
-    audit_metadata, control, failure_count_is_forgotten, forget_failure_counts, parse_blob,
+    audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
     prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
     RecentFailures,
 };
@@ -260,12 +260,6 @@ impl EngineControl for EmbeddedIdentityEngine {
                 &self.config.cleanup,
                 only,
             );
-            if stats.revoked_jtis_deleted > 0 {
-                let of_realm = control::revoked_jti_cache_key(realm_id, "");
-                let now_secs = shared_now.as_micros() / 1_000_000;
-                self.revoked_jti_cache
-                    .retain(|key, &exp| exp > now_secs || !key.starts_with(&of_realm));
-            }
             self.sweep_password_links_and_keys(realm_id, shared_now, only, &mut stats);
         }
         if only.is_empty() && self.storage.accepts_writes() {
@@ -283,6 +277,10 @@ impl EngineControl for EmbeddedIdentityEngine {
             }
         }
         self.sweep_rate_tracker_rows(realm_id, now, only, &mut stats);
+        if only.is_empty() && keys::is_system_realm(realm_id) {
+            let now_secs = shared_now.as_micros() / 1_000_000;
+            self.revoked_jti_cache.retain(|_, &exp| exp > now_secs);
+        }
         if only.is_empty() {
             stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
             self.forget_attempt_failures(realm_id, now, &mut stats);

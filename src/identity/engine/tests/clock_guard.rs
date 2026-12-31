@@ -4,7 +4,9 @@ use super::*;
 use std::time::Duration;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::cluster::ReplicatedWriteObserver;
 use crate::identity::clock_guard::{ClockGuard, PAUSE};
+use crate::identity::realm_rounds::sweep_all_realms;
 
 const SECOND: i64 = 1_000_000;
 const HOUR: i64 = 3_600;
@@ -242,13 +244,13 @@ fn the_cleanup_takes_expired_revocations_out_of_memory() {
     }
 
     host.set_clock(START + 1_000);
-    host.engine.sweep_expired(&realm).expect("sweep");
+    sweep_all_realms(host.engine.as_ref());
 
     let in_memory = rows.map(|(realm, id, _)| {
         let key = super::super::control::revoked_jti_cache_key(realm, id);
         host.engine.revoked_jti_cache.contains_key(&key)
     });
-    assert_eq!(in_memory, [false, true, true, true]);
+    assert_eq!(in_memory, [false, true, true, false]);
 }
 
 #[tokio::test(start_paused = true)]
@@ -270,4 +272,74 @@ async fn a_node_that_becomes_the_leader_with_a_clock_ahead_already_pauses() {
     host.set_clock(START + 2 * HOUR);
     assert!(follower.may_delete_by_age(), "the clock was corrected");
     assert_eq!(host.stored_time(), known, "only the leader stores the time");
+}
+
+#[test]
+fn the_cleanup_forgets_the_expired_revocations_of_a_deleted_realm() {
+    let host = Host::new();
+    let kept = create_test_realm(&host.engine);
+    let gone = create_test_realm(&host.engine);
+    for realm in [&kept, &gone] {
+        let exp = START + 900;
+        let row = (
+            keys::encode_revoked_jti("ended"),
+            exp.to_le_bytes().to_vec(),
+        );
+        let stored = host.engine.storage.put_batch(realm, &[row]);
+        stored.expect("revocation");
+        host.engine.insert_revoked_jti_cache(realm, "ended", exp);
+    }
+    let archive = UpdateRealmRequest {
+        status: Some(RealmStatus::Archived),
+        ..UpdateRealmRequest::default()
+    };
+    host.engine.update_realm(&gone, &archive).expect("archive");
+    host.engine.delete_realm(&gone).expect("delete");
+
+    host.set_clock(START + 1_000);
+    sweep_all_realms(host.engine.as_ref());
+
+    let key = super::super::control::revoked_jti_cache_key(&gone, "ended");
+    assert!(!host.engine.revoked_jti_cache.contains_key(&key));
+}
+
+#[test]
+fn a_follower_forgets_revocations_that_ended_or_that_the_leader_deleted() {
+    let host = Host::new();
+    let realm = create_test_realm(&host.engine);
+    let follower = EmbeddedIdentityEngine::new(
+        Arc::new(Follower(Arc::clone(&host.engine.storage))),
+        Arc::clone(&host.clock) as Arc<dyn Clock>,
+        IdentityConfig {
+            credential: CredentialConfig::fast_for_testing(),
+            ..IdentityConfig::default()
+        },
+        Arc::clone(&host.audit) as Arc<dyn AuditEngine>,
+    )
+    .expect("follower");
+    let rows: Vec<_> = (0..200)
+        .map(|n| keys::encode_revoked_jti(&format!("ended-{n}")))
+        .collect();
+    let exp = (START + 900).to_le_bytes();
+    for row in &rows {
+        host.engine.storage.put(&realm, row, &exp).expect("row");
+        follower.on_replicated_put(&realm, row, &exp);
+    }
+    let held = || {
+        let ids = (0..200).map(|n| format!("ended-{n}"));
+        ids.map(|id| super::super::control::revoked_jti_cache_key(&realm, &id))
+            .filter(|key| follower.revoked_jti_cache.contains_key(key))
+            .count()
+    };
+
+    for row in &rows[..50] {
+        follower.on_replicated_delete(&realm, row);
+    }
+    assert_eq!(held(), 150);
+
+    host.set_clock(START + 1_000);
+    sweep_all_realms(&follower);
+    assert_eq!(held(), 0);
+    let last = host.engine.storage.get(&realm, &rows[199]).expect("get");
+    assert_ne!(last, None, "only the leader deletes the shared rows");
 }
