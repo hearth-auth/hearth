@@ -240,7 +240,8 @@ fn simulation_power_loss_in_a_start_after_a_killed_start_keeps_acknowledged_writ
     let start = |dir: &Path, fs: &Arc<FaultFs>, changes| {
         fs.config.reset();
         fs.config.kill_after_ops(changes);
-        EmbeddedStorageEngine::open_with_fs(config(dir), Arc::clone(fs) as Arc<dyn Fs>).is_ok()
+        let _ = EmbeddedStorageEngine::open_with_fs(config(dir), Arc::clone(fs) as Arc<dyn Fs>);
+        !fs.config.killed()
     };
 
     for unsynced in MODES {
@@ -273,7 +274,7 @@ fn simulation_power_loss_in_a_start_after_a_killed_start_keeps_acknowledged_writ
             killed_at += 1;
         }
         assert!(
-            killed_at > 3,
+            killed_at > 10,
             "the start must change the disk, {killed_at} cuts"
         );
     }
