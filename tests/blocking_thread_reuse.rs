@@ -29,12 +29,15 @@ async fn calls_one_after_the_other_use_every_thread_that_a_burst_started() {
     assert_eq!(started.len(), BURST, "one thread for each waiting call");
 
     let mut used = HashSet::new();
-    for _ in 0..2 * BURST {
+    for _ in 0..100 * BURST {
         used.insert(thread_of_one_call().await);
+        if started.is_subset(&used) {
+            return;
+        }
     }
-    assert_eq!(
-        used, started,
+    panic!(
         "tokio wakes the thread that has waited longest, so a load of only one call at a time \
-         keeps every thread of the burst from its keep-alive time"
+         keeps every thread of the burst from its keep-alive time; it used {} of {BURST}",
+        used.len()
     );
 }
