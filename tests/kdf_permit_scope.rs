@@ -272,7 +272,7 @@ async fn a_registration_is_written_without_a_permit() {
     assert_eq!(free.load(Ordering::SeqCst), 1);
 }
 
-fn assert_shed<T: std::fmt::Debug>(call: &str, answer: Result<T, IdentityError>) {
+fn assert_shed<T: std::fmt::Debug>(call: &str, answer: &Result<T, IdentityError>) {
     assert!(
         matches!(answer, Err(IdentityError::KdfOverloaded { .. })),
         "{call}: {answer:?}"
@@ -293,41 +293,41 @@ async fn a_call_that_hashes_asks_for_a_permit_on_its_own() {
 
     assert_shed(
         "set_password",
-        facade
+        &facade
             .set_password(realm, user, password(NEW_PASSWORD))
             .await,
     );
     assert_shed(
         "verify_password",
-        facade
+        &facade
             .verify_password(realm, user, password(PASSWORD))
             .await,
     );
     assert_shed(
         "check_new_password",
-        facade
+        &facade
             .check_new_password(realm, user, password(NEW_PASSWORD))
             .await,
     );
     assert_shed(
         "create_user_with_password",
-        facade
+        &facade
             .create_user_with_password(realm, &new_user, password(PASSWORD), UserStatus::Active)
             .await,
     );
     assert_shed(
         "verify_totp_enrollment",
-        facade.verify_totp_enrollment(realm, user, "123456").await,
+        &facade.verify_totp_enrollment(realm, user, "123456").await,
     );
     assert_shed(
         "confirm_totp_replacement",
-        facade
+        &facade
             .confirm_totp_replacement(realm, user, uuid::Uuid::new_v4(), "123456")
             .await,
     );
     assert_shed(
         "regenerate_recovery_codes",
-        facade.regenerate_recovery_codes(realm, user).await,
+        &facade.regenerate_recovery_codes(realm, user).await,
     );
 
     drop(held);
@@ -365,7 +365,7 @@ async fn an_operators_password_takes_a_permit_of_the_admin_gate() {
     while admin_gate().available_permits() > 0 {
         admin.push(admin_gate().admit().await.expect("an admin permit"));
     }
-    assert_shed("set_password of an operator", set().await);
+    assert_shed("set_password of an operator", &set().await);
 }
 
 async fn assert_the_reset_link_survives_a_shed_at(
@@ -406,7 +406,7 @@ async fn assert_the_reset_link_survives_a_shed_at(
         *starts.lock().expect("flood") = Some(admit.expect("a free permit"));
     });
 
-    assert_shed("the next hash of the reset", reset().await);
+    assert_shed("the next hash of the reset", &reset().await);
 
     rig.storage.assert_hook_ran();
     flood.lock().expect("flood").take();
