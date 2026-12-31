@@ -1,3 +1,4 @@
+use super::expired_rows::Follower;
 use super::*;
 
 use std::time::Duration;
@@ -6,7 +7,8 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::identity::clock_guard::{ClockGuard, PAUSE};
 
 const SECOND: i64 = 1_000_000;
-const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+const DAY: i64 = 24 * HOUR;
 const START: i64 = 2_000_000_000;
 
 struct Host {
@@ -247,4 +249,25 @@ fn the_cleanup_takes_expired_revocations_out_of_memory() {
         host.engine.revoked_jti_cache.contains_key(&key)
     });
     assert_eq!(in_memory, [false, true, true, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_becomes_the_leader_with_a_clock_ahead_already_pauses() {
+    let host = Host::new();
+    assert!(host.start().may_delete_by_age());
+    let known = host.stored_time();
+    let storage = Arc::new(Follower(Arc::clone(&host.engine.storage)));
+    let follower = ClockGuard::new(
+        storage,
+        Arc::clone(&host.engine) as Arc<dyn IdentityEngine>,
+        Arc::clone(&host.audit) as Arc<dyn AuditEngine>,
+        Arc::clone(&host.clock) as Arc<dyn Clock>,
+    );
+    assert!(follower.may_delete_by_age());
+
+    host.set_clock(START + 100 * DAY);
+    assert!(!follower.may_delete_by_age());
+    host.set_clock(START + 2 * HOUR);
+    assert!(follower.may_delete_by_age(), "the clock was corrected");
+    assert_eq!(host.stored_time(), known, "only the leader stores the time");
 }

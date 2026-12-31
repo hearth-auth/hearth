@@ -545,7 +545,7 @@ fn an_old_signing_key_goes_after_its_grace_period_and_stays_marked() {
     assert_ne!(marked, None, "a restore still refuses the key");
 }
 
-struct Follower(Arc<dyn StorageEngine>);
+pub(super) struct Follower(pub(super) Arc<dyn StorageEngine>);
 
 impl StorageEngine for Follower {
     fn write_window(&self) -> std::time::Duration {
