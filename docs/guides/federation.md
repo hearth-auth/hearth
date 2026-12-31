@@ -688,6 +688,11 @@ links do not come back if you change the value back, so check it before you rest
 - An account that was made without a usable address is not found again. The user starts with a new
   account.
 
+**Passkeys stay when a provider goes.** Removing a provider ends the sessions that began through it.
+Passkeys that users created during such a session keep working. If the provider was broken into,
+check the accounts that used it, and revoke each passkey that its user does not recognize on the
+user's page in the admin console.
+
 **Audit log.** The events for a sign-in through a provider, a new account and a new link name the
 Hearth user as the actor. The new-account and link events, and the completed SAML sign-in, hold the
 user ID at the provider in the details, as `external_sub`.
