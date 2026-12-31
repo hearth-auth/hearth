@@ -1,6 +1,6 @@
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use super::*;
@@ -15,6 +15,8 @@ struct Syncs {
     count_while_log_is_held: AtomicU64,
     log_is_held: Mutex<Option<LogIsHeld>>,
     log_sync_hook: Mutex<Option<SyncHook>>,
+    log_copy_hook: Mutex<Option<SyncHook>>,
+    log_copy_fails: AtomicBool,
 }
 
 impl Syncs {
@@ -40,6 +42,7 @@ struct CountedFs(Arc<Syncs>);
 struct CountedFile {
     inner: Box<dyn FsFile>,
     syncs: Arc<Syncs>,
+    is_log_copy: bool,
 }
 
 impl FsFile for CountedFile {
@@ -58,6 +61,9 @@ impl FsFile for CountedFile {
         if let Some(hook) = &*self.syncs.log_sync_hook.lock().expect("hook") {
             hook();
         }
+        if self.is_log_copy && self.syncs.log_copy_fails.load(Ordering::SeqCst) {
+            return Err(io::Error::other("injected"));
+        }
         self.inner.sync_data()
     }
     fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
@@ -69,20 +75,27 @@ impl FsFile for CountedFile {
 }
 
 impl CountedFs {
-    fn counted(&self, inner: Box<dyn FsFile>) -> Box<dyn FsFile> {
+    fn counted(&self, inner: Box<dyn FsFile>, is_log_copy: bool) -> Box<dyn FsFile> {
         Box::new(CountedFile {
             inner,
             syncs: Arc::clone(&self.0),
+            is_log_copy,
         })
     }
 }
 
 impl Fs for CountedFs {
     fn open_append(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
-        Ok(self.counted(RealFs.open_append(path)?))
+        Ok(self.counted(RealFs.open_append(path)?, false))
     }
     fn create(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
-        Ok(self.counted(RealFs.create(path)?))
+        let is_log_copy = path.extension().is_some_and(|ext| ext == "wal-next");
+        if is_log_copy {
+            if let Some(hook) = &*self.0.log_copy_hook.lock().expect("hook") {
+                hook();
+            }
+        }
+        Ok(self.counted(RealFs.create(path)?, is_log_copy))
     }
     fn open_read(&self, path: &Path) -> io::Result<Box<dyn FsFile>> {
         RealFs.open_read(path)
@@ -190,5 +203,38 @@ fn a_write_that_leads_a_group_commit_returns_after_its_own_sync() {
     assert!(
         waited <= MOST,
         "the leading write waited for {waited} disk syncs, its own data was safe after the first"
+    );
+}
+
+#[test]
+fn a_missing_log_is_refused_after_a_swap_that_failed() {
+    let (dir, engine, syncs) = counted_engine(64 * 1024);
+    let engine = Arc::new(engine);
+    let realm = RealmId::generate();
+    let (log, during) = (Arc::downgrade(&engine), realm.clone());
+    *syncs.log_copy_hook.lock().expect("hook") = Some(Box::new(move || {
+        let engine = log.upgrade().expect("engine");
+        engine.put(&during, b"meanwhile", b"v").expect("put");
+    }));
+    syncs.log_copy_fails.store(true, Ordering::SeqCst);
+
+    for i in 0u32.. {
+        assert!(i < 600, "the log was never shortened");
+        engine
+            .put(&realm, format!("k-{i:05}").as_bytes(), &[0xAB; 512])
+            .expect("put");
+        if engine.get(&realm, b"meanwhile").expect("get").is_some() {
+            break;
+        }
+    }
+    assert!(!engine.is_write_fenced());
+    drop(engine);
+    std::fs::remove_file(dir.path().join("hearth.wal")).expect("lose the log");
+
+    let opened = EmbeddedStorageEngine::open(StorageConfig::test_config(dir.path().to_path_buf()));
+    let refused = opened.map(drop).expect_err("rows of the log are lost");
+    assert!(
+        refused.to_string().contains("hearth.wal is missing"),
+        "{refused}"
     );
 }

@@ -100,14 +100,20 @@ impl Wal {
             // INVARIANT: the caller holds `shortening`, which a rotation by size takes too, so no
             // other segment is announced or put in place meanwhile.
             let mut file = self.file.lock_or_refuse()?;
-            self.refuse_if_fenced()?;
-            let end = file.seek(SeekFrom::End(0))?;
-            let rest = self.bytes_between(fs, now.offset, end)?;
-            if !rest.is_empty() {
-                next.write_all(&tail.sealed(now.record, &rest, &old_dek)?)?;
-                next.sync_data()?;
-            }
+            let copied = self.refuse_if_fenced().and_then(|()| {
+                let end = file.seek(SeekFrom::End(0))?;
+                let rest = self.bytes_between(fs, now.offset, end)?;
+                if !rest.is_empty() {
+                    next.write_all(&tail.sealed(now.record, &rest, &old_dek)?)?;
+                    next.sync_data()?;
+                }
+                Ok(())
+            });
             drop(next);
+            if let Err(error) = copied {
+                segment::withdraw(listed)?;
+                return Err(error);
+            }
             match self.put_in_place(&staging, fs) {
                 Ok(opened) => *file = opened,
                 Err(e) => {
