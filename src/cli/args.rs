@@ -1,5 +1,6 @@
 use std::path::PathBuf;
 
+use crate::cli::app_create::AppCreateArgs;
 use clap::{Parser, Subcommand};
 
 use crate::cluster_cli;
@@ -316,6 +317,24 @@ pub(crate) enum BackupAction {
         output: PathBuf,
     },
     #[command(
+        about = "Create a token for scheduled backups of a running server",
+        long_about = "Create a token for scheduled backups of a running server.\n\nWrites a random token (mode 0600) to `--output` and prints its SHA-256 as the lines to add to `security.backup.tokens` in `hearth.yaml`. After `hearth config reload` the server accepts the token on `POST /admin/backup` and on no other route: it cannot restore, read or change anything else. It has no end date. To revoke it, remove its line from `hearth.yaml` on every node and reload every node. It is revoked only when each reload answers that the file is applied. The command talks to no server and opens no data directory."
+    )]
+    Token {
+        #[arg(
+            long,
+            help = "Name of the token in `hearth.yaml` and in the audit log, for example the job that uses it"
+        )]
+        name: String,
+
+        #[arg(
+            long,
+            short,
+            help = "Where to write the token. Refuses to overwrite a file"
+        )]
+        output: PathBuf,
+    },
+    #[command(
         about = "Verify archive integrity by recomputing SHA-256 checksums",
         long_about = "Verify archive integrity by recomputing SHA-256 checksums.\n\nExits 0 on success, 3 if any checksum does not match."
     )]
@@ -508,26 +527,5 @@ pub(crate) enum OrphansAction {
 #[derive(Subcommand)]
 pub(crate) enum AppAction {
     #[command(about = "Register a new OAuth 2.0 client against a running Hearth server")]
-    Create {
-        #[arg(
-            long,
-            help = "URL of the running Hearth server (e.g. `http://127.0.0.1:8080`)"
-        )]
-        server: String,
-
-        #[arg(long, help = "Realm UUID to register the application under")]
-        realm_id: String,
-
-        #[arg(long, help = "Human-readable name for the application")]
-        name: String,
-
-        #[arg(long, help = "OAuth 2.0 redirect URI for the application")]
-        redirect_uri: String,
-
-        #[arg(
-            long,
-            help = "Admin bearer token carrying `hearth.clients.admin` (or `hearth.admin`). Client registration is a privileged operation; obtain a token via `POST /admin/bootstrap` in dev mode"
-        )]
-        token: String,
-    },
+    Create(AppCreateArgs),
 }
