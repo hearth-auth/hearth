@@ -400,14 +400,15 @@ so that no message a node builds exceeds what its peers accept (`src/cluster/wir
 |---|---|---|
 | Peer gRPC message (server and client, both directions) | 16 MiB | Hard ceiling on any peer message. |
 | One replicated write | 4 MiB (estimated before proposing) | A larger write is refused up front, on the leader or a follower, instead of stalling replication. |
-| One `AppendEntries` batch | 2 MiB, less on a slow link | openraft batches up to 300 entries; a batch over the limit is cut and the rest sent next (openraft's partial success). When a follower does not answer in time, the next batch to it has 64 KiB; each quick answer adds 64 KiB again. An entry over the limit travels alone, or in pieces if the link is too slow for it. |
+| One `AppendEntries` batch | 2 MiB, less on a slow link | openraft batches up to 300 entries; a batch over the limit is cut and the rest sent next (openraft's partial success). When a follower does not answer in time, the next batch to it is half as large (at least 64 KiB); each answer adds 64 KiB again. An entry over the limit travels alone, or in pieces if the link is too slow for it. |
 | Snapshot chunk | 4 MiB | A snapshot of any size is sent in chunks. |
 | One write of the user-search index | 256 KiB | A merge after an import or a restore is sent in several writes. |
 
 Each send to a follower must be answered within 250 ms. An entry that needs longer, such as a write
 of 4 MiB on a link below about 150 Mbit/s, is sent in pieces, each with a heartbeat of the leader.
-After the first send that does not arrive in time, the sends are 64 KiB and grow only while they
-arrive quickly.
+After the first piece that does not arrive in time, the pieces are 64 KiB and grow only while they
+arrive quickly (within 83 ms). They do not grow to a node that is 100 ms away, so a write of 4 MiB
+takes 6 s or more there.
 The follower puts it together before it writes it to its log, so a large write on a slow link takes
 longer but does not stop the copy or cost the leader its place. The smallest piece is 64 KiB, so each
 link needs at least 3 Mbit/s. Measured with a write of 4 MiB in a three-node cluster on one machine

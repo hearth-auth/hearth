@@ -657,7 +657,11 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         let sent = Instant::now();
         let batch_bytes = self.batch_bytes;
         if carries_entries {
-            self.batch_bytes = BATCH_STEP_BYTES;
+            self.batch_bytes = if sent_piece {
+                BATCH_STEP_BYTES
+            } else {
+                batch_after_a_lost_send(batch_bytes, size)
+            };
         }
         if let Some(faults) = &self.faults {
             faults.carry(self.target, size).await;
@@ -674,13 +678,10 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             })?
             .into_inner();
 
-        if carries_entries {
-            let step = if sent.elapsed() > SEND_IS_QUICK {
-                0
-            } else {
-                BATCH_STEP_BYTES
-            };
-            self.batch_bytes = (batch_bytes + step).min(APPEND_BATCH_BYTES);
+        if sent_piece && sent.elapsed() > PIECE_IS_QUICK {
+            self.batch_bytes = batch_bytes;
+        } else if carries_entries {
+            self.batch_bytes = (batch_bytes + BATCH_STEP_BYTES).min(APPEND_BATCH_BYTES);
         }
         if let Some(stamp) = resp.follower_stamp {
             self.echo = Some(stamp.into());
@@ -776,8 +777,12 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
     }
 }
 
-const SEND_IS_QUICK: Duration =
+const PIECE_IS_QUICK: Duration =
     Duration::from_millis(crate::cluster::ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS / 3);
+
+fn batch_after_a_lost_send(limit: usize, sent: usize) -> usize {
+    (limit.min(sent) / 2).max(BATCH_STEP_BYTES)
+}
 
 fn fit_append_batch(
     rpc: &mut AppendEntriesRequest<HearthRaftConfig>,

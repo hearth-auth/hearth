@@ -319,6 +319,8 @@ Evidence:
   DPoP key expects a bump. If no reload starts within `BUMP_GRACE`, it reloads by itself
   (`expect_a_bump_for_this_row`, `src/identity/engine/control.rs`). So a control also binds when the
   node that made it lost power before the bump.
+- The cost: while sessions end, a node reloads up to about twice per second, for its own changes
+  too. A session that a session limit removes has no bump, and costs every node a reload as well.
 - Suspending a realm bumps the epoch again after its sessions have ended, so a reload in between
   does not keep a session that was still there.
 - **V2.** `validate_token`, the session lookup, refresh, introspection, the `/oauth/authorize`
