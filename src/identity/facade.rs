@@ -337,6 +337,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             session_id: Option<&SessionId>,
             client_ip: Option<&str>,
+            scope_narrowed: bool,
         ) -> Result<AuthorizationResponse, IdentityError>;
         fn authorize_non_interactive(
             realm_id: &RealmId,

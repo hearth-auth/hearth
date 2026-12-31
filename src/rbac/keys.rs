@@ -207,11 +207,15 @@ pub(crate) fn encode_user_permission_by_perm(
     scope: &Scope,
     user_id: &UserId,
 ) -> Vec<u8> {
+    let mut key = user_permission_holders_prefix(realm_id, permission);
+    key.extend(format!("{}:{}", scope_key(scope), user_id.as_uuid()).into_bytes());
+    key
+}
+
+pub(crate) fn user_permission_holders_prefix(realm_id: &RealmId, permission: &str) -> Vec<u8> {
     format!(
-        "{USER_PERM_BY_PERM_PREFIX}{}:{permission}:{}:{}",
-        realm_id.as_uuid(),
-        scope_key(scope),
-        user_id.as_uuid()
+        "{USER_PERM_BY_PERM_PREFIX}{}:{permission}:",
+        realm_id.as_uuid()
     )
     .into_bytes()
 }

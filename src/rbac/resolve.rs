@@ -352,6 +352,10 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
             granted_scopes.push(scope.clone());
             if full.is_some() {
                 admitted.extend(perms);
+            } else if request.user_follows
+                && classify_scope_string(scope) == Some(ScopeKind::Permission)
+            {
+                not_held.extend(perms);
             }
         } else if !first_party && request.mode == ScopeMode::Request {
             return Err(invalid_scope(format!(

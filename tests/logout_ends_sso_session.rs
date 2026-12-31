@@ -499,6 +499,34 @@ async fn the_front_channel_page_keeps_state() {
 }
 
 #[tokio::test]
+async fn the_front_channel_page_escapes_the_address_of_an_app() {
+    let rig = build_rig();
+    rig.identity
+        .update_client(
+            &rig.realm_id,
+            rig.client.client_id(),
+            &UpdateClientRequest {
+                frontchannel_logout_uri: Some(Some(format!("{FCL_URI}?a=\"><script>x</script>"))),
+                ..Default::default()
+            },
+        )
+        .expect("front-channel logout URI");
+    let (mut browser, _) = signed_in(&rig);
+    let id_token = sign_in_to_the_client(&rig, &mut browser).await;
+    let resp = end_session(
+        &rig,
+        true,
+        &[("id_token_hint", &id_token)],
+        Some("text/html"),
+    )
+    .await;
+    let html = text(resp).await;
+    let frame = format!("{FCL_URI}?a=&quot;&gt;&lt;script&gt;x&lt;/script&gt;&amp;iss=");
+    assert!(html.contains(&frame), "{html}");
+    assert!(!html.contains("<script>x"), "{html}");
+}
+
+#[tokio::test]
 async fn the_front_channel_page_with_nowhere_to_go_says_signed_out() {
     let rig = build_rig();
     rig.identity

@@ -710,7 +710,7 @@ async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
         .await
         .map_err(|e| token_error_response(&e))?
         .ok_or_else(invalid_client_response)?;
-    if client.trust_level() == ClientTrustLevel::ThirdParty {
+    if client.trust_level() == ClientTrustLevel::ThirdParty || client.is_agent() {
         return Err(token_error_response(&IdentityError::UnsupportedGrantType));
     }
     if client.dpop_bound_access_tokens() && dpop_jkt.is_none() {

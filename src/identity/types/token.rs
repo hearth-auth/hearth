@@ -91,6 +91,7 @@ pub struct AuthorizationScopes {
     pub scopes: Vec<String>,
     pub consent: ConsentState,
     pub org_id: Option<OrganizationId>,
+    pub scope_narrowed: bool,
 }
 
 pub fn canonicalize_scopes(mut scopes: Vec<String>) -> Vec<String> {
@@ -193,6 +194,8 @@ pub struct PendingAuthorizationRequest {
     pub client_id: ClientId,
     pub redirect_uri: String,
     pub requested_scopes: Vec<String>,
+    #[serde(default)]
+    pub scope_narrowed: bool,
     pub state: String,
     pub response_type: String,
     pub code_challenge: Option<String>,

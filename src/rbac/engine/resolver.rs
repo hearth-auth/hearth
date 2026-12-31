@@ -121,7 +121,12 @@ impl Resolver for EmbeddedRbacEngine {
         let mut unknown = BTreeSet::new();
         for permission in permissions {
             let key = keys::encode_permission(realm_id, permission.as_str());
-            if !permission.is_reserved() && self.store.get(realm_id, &key)?.is_none() {
+            if permission.is_reserved() || self.store.get(realm_id, &key)?.is_some() {
+                continue;
+            }
+            let held = keys::user_permission_holders_prefix(realm_id, permission.as_str());
+            let end = keys::prefix_end(&held);
+            if self.store.scan_keys(realm_id, &held, &end)?.is_empty() {
                 unknown.insert(permission);
             }
         }

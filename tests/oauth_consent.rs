@@ -38,6 +38,7 @@ struct Rig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
     audit: Arc<dyn AuditEngine>,
+    rbac: Arc<dyn RbacEngine>,
     realm_id: RealmId,
     alice_id: UserId,
     alice_session: SessionId,
@@ -138,7 +139,7 @@ fn build_rig() -> Rig {
     ));
     let state = WebState::new(
         Arc::clone(&identity),
-        authz,
+        Arc::clone(&authz),
         Arc::clone(&audit),
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
@@ -152,6 +153,7 @@ fn build_rig() -> Rig {
         app,
         identity,
         audit,
+        rbac: authz,
         realm_id: realm.id().clone(),
         alice_id: alice,
         alice_session,
@@ -2139,5 +2141,103 @@ async fn a_decision_never_goes_to_an_address_the_app_no_longer_has() {
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{decision}");
         assert_eq!(location_header(&answer), None, "{decision}");
         assert_eq!(continue_target(&answer), None, "{decision}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_names_a_permission_gets_no_other_after_the_consent_page() {
+    let rig = build_rig();
+    let role = rig
+        .rbac
+        .create_role(
+            &rig.realm_id,
+            &hearth::rbac::CreateRoleRequest {
+                name: "reader".into(),
+                permissions: ["docs.view", "docs.erase"]
+                    .map(|p| hearth::rbac::Permission::new(p).expect("permission"))
+                    .into(),
+                ..Default::default()
+            },
+        )
+        .expect("role");
+    rig.rbac
+        .assign_role(
+            &rig.realm_id,
+            &hearth::rbac::AssignRoleRequest {
+                subject: hearth::rbac::Subject::User(rig.alice_id.clone()),
+                role_id: role.id,
+                scope: hearth::rbac::Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .expect("assignment");
+    rig.rbac
+        .create_role(
+            &rig.realm_id,
+            &hearth::rbac::CreateRoleRequest {
+                name: "unassigned".into(),
+                permissions: vec![hearth::rbac::Permission::new("docs.admin").expect("permission")],
+                ..Default::default()
+            },
+        )
+        .expect("role");
+    let csrf = "csrf-narrow";
+    let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
+    let everything = vec!["docs.erase".to_string(), "docs.view".to_string()];
+
+    for (asked, ticked, expected) in [
+        ("openid docs.view", "&scope=openid", vec![]),
+        (
+            "openid docs.view",
+            "&scope=openid&scope=docs.view",
+            vec!["docs.view".to_string()],
+        ),
+        ("openid docs.admin", "&scope=openid", vec![]),
+        ("openid profile", "&scope=openid", everything),
+    ] {
+        let page = rig
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(authorize_url(
+                        &rig.trusted_client,
+                        asked,
+                        &[("prompt", "consent")],
+                    ))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        let ticket = ticket_from_response(&page).expect("the consent page");
+        let decision = format!("approve{ticked}");
+        let resp = decide(&rig, &cookie, csrf, &ticket, &decision).await;
+        let location = continue_target(&resp).expect("back to the app");
+        let code = query_param(&location, "code").expect("code");
+        let tokens = rig
+            .identity
+            .exchange_authorization_code(
+                &rig.realm_id,
+                &hearth::identity::TokenExchangeRequest {
+                    client_id: rig.trusted_client.client_id().clone(),
+                    code,
+                    redirect_uri: rig.trusted_client.redirect_uris()[0].clone(),
+                    code_verifier: Some(TEST_PKCE_VERIFIER.to_string()),
+                    dpop_jkt: None,
+                    client_assertion_type: None,
+                    client_assertion: None,
+                    resource: None,
+                },
+            )
+            .expect("tokens");
+        let claims = rig
+            .identity
+            .validate_token(&rig.realm_id, tokens.access_token())
+            .expect("claims");
+        let mut held = claims.permissions.clone();
+        held.sort();
+        assert_eq!(held, expected, "asked {asked}, ticked {ticked}");
     }
 }

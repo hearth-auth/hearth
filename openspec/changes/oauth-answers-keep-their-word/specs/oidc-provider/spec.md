@@ -58,11 +58,12 @@ The answers of `/userinfo` and `/v1/me/permissions`, refusals too, SHALL carry `
 - **THEN** the response carries no `Access-Control-Allow-Origin`
 
 ### Requirement: Discovery describes the realm
-The discovery document SHALL name `registration_endpoint` only when the realm accepts dynamic registration, and SHALL state `frontchannel_logout_supported` and `frontchannel_logout_session_supported` as `true`. The protected-resource document SHALL list in `scopes_supported` only scopes that the realm knows.
+The discovery document SHALL name `registration_endpoint` only when the realm accepts dynamic registration. The document at the root address SHALL follow the default realm, or the only realm of the server. It SHALL state `frontchannel_logout_supported` and `frontchannel_logout_session_supported` as `true`. The protected-resource document SHALL list in `scopes_supported` only scopes that the realm knows.
 
 #### Scenario: Registration is off
 - **WHEN** the `dcr_policy` of the realm is `disabled`
 - **THEN** its discovery document has no `registration_endpoint`
+- **AND** the root document has none either, when this is the default realm or the only one
 
 ### Requirement: Introspection names the actor
 The introspection answer of a delegated token SHALL carry the `act` claim of that token (RFC 8693 §4.1).

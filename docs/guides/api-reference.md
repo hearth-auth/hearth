@@ -386,7 +386,7 @@ signed request object (JAR) and in a pushed request (PAR).
 
 | Parameter | What Hearth does |
 |---|---|
-| `login_hint` | Passes it to the sign-in page, to fill in the e-mail field |
+| `login_hint` | Passes it on in the address of the sign-in page. The page does not fill in the e-mail field with it yet |
 | `prompt=login`, `prompt=select_account` | Shows the sign-in page to a signed-in user too, where they can also pick another account |
 | `prompt=consent` | Shows the consent page every time. A first-party app gets it too, but its decision is not stored |
 | `prompt=none` | Shows no page. The app gets a code, or `login_required`, `consent_required` or `interaction_required` |
@@ -394,8 +394,10 @@ signed request object (JAR) and in a pushed request (PAR).
 
 A wrong request goes back to your app with `error`, and an `error_description` that says what to
 change: `unsupported_response_type` when `response_type` is not `code`, for example. Hearth shows its
-own error page only when it cannot trust the address: an unknown `client_id`, or a `redirect_uri` that
-the client did not register.
+own error page when it cannot trust the address: an unknown `client_id`, or a `redirect_uri` that the
+client did not register. It also shows it for a request without `state`, `nonce` and PKCE, for a
+`resource` that the realm does not know, and for a signed or pushed request that is not valid, for
+example with a wrong `response_mode` or without a PKCE challenge that the client needs.
 
 ---
 

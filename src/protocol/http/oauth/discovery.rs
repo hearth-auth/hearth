@@ -27,7 +27,18 @@ pub(super) async fn oidc_discovery(
             .into_response();
     }
     match state.identity.oidc_discovery().await {
-        Ok(doc) => (StatusCode::OK, Json(doc)).into_response(),
+        Ok(mut doc) => {
+            if let Some(realm) = advertised_realm(&state).await {
+                match state.identity.realm_oidc_discovery(&realm).await {
+                    Ok(of_realm) if of_realm.registration_endpoint.is_none() => {
+                        doc.registration_endpoint = None;
+                    }
+                    Ok(_) => {}
+                    Err(e) => return identity_error_to_response(&e).into_response(),
+                }
+            }
+            (StatusCode::OK, Json(doc)).into_response()
+        }
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

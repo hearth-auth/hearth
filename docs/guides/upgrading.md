@@ -625,12 +625,16 @@ application changes nowhere else. Before the upgrade:
 
 ### Sign-in requests of apps
 
-Two standard parameters now do what OpenID Connect says. Check an app that depends on the old answer:
+These standard parameters now do what OpenID Connect says. Check an app that depends on the old answer:
 
 - Hearth no longer refuses a `nonce` that it saw before. The app has to compare the `nonce` in the ID
   token with the one it sent.
 - `prompt=consent` shows the consent page for a first-party app too. Remove it from the request if the
   users of that app should not see the page.
+
+Look also at the `scope` that your apps send. A permission in it that the realm does not know now gets
+`invalid_scope`. Before, Hearth left it out of the token without a word. The realm knows a permission
+when it is registered, when a role grants it, or when a user holds it directly.
 
 ### MFA that no allowed method can meet
 

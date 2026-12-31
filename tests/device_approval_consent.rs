@@ -215,6 +215,21 @@ impl Rig {
         (status, String::from_utf8_lossy(&body).to_string())
     }
 
+    async fn location_of(&self, uri: &str) -> Option<String> {
+        let resp = web::router(self.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &self.cookies)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let to = resp.headers().get(header::LOCATION)?;
+        Some(to.to_str().unwrap().to_string())
+    }
+
     async fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
         self.state
             .identity
@@ -375,10 +390,10 @@ async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session(
         .post(&format!("user_code={user_code}&decision=approve"))
         .await;
     assert!(status.is_redirection(), "refusal redirects; got {status}");
-    assert_ne!(
-        location.as_deref(),
-        Some("/ui/device?flash=approved"),
-        "an unproved session must not approve an MFA-required client"
+    assert_eq!(
+        location,
+        Some(format!("/ui/device?user_code={user_code}")),
+        "an unproved session must not approve an MFA-required client, and the code stays"
     );
     assert!(
         rig.poll(&client, &device_code).await.is_err(),
@@ -541,4 +556,30 @@ async fn a_typed_code_may_have_other_case_spaces_and_dashes() {
     rig.poll(&client, &device_code)
         .await
         .expect("the approved device collects its tokens");
+}
+
+#[tokio::test]
+async fn the_device_page_of_another_realm_keeps_the_code_through_the_sign_in() {
+    let rig = rig();
+    rig.state
+        .identity
+        .create_realm(&CreateRealmRequest {
+            name: "other".to_string(),
+            config: None,
+        })
+        .await
+        .expect("realm");
+    let to = rig
+        .location_of("/ui/realms/other/device?user_code=ABCD-EFGH")
+        .await
+        .expect("to the sign-in page");
+    let (page, query) = to.split_once('?').expect("a query");
+    assert_eq!(page, "/ui/realms/other/login");
+    let back = form_urlencoded::parse(query.as_bytes())
+        .find(|(name, _)| name == "return_to")
+        .map(|(_, value)| value.into_owned());
+    assert_eq!(
+        back.as_deref(),
+        Some("/ui/realms/other/device?user_code=ABCDEFGH")
+    );
 }

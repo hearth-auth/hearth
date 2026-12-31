@@ -908,6 +908,7 @@ async fn approve_consent(
         &session.user_id,
         &params,
         &params.scope,
+        pending.scope_narrowed,
         pending.amr_values.clone(),
     )
     .await;

@@ -455,23 +455,7 @@ async fn a_page_of_a_registered_origin_reads_the_user_answers() {
 
 #[tokio::test]
 async fn userinfo_shows_only_the_permissions_of_its_token() {
-    let rig = rig(RealmConfig {
-        claim_profile: Some(ClaimProfile {
-            mappings: vec![ClaimMapping {
-                claim: "rights".into(),
-                source: ClaimSource::EffectivePermissions,
-                include_in_access_token: false,
-                include_in_id_token: false,
-                include_in_userinfo: true,
-                first_party_only: false,
-                required_scopes: None,
-                allowed_clients: None,
-            }],
-            updated_at: None,
-        }),
-        ..RealmConfig::default()
-    })
-    .await;
+    let rig = rig(rights_claim()).await;
     rig.give_permissions(&["docs.view", "docs.erase"]);
     let app = rig.public_app();
 
@@ -489,6 +473,109 @@ async fn userinfo_shows_only_the_permissions_of_its_token() {
     );
 }
 
+fn rights_claim() -> RealmConfig {
+    RealmConfig {
+        claim_profile: Some(ClaimProfile {
+            mappings: vec![ClaimMapping {
+                claim: "rights".into(),
+                source: ClaimSource::EffectivePermissions,
+                include_in_access_token: false,
+                include_in_id_token: false,
+                include_in_userinfo: true,
+                first_party_only: false,
+                required_scopes: None,
+                allowed_clients: None,
+            }],
+            updated_at: None,
+        }),
+        ..RealmConfig::default()
+    }
+}
+
+#[tokio::test]
+async fn userinfo_shows_an_outside_app_only_what_the_user_agreed_to() {
+    let rig = rig(rights_claim()).await;
+    rig.give_permissions(&["docs.view", "docs.erase"]);
+    let bundle = |names: &[&str]| {
+        let spec = hearth::rbac::ScopeSpec {
+            name: "use:docs".into(),
+            permissions: Some(names.iter().map(ToString::to_string).collect()),
+        };
+        rig.h
+            .rbac()
+            .reconcile_scopes(&rig.realm, &[spec])
+            .expect("scope");
+    };
+    bundle(&["docs.view"]);
+    let app = rig.client(RegisterClientRequest {
+        redirect_uris: vec![format!("{ORIGIN}/cb")],
+        grant_types: vec!["authorization_code".into()],
+        ..Default::default()
+    });
+    rig.h
+        .identity()
+        .grant_consent(
+            &rig.realm,
+            &hearth::identity::ConsentGrant {
+                key: hearth::identity::ConsentKey {
+                    user_id: rig.user.clone(),
+                    client_id: app.client_id().clone(),
+                    org_id: None,
+                    resource: None,
+                },
+                scopes: vec!["openid".into(), "use:docs".into()],
+                via: hearth::identity::ConsentSurface::Web,
+            },
+        )
+        .expect("consent");
+    let token = rig.user_token(&app, "openid use:docs", None);
+    bundle(&["docs.view", "docs.erase"]);
+    let answer = rig.get("/userinfo", &token).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_eq!(answer.body["rights"], json!(["docs.view"]));
+}
+
+#[tokio::test]
+async fn userinfo_shows_a_delegate_only_what_its_token_holds() {
+    let rig = rig(rights_claim()).await;
+    rig.give_permissions(&["docs.view", "docs.erase"]);
+    let app = rig.machine(&[
+        "client_credentials",
+        "urn:ietf:params:oauth:grant-type:token-exchange",
+    ]);
+    let subject = rig.user_token(&app, "openid", None);
+    let caller = Some((&app, SECRET));
+    let answer = rig
+        .post_as(
+            "/token",
+            &[
+                (
+                    "grant_type",
+                    "urn:ietf:params:oauth:grant-type:token-exchange",
+                ),
+                ("subject_token", &subject),
+                (
+                    "subject_token_type",
+                    "urn:ietf:params:oauth:token-type:access_token",
+                ),
+            ],
+            caller,
+            None,
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let delegated = answer.body["access_token"].as_str().expect("token");
+    let claims = rig.claims(delegated);
+    assert!(claims.act.is_some() && claims.permissions.is_empty());
+    let answer = rig.get("/userinfo", delegated).await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    assert_ne!(
+        answer.body["rights"],
+        json!(["docs.erase", "docs.view"]),
+        "no more than the token of the delegate"
+    );
+}
+
 #[tokio::test]
 async fn the_magic_link_grant_checks_its_application() {
     let rig = rig(RealmConfig::default()).await;
@@ -503,8 +590,37 @@ async fn the_magic_link_grant_checks_its_application() {
     let unknown = uuid::Uuid::new_v4().to_string();
     let (own, secret_app, third) = (id(&app), id(&confidential), id(&outside));
 
+    let agent = rig
+        .h
+        .identity()
+        .create_agent_with_login(
+            &rig.realm,
+            &hearth::identity::CreateAgentRequest {
+                display_name: "Helper".into(),
+                description: None,
+                owner: hearth::identity::AgentOwner::User(rig.user.clone()),
+                capabilities: vec![],
+                max_delegation_depth: 1,
+                endpoint_url: None,
+            },
+            &hearth::identity::AgentLoginRequest::default(),
+            None,
+        )
+        .expect("agent");
+    let agent_id = id(&agent.login);
+    let agent_secret = agent.client_secret.expect("secret").expose().to_string();
+
     for (what, extra, status, error) in [
         ("no application", vec![], 401, "invalid_client"),
+        (
+            "an agent",
+            vec![
+                ("client_id", agent_id.as_str()),
+                ("client_secret", agent_secret.as_str()),
+            ],
+            400,
+            "unauthorized_client",
+        ),
         (
             "an unknown one",
             vec![("client_id", unknown.as_str())],
@@ -948,6 +1064,93 @@ async fn a_scope_that_names_an_unknown_permission_is_refused() {
         ),
         "{refused:?}"
     );
+}
+
+#[tokio::test]
+async fn a_permission_that_somebody_holds_directly_is_no_unknown_scope() {
+    let rig = rig(RealmConfig::default()).await;
+    let other = rig
+        .h
+        .identity()
+        .create_user(
+            &rig.realm,
+            &CreateUserRequest {
+                email: "bea@answers.test".into(),
+                display_name: "Bea".into(),
+                ..Default::default()
+            },
+        )
+        .expect("user");
+    rig.h
+        .rbac()
+        .grant_user_permission(
+            &rig.realm,
+            &hearth::rbac::UserPermissionGrant {
+                realm_id: rig.realm.clone(),
+                user_id: other.id().clone(),
+                permission: Permission::new("beta.access").expect("permission"),
+                scope: Scope::Realm,
+                granted_at: SystemClock.now(),
+                granted_by: None,
+            },
+        )
+        .expect("a direct grant");
+    let token = rig.user_token(&rig.public_app(), "openid beta.access", None);
+    let claims = rig.claims(&token);
+    assert_eq!(claims.scope.as_deref(), Some("openid"), "left out");
+    assert!(claims.permissions.is_empty(), "{:?}", claims.permissions);
+}
+
+#[tokio::test]
+async fn a_device_request_names_an_unknown_scope_at_once() {
+    let rig = rig(RealmConfig::default()).await;
+    rig.realm_knows("docs.view");
+    let app = id(&rig.client(RegisterClientRequest {
+        grant_types: vec!["urn:ietf:params:oauth:grant-type:device_code".into()],
+        trust_level: ClientTrustLevel::FirstParty,
+        ..Default::default()
+    }));
+    let ask = |scope| {
+        let params = [("client_id", app.as_str()), ("scope", scope)];
+        let (rig, params) = (&rig, params);
+        async move { rig.post("/device_authorization", &params).await }
+    };
+    let refused = ask("openid no.such").await;
+    assert_eq!(refused.status, StatusCode::BAD_REQUEST, "{}", refused.body);
+    assert_eq!(refused.body["error"], "invalid_scope");
+    let started = ask("openid docs.view").await;
+    assert_eq!(started.status, StatusCode::OK, "{}", started.body);
+}
+
+#[tokio::test]
+async fn the_root_discovery_follows_the_realm_that_it_speaks_for() {
+    let only = |policy| async move {
+        let h = common::TestHarness::in_process().await.expect("harness");
+        h.identity()
+            .create_realm(&CreateRealmRequest {
+                name: "only".into(),
+                config: Some(RealmConfig {
+                    dcr_policy: policy,
+                    ..RealmConfig::default()
+                }),
+            })
+            .expect("realm");
+        let state = AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_default_realm(Some("only".into()));
+        let answer = router(Arc::new(state))
+            .oneshot(
+                Request::get("/.well-known/openid-configuration")
+                    .body(Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("answer");
+        let body = to_bytes(answer.into_body(), 1 << 20).await.expect("body");
+        let doc: Value = serde_json::from_slice(&body).expect("JSON");
+        doc.get("registration_endpoint").is_some()
+    };
+    assert!(!only(None).await, "registration is off");
+    assert!(only(Some(DcrPolicy::Open)).await, "registration is on");
 }
 
 #[tokio::test]

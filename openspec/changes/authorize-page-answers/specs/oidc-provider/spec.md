@@ -48,12 +48,16 @@ When an authorization request with a `login_hint` sends the browser to the sign-
 - **THEN** the address of the sign-in page has `login_hint=ada@example.com`
 
 ### Requirement: prompt=consent shows the consent page
-A browser authorization request with `prompt=consent` SHALL show the consent page, also when consent is recorded and also for a first-party client (OIDC Core §3.1.2.1). For a first-party client Hearth SHALL NOT store the decision. Discovery SHALL advertise `prompt_values_supported: ["none", "login", "consent", "select_account"]`.
+A browser authorization request with `prompt=consent` SHALL show the consent page, also when consent is recorded and also for a first-party client (OIDC Core §3.1.2.1). For a first-party client Hearth SHALL NOT store the decision. A request that named a permission SHALL stay limited to the permissions that it named, whatever the user ticks. Discovery SHALL advertise `prompt_values_supported: ["none", "login", "consent", "select_account"]`.
 
 #### Scenario: A first-party app asks for consent
 - **WHEN** a signed-in user opens an authorization request of a first-party client with `prompt=consent`
 - **THEN** the consent page is shown
 - **AND** approving it gives the app a code and stores no consent
+
+#### Scenario: The user unticks the only permission
+- **WHEN** a first-party app asks for `openid docs.view` with `prompt=consent`, and the user approves only `openid`
+- **THEN** the token holds no permission
 
 ### Requirement: A wrong response type goes back to the app
 When a browser authorization request, plain or signed, names a known client and one of its redirect URIs, and its `response_type` is not `code`, the server SHALL redirect to that URI with `error=unsupported_response_type`, or with `error=invalid_request` when it is missing (RFC 6749 §4.1.2.1). The server SHALL check the client and the redirect URI first. When either is wrong it SHALL show an error page with status `400` and SHALL NOT redirect.

@@ -918,6 +918,7 @@ fn resolve_scopes(
             resource: uri.as_ref(),
             mode,
             narrowed: false,
+            user_follows: false,
             tool_groups: &ToolGroupMap::default(),
         },
     )
@@ -1303,6 +1304,7 @@ fn a_narrowed_grant_never_widens_to_the_full_set() {
             resource: None,
             mode: Reissue,
             narrowed: true,
+            user_follows: false,
             tool_groups: &ToolGroupMap::default(),
         },
     )

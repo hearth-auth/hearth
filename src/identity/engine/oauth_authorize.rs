@@ -73,6 +73,7 @@ impl EmbeddedIdentityEngine {
         client: &OAuthClient,
         resource: Option<&crate::core::Uri>,
         org_id: Option<&crate::core::OrganizationId>,
+        narrowed: bool,
     ) -> Result<crate::rbac::ResolvedPermissions, IdentityError> {
         self.grant_scopes(
             realm_id,
@@ -83,7 +84,7 @@ impl EmbeddedIdentityEngine {
                 resource,
                 org_id,
                 mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
+                narrowed,
                 issuing: false,
             },
         )
@@ -97,6 +98,7 @@ impl EmbeddedIdentityEngine {
         browser_proof: crate::identity::MfaProof,
         browser_session: Option<&SessionId>,
         browser_address: Option<&str>,
+        narrowed: bool,
     ) -> Result<AuthorizationResponse, IdentityError> {
         let bearer_session = bearer
             .map(|claims| Self::bearer_session_for(claims, request))
@@ -136,6 +138,7 @@ impl EmbeddedIdentityEngine {
             &client,
             resource.as_ref(),
             org_id.as_ref(),
+            narrowed,
         )?;
 
         if let Some(claims) = bearer {
@@ -925,6 +928,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             crate::identity::MfaProof::None,
             None,
             None,
+            false,
         )
     }
 
@@ -954,8 +958,17 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         mfa_proof: crate::identity::MfaProof,
         session_id: Option<&SessionId>,
         client_ip: Option<&str>,
+        scope_narrowed: bool,
     ) -> Result<AuthorizationResponse, IdentityError> {
-        self.run_authorization(realm_id, request, None, mfa_proof, session_id, client_ip)
+        self.run_authorization(
+            realm_id,
+            request,
+            None,
+            mfa_proof,
+            session_id,
+            client_ip,
+            scope_narrowed,
+        )
     }
 
     fn authorize_non_interactive(
@@ -971,6 +984,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             crate::identity::MfaProof::None,
             None,
             None,
+            false,
         )
     }
 

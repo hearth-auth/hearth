@@ -178,6 +178,7 @@ impl World {
                 MfaProof::None,
                 Some(session.id()),
                 None,
+                false,
             )
             .expect("authorize")
             .code()
