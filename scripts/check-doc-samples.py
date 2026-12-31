@@ -106,18 +106,14 @@ def go_file(code, modules):
     ]
     if re.search(r"^package ", code, re.M):
         return lines, list(range(len(lines)))
-    top, body, at = [], [], 0
-    while at < len(lines):
-        opens = re.match(r"(import|func|type|const|var)\b.*[({]$", lines[at])
-        block = top if re.match(r"(import|func|type|const|var)\b", lines[at]) else body
+    top, body, depth, block = [], [], 0, None
+    for at, line in enumerate(lines):
+        if not depth:
+            block = top if re.match(r"(import|func|type|const|var)\b", line) else body
         block.append(at)
-        at += 1
-        while opens and at < len(lines) and not re.match(r"[)}]", lines[at]):
-            block.append(at)
-            at += 1
-        if opens and at < len(lines):
-            block.append(at)
-            at += 1
+        if block is top:
+            code_only = re.sub(r'"(\\.|[^"\\])*"|//.*', "", line)
+            depth += sum(code_only.count(c) for c in "({[") - sum(code_only.count(c) for c in ")}]")
     # An import comes before every other declaration.
     top = [None, *top, None, *body, None]
     text = [lines[n] if n is not None else "" for n in top]
@@ -231,9 +227,7 @@ TS_ALLOWED = {
 
 def check_typescript():
     sdk = ROOT / "sdks/typescript"
-    work = sdk / ".doc-samples"
-    shutil.rmtree(work, ignore_errors=True)
-    work.mkdir()
+    work = Path(tempfile.mkdtemp(prefix=".doc-samples-", dir=sdk))
     try:
         origin = {}
         for number, (page, line, code) in enumerate(samples("typescript")):
