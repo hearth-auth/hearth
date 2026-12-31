@@ -1336,7 +1336,7 @@ realms:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `bearer_token` | string | — | The token that your identity provider sends to `/scim/v2`. Use a long random value, for example from `openssl rand -hex 32`, and `${ENV_VAR}` substitution. Hearth stores only its hash. While the key is set, SCIM accepts no other token. Without it, SCIM takes an admin access token of the realm. An empty value is refused. |
+| `bearer_token` | string | — | The token that your identity provider sends to `/scim/v2`. Use a long random value, for example from `openssl rand -hex 32`, and `${ENV_VAR}` substitution. Hearth stores only its hash. While the key is set, the routes for users and groups accept no other token. Without it, SCIM takes an admin access token of the realm. An empty value is refused. |
 
 To replace the token, change it and run `hearth config reload`. The old token stops working at once, and no restart is needed. If the value comes from an environment variable, restart instead: a running server keeps the environment that it started with. See the [SCIM guide](./scim-provisioning.md).
 
