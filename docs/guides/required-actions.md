@@ -118,7 +118,7 @@ When a user with pending required actions visits the authorization endpoint:
 
 1. `GET /realms/{realm}/authorize?client_id=...&response_type=code&...`
 2. Hearth intercepts and issues a `302` redirect to `/required-action/{first_action}` (lowest priority number first).
-3. A short-lived required-action cookie (`hearth_ra_session`) is set. This cookie carries the pending actions list and the original OAuth state, so the flow can resume after all actions are completed.
+3. A required-action cookie (`hearth_ra_session`) is set. This cookie carries the pending actions list and the original OAuth state, so the flow can resume after all actions are completed.
 4. The user completes each action via the interstitial page. After each completion, Hearth redirects to the next pending action.
 5. Once all actions are cleared, Hearth resumes the original authorization request and issues the authorization code as normal.
 
@@ -132,7 +132,7 @@ When a user with pending required actions visits the authorization endpoint:
 | `ENROLL_EMAIL_OTP` | `/required-action/ENROLL_EMAIL_OTP` |
 | `COMPLETE_PROFILE` | `/required-action/COMPLETE_PROFILE` |
 
-These pages are served by the Hearth browser UI. They require the `hearth_ra_session` cookie to be present; direct requests without the cookie are rejected. Every form on them carries a token bound to that cookie, and a submission without it is refused (`403`).
+These pages are served by the Hearth browser UI. They require the `hearth_ra_session` cookie to be present; direct requests without the cookie are rejected. A step ends after 15 minutes; a page that is opened later leads to the sign-in page of the realm. Every form on them carries a token bound to that cookie, and a submission without it is refused (`403`).
 
 An enrolment or verification action the user has **already satisfied** when its page is reached — TOTP or a passkey for `ENROLL_MFA`, email OTP for `ENROLL_EMAIL_OTP`, a verified address for `VERIFY_EMAIL`, no missing value for `COMPLETE_PROFILE` — is recorded as completed (`RequiredActionAutoCleared` audit event), removed from the account, and the login continues. An enrolment that the realm's `mfa_methods` does not allow is cleared the same way (reason `method_not_offered`), unless the login requires MFA and the realm offers neither TOTP nor passkeys; then the page answers `409`. A user who holds a TOTP or passkey that the realm no longer offers, and who has not used it in this sign-in, is asked for it once before `ENROLL_MFA` shows the set-up.
 
