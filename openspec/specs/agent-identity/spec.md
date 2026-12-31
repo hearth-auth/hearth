@@ -220,6 +220,14 @@ Every audit event for an agent action MUST include these fields.
 - **WHEN** a token exchange issues a DPoP-bound delegated token
 - **THEN** the `AgentDelegation` event records `actor`, `on_behalf_of`, `token_jti` and `dpop_jkt`
 
+#### Scenario: Regression — the delegation event lacks the chain
+- **WHEN** a token exchange issues a token from a subject token whose `act` chain already names actor A
+- **THEN** the `AgentDelegation` event's `delegation_chain` lists user U, actor A and the new actor, in order
+
+#### Scenario: Regression — an allowed tool invocation has no context
+- **WHEN** `POST /v1/tools/invoke` allows an invocation
+- **THEN** the `AgentToolInvocation` event carries `actor`, `tool` and `token_jti`, and `dpop_jkt` when the token is DPoP-bound
+
 ### Requirement: Agent audit actions
 The audit action set MUST include these agent actions.
 

@@ -84,6 +84,10 @@ An organization membership MAY carry additional roles, served over REST as `GET`
 - **WHEN** a member of organization X holds the additional role `auditor`, and a token is issued with `oid=Y`
 - **THEN** the token carries none of `auditor`'s permissions
 
+#### Scenario: Regression — adding an additional role is not audited
+- **WHEN** an admin adds a role through `POST /admin/organizations/{id}/members/{user_id}/roles`
+- **THEN** the audit log records `OrgMemberAdditionalRoleAdded` with the actor, organization, user and role name
+
 ### Requirement: The organization membership tier grants no RBAC permissions
 The organization membership tier (`Member`, `Admin`, `Owner`) SHALL NOT grant RBAC permissions by itself. Organization-scoped RBAC authority SHALL come only from role assignments at `Org(X)` scope, additional organization roles and extra permissions at `Org(X)` scope. The seeded roles `org.member`, `org.admin` and `org.owner` are ordinary organization-scoped roles, assigned like any other.
 
@@ -128,6 +132,10 @@ When a client's `declared_scopes` is not empty, a requested scope that is not an
 #### Scenario: A client with no declared scopes
 - **WHEN** a client whose `declared_scopes` is empty requests `write:docs`
 - **THEN** the scope is not refused for being undeclared
+
+#### Scenario: Regression — an undeclared scope answers with the `invalid_scope` wire code
+- **WHEN** a client whose `declared_scopes` is `[read:docs]` requests `write:docs` at the token endpoint
+- **THEN** the response is `400` with `error` set to `invalid_scope`, not the generic `invalid input`
 
 ### Requirement: Third-party clients do not use raw permission scopes
 A request from a `third_party` client for a raw permission scope (a `.`-form name) SHALL fail with `invalid_scope`. Third-party clients use scope bundles, which carry a curated `display_name` and `description` for the consent screen.
@@ -456,6 +464,10 @@ The validator SHALL accept a non-Tier-1 mapping target only when it is a Tier 2 
 - **WHEN** a realm maps the claim `https://acme.com/department`
 - **THEN** config load accepts it, and the token carries the claim under that exact name
 
+#### Scenario: Regression — an HTTPS claim name with a space
+- **WHEN** a realm maps the claim `https://acme.com/dept name`
+- **THEN** config load fails and names the claim
+
 ### Requirement: UserInfo is produced from the claim profile
 The `/userinfo` response SHALL be produced by evaluating the realm's claim profile for the `userinfo` target, so ID-token claims and UserInfo claims cannot drift apart. OIDC scope filtering SHALL apply on top of the mapper output: `scope=profile` releases profile claims, and `scope=email` releases email claims. An OIDC profile claim that the realm does not override SHALL come from the canonical user field.
 
@@ -504,6 +516,10 @@ The CLI SHALL provide:
 #### Scenario: A dry-run purge
 - **WHEN** an operator runs `hearth rbac orphans purge --realm <id> --dry-run`
 - **THEN** the command reports what it would delete, and deletes nothing
+
+#### Scenario: Regression — purge does not find orphans
+- **WHEN** a user in realm R holds the extra permissions `docs.archive`, which `hearth.yaml` no longer declares, and `docs.read`, which it declares, and the operator runs `hearth rbac orphans purge --realm <R>`
+- **THEN** the `docs.archive` grant is deleted with an audit event, and the `docs.read` grant remains
 
 ### Requirement: Only third-party clients need consent
 A `first_party` client SHALL NOT need consent. For a first-party client the server SHALL NOT store a consent row, SHALL NOT compute a digest, and SHALL NOT check one at `/authorize` or at a `refresh_token` grant. A first-party refresh SHALL re-resolve effective permissions against the current registry, and SHALL NOT fail with `consent_required`. A `third_party` client SHALL need consent the first time it asks for a scope set; afterwards the stored consent SHALL be checked against its digest.
@@ -668,11 +684,15 @@ The application detail page SHALL show the client's `trust_level` and `declared_
 - **THEN** the detail page shows the client as third-party
 
 ### Requirement: The realm claims page lists the realm's mappings
-`/ui/admin/realms/{realm}/claims` SHALL show the claim mappings that the realm's `hearth.yaml` declares, read-only. For each mapping it SHALL show the target claim, the source, the access-token, ID-token and UserInfo flags, `first_party_only` and `required_scopes`. A realm with no `claims:` block SHALL show an empty list.
+`/ui/admin/realms/{realm}/claims` SHALL show, read-only, the claim mappings that apply to tokens of the realm now: those that the realm's `hearth.yaml` declares, as of the last start or reload, and the built-in ones, marked as built-in. For each mapping it SHALL show the target claim, the source, the access-token, ID-token and UserInfo flags, `first_party_only` and `required_scopes`. A realm with no `claims:` block SHALL show the built-in mappings only.
 
 #### Scenario: A realm with one mapping
 - **WHEN** a realm declares `{ claim: department, source: user_attribute, attribute: dept }`
-- **THEN** the claims page lists `department` with its source and its `first_party_only` value
+- **THEN** the claims page lists `department` with its source and its `first_party_only` value, and the built-in mappings
+
+#### Scenario: After a reload
+- **WHEN** a mapping is added to `hearth.yaml` and the file is reloaded
+- **THEN** the claims page lists it without a restart
 
 ### Requirement: Users see what a scope means
 The consent page, the device page and the lists of a user's applications SHALL show, beside the name of each scope, the `display_name` and the `description` of its bundle. The texts SHALL come from the protected resource that the consent is for, or from the realm when it names none. The OIDC standard scopes SHALL have fixed texts. A scope that is not declared, or no longer, SHALL show its name.

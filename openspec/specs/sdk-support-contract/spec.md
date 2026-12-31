@@ -34,6 +34,10 @@ Every SDK SHALL expose one primary entry point, configured as below.
 - **WHEN** the Python client is constructed without `timeout`, and an outbound call gets no answer
 - **THEN** the call fails after 30 s
 
+#### Scenario: Regression — Go client without a timeout
+- **WHEN** a Go client built with `hearth.NewClient(baseURL, realmID)` makes a call, and the server never answers
+- **THEN** the call fails after 10 s
+
 ### Requirement: Endpoint URLs come from OIDC discovery
 Every SDK SHALL discover endpoint URLs from the realm's `/.well-known/openid-configuration` (under the issuer URL; Go `baseURL`, Python `base_url`) on first use. Hard-coded endpoint paths are prohibited. The SDK SHALL cache the discovery document for the lifetime of the client. When the discovery endpoint is unreachable, or answers with a document that is not valid JSON, the SDK SHALL throw `DiscoveryError`. Routes that the discovery document does not advertise use the paths this specification names for them.
 
@@ -48,6 +52,14 @@ Every SDK SHALL discover endpoint URLs from the realm's `/.well-known/openid-con
 #### Scenario: Discovery is fetched once
 - **WHEN** the application makes two calls that need endpoint URLs on the same client
 - **THEN** the SDK fetches the discovery document once
+
+#### Scenario: Regression — Go and Python ignore the discovered token endpoint
+- **WHEN** the discovery document advertises a `token_endpoint` that differs from the path the SDK would build, and the Go or Python SDK requests a client-credentials token
+- **THEN** the SDK posts to the advertised `token_endpoint`
+
+#### Scenario: Regression — Go guesses the JWKS path
+- **WHEN** the Go SDK's discovery request fails, and the application calls `VerifyToken`
+- **THEN** the SDK returns `*DiscoveryError`, and requests no `/.well-known/jwks.json`
 
 ### Requirement: Access tokens verify only with EdDSA
 An SDK SHALL accept only `alg: "EdDSA"` (`kty: "OKP"`, `crv: "Ed25519"`) when it verifies an access token. It SHALL reject every other `alg`, including `RS256` and `ES256`, with `TokenInvalidError`. It SHALL reject an `RS256` token even when the realm JWKS publishes the RSA key that signed it: an ID token must never pass as a bearer access token. A client that registered `id_token_signed_response_alg: RS256` receives ID tokens signed `RS256` with the realm's RSA key, and the realm JWKS publishes that key. No SDK verifies ID tokens; an application that needs to validate an `RS256` ID token uses its OIDC library against the same JWKS. There is no federation exception: a federated login is exchanged for a Hearth-issued Ed25519 token.
@@ -534,6 +546,10 @@ Every SDK SHALL expose a decision check that posts to `POST /oauth/authorize` wi
 - **WHEN** the decision endpoint answers that the token holder has the permission
 - **THEN** the decision check reports the permission as allowed
 
+#### Scenario: Regression — PHP decision check misses the decision endpoint
+- **WHEN** a PHP application calls `checkDecision($accessToken, ['permission' => 'docs.edit'])`, and the decision endpoint answers `500`
+- **THEN** the SDK posts to `POST /oauth/authorize`, not to the discovered `authorization_endpoint`, and reports a deny without throwing
+
 ### Requirement: UserInfo call
 Every SDK SHALL expose `userInfo(accessToken)`, which sends `GET` to the discovered `userinfo_endpoint` with `Authorization: Bearer {token}`, and returns typed user claims.
 
@@ -577,6 +593,14 @@ The request is `POST {token_endpoint}` with body `grant_type=client_credentials&
 - **WHEN** the SDK is configured with a realm name, and calls `clientCredentials()`
 - **THEN** the token request carries no `X-Realm-ID` header, and does not fail with `400 realm_mismatch`
 
+#### Scenario: Regression — Go sends JSON to the token endpoint
+- **WHEN** the Go SDK calls `ClientCredentials`
+- **THEN** the request body is `application/x-www-form-urlencoded`
+
+#### Scenario: Regression — Go sends X-Realm-ID to the token endpoint
+- **WHEN** the Go client is built with a realm UUID, and calls `ClientCredentials`
+- **THEN** the token request carries no `X-Realm-ID` header
+
 ### Requirement: Device authorization flow
 Every SDK MUST implement the device authorization flow (RFC 8628) for devices and CLI tools with limited input: `startDeviceFlow(scope?: string) → DeviceAuthorizationResponse`, plus a poll method.
 
@@ -613,6 +637,14 @@ On `expired_token`, every SDK MUST raise `TokenExpiredError`.
 #### Scenario: Device code expires
 - **WHEN** the token endpoint answers `expired_token`
 - **THEN** the poll raises `TokenExpiredError`
+
+#### Scenario: Regression — Python device authorization path
+- **WHEN** the Python SDK calls `start_device_flow()` against a live Hearth realm
+- **THEN** it posts to the discovered `device_authorization_endpoint` (`{issuer}/device_authorization`), and gets a `DeviceAuthorizationResponse`, not a `404`
+
+#### Scenario: Regression — Go device flow sends JSON
+- **WHEN** the Go SDK calls `StartDeviceFlow` or `PollDeviceToken`
+- **THEN** the request body is `application/x-www-form-urlencoded`
 
 ### Requirement: Magic-link request
 Every SDK MUST expose `requestMagicLink(email: string) → void`, which starts passwordless sign-in. Every SDK MUST also offer to send a return target, the authorization URL at which the sign-in goes on: TypeScript `requestMagicLink(email, { returnTo })`, Go `RequestMagicLinkTo(ctx, email, returnTo)`, Python `request_magic_link(email, return_to=...)`, PHP `requestMagicLink($email, $returnTo)`.
@@ -770,6 +802,18 @@ The middleware SHALL follow the configured authorization mode: verify, introspec
 #### Scenario: Required-action token
 - **WHEN** a request carries a token with `token_type: "required_action"`
 - **THEN** the middleware answers `401`, and the handler does not run
+
+#### Scenario: Regression — Go middleware without a token
+- **WHEN** a request without an `Authorization` header reaches Go `RequirePermission`
+- **THEN** it answers `401` with `WWW-Authenticate: Bearer realm="hearth"`, not `403`
+
+#### Scenario: Regression — Go middleware hides the claims
+- **WHEN** a request with a valid token passes Go `RequirePermission` in embedded mode
+- **THEN** the handler can read the verified claims from the request context
+
+#### Scenario: Regression — Python middleware without a token
+- **WHEN** a request without an `Authorization` header, or with an invalid token, reaches `RequirePermissionMiddleware` or `WsgiPermissionMiddleware` in embedded mode
+- **THEN** it answers `401` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`, not `403`
 
 ### Requirement: Framework adapters
 Every SDK SHALL ship its framework adapters so that the core client works without a web framework or a UI library. The adapters live here:

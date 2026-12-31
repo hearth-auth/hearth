@@ -139,11 +139,19 @@ The assignment body SHALL be `{ "role_id": "role_..." }` for a realm-scoped assi
 - **AND** no assignment is created, realm-scoped or otherwise
 
 ### Requirement: Effective-permissions debug endpoint
-`GET /admin/users/{user_id}/effective-permissions?org_id=...&scope=...` SHALL resolve and return what the user would receive in a token issued with those parameters. It is a support and debug aid.
+`GET /admin/users/{user_id}/effective-permissions?org_id=...&scope=...` SHALL resolve and return what the user would receive in a token issued with those parameters to a first-party application. An empty `scope` SHALL narrow nothing. Scopes that the token endpoint would refuse for a first-party application SHALL get `400` with `invalid_scope`. It is a support and debug aid.
 
 #### Scenario: Preview an organization token
 - **WHEN** an admin calls the endpoint with `org_id` naming an organization where the user holds an organization-scoped role
 - **THEN** the response includes that role's permissions
+
+#### Scenario: Regression — the preview matches the issued token
+- **WHEN** the realm registers the scope `docs:read` with `docs.view`, the user holds `docs.view` and `docs.delete`, and an admin calls the endpoint with `scope=openid docs:read`
+- **THEN** the returned `permissions` are `["docs.view"]`, the same set a token granted `openid docs:read` carries
+
+#### Scenario: A scope nobody registered
+- **WHEN** an admin calls the endpoint with `scope=nobody:knows`
+- **THEN** the response is `400` with `invalid_scope`
 
 ### Requirement: Live permissions of the bearer token
 `GET /v1/me/permissions` SHALL return the freshly resolved roles, groups and permissions of the bearer token: the token's live authority, not the user's. A third-party client's token SHALL read only what the claim profile releases to that client (by default no roles and no groups, and no permissions other than the tool permissions that the user agreed to). A scoped or delegated token SHALL read no more than it carries. An optional `scope` query parameter SHALL narrow the result further. The organization context SHALL be the token's `oid`; a token without `oid` resolves realm-scoped assignments only. An `org_id` query parameter that names an organization the user is not a member of SHALL be refused with `403`. A suspended or archived organization SHALL grant nothing. The request SHALL carry `Authorization: Bearer <access_token>` (for a DPoP-bound token `Authorization: DPoP <access_token>` and a proof) and `X-Realm-ID: <realm_uuid>`. The `200` response SHALL hold `roles`, `groups`, `permissions` and `scope`. A missing, invalid or expired token, a token that is not a user's token, and a token whose realm does not match `X-Realm-ID` SHALL get `401`. A missing `X-Realm-ID` SHALL get `400`.
@@ -682,4 +690,11 @@ Hearth SHALL refuse everything that the file alone shows to be wrong before the 
 #### Scenario: Two realms fail
 - **WHEN** the file cannot be applied to two realms because of damaged records
 - **THEN** the server starts, one log message names both realms and the parts that failed, `/readyz` answers `200` with `"config": "not_applied"`, and the other realms have the settings of the file
+
+### Requirement: Only a full administrator rotates a signing key
+`POST /admin/realms/{id}/rotate-signing-key` SHALL require `hearth.admin`, because a rotation can sign out everyone in the realm. A sub-admin SHALL get `403`, with or without a grace period, and the keys SHALL stay as they are.
+
+#### Scenario: A sub-admin for realm settings
+- **WHEN** a caller holding only `hearth.realm.admin` rotates the signing key of the own realm
+- **THEN** the response is `403`, and every token of the realm stays valid
 
