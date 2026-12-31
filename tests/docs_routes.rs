@@ -180,7 +180,7 @@ fn curl_method(command: &str) -> &'static str {
             || w.starts_with("--form")
             || w.starts_with("-F")
     };
-    if words.iter().any(|w| sends(w)) && !words.contains(&"-G") {
+    if words.iter().any(sends) && !words.contains(&"-G") {
         "POST"
     } else {
         "GET"

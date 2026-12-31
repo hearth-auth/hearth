@@ -239,8 +239,9 @@ def patch_schemas(schemas: dict, patches: dict) -> dict:
 
     For facts the proto cannot express (a string enum on a plain `string`
     field). `set` adds a property or replaces it whole (a member that the REST
-    form has and the proto has not, or has with another type). Fails when a
-    patch names a schema or property that does not exist.
+    form has and the proto has not, or has with another type). `required` is
+    the list of required properties. Fails when a patch names a schema or
+    property that does not exist.
     """
     for name, patch in patches.items():
         if name not in schemas:
@@ -252,7 +253,96 @@ def patch_schemas(schemas: dict, patches: dict) -> dict:
             props[prop].update(fields)
         if "set" in patch:
             props.update(patch["set"])
+        if "required" in patch:
+            schemas[name]["required"] = patch["required"]
     return schemas
+
+
+REALM_NAME = {
+    "name": "realm_name",
+    "in": "path",
+    "required": True,
+    "description": "The name of the realm. It takes the place of the `X-Realm-ID` header.",
+    "schema": {"type": "string"},
+}
+
+REALM_HEADER = {
+    "name": "X-Realm-ID",
+    "in": "header",
+    "required": True,
+    "description": "The ID of the realm.",
+    "schema": {"type": "string", "format": "uuid"},
+}
+
+
+def add_realm_forms(paths: dict, forms: dict) -> dict:
+    """Copy each listed operation to its `/realms/{realm_name}` address.
+
+    `forms` maps a path to `{method: operationId of the copy}`. Fails when a
+    listed operation does not exist.
+    """
+    out = dict(paths)
+    for path, methods in forms.items():
+        item = {"parameters": [REALM_NAME] + paths.get(path, {}).get("parameters", [])}
+        for method, operation_id in methods.items():
+            if method not in paths.get(path, {}):
+                sys.exit(f"x-hearth-realm-forms: no operation {method} {path}")
+            op = copy.deepcopy(paths[path][method])
+            if "parameters" in op:
+                op["parameters"] = [p for p in op["parameters"] if p["name"] != "X-Realm-ID"]
+            op["operationId"] = operation_id
+            op["summary"] = f"{op.get('summary', operation_id)} (realm path)"
+            item[method] = op
+        out["/realms/{realm_name}" + path] = item
+    return dict(sorted(out.items()))
+
+
+def add_realm_header(paths: dict, prefixes: list) -> dict:
+    """Document `X-Realm-ID` on every operation that asks for it.
+
+    An `/admin/` operation gets it as a security requirement: a parameter would
+    change the signature of every method of the generated SDK clients. Every
+    other path under one of `prefixes` gets a header parameter. Fails when a
+    prefix matches no path.
+    """
+    unused = set(prefixes)
+    for path, item in paths.items():
+        if path.startswith("/admin/"):
+            for op in item.values():
+                if isinstance(op, dict):
+                    op.setdefault("security", [{"bearerAuth": [], "realmId": []}])
+        for prefix in prefixes:
+            if path == prefix or path.startswith(prefix + "/"):
+                unused.discard(prefix)
+                item["parameters"] = [REALM_HEADER] + item.get("parameters", [])
+                break
+    if unused:
+        sys.exit(f"x-hearth-realm-header-paths: no path under {sorted(unused)}")
+    return paths
+
+
+def add_error_bodies(paths: dict, plain: list) -> dict:
+    """Give every documented refusal without a body the common error schema.
+
+    An operation outside `/admin/` that names no `default` answer gets one.
+    The paths in `plain` answer no JSON error and stay as they are.
+    """
+    for path, item in paths.items():
+        if path in plain:
+            continue
+        name, media = "rpcStatus", "application/json"
+        if "/scim/v2" in path:
+            name, media = "ScimError", "application/scim+json"
+        body = {media: {"schema": {"$ref": f"#/components/schemas/{name}"}}}
+        for op in item.values():
+            if not isinstance(op, dict):
+                continue
+            if not path.startswith("/admin/"):
+                op["responses"].setdefault("default", {"description": "The request was refused"})
+            for code, answer in op["responses"].items():
+                if code == "default" or code >= "400":
+                    answer.setdefault("content", copy.deepcopy(body))
+    return paths
 
 
 def merge_components(base: dict | None, overlay: dict | None) -> dict:
@@ -304,6 +394,15 @@ def main() -> None:
     # Drop proto-derived operations the REST surface does not serve.
     merged_paths = omit_operations(
         merged_paths, supplement.get("x-hearth-omit-operations") or []
+    )
+    merged_paths = add_realm_forms(
+        merged_paths, supplement.get("x-hearth-realm-forms") or {}
+    )
+    merged_paths = add_realm_header(
+        merged_paths, supplement.get("x-hearth-realm-header-paths") or []
+    )
+    merged_paths = add_error_bodies(
+        merged_paths, supplement.get("x-hearth-no-error-body") or []
     )
 
     # Build the final document using supplement as the skeleton.
