@@ -100,7 +100,7 @@ impl StorageEngine for SnapshotStorage {
         visit: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
     ) -> Result<(), StorageError> {
         let mut cursors = self.cursors(realm_id, start, end)?;
-        key_merge::visit_merged(&mut cursors, visit)
+        key_merge::visit_merged(&mut cursors, visit).map(drop)
     }
 
     fn visit_entries(
@@ -111,7 +111,7 @@ impl StorageEngine for SnapshotStorage {
         visit: &mut EntryVisitor<'_>,
     ) -> Result<(), StorageError> {
         let mut cursors = self.cursors(realm_id, start, end)?;
-        key_merge::visit_merged_entries(&mut cursors, visit)
+        key_merge::visit_merged_entries(&mut cursors, visit).map(drop)
     }
 
     fn write_batch(

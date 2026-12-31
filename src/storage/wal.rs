@@ -12,7 +12,7 @@ use std::collections::VecDeque;
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 use uuid::Uuid;
 
@@ -322,7 +322,7 @@ impl CommitTicket {
     }
 }
 
-const MAX_LEADER_BATCHES: usize = 16;
+const MAX_LEADER_BATCHES: usize = 1;
 
 struct GroupState {
     pending: VecDeque<GroupSlot>,
@@ -430,9 +430,13 @@ pub struct Wal {
     commit_profile: CommitProfile,
     fenced: AtomicBool,
     segment_len: AtomicU64,
-    early_flush_claimed: AtomicBool,
+    shortening: Mutex<Shortening>,
     #[cfg(feature = "test-hooks")]
     pub commit_barrier: Option<Arc<std::sync::Barrier>>,
+}
+
+pub(crate) struct Shortening {
+    failed: bool,
 }
 
 struct RecordScan {
@@ -490,9 +494,19 @@ fn scan_records(
     skip: u64,
     visit: &mut RecordVisitor<'_>,
 ) -> Result<RecordScan, StorageError> {
+    scan_records_from(0, region, dek, skip, visit)
+}
+
+fn scan_records_from(
+    first: u64,
+    region: &[u8],
+    dek: &DataEncryptionKey,
+    skip: u64,
+    visit: &mut RecordVisitor<'_>,
+) -> Result<RecordScan, StorageError> {
     let mut pos: usize = 0;
     let mut valid_len: usize = 0;
-    let mut record_num: u64 = 0;
+    let mut record_num: u64 = first;
 
     while pos + 4 <= region.len() {
         let record_start = pos;
@@ -558,7 +572,7 @@ fn scan_records(
     }
 
     Ok(RecordScan {
-        count: record_num,
+        count: record_num - first,
         valid_len,
     })
 }
@@ -712,7 +726,7 @@ impl Wal {
             commit_profile: CommitProfile::default(),
             fenced: AtomicBool::new(false),
             segment_len: AtomicU64::new(0),
-            early_flush_claimed: AtomicBool::new(false),
+            shortening: Mutex::new(Shortening { failed: false }),
             #[cfg(feature = "test-hooks")]
             commit_barrier: None,
         })
@@ -972,23 +986,23 @@ impl Wal {
         A: FnOnce() -> Result<(), StorageError>,
         F: FnOnce() -> Result<(), StorageError>,
     {
+        self.wait_while_full();
         let mut file = self.file.lock_or_refuse()?;
         self.refuse_if_fenced()?;
 
         let file_size = file.seek(SeekFrom::End(0))?;
         let approx_record_size = 4 + plaintext.len() as u64 + encryption::TAG_SIZE as u64 + 4;
-        let rotated =
-            if self.config.max_size > 0 && file_size + approx_record_size > self.config.max_size {
-                pre_rotate()?;
-                let next = {
-                    let rot = self.lock_rotation()?;
-                    rot.first + rot.record_counter
-                };
-                self.rotate_locked(&mut **file, next)?;
-                true
-            } else {
-                false
+        let rotated = if let Some(mut turn) = self.turn_to_rotate(file_size + approx_record_size) {
+            pre_rotate()?;
+            let next = {
+                let rot = self.lock_rotation()?;
+                rot.first + rot.record_counter
             };
+            self.rotate_locked(&mut **file, next, &mut turn)?;
+            true
+        } else {
+            false
+        };
 
         let base_len = if rotated {
             file.seek(SeekFrom::End(0))?
@@ -1092,6 +1106,7 @@ impl Wal {
         F: FnOnce() -> Result<(), StorageError>,
     {
         let commit_result: Result<(), StorageError> = (|| {
+            self.wait_while_full();
             let mut file = self.file.lock_or_refuse()?;
             self.refuse_if_fenced()?;
 
@@ -1102,11 +1117,11 @@ impl Wal {
                 .sum();
 
             let mut segment_start = file_size;
-            if self.config.max_size > 0 && file_size + approx_total > self.config.max_size {
-                if let Some(f) = pre_rotate {
+            if let Some(mut turn) = self.turn_to_rotate(file_size + approx_total) {
+                if let Some(f) = pre_rotate.filter(|_| self.pre_rotate_fn.is_none()) {
                     f()?;
                 }
-                self.rotate_locked(&mut **file, self.position_of(batch[0].ticket))?;
+                self.rotate_locked(&mut **file, self.position_of(batch[0].ticket), &mut turn)?;
                 segment_start = self.record_start;
             }
             self.segment_len
@@ -1214,6 +1229,11 @@ impl Wal {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        self.file.try_lock().is_err()
+    }
+
     pub fn sync_count(&self) -> u64 {
         self.sync_count.load(Ordering::Relaxed)
     }
@@ -1230,15 +1250,29 @@ impl Wal {
         }
     }
 
-    pub(crate) fn claim_early_flush(&self) -> bool {
+    pub(crate) fn turn_to_shorten(&self) -> Option<MutexGuard<'_, Shortening>> {
         let max = self.config.max_size;
-        max > 0
-            && self.segment_len.load(Ordering::Relaxed) >= max - max / 32
-            && !self.early_flush_claimed.swap(true, Ordering::AcqRel)
+        if max == 0 || self.segment_len.load(Ordering::Relaxed) < max - max / 4 {
+            return None;
+        }
+        self.shortening
+            .try_lock_unpoisoned()
+            .filter(|turn| !turn.failed)
     }
 
-    pub(crate) fn release_early_flush(&self) {
-        self.early_flush_claimed.store(false, Ordering::Release);
+    fn turn_to_rotate(&self, len: u64) -> Option<MutexGuard<'_, Shortening>> {
+        let max = self.config.max_size;
+        if max == 0 || len <= max {
+            return None;
+        }
+        self.shortening.try_lock_unpoisoned()
+    }
+
+    fn wait_while_full(&self) {
+        let max = self.config.max_size;
+        if max > 0 && self.segment_len.load(Ordering::Relaxed) > max {
+            drop(self.shortening.lock_unpoisoned());
+        }
     }
 
     pub(crate) fn set_pre_rotate_fn(
@@ -1256,15 +1290,18 @@ impl Wal {
         }
     }
 
-    fn rotate_locked(&self, file: &mut dyn FsFile, next: u64) -> Result<(), StorageError> {
+    fn rotate_locked(
+        &self,
+        file: &mut dyn FsFile,
+        next: u64,
+        turn: &mut Shortening,
+    ) -> Result<(), StorageError> {
+        let listed = self.manifest.as_deref();
         let fresh = NewSegment::generate(&self.kek)?;
-
         if let Some(ref flush) = self.pre_rotate_fn {
             flush(self)?;
         }
-        let listed = self.manifest.as_deref();
         segment::announce(listed, &fresh, next)?;
-        self.early_flush_claimed.store(false, Ordering::Release);
 
         let rotate_result: Result<(), StorageError> = (|| {
             file.set_len(0)?;
@@ -1290,6 +1327,7 @@ impl Wal {
         rot.dek = fresh.dek;
         rot.first = next;
         rot.record_counter = 0;
+        turn.failed = false;
         Ok(())
     }
 }
@@ -1308,6 +1346,7 @@ impl std::fmt::Debug for Wal {
     }
 }
 
+mod rollover;
 pub(crate) mod segment;
 
 use segment::{KeptRecords, NewSegment, SegmentKeys};

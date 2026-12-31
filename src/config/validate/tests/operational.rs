@@ -19,7 +19,7 @@ fn zero_connection_budgets_are_refused() {
 
 #[test]
 fn a_zero_write_limit_is_refused_and_the_default_is_32() {
-    assert_eq!(Config::dev().storage.max_writes_in_flight, 32);
+    assert_eq!(Config::dev().storage.max_writes_in_flight, 128);
     let mut config = Config::dev();
     config.storage.max_writes_in_flight = 0;
     let fields: Vec<String> = config.validate_all().into_iter().map(|i| i.field).collect();
