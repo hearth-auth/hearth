@@ -22,6 +22,7 @@ struct TwoNodes {
 fn role(name: &str) -> CreateRoleRequest {
     CreateRoleRequest {
         name: name.to_string(),
+        scope_kind: hearth::rbac::RoleScopeKind::Any,
         ..CreateRoleRequest::default()
     }
 }
@@ -139,6 +140,7 @@ fn a_permission_removed_during_another_role_change_stays_removed() {
             &nodes.realm,
             &CreateRoleRequest {
                 permissions: vec![Permission::new("posts.write").unwrap()],
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
                 ..role("editor")
             },
         )
@@ -196,6 +198,7 @@ fn deleting_a_parent_role_keeps_a_change_to_the_child_role() {
             &nodes.realm,
             &CreateRoleRequest {
                 parent_roles: vec![parent.id.clone()],
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
                 ..role("child")
             },
         )
@@ -437,6 +440,7 @@ impl TwoNodes {
     fn child_of(&self, name: &str, parents: &[&Role]) -> Role {
         let request = CreateRoleRequest {
             parent_roles: parents.iter().map(|p| p.id.clone()).collect(),
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..role(name)
         };
         self.here.create_role(&self.realm, &request).unwrap()

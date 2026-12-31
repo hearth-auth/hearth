@@ -726,6 +726,20 @@ What the file no longer names is now switched off on each start and reload, also
    could lose their access. Declare a role of your own, with the built-in one as its parent. A
    built-in role that an earlier file changed gets its permissions back at the first start.
 
+### Where a role may be assigned
+
+A role is now assigned only where its `scope_kind` allows it. Assignments that exist keep working.
+Before the upgrade:
+
+1. Run `hearth config validate`. It refuses a seed user with an `organization` role, such as
+   `org.owner`, and a seed user without an attribute that the realm requires.
+2. Look for scripts that assign an `org.*` role without `org_id`, or a `realm` role with one. They
+   get `400`. Name the organization, or give a role of your own `scope_kind: any`.
+3. Look for scripts that rename, empty or delete a built-in role. They get `409` with
+   `built_in_role`. Make a role of your own instead.
+4. Look for scripts that read `/admin/audit`. An unknown parameter, an unknown action and a date that
+   cannot be read get `400`. Before, the answer held every event.
+
 ### `hearth.yaml` in a cluster
 
 Only the leader now applies the file, and a node whose file differs from the applied one is not

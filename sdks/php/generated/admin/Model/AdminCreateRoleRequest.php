@@ -32,6 +32,12 @@ class AdminCreateRoleRequest implements AdditionalPropertiesInterface
      */
     protected $parentRoles;
     /**
+     * Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+     *
+     * @var string|null
+     */
+    protected $scopeKind;
+    /**
      * @return string|null
      */
     public function getName(): ?string
@@ -103,8 +109,30 @@ class AdminCreateRoleRequest implements AdditionalPropertiesInterface
         $this->parentRoles = $parentRoles;
         return $this;
     }
+    /**
+     * Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+     *
+     * @return string|null
+     */
+    public function getScopeKind(): ?string
+    {
+        return $this->scopeKind;
+    }
+    /**
+     * Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+     *
+     * @param string|null $scopeKind
+     *
+     * @return self
+     */
+    public function setScopeKind(?string $scopeKind): self
+    {
+        $this->initialized['scopeKind'] = true;
+        $this->scopeKind = $scopeKind;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['name' => ['name', 'getName', 'setName'], 'description' => ['description', 'getDescription', 'setDescription'], 'permissions' => ['permissions', 'getPermissions', 'setPermissions'], 'parentRoles' => ['parent_roles', 'getParentRoles', 'setParentRoles']];
+        return ['name' => ['name', 'getName', 'setName'], 'description' => ['description', 'getDescription', 'setDescription'], 'permissions' => ['permissions', 'getPermissions', 'setPermissions'], 'parentRoles' => ['parent_roles', 'getParentRoles', 'setParentRoles'], 'scopeKind' => ['scope_kind', 'getScopeKind', 'setScopeKind']];
     }
 }

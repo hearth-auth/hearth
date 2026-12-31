@@ -294,7 +294,7 @@ impl<'a> AccessCopy<'a> {
             (Kind::AdditionalRole(name), Some(org_id)) => {
                 match self.rbac.get_role_by_name(self.src, name)? {
                     Some(src_role) => self
-                        .same_role(&src_role.id, name)?
+                        .same_role(&src_role.id, name, &scope)?
                         .map(|_| Write::AdditionalRole(org_id, name.clone())),
                     None => Err(format!(
                         "cannot be compared: the source has no role '{name}'"
@@ -304,14 +304,16 @@ impl<'a> AccessCopy<'a> {
             (Kind::Member(_) | Kind::AdditionalRole(_), None) => {
                 Err("cannot be compared: no organization".to_string())
             }
-            (Kind::Role(src_role, name), _) => self.same_role(src_role, name)?.map(|role_id| {
-                Write::Role(AssignRoleRequest {
-                    role_id,
-                    subject: Subject::User(user_id.clone()),
-                    scope,
-                    assigned_by: None,
+            (Kind::Role(src_role, name), _) => {
+                self.same_role(src_role, name, &scope)?.map(|role_id| {
+                    Write::Role(AssignRoleRequest {
+                        role_id,
+                        subject: Subject::User(user_id.clone()),
+                        scope,
+                        assigned_by: None,
+                    })
                 })
-            }),
+            }
             (Kind::Group(src_group, slug), _) => {
                 self.same_group(src_group, slug)?.map(Write::Group)
             }
@@ -348,7 +350,12 @@ impl<'a> AccessCopy<'a> {
         }
     }
 
-    fn same_role(&self, src_role: &RoleId, name: &str) -> AccessResult<Result<RoleId, String>> {
+    fn same_role(
+        &self,
+        src_role: &RoleId,
+        name: &str,
+        scope: &Scope,
+    ) -> AccessResult<Result<RoleId, String>> {
         let found = self
             .rbac
             .get_role_by_name(self.dst, name)?
@@ -359,6 +366,13 @@ impl<'a> AccessCopy<'a> {
         let gives = |realm, role_id| self.rbac.resolve_role_permissions(realm, role_id);
         if gives(self.src, src_role)? != gives(self.dst, &role.id)? {
             return Ok(Err(format!("gives the role '{name}' other permissions")));
+        }
+        if !role.scope_kind.allows(scope) {
+            let place = match scope {
+                Scope::Realm => "the whole realm",
+                Scope::Org { .. } => "one organization",
+            };
+            return Ok(Err(format!("does not give the role '{name}' for {place}")));
         }
         Ok(Ok(role.id))
     }

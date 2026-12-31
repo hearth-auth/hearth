@@ -197,6 +197,7 @@ impl Source {
                 &CreateRoleRequest {
                     name: "billing".to_string(),
                     permissions: vec![Permission::new("invoice.read").expect("permission")],
+                    scope_kind: RoleScopeKind::Any,
                     ..CreateRoleRequest::default()
                 },
             )

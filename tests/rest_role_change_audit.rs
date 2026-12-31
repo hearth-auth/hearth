@@ -307,6 +307,7 @@ async fn adding_and_removing_an_extra_org_role_write_audit_events() {
             &f.realm,
             &CreateRoleRequest {
                 name: ORG_ROLE.into(),
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
                 ..CreateRoleRequest::default()
             },
         )

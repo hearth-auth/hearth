@@ -559,6 +559,48 @@ pub fn declare_scopes(rbac: &dyn RbacEngine, realm: &hearth::core::RealmId, scop
         .expect("declare scopes");
 }
 
+pub fn holds_since_an_older_version(
+    rbac: &dyn RbacEngine,
+    realm: &hearth::core::RealmId,
+    request: &hearth::rbac::AssignRoleRequest,
+) {
+    let assignment = hearth::rbac::RoleAssignment {
+        id: hearth::rbac::AssignmentId::generate(),
+        realm_id: realm.clone(),
+        subject: request.subject.clone(),
+        role_id: request.role_id.clone(),
+        scope: request.scope.clone(),
+        assigned_at: hearth::core::Timestamp::from_micros(0),
+        assigned_by: None,
+    };
+    rbac.import_assignment(realm, &assignment, false)
+        .expect("an assignment that an older version stored");
+}
+
+pub fn holds_an_extra_role_since_an_older_version(
+    rbac: &dyn RbacEngine,
+    realm: &hearth::core::RealmId,
+    org: &hearth::core::OrganizationId,
+    user: &hearth::core::UserId,
+    role: &str,
+) {
+    let role_id = rbac
+        .get_role_by_name(realm, role)
+        .expect("look the role up")
+        .expect("the role exists")
+        .id;
+    let grant = hearth::rbac::OrganizationRoleGrant {
+        org_id: org.clone(),
+        user_id: user.clone(),
+        role_name: role.to_owned(),
+        role_id: Some(role_id),
+    };
+    let records = hearth::rbac::RbacImportRecords::OrganizationRoles(std::slice::from_ref(&grant));
+    for stored in rbac.import_records(realm, records, false) {
+        stored.expect("an extra role that an older version stored");
+    }
+}
+
 pub fn issuing_app(
     identity: &dyn IdentityEngine,
     realm: &hearth::core::RealmId,

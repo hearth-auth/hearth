@@ -79,7 +79,7 @@ Returns a JSON object:
     {
       "id": "<uuid>",
       "timestamp": 1716163200000000,
-      "action": "user_created",
+      "action": "UserCreated",
       "actor": "<user-uuid>",
       "resource_type": "user",
       "resource_id": "<user-uuid>",
@@ -93,11 +93,18 @@ Returns a JSON object:
 
 | Parameter | Description |
 |---|---|
-| `actor` | Filter by actor (user UUID, "system" or "anonymous") |
-| `action` | Filter by action name (e.g., `user_created`) |
+| `actor` | Filter by actor: user UUID, e-mail address, "system" or "anonymous" |
+| `action` | Filter by action name, in either spelling (`UserCreated` or `user_created`) |
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |
 | `limit` | Max events to return (default 200, max 1 000) |
+
+A filter that Hearth cannot read, such as an action that does not exist or a date in another form,
+is refused with `400`.
+
+**Action names.** An action has two spellings. JSON answers, the NDJSON export and the body of a
+webhook say `UserCreated`. The CSV export, the header `X-Hearth-Event` and `event_filters` of the
+examples say `user_created`. Every place that reads an action name takes both.
 
 **Order.** With no `start_date`, the response holds the newest events, newest first. Hearth
 reads back from the end of the range in growing time windows (1 hour, 1 day, 7 days, 30 days,
@@ -137,7 +144,7 @@ NDJSON (newline-delimited JSON) is the default and is suitable for streaming int
 ```bash
 curl -sf "https://auth.example.com/ui/admin/realms/production/audit/export" \
   -b "hearth_ui_session=$SESSION" \
-  | jq -r 'select(.action == "login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
+  | jq -r 'select(.action == "LoginFailed") | [.timestamp, .actor, .metadata.ip] | @tsv'
 ```
 
 **Example — download CSV:**
@@ -263,7 +270,7 @@ curl -X POST https://auth.example.com/admin/audit/verify \
   -H "X-Realm-ID: $REALM_ID"
 ```
 
-The answer is `200` in both cases: `{"ok": true, "event_count": <n>}` for an intact log, and `"ok": false` for a broken one. The console shows the same result as a message. For a broken log, the server log names the first place that is wrong, in the error `the audit log of the realm failed its integrity check`: the number, ID and time of the changed event, the number of the missing event, or the number at which the log ends too early. The metric `hearth_audit_integrity_failures_total` counts the failed checks.
+The answer is `200` in both cases: `{"ok": true, "event_count": <n>}` for an intact log, and `"ok": false` for a broken one. So a script must read `ok`, not only the status. The console shows the same result as a message. For a broken log, the server log names the first place that is wrong, in the error `the audit log of the realm failed its integrity check`: the number, ID and time of the changed event, the number of the missing event, or the number at which the log ends too early. The metric `hearth_audit_integrity_failures_total` counts the failed checks.
 
 A data directory that was put back from an older copy passes the check, because the log in that copy is intact: the check sees what the store holds, not what it held later. If you must notice this, send the events to a second system as well (a webhook subscription or a regular export) and compare the newest event there with the newest one in Hearth.
 

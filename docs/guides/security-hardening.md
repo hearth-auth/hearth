@@ -392,7 +392,7 @@ Hearth's audit log uses a per-realm HMAC-SHA256 hash chain for tamper evidence. 
 - Back it up independently of the main data store.
 - Monitor for gaps or out-of-order entries.
 - Do not delete audit log entries to cover tracks — the hash chain and signed chain head will reveal the deletion or truncation.
-- Run `POST /admin/audit/verify` (with `X-Realm-ID`) periodically as an integrity check; an intact log answers `"ok": true`, a broken one `"ok": false`, and the server log then names the place.
+- Run `POST /admin/audit/verify` (with `X-Realm-ID`) periodically as an integrity check. It answers `200` with `{"ok": <bool>, "event_count": <n>}`: raise an alarm when `ok` is `false`. The server log then names the place.
 
 ---
 

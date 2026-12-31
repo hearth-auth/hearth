@@ -12,6 +12,7 @@ pub use audit::{
     admin_audit_list, admin_audit_verify_integrity, AuditFilterParams, AuditRow,
 };
 use audit::{build_metadata_pills, resolve_audit_actor, resolve_audit_resource};
+pub(super) use audit::{csv_append_field, record_export};
 pub use config_editor::{
     admin_config_editor, admin_config_editor_export, admin_config_editor_preview,
     admin_config_editor_visual_export, admin_config_editor_visual_preview,

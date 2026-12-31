@@ -126,6 +126,12 @@ impl UserGrantEngine for EmbeddedRbacEngine {
             if role.name != role_name {
                 return Err(RbacError::RoleNotFound);
             }
+            Self::refuse_other_scope_kind(
+                &role,
+                &Scope::Org {
+                    org_id: org_id.clone(),
+                },
+            )?;
             let mut change = Change {
                 conditions: [unchanged, &[name, role_unchanged]].concat(),
                 puts: vec![grant.clone()],
