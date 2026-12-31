@@ -102,6 +102,12 @@ pub(crate) trait Resolver {
         permission: &Permission,
     ) -> Result<bool, RbacError>;
 
+    fn first_unknown_permission(
+        &self,
+        realm_id: &RealmId,
+        permissions: BTreeSet<Permission>,
+    ) -> Result<Option<Permission>, RbacError>;
+
     fn additional_roles(
         &self,
         realm_id: &RealmId,
@@ -323,6 +329,7 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
     let mut granted_scopes: Vec<String> = Vec::new();
     let mut admitted: BTreeSet<Permission> = BTreeSet::new();
     let mut named_bearing = request.narrowed;
+    let mut not_held: BTreeSet<Permission> = BTreeSet::new();
     for scope in request.requested {
         let entry = classify_requested_scope(resolver, realm_id, scope, request)?;
         let ScopeEntry::Bearing(perms) = entry else {
@@ -345,10 +352,24 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
             granted_scopes.push(scope.clone());
             if full.is_some() {
                 admitted.extend(perms);
+            } else if request.user_follows
+                && classify_scope_string(scope) == Some(ScopeKind::Permission)
+            {
+                not_held.extend(perms);
             }
         } else if !first_party && request.mode == ScopeMode::Request {
             return Err(invalid_scope(format!(
                 "the user does not hold every permission of scope '{scope}'"
+            )));
+        } else if classify_scope_string(scope) == Some(ScopeKind::Permission) {
+            not_held.extend(perms);
+        }
+    }
+    if request.mode == ScopeMode::Request && !not_held.is_empty() {
+        if let Some(unknown) = resolver.first_unknown_permission(realm_id, not_held)? {
+            return Err(invalid_scope(format!(
+                "unknown scope '{}'",
+                unknown.as_str()
             )));
         }
     }

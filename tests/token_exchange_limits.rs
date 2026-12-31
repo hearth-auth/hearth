@@ -3,9 +3,9 @@ use std::collections::BTreeSet;
 use hearth::core::{ClientId, RealmId, Uri, UserId};
 use hearth::identity::{
     ClientCredentialsRequest, ClientTrustLevel, ConsentGrant, ConsentKey, ConsentSurface,
-    CreateRealmRequest, CreateUserRequest, IdentityError, RegisterClientRequest,
+    CreateRealmRequest, CreateUserRequest, IdentityError, RealmConfig, RegisterClientRequest,
     RegisterProtectedResourceRequest, Rfc8693Request, SessionContext, TokenIssuanceContext,
-    UpdateClientRequest,
+    UpdateClientRequest, UpdateRealmRequest,
 };
 use hearth::rbac::{
     AssignRoleRequest, CreateRoleRequest, Permission, ProtectedResource, Scope, ScopeBundle,
@@ -390,4 +390,60 @@ async fn a_third_party_app_needs_the_users_consent_for_the_new_target() {
         )
         .unwrap();
     f.exchange(&request).unwrap();
+}
+
+#[tokio::test]
+async fn a_bound_actor_token_needs_its_proof() {
+    let f = fx().await;
+    let actor =
+        f.h.identity()
+            .client_credentials_token(
+                &f.realm,
+                &ClientCredentialsRequest {
+                    client_id: f.app.clone(),
+                    client_secret: Some(SECRET.into()),
+                    scope: Some("openid".into()),
+                    dpop_jkt: Some("key-of-the-actor".into()),
+                    client_assertion_type: None,
+                    client_assertion: None,
+                    resource: None,
+                },
+            )
+            .unwrap()
+            .access_token()
+            .to_string();
+    let mut request = Fx::request(&f.app, &f.subject(Some(&f.app), &["openid"]));
+    request.actor_token = Some(actor);
+    request.actor_token_type = Some("urn:ietf:params:oauth:token-type:jwt".into());
+    for proof in [None, Some("another-key".to_string())] {
+        request.dpop_jkt = proof;
+        assert_eq!(oauth_error(f.exchange(&request)), "invalid_grant");
+    }
+    request.dpop_jkt = Some("key-of-the-actor".into());
+    f.exchange(&request).unwrap();
+}
+
+#[tokio::test]
+async fn an_exchanged_token_lasts_as_long_as_the_realm_says() {
+    const REALM_SECS: i64 = 120;
+    let f = fx().await;
+    let subject = f.subject(Some(&f.app), &["openid"]);
+    f.h.identity()
+        .update_realm(
+            &f.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    access_token_ttl_micros: Some(REALM_SECS * 1_000_000),
+                    mfa_required: Some(false).into(),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .unwrap();
+    let answer =
+        f.h.identity()
+            .rfc8693_token_exchange(&f.realm, &Fx::request(&f.app, &subject))
+            .unwrap();
+    assert_eq!(answer.expires_in, REALM_SECS);
 }
