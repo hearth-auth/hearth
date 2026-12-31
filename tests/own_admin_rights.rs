@@ -1111,6 +1111,7 @@ fn leave(identity: &dyn IdentityEngine, o: &InOrganization, over_scim: bool) {
             expected_updated_at: None,
             add_members: Vec::new(),
             remove_members: vec![o.member.clone()],
+            audit: None,
         };
         let left = identity.update_scim_organization(realm, org, &change);
         left.expect("leave");

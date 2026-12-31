@@ -472,7 +472,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /ServiceProviderConfig service_provider_config",
             "GET /ResourceTypes resource_types",
+            "GET /ResourceTypes/{id} resource_type",
             "GET /Schemas schemas",
+            "GET /Schemas/{id} schema",
             "POST /Users create_user",
             "GET /Users list_users",
             "GET /Users/{id} get_user",

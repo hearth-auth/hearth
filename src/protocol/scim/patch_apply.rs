@@ -7,7 +7,9 @@ use crate::identity::ExternalIdChange;
 use crate::protocol::scim::body::without_schema;
 use crate::protocol::scim::error::ScimError;
 use crate::protocol::scim::filter::{self, FilterExpr};
-use crate::protocol::scim::types::{boolean_or_text, PatchOp, ScimEmail, ScimMember, ScimName};
+use crate::protocol::scim::types::{
+    boolean_or_text, PatchOp, ScimEmail, ScimMember, ScimName, ENTERPRISE_SCHEMA,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Verb {
@@ -160,11 +162,6 @@ impl UserPatch {
             }
             "name" => {
                 let name: ScimName = parsed("name", value)?;
-                if name.given_name.is_none() && name.family_name.is_none() {
-                    return Err(ScimError::invalid_value(
-                        "name requires givenName or familyName",
-                    ));
-                }
                 self.given_name = name.given_name.or(self.given_name.take());
                 self.family_name = name.family_name.or(self.family_name.take());
             }
@@ -186,10 +183,47 @@ impl UserPatch {
             "emails[type eq \"work\"].value" | "emails[primary eq true].value" => {
                 self.email = Some(required_text("the work email", value)?);
             }
+            _ if is_not_stored(path) => {}
             _ => return Err(unsupported_path(path)),
         }
         Ok(())
     }
+}
+
+const NOT_STORED: [&str; 16] = [
+    "name.formatted",
+    "name.middleName",
+    "name.honorificPrefix",
+    "name.honorificSuffix",
+    "nickName",
+    "profileUrl",
+    "title",
+    "userType",
+    "preferredLanguage",
+    "locale",
+    "timezone",
+    "phoneNumbers",
+    "ims",
+    "photos",
+    "addresses",
+    "x509Certificates",
+];
+
+fn is_not_stored(path: &str) -> bool {
+    let enterprise =
+        path.split_at_checked(ENTERPRISE_SCHEMA.len())
+            .is_some_and(|(schema, rest)| {
+                schema.eq_ignore_ascii_case(ENTERPRISE_SCHEMA)
+                    && (rest.is_empty() || rest.starts_with(':'))
+            });
+    enterprise
+        || NOT_STORED.iter().any(|name| {
+            path.split_at_checked(name.len())
+                .is_some_and(|(attribute, rest)| {
+                    attribute.eq_ignore_ascii_case(name)
+                        && (rest.is_empty() || rest.starts_with(['.', '[']))
+                })
+        })
 }
 
 pub const ONE_ADDRESS: &str =
@@ -248,12 +282,8 @@ fn selected_member(path: &str) -> Option<Result<UserId, ScimError>> {
     if !attribute.eq_ignore_ascii_case("members") {
         return None;
     }
-    match filter::parse(selector) {
-        Ok(FilterExpr::Eq(name, filter::Value::Str(value)))
-            if name.eq_ignore_ascii_case("value") =>
-        {
-            Some(member_id(&value))
-        }
+    match filter::parse(selector, filter::MEMBER_ATTRIBUTES) {
+        Ok(FilterExpr::Eq(_, filter::Value::Str(value))) => Some(member_id(&value)),
         _ => None,
     }
 }
@@ -377,6 +407,27 @@ mod tests {
     }
 
     #[test]
+    fn attributes_that_are_not_stored_change_nothing() {
+        let extension = json!({ENTERPRISE_SCHEMA: {"department": "Sales"}, "title": "x"});
+        let mobile = "phoneNumbers[type eq \"mobile\"].value";
+        let department = format!("{ENTERPRISE_SCHEMA}:department");
+        let patch = user(&[
+            op("replace", Some("title"), Some(json!("x"))),
+            op("replace", Some("Name.Formatted"), Some(json!("x"))),
+            op("add", Some(mobile), Some(json!("1"))),
+            op("remove", Some(&department), None),
+            op("replace", Some("name"), Some(json!({"formatted": "A B"}))),
+            op("add", None, Some(extension)),
+        ])
+        .expect("read");
+        assert_eq!(
+            (patch.given_name, patch.family_name, patch.display_name),
+            (None, None, None)
+        );
+        assert_eq!(patch.active, None);
+    }
+
+    #[test]
     fn an_address_follows_the_later_operation_on_either_view() {
         let email = json!([{"value": "new@example.com", "primary": true}]);
         for operation in [
@@ -396,7 +447,7 @@ mod tests {
     fn paths_and_verbs_hearth_cannot_carry_out_are_refused() {
         for (operation, scim_type) in [
             (
-                op("replace", Some("title"), Some(json!("x"))),
+                op("replace", Some("password"), Some(json!("x"))),
                 "invalidPath",
             ),
             (
@@ -417,8 +468,8 @@ mod tests {
             ),
             (op("remove", Some("active"), None), "invalidValue"),
             (
-                op("replace", Some("name"), Some(json!({"formatted": "A B"}))),
-                "invalidValue",
+                op("replace", Some("titles"), Some(json!("x"))),
+                "invalidPath",
             ),
             (op("remove", None, None), "noTarget"),
         ] {

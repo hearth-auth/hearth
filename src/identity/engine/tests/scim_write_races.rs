@@ -23,6 +23,7 @@ fn new_scim_user(email: &str, external_id: Option<&str>) -> CreateScimUserReques
         status: UserStatus::Active,
         external_id: external_id.map(str::to_string),
         reuse_reserved_email: false,
+        audit: None,
     }
 }
 

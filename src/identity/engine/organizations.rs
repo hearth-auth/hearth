@@ -382,10 +382,10 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
             ScimMembersStored::Part
         };
         Made::new(stored)
-            .and(self.record_member_changes(realm_id, org_id, &step))
+            .and(self.record_member_changes(realm_id, org_id, &step, request.audit.as_ref()))
             .and(self.record_audit(
                 realm_id,
-                None,
+                request.audit.as_ref(),
                 AuditAction::OrgUpdated,
                 "org",
                 &org_id.as_uuid().to_string(),

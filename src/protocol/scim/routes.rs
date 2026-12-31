@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::routing::{get, patch, post};
 use axum::Router;
 
-use super::{discovery, groups, users};
+use super::{discovery, error, groups, users};
 use crate::protocol::http::AppState;
 
 pub fn router() -> Router<Arc<AppState>> {
@@ -13,7 +13,9 @@ pub fn router() -> Router<Arc<AppState>> {
             get(discovery::service_provider_config),
         )
         .route("/ResourceTypes", get(discovery::resource_types))
+        .route("/ResourceTypes/{id}", get(discovery::resource_type))
         .route("/Schemas", get(discovery::schemas))
+        .route("/Schemas/{id}", get(discovery::schema))
         .route("/Users", post(users::create_user).get(users::list_users))
         .route(
             "/Users/{id}",
@@ -33,4 +35,6 @@ pub fn router() -> Router<Arc<AppState>> {
                 .delete(groups::delete_group),
         )
         .route("/Groups/{id}", patch(groups::patch_group))
+        .fallback(error::unknown_address)
+        .method_not_allowed_fallback(error::unknown_method)
 }

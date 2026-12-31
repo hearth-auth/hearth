@@ -6,6 +6,7 @@ use axum::http::{HeaderMap, StatusCode};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
+use crate::audit::{Actor, AuditContext, AuditMetadata};
 use crate::core::{RealmId, UserId};
 use crate::identity::{Realm, RealmStatus};
 use crate::protocol::admin_auth::{grants_admin_permission, RateLimitOutcome};
@@ -28,17 +29,32 @@ impl ScimResource {
     }
 }
 
+#[derive(serde::Serialize)]
+struct Via {
+    via: &'static str,
+}
+
 #[derive(Debug, Clone)]
 pub struct ScimAuth {
     pub realm_id: RealmId,
-    pub actor: String,
+    pub actor: Actor,
     pub actor_permissions: Vec<String>,
     pub provisioning_token: bool,
 }
 
 impl ScimAuth {
     pub(super) fn user(&self) -> Option<UserId> {
-        self.actor.parse().ok().map(UserId::new)
+        match &self.actor {
+            Actor::User(user) => Some(user.clone()),
+            _ => None,
+        }
+    }
+
+    pub(super) fn audit_context(&self) -> AuditContext {
+        AuditContext {
+            actor: self.actor.clone(),
+            metadata: Some(AuditMetadata::of(&Via { via: "scim" })),
+        }
     }
 }
 
@@ -57,7 +73,7 @@ pub async fn authenticate(
         }
         check_scim_rate_limit(state, &realm_id)?;
         Ok(ScimAuth {
-            actor: format!("scim_token:{}", realm_id.as_uuid()),
+            actor: Actor::ProvisioningToken(realm_id.clone()),
             realm_id,
             actor_permissions: Vec::new(),
             provisioning_token: true,
@@ -72,7 +88,7 @@ pub async fn authenticate(
             )));
         }
         Ok(ScimAuth {
-            actor: admin.user_id.as_uuid().to_string(),
+            actor: Actor::User(admin.user_id.clone()),
             realm_id,
             actor_permissions: admin.permissions,
             provisioning_token: false,

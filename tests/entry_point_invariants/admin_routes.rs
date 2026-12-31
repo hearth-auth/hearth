@@ -22,12 +22,14 @@ const ADMIN_ROUTE_FILES: [(&str, &str); 7] = [
     ("src/protocol/http/oauth.rs", ""),
 ];
 
-const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
+const OPEN_TO_SEVERAL_AREAS: [&str; 7] = [
     "GET /admin/groups/{id}",
     "GET /admin/groups/{id}/members",
     "GET /scim/v2/ServiceProviderConfig",
     "GET /scim/v2/ResourceTypes",
+    "GET /scim/v2/ResourceTypes/{id}",
     "GET /scim/v2/Schemas",
+    "GET /scim/v2/Schemas/{id}",
 ];
 
 const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [

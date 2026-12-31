@@ -1,4 +1,5 @@
 use super::{CreateUserRequest, UpdateUserRequest, UserStatus};
+use crate::audit::AuditContext;
 use crate::core::{Timestamp, UserId};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -15,6 +16,7 @@ pub struct CreateScimUserRequest {
     pub status: UserStatus,
     pub external_id: Option<String>,
     pub reuse_reserved_email: bool,
+    pub audit: Option<AuditContext>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -22,6 +24,7 @@ pub struct UpdateScimUserRequest {
     pub user: UpdateUserRequest,
     pub external_id: ExternalIdChange,
     pub expected_updated_at: Option<Timestamp>,
+    pub audit: Option<AuditContext>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -31,6 +34,7 @@ pub struct UpdateScimOrganizationRequest {
     pub expected_updated_at: Option<Timestamp>,
     pub add_members: Vec<UserId>,
     pub remove_members: Vec<UserId>,
+    pub audit: Option<AuditContext>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

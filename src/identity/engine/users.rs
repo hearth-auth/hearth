@@ -862,7 +862,7 @@ impl UserEngine for EmbeddedIdentityEngine {
                 .map_or(ExternalIdChange::Keep, ExternalIdChange::Set),
             ..NewUser::with_status(request.status)
         };
-        self.create_user_record(realm_id, &request.user, &new, None)
+        self.create_user_record(realm_id, &request.user, &new, request.audit.as_ref())
     }
 
     fn create_declared_user(
@@ -921,7 +921,7 @@ impl UserEngine for EmbeddedIdentityEngine {
                 rows.puts.extend(taken.puts);
                 Ok(rows)
             },
-            None,
+            request.audit.as_ref(),
         )?
         .answer()
     }
