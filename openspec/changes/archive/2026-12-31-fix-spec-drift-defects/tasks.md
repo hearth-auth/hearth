@@ -1,8 +1,8 @@
 ## 0. Before you start
 
 - [x] 0.1 Archive `adopt-openspec-specs` first (it lands the baseline these MODIFIED deltas apply to) — done: archived as `archive/2026-10-04-adopt-openspec-specs`
-- [ ] 0.2 For every task: write the named regression scenario as a failing test first (red), then fix (green). Security defects are tracked separately, in `security-hardening`
-- [ ] 0.3 SDK tasks: check each one against `sdk-standard-libraries` first; if that change replaces the code path, close the task there instead
+- [x] 0.2 For every task: write the named regression scenario as a failing test first (red), then fix (green). Security defects are tracked separately, in `security-hardening`
+- [x] 0.3 SDK tasks: check each one against `sdk-standard-libraries` first; if that change replaces the code path, close the task there instead
 
 ## 1. `abuse-prevention`
 

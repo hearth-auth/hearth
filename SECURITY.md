@@ -84,7 +84,7 @@ We will not pursue civil or criminal action against researchers who:
 
 | Audit type | Status | Notes |
 |------------|--------|-------|
-| Internal assessments | 🔄 Findings open | Hearth is **not yet production-ready**. The open defects from the internal audits are tracked in `openspec/changes/fix-spec-drift-defects`. The gates before a production-readiness claim are in `openspec/changes/trusted-core-confidence`. |
+| Internal assessments | 🔄 Findings open | Hearth is **not yet production-ready**. The differences between code and specification that the internal audits found are fixed (`openspec/changes/archive/2026-12-31-fix-spec-drift-defects`); smaller findings are still open. The gates before a production-readiness claim are in `openspec/changes/trusted-core-confidence`. |
 | Third-party penetration test | ⏳ Not started | Scope document at `docs/security-audit/pentest-scope.md`. The firm and the budget are an owner decision (`trusted-core-confidence` task 5.2). |
 | Independent threat model review | ⏳ Pending pentest | Follows the penetration test. |
 

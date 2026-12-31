@@ -113,6 +113,11 @@ When its lock is poisoned, the shield SHALL recover the lock and keep counting.
 - **WHEN** a realm exceeds `email_soft_cap` but not `email_hard_cap`
 - **THEN** the send proceeds, and an audit event and a security webhook are emitted
 
+#### Scenario: Regression — abandoned send is audited
+- **WHEN** the shield abandons a send at `email_hard_cap`, or passes one at `email_soft_cap`
+- **THEN** an `AbuseDetected` audit event is written
+- **AND** at the soft cap, an A-7 security webhook is also emitted
+
 ### Requirement: A-5 Reserved slugs and post-delete cooldown
 The server SHALL reject a realm name or an organization slug that matches an entry of `security.reserved_slugs`, and SHALL reject an organization slug that was deleted within the cooldown window with `HEARTH_SLUG_IN_COOLDOWN`. A realm of `hearth.yaml` whose name is in the cooldown SHALL be skipped with a log entry (see `rbac-admin-api`). The cooldown SHALL be 30 days (`security.slug_cooldown_days`, default `30`). Built-in URL-routing keywords SHALL always be reserved, whatever the list says. Expired cooldown entries SHALL be cleaned up automatically, with no operator action. The check SHALL fail closed: a match is always rejected.
 
@@ -158,8 +163,12 @@ Operators SHALL be able to subscribe a webhook to the `security.*` event family,
 - **WHEN** the endpoint fails a delivery
 - **THEN** the delivery is retried with exponential backoff
 
+#### Scenario: Regression — UI-created security subscription delivers
+- **WHEN** an operator subscribes a webhook to `security.login_failed` in the admin UI form and a login then fails
+- **THEN** the endpoint receives a signed POST with `X-Hearth-Event: login_failed`
+
 ### Requirement: A-8 Admin abuse dashboard
-`GET /ui/admin/realms/{realm}/abuse` SHALL render a server-side security monitor with counters over a rolling 24-hour window and a table of the top 10 failing IPs. Events whose metadata carries an `"ip"` key SHALL be aggregated into the top-IP table. A query failure SHALL degrade to empty counters with status `200`, so an audit-engine outage never blocks operator access to the admin UI.
+`GET /ui/admin/realms/{realm}/abuse` SHALL render a server-side security monitor with counters over a rolling 24-hour window, a table of the top 10 failing IPs and the 50 newest security events, newest first. Each counter SHALL count every event of its action in the window, up to 100,000; above that the page SHALL say "more than" with that number, and SHALL say that the IP table covers the first 100,000 events of each action. Events whose metadata carries an `"ip"` key SHALL be aggregated into the top-IP table. The page SHALL read the counted events in pages and SHALL NOT hold them all in memory. A query failure SHALL degrade to the counters read so far with status `200` and a message that the numbers are not complete, so an audit-engine outage never blocks operator access to the admin UI.
 
 | Counter | Audit action |
 |---------|--------------|
@@ -173,9 +182,13 @@ Operators SHALL be able to subscribe a webhook to the `security.*` event family,
 - **WHEN** an operator opens the abuse page after a burst of failed logins
 - **THEN** the login-failure counter and the top failing IPs reflect the last 24 hours
 
+#### Scenario: A long attack
+- **WHEN** the window holds 220 failed logins from one address and then 230 from another
+- **THEN** the counter says 450, the second address is first in the table with 230, and the recent events are the newest ones, from the second address
+
 #### Scenario: The audit query fails
 - **WHEN** the audit query behind the page fails
-- **THEN** the page answers `200` with zero counters
+- **THEN** the page answers `200` with zero counters and says that the audit log could not be read
 
 ### Requirement: A-9 Tenant CIDR allow and deny lists
 Each realm SHALL be able to declare IPv4 and IPv6 CIDR `allow` and `deny` lists under `realms.<name>.security.cidr_policy`, and every public authentication request SHALL be checked against them. The check SHALL run before the request changes anything, on every sign-in, sign-up, e-mail verification, invitation, magic-link and password-recovery page, on every pending second-factor and required-action page, on every page of a sign-in through an outside provider before a user, a link or a ticket is touched, and on the passkey and magic-link sign-in API. A refused request SHALL get `403` and SHALL leave a `login_failed` audit event with the reason `network_policy` and the address. These events SHALL have a limit of their own, so that they never displace the record of a failed sign-in. The check SHALL use the address of the browser that signs in; the server of an app (code exchange, refresh, client credentials, token exchange), the admin API and SCIM SHALL NOT be checked by their own address.
@@ -254,12 +267,26 @@ The server SHALL track consecutive lockouts per key and SHALL lengthen the locko
 ### Requirement: A-13 WebAuthn attestation policy
 Each realm SHALL be able to restrict WebAuthn registration with `realms.<name>.auth.webauthn_attestation.{allow_none,aaguid_allowlist,require_prf,require_large_blob}`, and the policy SHALL be enforced at registration time. `allow_none` SHALL default to `true`. A non-empty `aaguid_allowlist` SHALL accept only authenticators whose AAGUID it lists. `require_prf` and `require_large_blob` SHALL require the matching extension. An authenticator that fails an active control SHALL receive `403 Forbidden` with `attestation_policy_violation`, and no credential SHALL be stored. An absent policy SHALL accept every authenticator.
 
+Where a realm sets `allow_none: false`, every registration SHALL ask the browser for `attestation: "direct"`; otherwise Hearth SHALL ask for `none`. Hearth SHALL accept the formats `none`, `packed` and `fido-u2f` and SHALL refuse every other one. With a certificate, the signature SHALL verify with the key of the leaf certificate, and an AAGUID in the certificate of a `packed` attestation SHALL be the AAGUID of the authenticator. A `fido-u2f` attestation SHALL have exactly one certificate and no AAGUID. Hearth does not check who issued the certificate, and the operator guide SHALL say so.
+
 #### Scenario: AAGUID not in the allowlist
 - **WHEN** a realm sets an `aaguid_allowlist` and an authenticator with an unlisted AAGUID registers
 - **THEN** the registration is refused and no credential is stored
 
 #### Scenario: `none` attestation refused
 - **WHEN** a realm sets `allow_none: false` and an authenticator presents the `"none"` attestation format
+- **THEN** the registration is refused
+
+#### Scenario: Security key with a certificate
+- **WHEN** a realm sets `allow_none: false`, and a user registers a security key that signs with the certificate of its maker
+- **THEN** the passkey is registered
+
+#### Scenario: Certificate of another model
+- **WHEN** the certificate names another AAGUID than the authenticator
+- **THEN** the registration is refused
+
+#### Scenario: Signature by another key
+- **WHEN** the signature does not verify with the leaf certificate
 - **THEN** the registration is refused
 
 #### Scenario: PRF is required when `require_prf` is set
@@ -441,7 +468,7 @@ The link SHALL go to the normalised address. The account page SHALL answer the s
 ### Requirement: A-20 Deleted-account email reservation
 Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Changing the address of a user, by the user, an operator or SCIM, SHALL reserve the old address for 90 days with the ID of that user. Deleting the user SHALL start the 90 days again for the former addresses that are still reserved for the user.
 
-Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". There are three exceptions. The user whose ID the reservation holds SHALL be able to take the address back. A create with the SCIM provisioning token of the realm SHALL NOT be refused because of a reservation, because the directory decides who has the address. A self-registration without an invitation for a reserved address, and a change that a user asks for on the account page, SHALL change nothing and SHALL answer as for a free address.
+Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". There are four exceptions. The user whose ID the reservation holds SHALL be able to take the address back. A create with the SCIM provisioning token of the realm SHALL NOT be refused because of a reservation, because the directory decides who has the address. Accepting an invitation SHALL NOT be refused because of the reservation of a deleted account; it SHALL be refused while a living user holds the reservation as a former address, also when the 90 days are over. A self-registration without an invitation for a reserved address, and a change that a user asks for on the account page, SHALL change nothing and SHALL answer as for a free address.
 
 An expired reservation SHALL be removed when the address is taken, and the operation SHALL proceed. The background cleanup SHALL delete an expired reservation without the ID of a user; one with an ID SHALL stay while that user exists. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
 
@@ -459,6 +486,14 @@ A start SHALL NOT create a user of `seed_users` while an existing user holds the
 - **WHEN** a client with the realm's SCIM provisioning token deletes a user and then creates a user with the same address
 - **THEN** the create succeeds with a new `UserId`
 - **AND** nothing of the deleted account is inherited
+
+#### Scenario: A deleted person is invited again
+- **WHEN** an account is deleted, an administrator invites the same address 10 days later, and the person accepts
+- **THEN** a new user with a new `UserId` is a member, and nothing of the deleted account is inherited
+
+#### Scenario: The invited address was left by a living user
+- **WHEN** a user changed the address, and somebody accepts an invitation to the old address
+- **THEN** the server refuses
 
 #### Scenario: Re-registration after the cooldown
 - **WHEN** the same address registers 91 days later
@@ -538,6 +573,15 @@ Count-based quotas SHALL be checked on every create by scanning the relevant sto
 #### Scenario: The storage scan fails
 - **WHEN** the quota count cannot be read
 - **THEN** the create is rejected
+
+#### Scenario: Regression — documented quota block loads
+- **WHEN** `hearth.yaml` sets `realms.<name>.quotas.max_users: 10` and an eleventh user is created
+- **THEN** the server starts
+- **AND** the eleventh create fails with `429` and `HEARTH_QUOTA_EXCEEDED`
+
+#### Scenario: Regression — audit row quota is enforced
+- **WHEN** a realm sets `max_audit_rows: 1000` and holds 1 500 audit events at the daily prune
+- **THEN** the oldest 500 events are deleted
 
 ### Requirement: A-25 Audit auto-retention and row backstop
 The daily audit pruner SHALL delete events older than the realm's `retention_days`, and SHALL then, when the realm holds more events than its row limit, delete the oldest events over the limit. The pruner SHALL log at `info` the realm, the number deleted and the limit when it trims rows. The settings SHALL come from `hearth.yaml`: `realms.<name>.audit.retention_days`, `security.system_realm_audit_retention_days` for the system realm, and `realms.<name>.quotas.max_audit_rows` as the row limit. `retention_days = 0` SHALL disable time-based pruning, and a realm without `max_audit_rows` SHALL have no row backstop; both MAY be active together. Pruning breaks the hash chain for the removed window, so integrity verification SHOULD be run only against the retained window after a prune.
@@ -724,6 +768,10 @@ A SCIM PATCH for a user or a group SHALL be rejected with HTTP `413 Payload Too 
 - **WHEN** an Assertion Consumer Service receives a response with 50 000 elements and no DTD
 - **THEN** parsing stops and the response is rejected
 
+#### Scenario: Regression — SAML cap carries its own id
+- **WHEN** the code documents which guard `MAX_SAML_XML_EVENTS` implements
+- **THEN** it names A-35, not the id of another guard
+
 ### Requirement: A-36 Agent-auth partial-implementation guardrail
 The server SHALL refuse to start, with an explicit error, when configuration enables an agent-auth feature that the build does not fully implement.
 
@@ -782,7 +830,7 @@ The HTTP/2 server SHALL cap concurrent streams per connection and SHALL bound th
 - **THEN** the server closes the connection
 
 ### Requirement: A-40 Host allowlist and cross-origin isolation
-The server SHALL reject a request whose `Host` header is not in `security.allowed_hosts` with `400 Bad Request`. When `security.allowed_hosts` is not set, the list SHALL default to the host of `oidc.issuer`; under `--dev` a loopback `Host` SHALL also be admitted. The comparison SHALL ignore the port. The liveness and readiness probes (`/healthz`, `/readyz`) SHALL be exempt from the check; every other route, including `/health` and `/metrics`, SHALL NOT be exempt. UI responses SHALL carry `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and a `Permissions-Policy` that denies sensors and payment by default.
+The server SHALL reject a request whose `Host` header is not in `security.allowed_hosts` with `400 Bad Request`. When `security.allowed_hosts` is not set, the list SHALL default to the host of `oidc.issuer`; under `--dev` a loopback `Host` SHALL also be admitted. The comparison SHALL ignore the port. The liveness and readiness probes (`/healthz`, `/readyz`) SHALL be exempt from the check; every other route, including `/health` and `/metrics`, SHALL NOT be exempt. UI responses SHALL carry `Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: require-corp`, and a `Permissions-Policy` that denies sensors and payment by default. A page that shows a logo from a configured remote address SHALL carry `Cross-Origin-Embedder-Policy: credentialless` instead, and its `img-src` SHALL admit exactly the origin of that address.
 
 #### Scenario: DNS rebinding
 - **WHEN** `security.allowed_hosts` is set and a request arrives with a `Host` outside it
@@ -791,6 +839,14 @@ The server SHALL reject a request whose `Host` header is not in `security.allowe
 #### Scenario: UI security headers
 - **WHEN** a browser loads a `/ui` page
 - **THEN** the response carries COOP `same-origin`, COEP `require-corp` and a `Permissions-Policy` header
+
+#### Scenario: A remote logo is configured
+- **WHEN** `branding.logo_url` is `https://cdn.example.com/logo.svg` and a browser loads a `/ui` page
+- **THEN** `img-src` is `'self' data: https://cdn.example.com`, and COEP is `credentialless`
+
+#### Scenario: A client has a remote logo
+- **WHEN** a client has a `client_logo_url` on another host
+- **THEN** the consent page admits that origin in `img-src`, and a page that does not show the logo does not
 
 #### Scenario: An unset host allowlist accepts only the issuer host
 - **WHEN** `security.allowed_hosts` is not set, `oidc.issuer` is `https://hearth.example.com`, and a request arrives with `Host: evil.example`
@@ -925,7 +981,7 @@ Every request-body shape of the admin and authentication APIs SHALL refuse unkno
 - **THEN** the parameter is ignored and a device code is issued
 
 ### Requirement: A-48 Federation state bound to the browser
-Starting a federated login SHALL bind the opaque `state` to the starting browser, and the callback SHALL refuse a `state` presented without that binding (fail-closed, no fallback). At start the server SHALL draw a random `state` token (256 bits; 128 bits for a SAML `RelayState`), compute `HMAC-SHA256(cookie_secret, "fed-state-bind|" || state_token)`, and set it in a `hearth_fed_bind` cookie (on a secure request `__Host-hearth_fed_bind`) with `HttpOnly; Path=/; Max-Age=600` and a `SameSite` value chosen by how the IdP returns. A connector whose answer arrives as a cross-site POST, that is Apple and every SAML connector, SHALL get `SameSite=None; Secure`, because a `Lax` cookie is not sent on a cross-site POST. Any other connector SHALL get `SameSite=Lax; Secure` on a secure request and `SameSite=Lax` otherwise, because its callback is a top-level cross-origin navigation. The cookie SHALL carry only the MAC tag, never the `state` value. The HMAC key SHALL be the server-wide 32-byte `cookie_secret`, and the `"fed-state-bind|"` prefix SHALL separate this MAC from every other cookie MAC. The callback SHALL compare the MAC in constant time, and a missing or wrong cookie SHALL redirect with `303` to the realm's login page with `error=federation_failed`. For SAML the `state` is the `RelayState`, and the ACS SHALL answer a missing or wrong cookie with `400` and `HEARTH_SAML_INVALID`. A refused request SHALL NOT use up the stored login state. The upstream redirect SHALL complete within the 10-minute cookie lifetime.
+Starting a federated login SHALL bind the opaque `state` to the starting browser, and the callback SHALL refuse a `state` presented without that binding (fail-closed, no fallback). At start the server SHALL draw a random `state` token (256 bits; 128 bits for a SAML `RelayState`), compute `HMAC-SHA256(cookie_secret, "fed-state-bind|" || state_token)`, and set it in a `hearth_fed_bind` cookie (on a secure request `__Host-hearth_fed_bind`) with `HttpOnly; Path=/; Max-Age=600` and a `SameSite` value chosen by how the IdP returns. A connector whose answer arrives as a cross-site POST, that is Apple and every SAML connector, SHALL get `SameSite=None; Secure`, because a `Lax` cookie is not sent on a cross-site POST. Any other connector SHALL get `SameSite=Lax; Secure` on a secure request and `SameSite=Lax` otherwise, because its callback is a top-level cross-origin navigation. The cookie SHALL carry only the MAC tag, never the `state` value. The HMAC key SHALL be the server-wide 32-byte `cookie_secret`, and the `"fed-state-bind|"` prefix SHALL separate this MAC from every other cookie MAC. The callback SHALL compare the MAC in constant time, and a missing or wrong cookie SHALL redirect with `303` to the realm's login page with `error=federation_failed`. For SAML the `state` is the `RelayState`, and the ACS SHALL send a browser with a missing or wrong cookie to the same page, and SHALL answer a caller that does not accept `text/html` with `400` and `HEARTH_SAML_INVALID`. One case differs: a portal message for a connector with `portal_sign_in` starts a new sign-in (`saml-sp-profile`). A refused request SHALL NOT use up the stored login state. The upstream redirect SHALL complete within the 10-minute cookie lifetime.
 
 #### Scenario: The callback arrives without the cookie
 - **WHEN** a browser that did not start the flow calls the callback with a valid `state` and code
@@ -941,7 +997,7 @@ Starting a federated login SHALL bind the opaque `state` to the starting browser
 
 #### Scenario: A SAML response arrives from another browser
 - **WHEN** a browser that did not start the flow posts a valid SAML response with its `RelayState` to the ACS
-- **THEN** the ACS answers `400`, sets no cookie and creates no session
+- **THEN** the browser goes to the realm's login page, and the ACS sets no cookie and creates no session
 - **AND** the browser that started the flow can still complete it
 
 ### Requirement: A-50 Cross-realm email aggregation cap
@@ -970,6 +1026,10 @@ The check SHALL run in the off-request-path send job, like the A-4 check. Settin
 #### Scenario: The count stays private
 - **WHEN** a send is refused by the cap
 - **THEN** the response does not reveal how many realms targeted the recipient
+
+#### Scenario: Regression — abandoned cross-realm send is audited
+- **WHEN** the cap abandons a send at `email_realm_hard_cap`
+- **THEN** an `AbuseDetected` audit event and an A-7 webhook are emitted
 
 ### Requirement: A-52 return_to redirect allowlist
 In the federation and SAML flows, every `return_to` value, every URL embedded in `RelayState`, and `bag.return_to` MUST pass through the `validate_return_to` helper before it is used as a redirect target. The helper SHALL reject an empty value, a value containing a newline, a carriage return or a NUL, a scheme-relative value (`//evil`), a backslash-relative value (`\evil`), a `data:` or `javascript:` URL, and an absolute URL whose `scheme://host[:port]` is not listed in `security.allowed_return_to_origins`. Absolute paths (`/ui/…`) SHALL be accepted. The UI login flows SHALL use a stricter helper that accepts a `return_to` only when it is `/ui` or starts with `/ui/`, is not scheme-relative, and contains no newline or carriage return.
@@ -1734,4 +1794,85 @@ The server SHALL close a connection on which no request has been in progress for
 #### Scenario: A pause between two requests
 - **WHEN** a client sends its next request 70 seconds after the last response
 - **THEN** the server answers it on the same connection
+
+### Requirement: Refused sign-ins are recorded with their method and address
+Every refused sign-in SHALL write a `login_failed` audit event that names the method and the client's address when the server knows it. This covers Hearth's own sign-in: a password, a passkey, a sign-in link and a second factor. It covers a right proof for an account that is disabled, unverified, or closed while the person signs in. One refusal SHALL write one event. An attempt that stops before the check (a locked account, a limit for the address, an abuse guard, a method that the realm does not offer, except a sign-in link that is opened in the browser) SHALL write none. The refusal of a disabled account SHALL be recorded when the sign-in would open the session. A name that matches no account SHALL be recorded as `unknown_account`, never as typed.
+
+#### Scenario: A passkey is refused
+- **WHEN** a sign-in with a passkey fails its check
+- **THEN** the realm's audit log holds a `login_failed` event with the method `passkey` and the client's address
+
+#### Scenario: The right password for a disabled account
+- **WHEN** a person gives the right password of a disabled account, and the second factor if the sign-in asks for one
+- **THEN** the realm's audit log holds one `login_failed` event about that user with the method `password`, the reason `account_disabled` and the client's address
+
+### Requirement: Refusals by the network list are recorded apart
+A refusal by the realm's network list SHALL write a `login_failed` audit event with the reason `network_policy` and the client's address. The list is checked before any proof, so the event SHALL name a method and a user only when a session or a finished sign-in shows them. These events SHALL have a limit of their own, of the same size as the limit for failed sign-ins.
+
+#### Scenario: The network list refuses a sign-in page
+- **WHEN** an address that the realm's network list refuses opens a sign-in
+- **THEN** the realm's audit log holds a `login_failed` event with the reason `network_policy`, the client's address and no method
+
+### Requirement: The record tells claims, steps and faults apart
+An event about an account that the caller only claimed SHALL say so. An event about the second step SHALL name the factor and the stage. A fault of the server itself SHALL NOT be recorded as a failed sign-in.
+
+#### Scenario: A refused passkey names an account
+- **WHEN** a refused passkey answer names a user that exists in the realm
+- **THEN** the event is about that user and says that the account is only claimed
+
+#### Scenario: Storage fails during a sign-in
+- **WHEN** a storage error stops a sign-in
+- **THEN** no `login_failed` event is written for it
+
+### Requirement: The record of failed sign-ins is limited per realm
+A server SHALL record at most 600 failed sign-ins of a realm in 10 minutes. Known and unknown accounts SHALL share this limit, so that the time of an answer does not show whether an account exists. Failed sign-ins over the limit SHALL be counted, and the next recorded event SHALL hold their number in `not_recorded`. The limit SHALL NOT apply to `login_locked` or to wrong codes of a second factor, which the account's own limits bound.
+
+#### Scenario: A flood of failed sign-ins
+- **WHEN** a realm has recorded 600 failed sign-ins in the current window and another one fails
+- **THEN** no event is written for it, for a known or an unknown account
+- **AND** the first failed sign-in after the window writes an event whose `not_recorded` counts the ones left out
+
+#### Scenario: Another realm during a flood
+- **WHEN** one realm is over its limit and a sign-in fails in another realm
+- **THEN** the other realm records it
+
+### Requirement: Registrations from one address are limited per hour
+Each server SHALL accept at most `security.rate_limiting.registration_per_hour` registrations (default 10) from one source address (IPv6 per /64) in any hour, over all realms. Each form that the server takes up SHALL count, also one for an address that has an account and one whose password is then refused as leaked. `0` SHALL disable this limit and SHALL log a warning at the start. The limit of three registrations per hour for one mail address SHALL stay in force.
+
+#### Scenario: The eleventh registration in an hour
+- **WHEN** one address has registered ten times within the last hour and registers again
+- **THEN** the server refuses with `429`
+
+#### Scenario: A steady trickle
+- **WHEN** one address registers once every 50 minutes
+- **THEN** each registration is accepted
+
+### Requirement: A verification mail that was not sent does not count
+When the transport refuses a verification mail, the server SHALL NOT count it against the hourly limit of the verification mails that a sign-in sends. The next sign-in with the right password SHALL send a new mail. The registration form itself SHALL still count.
+
+#### Scenario: The mail server is down during a registration
+- **WHEN** the mail of a registration could not be sent, and the person signs in with the right password after the mail server is back
+- **THEN** a new verification mail is sent
+
+### Requirement: Registration in a realm without passwords
+In a realm whose `allowed_auth_methods` has no `password`, the registration page SHALL ask for no password, and registration SHALL NOT store one, also when the request carries one. After the address is verified, the person SHALL sign in with a magic link where `magic_link` is allowed. Where the realm allows `passkey` and neither `password` nor `magic_link`, the server SHALL lead the person from the verification to the set-up of a passkey. In a realm with open registration, a person who left that page SHALL get a new verification mail by registering again, with the same answer on the page as for every address. This is an exception to "A waiting user can get a new verification link". In an invite-only realm the code is spent, and an administrator SHALL be able to send the person a new mail. An account that is linked to an outside provider SHALL NOT be opened in this way.
+
+#### Scenario: Only mail links are allowed
+- **WHEN** a person registers and verifies the address
+- **THEN** no password credential exists, and a magic link signs the person in
+
+#### Scenario: Only passkeys are allowed
+- **WHEN** a person registers and confirms the verification link
+- **THEN** the server shows the set-up of a passkey
+
+#### Scenario: A request carries a password anyway
+- **WHEN** a registration request in such a realm has a password
+- **THEN** the password is not stored
+
+### Requirement: Registration is not offered when it cannot succeed
+In a realm with a required user attribute that does not have `ask_user`, no page SHALL offer registration, and the registration page SHALL say why it is closed. `hearth config validate` and the server start SHALL warn when such a realm has a registration policy other than `disabled`. When a first sign-in with a magic link cannot create the account for this reason, the page SHALL say so.
+
+#### Scenario: A required attribute and an open registration
+- **WHEN** a realm has `registration.mode: open` and a required user attribute without `ask_user`
+- **THEN** the sign-in page has no "Create account", and `hearth config validate` prints a warning that names the realm
 

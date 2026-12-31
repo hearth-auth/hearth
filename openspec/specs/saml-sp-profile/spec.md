@@ -22,14 +22,6 @@ The Assertion Consumer Service (ACS) SHALL translate a consumed assertion into a
 - **WHEN** an IdP sends a `LogoutRequest` to an SLO path under `/ui/realms/{realm}/federation/saml/`
 - **THEN** no SLO handler exists, and the server answers `404`
 
-### Requirement: SP metadata publishes the signing certificate and unsigned AuthnRequests
-The SP metadata SHALL publish the realm's RSA signing certificate. Hearth SHALL NOT sign `AuthnRequest`s, and the metadata SHALL declare `sign_authn_requests` as `false`.
-
-#### Scenario: Metadata is fetched
-- **WHEN** an operator fetches `GET /ui/realms/{realm}/federation/saml/metadata` for a configured SAML IdP
-- **THEN** the metadata carries the realm's RSA signing certificate
-- **AND** it declares that `AuthnRequest`s are not signed
-
 ### Requirement: AuthnRequests use the HTTP-Redirect binding
 Hearth SHALL send the `AuthnRequest` to the IdP with the HTTP-Redirect binding: the XML is DEFLATE-compressed, then base64-encoded, then URL-encoded.
 
@@ -331,14 +323,14 @@ Within one `<AudienceRestriction>`, the assertion SHALL count as addressed to th
 - **THEN** the SP rejects it with `AudienceMismatch`
 
 ### Requirement: The SP entity ID comes from configuration only
-The SP entity ID that the audience is compared against SHALL come from `onboarding.base_url`, or from `oidc.issuer` when `onboarding.base_url` is unset. The SP SHALL NOT consult forwarded headers (`X-Forwarded-Host`, `X-Forwarded-Proto`) for it: anyone who can reach the port can set them. With neither key configured, the SP SHALL accept only a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`), for development and tests. Any other `Host` without configuration SHALL make the endpoint refuse with `500`, rather than validate against a header.
+The SP entity ID that the audience is compared against SHALL come from `onboarding.base_url`, or from `oidc.issuer` when `onboarding.base_url` is unset. The SP SHALL NOT consult forwarded headers (`X-Forwarded-Host`, `X-Forwarded-Proto`) for it: anyone who can reach the port can set them. With neither key configured, the SP SHALL accept only a loopback `Host` (`localhost`, `127.0.0.1`, `[::1]`), for development and tests. Any other `Host` without configuration SHALL make the endpoint refuse with `500`, rather than validate against a header; a browser that signs in goes to the realm's login page instead.
 
 #### Scenario: Forwarded host is ignored
 - **WHEN** `onboarding.base_url` is set and a request to the ACS carries `X-Forwarded-Host: attacker.example`
 - **THEN** the SP compares the audience against the entity ID from `onboarding.base_url`
 
 #### Scenario: No configured origin and a public `Host`
-- **WHEN** neither `onboarding.base_url` nor `oidc.issuer` is set and a request arrives with `Host: idp-target.example`
+- **WHEN** neither `onboarding.base_url` nor `oidc.issuer` is set and a request arrives with `Host: idp-target.example`, from a caller that does not accept `text/html`
 - **THEN** the SAML endpoint answers `500`
 
 #### Scenario: No configured origin and a loopback `Host`
@@ -361,7 +353,7 @@ The SP SHALL apply a clock-skew tolerance of 60 seconds by default (`clock_skew_
 - **THEN** the SP rejects it with `Expired`
 
 ### Requirement: A solicited response is bound to its AuthnRequest
-The ACS SHALL accept only a response to an `AuthnRequest` that Hearth issued from `begin`; it SHALL NOT accept an unsolicited response. The POST MUST carry the `RelayState` that `begin` issued. The ACS SHALL answer `400` when `RelayState` is missing or names no stored login state, and SHALL consume that state on first use. Before it reads the state, the ACS SHALL require the browser cookie that `begin` set for that `RelayState` (`abuse-prevention` A-48). The SP SHALL pass the ID of the originating `AuthnRequest` as the expected `InResponseTo`. The Response's `InResponseTo` MUST equal it. A mismatch, including a Response with no `InResponseTo` at all, MUST be rejected as `InvalidAuthnRequest`.
+The ACS SHALL accept only a response to an `AuthnRequest` that Hearth issued from `begin`; it SHALL NOT accept an unsolicited response. A message from the IdP's portal can only start a sign-in (see "A portal message starts a sign-in and is never accepted"). The POST MUST carry the `RelayState` that `begin` issued. The ACS SHALL answer `400` when `RelayState` is missing or names no stored login state (a browser goes to the realm's login page instead), and SHALL consume that state on first use. Before it reads the state, the ACS SHALL require the browser cookie that `begin` set for that `RelayState` (`abuse-prevention` A-48). The SP SHALL pass the ID of the originating `AuthnRequest` as the expected `InResponseTo`. The Response's `InResponseTo` MUST equal it. A mismatch, including a Response with no `InResponseTo` at all, MUST be rejected as `InvalidAuthnRequest`.
 
 #### Scenario: Matching `InResponseTo`
 - **WHEN** the Response's `InResponseTo` equals the ID of the `AuthnRequest` Hearth issued
@@ -376,12 +368,12 @@ The ACS SHALL accept only a response to an `AuthnRequest` that Hearth issued fro
 - **THEN** the SP rejects it with `InvalidAuthnRequest`
 
 #### Scenario: IdP-initiated response
-- **WHEN** an IdP posts an unsolicited response to the ACS with no `RelayState`
-- **THEN** the ACS answers `400`, and creates no session
+- **WHEN** an IdP posts an unsolicited response to the ACS with no `RelayState`, and its connector does not set `portal_sign_in`
+- **THEN** the ACS refuses the message, and creates no session
 
 #### Scenario: Another browser
 - **WHEN** a response arrives with a valid `RelayState` but without the cookie that `begin` set
-- **THEN** the ACS answers `400`, and creates no session
+- **THEN** the ACS refuses the message, and creates no session
 
 ### Requirement: An assertion carries exactly one bearer subject confirmation
 The assertion MUST carry exactly one bearer `<SubjectConfirmation Method="urn:oasis:names:tc:SAML:2.0:cm:bearer">`, whose `<SubjectConfirmationData>` sits inside that assertion (SAML 2.0 profiles §4.1.4.3). The SP SHALL reject zero as `InvalidAuthnRequest`, and SHALL reject two or more as `InvalidAuthnRequest`, because a second one makes "the" `Recipient` ambiguous. The bearer `NotOnOrAfter` SHALL be mandatory. It is a window of its own, independent of `Conditions/NotOnOrAfter` and typically much tighter. A failed check in the confirmation data SHALL be rejected with these variants:
@@ -441,7 +433,7 @@ The SP SHALL NOT decrypt `EncryptedAssertion` or `EncryptedID` content; there is
 - **AND** no account is linked, provisioned or signed in for an empty subject
 
 ### Requirement: SAML failures map to stable wire codes
-Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityError::Saml` at the layer boundary. Each variant SHALL map to this wire error code:
+Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityError::Saml` at the layer boundary. A browser SHALL go to the realm's login page (see `provider-sign-in`). A caller that does not accept `text/html` SHALL get a JSON error, and each variant SHALL map to this wire error code:
 
 | Condition | Variant | Wire code |
 |---|---|---|
@@ -451,6 +443,8 @@ Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityErr
 | Outside the validity window, or missing `NotOnOrAfter` | `Expired` | `HEARTH_SAML_INVALID` |
 | Replayed assertion ID | `Replay` | `HEARTH_SAML_INVALID` |
 | Audience, Issuer, Destination or `InResponseTo` mismatch | `AudienceMismatch`, `IssuerMismatch`, `DestinationMismatch`, `InvalidAuthnRequest` | `HEARTH_SAML_INVALID` |
+| The provider answered that it refused the sign-in | `ProviderRefused` | `HEARTH_SAML_INVALID` |
+| A step that does not fit the state of the realm's SAML signing key | `NoSigningKey`, `NoKeyWaiting`, `KeyWaiting` | `HEARTH_SAML_KEY_STEP` |
 | IdP metadata fetch failed | `MetadataFetch` | `HEARTH_SAML_METADATA_FETCH_FAILED` |
 | Unknown IdP for the realm | `UnknownIdp` | `HEARTH_SAML_ENTITY_NOT_FOUND` |
 
@@ -461,6 +455,10 @@ Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityErr
 #### Scenario: An unknown IdP
 - **WHEN** a SAML request names an IdP that is not registered for the realm
 - **THEN** the error code is `HEARTH_SAML_ENTITY_NOT_FOUND`
+
+#### Scenario: Regression — the ACS answers without a SAML error code
+- **WHEN** the ACS rejects a response whose assertion ID was already consumed, from a caller that does not accept `text/html`
+- **THEN** the error response carries the wire code `HEARTH_SAML_INVALID`, not only a plain-text `400` body
 
 ### Requirement: SAML errors and logs carry no sensitive content
 A parse failure SHALL surface as `SamlError::Parse { reason }` with a sanitized reason. Parser internals, such as which vector was attempted, file paths or upstream bodies, MUST NOT reach the caller or the logs. Error messages and logs MUST NOT contain assertion contents, subject PII, tokens, or raw upstream bodies.
@@ -626,4 +624,48 @@ If the provider refused the sign-in, the answer SHALL lead to the login page of 
 #### Scenario: The assertion is encrypted
 - **WHEN** the IdP posts a Response whose only assertion is an `EncryptedAssertion`
 - **THEN** the log line says that encrypted content is not supported
+
+### Requirement: SP metadata publishes the signing certificate
+The SP metadata SHALL publish the realm's RSA signing certificate. It SHALL declare `AuthnRequestsSigned` as `true` when the connector sets `sign_authn_requests`, and as `false` otherwise. When the realm's key cannot be read, the endpoint SHALL answer an error and no metadata.
+
+#### Scenario: Metadata is fetched
+- **WHEN** an operator fetches `GET /ui/realms/{realm}/federation/saml/metadata` for a configured SAML IdP
+- **THEN** the metadata carries the realm's RSA signing certificate
+- **AND** `AuthnRequestsSigned` has the value of the connector's `sign_authn_requests`
+
+### Requirement: AuthnRequests are signed when the connector asks
+When the connector sets `sign_authn_requests`, Hearth SHALL sign the `AuthnRequest` as the HTTP-Redirect binding defines: RSA-SHA256 over the query string as sent, `SAMLRequest`, `RelayState` and `SigAlg` in that order, in the parameter `Signature`. The key SHALL be the realm's SAML key, whose certificate the SP metadata publishes. When the key cannot be read, `begin` SHALL answer an error, and SHALL NOT send an unsigned request. The default is `false`.
+
+#### Scenario: A signed request
+- **WHEN** a browser requests `begin` for a connector with `sign_authn_requests: true`
+- **THEN** the signature in the redirect verifies with the certificate in the SP metadata
+
+#### Scenario: The default
+- **WHEN** the connector does not set `sign_authn_requests`
+- **THEN** the redirect carries no `SigAlg` and no `Signature`
+
+### Requirement: A portal message starts a sign-in and is never accepted
+A posted response that no sign-in of this browser is waiting for is a portal message when it has no `InResponseTo`. When exactly one SAML connector of the realm sets `portal_sign_in` and has the message's `Issuer` as its entity ID, the ACS SHALL start a sign-in with that connector, as `begin` does. The ACS SHALL use nothing else of the message, neither the subject nor the `RelayState`. In every other case it SHALL answer `400`, or send a browser to the realm's login page. The default of `portal_sign_in` is `false`.
+
+A portal message that starts a sign-in SHALL set the cookie `hearth_saml_portal_<connector id>` for 60 seconds. A portal message that arrives with the cookie of the connector that it names SHALL be refused in the same way. An accepted sign-in SHALL clear the cookie of its connector.
+
+#### Scenario: A tile in the portal
+- **WHEN** the IdP's portal posts a message to the ACS, and the connector sets `portal_sign_in`
+- **THEN** the browser is sent to the IdP with a new `AuthnRequest`
+- **AND** the session that follows belongs to the user whom the IdP names in its answer to that request, whatever the portal message said
+
+#### Scenario: The provider answers with another portal message
+- **WHEN** a second portal message arrives from the same browser within 60 seconds, and no sign-in was accepted in between
+- **THEN** the ACS refuses the message
+
+#### Scenario: Two connectors for one provider
+- **WHEN** two connectors with `portal_sign_in` have the message's `Issuer` as their entity ID
+- **THEN** the ACS refuses the message
+
+### Requirement: The portal round counts per connector
+The refusal of a second portal message within 60 seconds SHALL apply to the connector that the first message named, and to no other connector.
+
+#### Scenario: Two portals in one browser
+- **WHEN** a portal message of one connector started a sign-in, and a message of another connector arrives
+- **THEN** the second one starts a sign-in too
 
