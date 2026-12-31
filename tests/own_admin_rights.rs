@@ -1014,7 +1014,7 @@ async fn the_check_before_a_role_change_sees_the_role_as_it_will_be_written() {
         assert!(f.is_admin(&f.system, &user), "{what}: before");
 
         let update = AccessRemoval::RoleUpdate(role.clone(), change.clone());
-        let seen = rbac.resolve_without(&user, &f.system, Some(&update));
+        let seen = rbac.resolve_without(&user, &f.system, None, Some(&update));
         let seen = seen.expect("resolve").permissions.contains(&admin);
         rbac.update_role(&f.system, &role, &change).expect("update");
         assert_eq!(seen, stays_admin, "{what}: the check");

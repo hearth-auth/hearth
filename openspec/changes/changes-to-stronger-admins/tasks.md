@@ -17,4 +17,4 @@
 
 ## 4. Later
 
-- [ ] 4.1 Make the check and the write one step, so that somebody who becomes a full admin in between is covered.
+- [x] 4.1 Make the check and the write one step, so that somebody who becomes a full admin in between is covered.

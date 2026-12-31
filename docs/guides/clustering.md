@@ -1,16 +1,46 @@
 # Clustering Guide
 
-> **⚠ EXPERIMENTAL — multi-node is NOT supported for production.** Single-node is the only
-> supported deployment. **Do not** use a multi-node cluster:
->
-> - for **load-balanced traffic** — writes and logins on a follower now succeed (they are forwarded to the leader, [H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), but a read on one node can be a moment behind a change on another ([C-5](#c-5--what-a-node-keeps-in-memory-follows-the-other-nodes-fixed)), and per-node state (below) differs between nodes;
-> - as **HA failover** — per-node state (below) does not survive a node switch.
->
-> A cold cluster *does* start as of task 26.46 ([G-1](#g-1--a-cold-cluster-could-not-be-bootstrapped-fixed), fixed). Starting is not the same as being fit for production: the defects below still apply to a running cluster. (An earlier revision of this banner said a cluster could not start at all; that described the pre-fix state.)
+Hearth runs on one node, or as a cluster of three or five nodes that hold the same data. Both are
+supported. The nodes agree on every write through Raft (`src/cluster/`, with `openraft`), so the
+loss of a minority of the nodes loses no acknowledged write. What a cluster promises is in
+[CONSISTENCY.md](../dev/CONSISTENCY.md).
 
-Hearth includes a partial Raft consensus implementation (`src/cluster/` via `openraft`). The clustering code path exists, but several components are unimplemented or incomplete. This guide documents the current state so operators can make informed decisions.
+**Single-node mode is the default.** Omit the `cluster:` section. There is zero overhead: no extra
+port, no Raft log, no election timers. One node with [tested backups](./disaster-recovery.md#supported-deployment-shape)
+is simpler to run and takes more writes. Choose a cluster when the service must go on after the loss
+of a machine.
 
-**Single-node mode is the default and only production-supported configuration.** Omit the `cluster:` YAML section entirely. There is zero overhead — no extra port, no Raft log, no election timers.
+## Limits of a Cluster
+
+Read these before you choose a cluster:
+
+- **A crash of the leader stops writes and sign-ins for 4.5 to 6 s**, until the others have elected
+  a new one. The crash of a follower does not, and a planned stop of the leader hands over in less
+  than a second ([Quorum and Failure Tolerance](#quorum-and-failure-tolerance)).
+- **It takes fewer writes per second than one node**, and a slow disk lowers that further. Sign-ins
+  and token issuance are writes ([measured rates](#p-1--the-write-rate-depends-on-the-disk)).
+- **Limits per node multiply.** Requests per address and wrong passwords are counted by each node
+  for itself (see below).
+- **A read can be a moment behind** a change on another node, up to `cluster.read_lag_threshold_ms`
+  (1.25 s). A node that is out of contact for longer refuses reads.
+- **The nodes need synchronized clocks** (NTP). A record has the time of the node that handled the
+  request, so records from two nodes can be out of order by the difference between their clocks. Hearth
+  accepts 60 s in expiry checks ([Prerequisites](#prerequisites)).
+- **Some upgrades need a stop of the whole cluster.** The `CHANGELOG.md` entry of such a release says so
+  ([Cluster upgrades](./upgrading.md#cluster-upgrades)).
+- **The key-encryption key cannot be rotated** in a running cluster
+  ([Key rotation](./config-migration.md#key-encryption-key-hearth_kek-rotation)).
+- **No node is replaced by itself.** You replace a dead node with
+  [`hearth cluster members`](#replace-a-dead-voter). A cluster that has lost its majority is
+  recovered from a backup, so a cluster needs backups too.
+- **The Helm chart does not deploy a cluster.** It runs one node.
+- **Keep the nodes close to each other**, for example in the zones of one region. Each write waits for
+  a round trip to a majority.
+
+**How it is tested.** A [Jepsen suite](https://github.com/hearth-auth/hearth/tree/main/jepsen) runs
+every night against five nodes, with network splits, killed nodes, slow links and membership changes.
+The nodes run as containers on one machine. Not tested: nodes on separate machines over a long time,
+and clocks that are far apart. As for a single node, an external penetration test is still to come.
 
 **Limits that each node counts for itself**: requests per address and per realm, wrong passwords,
 sign-in links, reset mails and registrations, and the number of password checks at the same time.
@@ -23,7 +53,7 @@ certificate issued by the cluster CA only when it names the node ID its RPCs cla
 
 ---
 
-## Known Defects in Experimental Cluster Mode
+## How a Cluster Behaves
 
 ### G-1 — A cold cluster could not be bootstrapped (FIXED)
 
@@ -497,33 +527,13 @@ because the format changed.
 
 ---
 
-## When Clustering Will Be Production-Ready
-
-The Wave 5 roadmap items covering clustering are:
-- ~~**HEA-2177 (W5-1)** — RBAC/claims cache invalidation on followers (C-5)~~ — done
-- ~~**HEA-2178 (W5-2)** — Online membership changes via `add_learner` / `change_membership` (C-6)~~ — done (`cluster-membership-changes`)
-- ~~**HEA-2173 (W3-3)** — Follower-write 307 redirect to leader instead of HTTP 500 (H-3)~~ — superseded: followers forward writes to the leader inside the cluster (H-3, fixed)
-- ~~**P-1** — Batch the disk sync per applied batch of Raft entries (group commit on apply)~~ — done: one disk sync for all entries that are applied together
-- ~~**P-2** — Persist Raft snapshots to disk~~ — done (`cluster-file-snapshots`)
-
-The open items of [CONSISTENCY.md](../dev/CONSISTENCY.md) (G1 to G9) are done too. What is left: a cluster has not been part of an external penetration test. Hearth ships
-**no supported multi-node path** until its label changes.
-
-Until then, the production deployment model is a single node with external backups and a tested restore ([Disaster Recovery Guide](./disaster-recovery.md#supported-deployment-shape)). If your reliability requirements exceed what a single node provides, contact us to understand the timeline.
-
----
-
-## Experimental Usage (Development and Evaluation Only)
-
-If you are evaluating cluster behaviour for integration work or contributing to the clustering implementation, the following documents the current API. Do not run this in production.
+## Set Up a Cluster
 
 > **Cluster init failure is fatal.** If a `cluster:` section is present in `hearth.yaml` and Raft initialization fails (for example, because peer nodes are unreachable), Hearth exits non-zero. It does **not** fall back to running as a standalone single-node writer. To run single-node, omit the `cluster:` section entirely.
 
-> **Startup emits an EXPERIMENTAL warning.** When the `cluster:` section is present, Hearth logs a `WARN`-level message at startup indicating that cluster mode is experimental and not production-supported (HEA-2154).
-
 ### Prerequisites
 
-Before enabling cluster mode in a test environment:
+Before you turn on cluster mode:
 
 1. **NTP on every node.** Every node stores the same time for a record: the time of the node that handled the request ([CONSISTENCY.md](../dev/CONSISTENCY.md) C3). Records from two nodes can thus be out of order by the offset between their clocks, and expiry checks use each node's clock (60 s tolerance). Clocks must be NTP-synchronized.
 
@@ -643,9 +653,6 @@ storage:
 
 cluster:
   node_id: 1
-  # REQUIRED: cluster mode is experimental, and startup refuses a `cluster:`
-  # section without this line (#650).
-  experimental_opt_in: true
   peer_address: "10.0.0.1:8421"
   peers:
     - id: 2
@@ -679,7 +686,6 @@ leaves `cluster.peers` empty:
 ```yaml
 cluster:
   node_id: 4
-  experimental_opt_in: true
   join_existing: true
   peer_address: "10.0.0.4:8421"
   tls_cert_path: "/etc/hearth/certs/node4.crt"
@@ -994,8 +1000,7 @@ is repaired by the state machine on the next bump (every node the same way).
 
 `hearth cluster members` changes the members of a running cluster through the
 `/admin/cluster/members` routes. Call any member: a follower forwards a change
-to the leader. Membership changes are new and, like the rest of cluster mode,
-experimental. [C-6](#c-6--cluster-membership-could-not-change-after-bootstrap-fixed)
+to the leader. [C-6](#c-6--cluster-membership-could-not-change-after-bootstrap-fixed)
 above sums up the rules the leader enforces.
 
 Every subcommand takes the same three options:

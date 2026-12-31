@@ -10,7 +10,9 @@ use crate::audit::AuditAction;
 use crate::rbac::{CreateGroupRequest, Group, GroupId, GroupMember, UpdateGroupRequest};
 
 use super::super::{ceiling_refusal, rbac_error_to_response, AdminAuth, AppState};
-use super::common::{require_group_in_realm, require_user_in_realm, PaginationParams};
+use super::common::{
+    check_and_write, require_group_in_realm, require_user_in_realm, PaginationParams,
+};
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin, RealmOrUsersAdmin};
 use super::roles::parse_user_id_path;
 use crate::protocol::role_ceiling::{Grant, Recipient};
@@ -156,33 +158,33 @@ pub(super) async fn admin_update_group(
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
-    if let Some(slug) = &body.slug {
-        let group = match state.rbac.get_group(&auth.realm_id, &group_id) {
-            Ok(group) => group,
-            Err(e) => return rbac_error_to_response(&e).into_response(),
-        };
-        if group.is_some_and(|group| group.slug != *slug) {
-            let to = Recipient::Group(&group_id);
-            if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [], to).await {
-                return refusal;
+    let update = UpdateGroupRequest {
+        name: body.name,
+        slug: body.slug,
+        description: body.description,
+    };
+    check_and_write(|| async {
+        if let Some(slug) = &update.slug {
+            let group = match state.rbac.get_group(&auth.realm_id, &group_id) {
+                Ok(group) => group,
+                Err(e) => return rbac_error_to_response(&e).into_response(),
+            };
+            if group.is_some_and(|group| group.slug != *slug) {
+                let to = Recipient::Group(&group_id);
+                if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, [], to).await {
+                    return refusal;
+                }
             }
         }
-    }
-    match state.rbac.update_group(
-        &auth.realm_id,
-        &group_id,
-        &UpdateGroupRequest {
-            name: body.name,
-            slug: body.slug,
-            description: body.description,
-        },
-    ) {
-        Ok(g) => {
-            record_group(&state, &auth, AuditAction::GroupUpdated, &g);
-            (StatusCode::OK, Json(g)).into_response()
+        match state.rbac.update_group(&auth.realm_id, &group_id, &update) {
+            Ok(g) => {
+                record_group(&state, &auth, AuditAction::GroupUpdated, &g);
+                (StatusCode::OK, Json(g)).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+    })
+    .await
 }
 
 pub(super) async fn admin_delete_group(
@@ -194,25 +196,28 @@ pub(super) async fn admin_delete_group(
         Ok(g) => g,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = crate::protocol::admin_auth::check_group_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &group_id,
-        &auth.permissions,
-    )
-    .await
-    {
-        return ceiling_refusal(e).into_response();
-    }
-    match state.rbac.delete_group(&auth.realm_id, &group_id) {
-        Ok(()) => {
-            let group = ("group", group_id.as_uuid());
-            auth.record_change(&state, AuditAction::GroupDeleted, group, &());
-            StatusCode::NO_CONTENT.into_response()
+    check_and_write(|| async {
+        if let Err(e) = crate::protocol::admin_auth::check_group_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &group_id,
+            &auth.permissions,
+        )
+        .await
+        {
+            return ceiling_refusal(e).into_response();
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state.rbac.delete_group(&auth.realm_id, &group_id) {
+            Ok(()) => {
+                let group = ("group", group_id.as_uuid());
+                auth.record_change(&state, AuditAction::GroupDeleted, group, &());
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_list_group_members(
@@ -280,28 +285,31 @@ pub(super) async fn admin_add_group_member(
     if let Err(resp) = found {
         return resp;
     }
-    if let Err(refusal) = auth
-        .may_grant(
-            &state,
-            &auth.realm_id,
-            [Grant::Group(&group_id)],
-            Recipient::Member(&member),
-        )
-        .await
-    {
-        return refusal;
-    }
-    match state
-        .rbac
-        .add_group_member(&auth.realm_id, &group_id, &member)
-    {
-        Ok(m) => {
-            let action = AuditAction::GroupMemberAdded;
-            record_member(&state, &auth, action, &group_id, &member);
-            (StatusCode::CREATED, Json(m)).into_response()
+    check_and_write(|| async {
+        if let Err(refusal) = auth
+            .may_grant(
+                &state,
+                &auth.realm_id,
+                [Grant::Group(&group_id)],
+                Recipient::Member(&member),
+            )
+            .await
+        {
+            return refusal;
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state
+            .rbac
+            .add_group_member(&auth.realm_id, &group_id, &member)
+        {
+            Ok(m) => {
+                let action = AuditAction::GroupMemberAdded;
+                record_member(&state, &auth, action, &group_id, &member);
+                (StatusCode::CREATED, Json(m)).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_remove_group_member(
@@ -332,26 +340,29 @@ pub(super) async fn admin_remove_group_member(
                 .into_response();
         }
     };
-    if let Err(e) = crate::protocol::admin_auth::check_member_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &member,
-        &auth.permissions,
-    )
-    .await
-    {
-        return ceiling_refusal(e).into_response();
-    }
-    match state
-        .rbac
-        .remove_group_member(&auth.realm_id, &group_id, &member)
-    {
-        Ok(()) => {
-            let action = AuditAction::GroupMemberRemoved;
-            record_member(&state, &auth, action, &group_id, &member);
-            StatusCode::NO_CONTENT.into_response()
+    check_and_write(|| async {
+        if let Err(e) = crate::protocol::admin_auth::check_member_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &member,
+            &auth.permissions,
+        )
+        .await
+        {
+            return ceiling_refusal(e).into_response();
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state
+            .rbac
+            .remove_group_member(&auth.realm_id, &group_id, &member)
+        {
+            Ok(()) => {
+                let action = AuditAction::GroupMemberRemoved;
+                record_member(&state, &auth, action, &group_id, &member);
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }

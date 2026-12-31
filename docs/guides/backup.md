@@ -953,8 +953,7 @@ the file write.
 - **One extra SST file** per backup, which normal compaction merges.
 
 The snapshot is **single-node**: it is the state of the node that runs the
-backup. Multi-node export consistency is not provided (clustering is
-EXPERIMENTAL — see the clustering guide). The offline CLI (`hearth backup
+backup. In a cluster, take it [from the leader](#cluster-deployments). The offline CLI (`hearth backup
 create` against a stopped node's data directory) reads a snapshot in the same
 way; it has no concurrent writer.
 
@@ -1050,8 +1049,7 @@ Rotate old archives with a retention tool (e.g., `find /backups -name "*.hearth-
 
 ### Cluster deployments
 
-Cluster mode is experimental ([Clustering Guide](./clustering.md)). In a
-multi-node cluster, **take backups from the leader**, and only while its
+In a [cluster](./clustering.md), **take backups from the leader**, and only while its
 `/readyz` answers `200`. A follower is behind the leader by up to
 `cluster.read_lag_threshold_ms`, so its archive can miss the latest writes and
 revocations, and nothing in the archive tells you. A node out of contact with
@@ -1141,9 +1139,8 @@ A backup is not the way to replace one failed node of a running cluster. Do not 
 
 ### Restore drill
 
-One node, with backup and restore, is the supported deployment shape. The
-**Restore drill** workflow (`.github/workflows/restore-drill.yml`) tests that shape
-at size every week, and on demand. It does these steps on a GitHub-hosted runner:
+The **Restore drill** workflow (`.github/workflows/restore-drill.yml`) tests one node, with
+backup and restore, at size every week, and on demand. It does these steps on a GitHub-hosted runner:
 
 1. It starts a release build of Hearth in production mode: TLS, fsync, a
    key-encryption key and `HEARTH_MASTER_KEY`.

@@ -90,6 +90,8 @@ pub enum StorageError {
 
     RequestRepeated,
 
+    CheckOvertaken,
+
     AfterChange(Box<StorageError>),
 }
 
@@ -141,7 +143,7 @@ impl StorageError {
     #[must_use]
     pub fn retry_class(&self) -> Option<RetryClass> {
         match self {
-            Self::ClusterUnavailable { .. } => Some(RetryClass::Unavailable),
+            Self::ClusterUnavailable { .. } | Self::CheckOvertaken => Some(RetryClass::Unavailable),
             Self::ClusterWriteOutcomeUnknown { .. } => Some(RetryClass::OutcomeUnknown),
             Self::DiskFull => Some(RetryClass::DiskFull),
             Self::RequestRepeated => Some(RetryClass::Repeated),
@@ -171,6 +173,7 @@ impl StorageError {
             },
             Self::DiskFull => Self::DiskFull,
             Self::RequestRepeated => Self::RequestRepeated,
+            Self::CheckOvertaken => Self::CheckOvertaken,
             e => Self::Io(std::io::Error::other(e.to_string())),
         }
     }
@@ -288,6 +291,9 @@ impl fmt::Display for StorageError {
             Self::RequestRepeated => {
                 f.write_str("an earlier request with the same idempotency key has made a change")
             }
+            Self::CheckOvertaken => {
+                f.write_str("what a check read has changed since, so nothing was written")
+            }
             Self::AfterChange(e) => write!(f, "a step after a change failed: {e}"),
             Self::Crypto { reason } => {
                 write!(f, "cryptographic operation failed: {reason}")
@@ -398,6 +404,7 @@ impl std::error::Error for StorageError {
             | Self::ReadOnlySnapshot
             | Self::DiskFull
             | Self::RequestRepeated
+            | Self::CheckOvertaken
             | Self::ClusterUnavailable { .. }
             | Self::ClusterWriteOutcomeUnknown { .. }
             | Self::TornSnapshotRestore { .. }

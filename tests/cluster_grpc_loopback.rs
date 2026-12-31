@@ -17,7 +17,7 @@ use hearth::config::ClusterConfig;
 use hearth::core::{RealmId, SystemClock};
 use hearth::metrics::ForwardedWriteOutcomeLabel;
 use hearth::storage::{
-    EmbeddedStorageEngine, StorageConfig, StorageEngine, StorageError, WriteTrace,
+    EmbeddedStorageEngine, Precondition, StorageConfig, StorageEngine, StorageError, WriteTrace,
 };
 use tempfile::TempDir;
 use uuid::Uuid;
@@ -1294,6 +1294,55 @@ async fn a_step_down_of_three_nodes_keeps_reads_and_soon_takes_writes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_step_down_of_five_nodes_keeps_reads_and_soon_takes_writes() {
     a_step_down_is_short(5).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_checked_write_is_refused_on_any_node_once_another_node_changed_what_was_checked() {
+    let (cluster, leader_id) = cluster_with_committed_baseline(None, 1).await;
+    let realm = baseline_realm();
+    let on = |node: u64| ClusterStorageAdapter::new(Arc::clone(cluster.engine_for(node)));
+    let nodes: Vec<u64> = (0..3).map(|n| (leader_id - 1 + n) % 3 + 1).collect();
+    for (node, other) in [
+        (nodes[0], nodes[1]),
+        (nodes[1], nodes[0]),
+        (nodes[2], nodes[1]),
+    ] {
+        let (serving, elsewhere) = (on(node), on(other));
+        let (checked, change) = (format!("checked{node}"), format!("change{node}"));
+        let (checked, change) = (checked.as_bytes(), change.as_bytes());
+        let step = |overtaken: bool| {
+            let (serving, elsewhere, realm) = (&serving, &elsewhere, &realm);
+            WriteTrace::in_one_step(async move {
+                let expected = (!overtaken).then(|| b"new".to_vec());
+                WriteTrace::next_write_only_while(
+                    realm,
+                    Precondition {
+                        key: checked.to_vec(),
+                        expected,
+                    },
+                );
+                if overtaken {
+                    std::thread::scope(|other_request| {
+                        let put = other_request.spawn(|| elsewhere.put(realm, checked, b"new"));
+                        put.join().expect("other request").expect("its write");
+                    });
+                }
+                serving.put(realm, change, b"1")
+            })
+        };
+        let mark = Some(format!("req:done:{node}").into_bytes());
+        WriteTrace::over_repeatable_request(mark, async {
+            assert!(step(true).await.is_none(), "the check has to run again");
+            let stored = elsewhere.get(&realm, change).expect("read");
+            assert_eq!(stored, None, "nothing is written on node {node}");
+            let written = step(false).await.expect("nothing changed since");
+            written.expect("the change goes through");
+        })
+        .await;
+        let stored = serving.get(&realm, change).expect("read");
+        assert_eq!(stored, Some(b"1".to_vec()));
+    }
+    cluster.shutdown();
 }
 
 #[tokio::test(flavor = "multi_thread")]

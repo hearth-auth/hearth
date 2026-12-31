@@ -16,7 +16,7 @@ use crate::rbac::{
 use super::super::{
     ceiling_refusal, identity_error_to_response, rbac_error_to_response, AdminAuth, AppState,
 };
-use super::common::{require_user_in_realm, PaginationParams};
+use super::common::{check_and_write, require_user_in_realm, PaginationParams};
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
 use crate::protocol::role_ceiling::{Grant, Recipient};
 
@@ -158,27 +158,28 @@ pub(super) async fn admin_create_role(
         Ok(v) => v,
         Err(e) => return e.into_response(),
     };
-    let grants = definition_grants(&permissions, &parent_roles);
-    let to = Recipient::Nobody;
-    if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, grants, to).await {
-        return refusal;
-    }
-    match state.rbac.create_role(
-        &auth.realm_id,
-        &CreateRoleRequest {
-            name: body.name,
-            description: body.description,
-            permissions,
-            parent_roles,
-            scope_kind: body.scope_kind,
-        },
-    ) {
-        Ok(role) => {
-            record_role(&state, &auth, AuditAction::RoleCreated, &role);
-            (StatusCode::CREATED, Json(role)).into_response()
+    let request = CreateRoleRequest {
+        name: body.name,
+        description: body.description,
+        permissions,
+        parent_roles,
+        scope_kind: body.scope_kind,
+    };
+    check_and_write(|| async {
+        let grants = definition_grants(&request.permissions, &request.parent_roles);
+        let to = Recipient::Nobody;
+        if let Err(refusal) = auth.may_grant(&state, &auth.realm_id, grants, to).await {
+            return refusal;
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state.rbac.create_role(&auth.realm_id, &request) {
+            Ok(role) => {
+                record_role(&state, &auth, AuditAction::RoleCreated, &role);
+                (StatusCode::CREATED, Json(role)).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_get_role(
@@ -237,24 +238,27 @@ pub(super) async fn admin_update_role(
         scope_kind: body.scope_kind,
         status: None,
     };
-    let grants = definition_grants(
-        update.permissions.as_deref().unwrap_or_default(),
-        update.parent_roles.as_deref().unwrap_or_default(),
-    );
-    let holders = Recipient::HoldersOf(&role_id, &update);
-    if let Err(refusal) = auth
-        .may_grant(&state, &auth.realm_id, grants, holders)
-        .await
-    {
-        return refusal;
-    }
-    match state.rbac.update_role(&auth.realm_id, &role_id, &update) {
-        Ok(role) => {
-            record_role(&state, &auth, AuditAction::RoleUpdated, &role);
-            (StatusCode::OK, Json(role)).into_response()
+    check_and_write(|| async {
+        let grants = definition_grants(
+            update.permissions.as_deref().unwrap_or_default(),
+            update.parent_roles.as_deref().unwrap_or_default(),
+        );
+        let holders = Recipient::HoldersOf(&role_id, &update);
+        if let Err(refusal) = auth
+            .may_grant(&state, &auth.realm_id, grants, holders)
+            .await
+        {
+            return refusal;
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state.rbac.update_role(&auth.realm_id, &role_id, &update) {
+            Ok(role) => {
+                record_role(&state, &auth, AuditAction::RoleUpdated, &role);
+                (StatusCode::OK, Json(role)).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -273,29 +277,32 @@ pub(super) async fn admin_delete_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = crate::protocol::admin_auth::check_role_change_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &role_id,
-        crate::protocol::admin_auth::RoleChange::Delete,
-        &auth.permissions,
-    )
-    .await
-    {
-        return ceiling_refusal(e).into_response();
-    }
-    match state
-        .rbac
-        .delete_role(&auth.realm_id, &role_id, params.cascade)
-    {
-        Ok(()) => {
-            let role = ("role", role_id.as_uuid());
-            auth.record_change(&state, AuditAction::RoleDeleted, role, &());
-            StatusCode::NO_CONTENT.into_response()
+    check_and_write(|| async {
+        if let Err(e) = crate::protocol::admin_auth::check_role_change_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &role_id,
+            crate::protocol::admin_auth::RoleChange::Delete,
+            &auth.permissions,
+        )
+        .await
+        {
+            return ceiling_refusal(e).into_response();
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state
+            .rbac
+            .delete_role(&auth.realm_id, &role_id, params.cascade)
+        {
+            Ok(()) => {
+                let role = ("role", role_id.as_uuid());
+                auth.record_change(&state, AuditAction::RoleDeleted, role, &());
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_list_user_assignments(
@@ -333,48 +340,51 @@ pub(super) async fn admin_assign_role(
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
-    if let Err(refusal) = auth
-        .may_grant(
-            &state,
+    check_and_write(|| async {
+        if let Err(refusal) = auth
+            .may_grant(
+                &state,
+                &auth.realm_id,
+                [Grant::Role(&role_id)],
+                Recipient::User(&user_id),
+            )
+            .await
+        {
+            return refusal;
+        }
+        let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::protocol::admin_auth::assign_role_to_user(
+            &state.identity,
+            state.rbac.as_ref(),
             &auth.realm_id,
-            [Grant::Role(&role_id)],
-            Recipient::User(&user_id),
+            &user_id,
+            &AssignRoleRequest {
+                subject: Subject::User(user_id.clone()),
+                role_id: role_id.clone(),
+                scope,
+                assigned_by: Some(auth.user_id.clone()),
+            },
         )
         .await
-    {
-        return refusal;
-    }
-    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    match crate::protocol::admin_auth::assign_role_to_user(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &user_id,
-        &AssignRoleRequest {
-            subject: Subject::User(user_id.clone()),
-            role_id,
-            scope,
-            assigned_by: Some(auth.user_id.clone()),
-        },
-    )
-    .await
-    {
-        Ok(a) => {
-            audit_role_change(
-                &state,
-                &auth,
-                true,
-                &a.subject,
-                &ChangedRole::Id(&a.role_id),
-                &a.scope,
-            );
-            (StatusCode::CREATED, Json(a)).into_response()
+        {
+            Ok(a) => {
+                audit_role_change(
+                    &state,
+                    &auth,
+                    true,
+                    &a.subject,
+                    &ChangedRole::Id(&a.role_id),
+                    &a.scope,
+                );
+                (StatusCode::CREATED, Json(a)).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+    })
+    .await
 }
 
 pub(super) enum ChangedRole<'a> {
@@ -466,35 +476,38 @@ pub(super) async fn admin_unassign_role(
         Ok(a) => a,
         Err(e) => return e.into_response(),
     };
-    if let Err(e) = crate::protocol::admin_auth::check_assignment_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &aid,
-        &auth.permissions,
-    )
-    .await
-    {
-        return ceiling_refusal(e).into_response();
-    }
-    let assignment = match state.rbac.get_assignment(&auth.realm_id, &aid) {
-        Ok(a) => a,
-        Err(e) => return rbac_error_to_response(&e).into_response(),
-    };
-    match state.rbac.unassign_role(&auth.realm_id, &aid) {
-        Ok(()) => {
-            if let Some(a) = assignment {
-                audit_role_change(
-                    &state,
-                    &auth,
-                    false,
-                    &a.subject,
-                    &ChangedRole::Id(&a.role_id),
-                    &a.scope,
-                );
-            }
-            StatusCode::NO_CONTENT.into_response()
+    check_and_write(|| async {
+        if let Err(e) = crate::protocol::admin_auth::check_assignment_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &aid,
+            &auth.permissions,
+        )
+        .await
+        {
+            return ceiling_refusal(e).into_response();
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        let assignment = match state.rbac.get_assignment(&auth.realm_id, &aid) {
+            Ok(a) => a,
+            Err(e) => return rbac_error_to_response(&e).into_response(),
+        };
+        match state.rbac.unassign_role(&auth.realm_id, &aid) {
+            Ok(()) => {
+                if let Some(a) = assignment {
+                    audit_role_change(
+                        &state,
+                        &auth,
+                        false,
+                        &a.subject,
+                        &ChangedRole::Id(&a.role_id),
+                        &a.scope,
+                    );
+                }
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }

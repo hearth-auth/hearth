@@ -365,7 +365,7 @@ The Hearth Helm chart uses `strategy.type: Recreate` in its Deployment. This mea
 > stop the running Hearth instance before starting a new one
 > ```
 >
-> `Recreate` prevents this by ensuring only one pod is ever scheduled against the PVC at a time. An upgrade therefore has a short outage while the old pod stops and the new one starts. **Single-node is the only supported production topology**; Raft cluster mode is experimental and must not be used for failover or zero-downtime upgrades (see [Clustering](./clustering.md)).
+> `Recreate` prevents this by ensuring only one pod is ever scheduled against the PVC at a time. An upgrade therefore has a short outage while the old pod stops and the new one starts. This chart runs one node; a [cluster](./clustering.md) is not deployed by it.
 
 ---
 
@@ -451,7 +451,7 @@ only that the older binary can open the files; it does not prove it can decode t
   store format check does not stop the older binary; the failure surfaces when the unreadable
   record is read. The store format check refuses only a data directory with a different store
   format version.
-- In **cluster mode** (experimental), a release can also change the Raft log format, so a cluster
+- In **cluster mode**, a release can also change the Raft log format, so a cluster
   node cannot roll back in place either ([Cluster upgrades](#cluster-upgrades)).
 
 The steps are the same whether or not the WAL version moved. Writes made after the upgrade are lost
@@ -887,7 +887,7 @@ new version before you upgrade. New refusals:
 
 ## Cluster upgrades
 
-Cluster mode is experimental. A release that changes the Raft log format, the peer transport or
+A release that changes the Raft log format, the peer transport or
 the messages between nodes needs a full-cluster restart, not a rolling upgrade: an older and a
 newer node cannot work together. The `CHANGELOG.md` entry of such a release says so. Before a full-cluster
 restart, copy each node's whole data directory (including `raft.db`) aside, so that you can roll

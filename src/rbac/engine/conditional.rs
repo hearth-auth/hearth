@@ -4,8 +4,9 @@ use crate::core::{ImportOutcome, RealmId};
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::operator_turn::OperatorTurn;
+use crate::rbac::prelude::*;
 use crate::rbac::seed::is_seed_role;
-use crate::rbac::store::StagedRows;
+use crate::rbac::store::{new_mark, StagedRows};
 use crate::rbac::types::{
     AssignRoleRequest, AssignmentId, Group, GroupId, GroupMember, Role, RoleAssignment, RoleId,
     Subject,
@@ -47,10 +48,6 @@ impl Change {
     fn mark(&mut self, key: Vec<u8>) {
         self.puts.push((key, new_mark()));
     }
-}
-
-pub(super) fn new_mark() -> Vec<u8> {
-    Uuid::new_v4().as_bytes().to_vec()
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -522,6 +519,11 @@ impl EmbeddedRbacEngine {
             let (_, unchanged) = self.load_group_row(realm_id, group_id)?;
             change.conditions.push(unchanged);
             change.mark_group_used(group_id);
+            if let GroupMember::User(_) = member {
+                let given = || self.group_conferred_permissions(realm_id, group_id);
+                let rights = self.unless_it_gives_admin_rights(realm_id, given)?;
+                change.conditions.extend(rights);
+            }
             if let GroupMember::Group(child) = member {
                 self.check_nested_group(realm_id, group_id, child)?;
             }
