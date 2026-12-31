@@ -368,6 +368,7 @@ The user sees a general message. The server log has a line with the details, and
 | `expired` | The ID token is too old or not valid yet. Compare the clocks of both servers, or raise `leeway_seconds` (300 at most). |
 | `nonce` | The ID token belongs to another sign-in. |
 | `parse` | Hearth cannot read the ID token, or a claim such as `sub` is missing. |
+| `user_id` | `claim_mappings` maps `sub` to a claim that the provider did not send. The log line names it. Let the provider send it for every user, or correct the mapping. |
 | `browser` | The sign-in did not begin in this browser. |
 | `not_fresh` | The app asked for a new sign-in, and the provider did not confirm one. |
 | `rejected` | The sign-in was already used, took longer than its time limit, or was refused for another cause that the log line names. |
@@ -549,6 +550,7 @@ with the details:
 |---|---|
 | `status` | The IdP answered that it does not sign the user in. Look at the application's settings and the log at the IdP. |
 | `parse` | Hearth cannot read the answer. The log line says why: for example, the assertion is encrypted. Turn encryption off at the IdP; TLS protects the answer. |
+| `user_id` | `attribute_map` maps `external_sub` to an attribute that the assertion lacks. The log line names it. Let the IdP send it for every user, or correct the mapping. |
 | `signature` | The signature is missing or does not fit `idp_certificate_pem`. |
 | `algorithm` | The signature uses an algorithm that Hearth refuses, such as SHA-1. |
 | `issuer`, `audience`, `destination` | `entity_id`, the audience or the ACS URL differs between Hearth and the IdP. |
@@ -814,9 +816,11 @@ does not use it: the address is not linked to an existing account, and a new acc
 it. If your provider guarantees the other claim too, say so by mapping `email_verified` as well, to
 the claim that proves it.
 
-**Map `sub` only to a claim that every user has.** Without a `userinfo_endpoint`, Hearth uses the
-plain `sub` for a user whose ID token lacks the mapped claim, and writes a warning to the server log.
-If that plain `sub` equals the mapped value of another user, Hearth takes the two for one person.
+**Map `sub` only to a claim that every user has.** Hearth refuses the sign-in of a user whose ID
+token and userinfo answer both lack the mapped claim. It does not use the plain `sub` instead,
+because that could be the mapped value of another user. The user sees that the provider did not send
+the user ID; the server log names the missing claim. The same holds for `external_sub` of a SAML
+provider.
 
 Common remappings:
 

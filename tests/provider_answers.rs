@@ -440,6 +440,25 @@ fn a_sign_in_waits_for_userinfo_that_says_who_the_person_is() {
 }
 
 #[test]
+fn a_mapped_user_id_never_falls_back_to_the_plain_one() {
+    let sign_in = |more: Value| {
+        let mut config = provider();
+        config.userinfo_endpoint = None;
+        config.claim_mappings = BTreeMap::from([("sub".to_string(), "employee".to_string())]);
+        exchange(config, &signed_answer(&with(complete_claims(), more)))
+    };
+    for lacks_it in [json!({}), json!({"employee": null})] {
+        let refused = sign_in(lacks_it.clone()).expect_err("nobody is signed in");
+        assert!(
+            matches!(&refused, IdentityError::FederationTokenVerificationFailed { reason: "user_id", detail } if detail.contains("employee")),
+            "{lacks_it}: {refused}"
+        );
+    }
+    let who = sign_in(json!({"employee": "e-7"})).expect("signed in");
+    assert_eq!(who.external_sub, "e-7");
+}
+
+#[test]
 fn values_of_the_token_are_masked_in_the_error() {
     let change = json!({"iss": "https://boss@corp.example/\u{202e}x"});
     let http = signed_answer(&with(complete_claims(), change));

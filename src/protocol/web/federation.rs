@@ -11,6 +11,8 @@ use serde::Deserialize;
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{IdpId, RealmId, Timestamp, UserId};
 use crate::identity::federation::http::provider_text;
+use crate::identity::federation::oidc::USER_ID_MISSING;
+use crate::identity::federation::saml::SamlError;
 use crate::identity::federation::{
     compute_federation_state_mac, placeholder_address, verify_federation_state_mac,
     ExternalIdentity, FederatedAddress, FederationOutcome, FederationService, FreshSignIn, IdpKind,
@@ -504,6 +506,11 @@ pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
         IdentityError::Unauthorized
         | IdentityError::RealmSuspended
         | IdentityError::UserNotVerified => "federation_account_blocked",
+        IdentityError::Saml(SamlError::UserIdMissing { .. })
+        | IdentityError::FederationTokenVerificationFailed {
+            reason: USER_ID_MISSING,
+            ..
+        } => "federation_no_user_id",
         _ => "federation_failed",
     }
 }

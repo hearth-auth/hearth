@@ -623,6 +623,26 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### Providers that match people by another user ID
+
+This concerns you only if a provider in `hearth.yaml` maps `sub` (`claim_mappings`) or `external_sub`
+(`attribute_map`), for example to an employee number. A sign-in that arrives without that claim or
+attribute is now refused. Before, Hearth used the provider's own user ID, which could be the number
+of another person. If the mapping never worked, for example because of a typing error in the claim's
+name, **nobody can sign in through that provider after the upgrade** until you correct it.
+
+1. Before the upgrade, look at the ID token or the assertion of a few users, for example with the
+   provider's own test tool. Compare the names in it with the ones in `hearth.yaml`.
+2. If the claim or attribute is missing, let the provider send it for every user, or correct its name.
+3. If you do not need the mapping, remove it. Then everybody keeps the present link.
+4. People who signed in without the claim are linked under the provider's own user ID. Once the claim
+   arrives, Hearth knows them by the mapped ID, and an account holds only one identity of each
+   provider. So the old link has to go first: the user signs in another way and unlinks the provider
+   on the account page, or an administrator unlinks it. Then the next sign-in makes the new link.
+
+Keep one administrator who can sign in without the provider. A refused sign-in has the reason
+`user_id` in the audit log, and the server log names the missing claim.
+
 ### Applications imported from Keycloak
 
 An application that was imported with `"consentRequired": false` kept no consent page. Now every third

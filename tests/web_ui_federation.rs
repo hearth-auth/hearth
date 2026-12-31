@@ -2395,6 +2395,32 @@ fn an_empty_user_id_at_the_provider_signs_nobody_in() {
     }
 }
 
+#[test]
+fn a_provider_that_leaves_out_the_mapped_user_id_signs_nobody_in() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let first = sign_in(&rig, &stub, "first", "e-7", "ann@example.com");
+    assert_eq!(first, "/ui/account");
+
+    let read = rig.identity.get_idp(&rig.realm_id, &rig.idp_id);
+    let mut config = read.expect("read").expect("connector");
+    let (to, from) = ("sub".to_string(), "employee".to_string());
+    config.claim_mappings.insert(to, from);
+    rig.identity.register_idp(&config).expect("update");
+
+    for email in ["ann@example.com", "bob@example.com"] {
+        seed_state(&rig, email, "nonce");
+        let resp = answer(&rig, &stub, email, "e-7", email);
+        let at = location(&resp);
+        assert!(
+            at.starts_with("/ui/realms/demo/login?error=federation_no_user_id"),
+            "{at}"
+        );
+        assert!(!has_session(&resp), "{email}");
+    }
+    assert_eq!(users(&rig), 1);
+}
+
 fn disable(rig: &Rig, user: &hearth::core::UserId) {
     let request = hearth::identity::UpdateUserRequest {
         status: Some(hearth::identity::UserStatus::Disabled),

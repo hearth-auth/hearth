@@ -809,6 +809,41 @@ fn an_empty_saml_name_signs_nobody_in() {
 }
 
 #[test]
+fn an_assertion_without_the_mapped_user_id_signs_nobody_in() {
+    let (app, identity, realm_id, audit) = build_app_audited();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let issuer = "https://corp-idp.example";
+    let pem = cert_der_to_pem(key.cert_der());
+    let idp_id = register_saml_idp(identity.as_ref(), &realm_id, "corp", issuer, pem);
+    let read = identity.get_idp(&realm_id, &idp_id);
+    let mut config = read.expect("read").expect("connector");
+    let (to, from) = ("external_sub".to_string(), "uid".to_string());
+    config.claim_mappings.insert(to, from);
+    identity.register_idp(&config).expect("update");
+
+    let sp = "http://localhost:8420/ui/realms/demo";
+    let acs = format!("{sp}/federation/saml/acs");
+    seed_saml_state(identity.as_ref(), &realm_id, &idp_id, "relay", "_req");
+    let answer = signed_saml_response_b64(&key, "_req", &acs, sp, issuer, "ann@corp.example");
+    let resp = post_acs(&app, &answer, "relay", &[("accept", "text/html")]);
+    assert!(!signs_in(&resp));
+    let at = location_of(&resp);
+    assert!(
+        at.starts_with("/ui/realms/demo/login?error=federation_no_user_id"),
+        "{at}"
+    );
+    let page = hearth::core::PageRequest::new(0, 1);
+    let users = identity.list_users(&realm_id, &page).expect("users");
+    assert_eq!(users.total, 0);
+    let mut query = hearth::audit::AuditQuery::for_realm(realm_id);
+    query.action = Some(hearth::audit::AuditAction::SamlLoginFailed);
+    let events = audit.query(&query).expect("audit query");
+    let reason = events[0].metadata.as_ref().map(|m| format!("{m:?}"));
+    assert!(reason.expect("metadata").contains("user_id"));
+}
+
+#[test]
 fn a_realm_whose_methods_leave_out_federation_starts_no_saml_sign_in() {
     let (app, identity, realm_id, _audit) = build_app_audited();
     let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
