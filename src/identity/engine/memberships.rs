@@ -687,6 +687,35 @@ impl EmbeddedIdentityEngine {
         Ok(withdrawn)
     }
 
+    pub(super) fn delete_invitations_to(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<(), IdentityError> {
+        let mut doomed = Vec::new();
+        self.walk_prefix(
+            realm_id,
+            &keys::invitation_id_scan_prefix(),
+            &mut |key, value| {
+                if let Ok(invitation) = serde_json::from_slice::<OrganizationInvitation>(value) {
+                    if invitation.email() == email
+                        && invitation.status() != InvitationStatus::Pending
+                    {
+                        doomed.extend([
+                            key.to_vec(),
+                            keys::encode_invitation_token(invitation.token_hash()),
+                            keys::encode_invitation_list(invitation.org_id(), invitation.id()),
+                        ]);
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        )?;
+        self.storage
+            .write_batch(realm_id, &[], &doomed)
+            .map_err(Self::storage_err)
+    }
+
     fn withdraw_invitation(
         &self,
         realm_id: &RealmId,

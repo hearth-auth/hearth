@@ -6,7 +6,7 @@ use crate::identity::realm_rounds::sweep_all_realms;
 use crate::identity::types::{AatToolPermission, IssueAatRequest};
 use crate::identity::{
     AgentOwner, CreateAgentRequest, CreateApprovalRequestInput, CreateInvitationRequest,
-    CreateTransactionTokenRequest, DeriveAatRequest,
+    CreateTransactionTokenRequest, DeriveAatRequest, InvitationAcceptor,
 };
 use crate::storage::{ScanEntry, StorageError};
 
@@ -438,6 +438,11 @@ fn a_deleted_user_leaves_the_address_only_in_the_reservation() {
             .issue_email_verification_token(&rig.realm, user.id())
             .expect("verification link");
     }
+    let rows_with = |rig: &Rig, text: &str| -> Vec<String> {
+        let mut rows = rig.keys_with(text);
+        rows.retain(|key| !key.starts_with("audit:"));
+        rows
+    };
     let change = serde_json::json!({
         "user_id": user.id().as_uuid().to_string(),
         "new_email": "new@example.com",
@@ -448,19 +453,51 @@ fn a_deleted_user_leaves_the_address_only_in_the_reservation() {
         &rig.realm,
         &[(keys::encode_email_change_token("h"), json(&change))],
     );
-    let of_other = rig.keys_with(other.email());
+    for (slug, invited) in [("joined", &user), ("open", &user), ("others", &other)] {
+        let organization = rig.engine.create_organization(
+            &rig.realm,
+            &CreateOrganizationRequest {
+                name: slug.to_string(),
+                slug: slug.to_string(),
+                ..CreateOrganizationRequest::default()
+            },
+        );
+        let request = CreateInvitationRequest {
+            org_id: organization.expect("organization").id().clone(),
+            email: invited.email().to_string(),
+            role: OrganizationRole::Member,
+            invited_by: UserId::generate(),
+        };
+        let (_, token) = rig
+            .engine
+            .create_invitation(&rig.realm, &request)
+            .expect("invite");
+        if slug == "joined" {
+            let acceptor = InvitationAcceptor::SignedIn(user.id().clone());
+            rig.engine
+                .accept_invitation(&rig.realm, &token, &acceptor)
+                .expect("accept");
+        }
+    }
+    let of_other = rows_with(&rig, other.email());
 
     rig.engine
         .delete_user(&rig.realm, user.id())
         .expect("delete");
 
     let reservation = format!("email:reserved:{}", user.email());
-    assert_eq!(rig.keys_with(user.email()), [reservation]);
+    assert_eq!(rows_with(&rig, user.email()), [reservation]);
     assert_eq!(rig.keys_with("new@example.com"), Vec::<String>::new());
-    assert_eq!(rig.keys_with(other.email()), of_other);
+    assert_eq!(rows_with(&rig, other.email()), of_other);
+    assert_eq!(rig.count(&rig.realm, b"orgi:list:"), 1, "of the other user");
+    assert_eq!(
+        rig.count(&rig.realm, b"orgi:token:"),
+        1,
+        "of the other user"
+    );
     rig.go_to(START + 91 * DAY);
     rig.sweep();
-    assert_eq!(rig.keys_with(user.email()), Vec::<String>::new());
+    assert_eq!(rows_with(&rig, user.email()), Vec::<String>::new());
 }
 
 fn invitation_rig() -> (Rig, CreateInvitationRequest) {
