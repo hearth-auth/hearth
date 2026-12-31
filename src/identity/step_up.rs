@@ -1,10 +1,9 @@
-
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::tokens::CLOCK_SKEW_SECS;
 use crate::identity::webauthn::CompleteAuthenticationParams;
 use crate::identity::{
-    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, MfaProof,
-    SecondFactors, Session, SignInMethod,
+    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, MfaProof, SecondFactors,
+    Session, SignInMethod,
 };
 
 #[derive(Debug)]

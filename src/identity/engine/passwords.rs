@@ -152,8 +152,7 @@ impl EmbeddedIdentityEngine {
         // INVARIANT: no thread hashes while it holds this lock: a hash can wait for
         // a permit whose holder waits for the lock.
         let known = self.dummy_hashes.lock_unpoisoned().get(realm_id).cloned();
-        if let Some(hash) =
-            known.filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
+        if let Some(hash) = known.filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
         {
             return hash;
         }
@@ -449,9 +448,8 @@ impl EmbeddedIdentityEngine {
 
             let cred = Self::deserialize_credential(&cred_bytes)?;
             let credential_cfg = self.credential_config_for_realm(realm_id)?;
-            let (matches, upgraded) = under_one_permit(|| {
-                self.verify_and_upgrade(password, &cred, &credential_cfg)
-            })?;
+            let (matches, upgraded) =
+                under_one_permit(|| self.verify_and_upgrade(password, &cred, &credential_cfg))?;
             if let Some(upgraded) = upgraded {
                 if !self.write_if(
                     realm_id,

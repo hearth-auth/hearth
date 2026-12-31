@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{header, Request, StatusCode};
+use axum::http::{header, Request};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
@@ -148,7 +148,7 @@ impl Rig {
         seen
     }
 
-    async fn sign_in(&self) -> StatusCode {
+    async fn sign_in(&self) {
         let sign_in = Request::builder()
             .method("POST")
             .uri("/ui/realms/acme/login")
@@ -158,12 +158,15 @@ impl Rig {
                 PASSWORD.replace(' ', "+")
             )))
             .expect("request");
-        self.app
-            .clone()
-            .oneshot(sign_in)
-            .await
-            .expect("answer")
-            .status()
+        let answer = self.app.clone().oneshot(sign_in).await.expect("answer");
+        let cookies = answer.headers().get_all(header::SET_COOKIE);
+        assert!(
+            cookies
+                .iter()
+                .any(|cookie| cookie.as_bytes().starts_with(b"hearth_ui_session=")),
+            "{} without a session",
+            answer.status()
+        );
     }
 }
 
@@ -172,7 +175,7 @@ async fn a_password_sign_in_writes_its_session_without_a_permit() {
     let rig = rig();
     let free = rig.free_permits_at_next_write_of(SESSION_ROW);
 
-    assert_eq!(rig.sign_in().await, StatusCode::SEE_OTHER);
+    rig.sign_in().await;
 
     assert_eq!(free.load(Ordering::SeqCst), 1);
 }
@@ -189,7 +192,7 @@ async fn the_compute_metric_counts_no_session_write() {
     rig.storage
         .before_next_write(SESSION_ROW, || std::thread::sleep(SLOW_WRITE));
 
-    assert_eq!(rig.sign_in().await, StatusCode::SEE_OTHER);
+    rig.sign_in().await;
 
     rig.storage.assert_hook_ran();
     let (hashes_after, seconds_after) = compute();

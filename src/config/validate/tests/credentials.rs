@@ -476,5 +476,7 @@ fn kdf_trusted_wait_pressure_window_and_nice_are_checked_at_startup() {
     let mut widest = SecurityYaml::default();
     widest.password.kdf.nice = 19;
     widest.password.kdf.max_in_flight = Some(1_024);
-    widest.validate_kdf_admission().expect("19 and 1024 are valid");
+    widest
+        .validate_kdf_admission()
+        .expect("19 and 1024 are valid");
 }

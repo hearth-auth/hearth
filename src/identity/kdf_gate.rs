@@ -348,8 +348,7 @@ impl Pressure {
 
     fn is_on(&self, now: Instant) -> bool {
         let last = self.last_shed_micros.load(Ordering::Relaxed);
-        last > 0
-            && Duration::from_micros(self.micros(now).saturating_sub(last)) < self.window
+        last > 0 && Duration::from_micros(self.micros(now).saturating_sub(last)) < self.window
     }
 }
 

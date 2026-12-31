@@ -9,8 +9,8 @@ use serde::Deserialize;
 
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    gate_for_realm, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof, RequiredAction,
-    SecondFactor, SessionContext, SignInStep,
+    gate_for_realm, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof,
+    RequiredAction, SecondFactor, SessionContext, SignInStep,
 };
 use crate::protocol::client_info::PeerAddr;
 
