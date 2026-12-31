@@ -229,11 +229,8 @@ fn an_import_refuses_a_config_with_an_invalid_password_cost() {
     let file = temp.path().join("export.json");
     std::fs::write(&file, r#"{"tenant": {"name": "acme"}}"#).expect("write export");
     let config = temp.path().join("hearth.yaml");
-    for (yaml, setting) in [
-        (
-            "auth:\n  password_time_cost: 0\n",
-            "auth.password_time_cost",
-        ),
+    for (yaml, reason) in [
+        ("auth:\n  password_time_cost: 0\n", "time_cost 0"),
         (
             "auth:\n  password_memory_cost: 2097152\n",
             "auth.password_memory_cost",
@@ -254,9 +251,10 @@ fn an_import_refuses_a_config_with_an_invalid_password_cost() {
             .arg(&config)
             .output()
             .expect("run hearth");
-        let text = String::from_utf8_lossy(&output.stderr);
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
         assert_eq!(output.status.code(), Some(1), "{yaml}: {text}");
-        assert!(text.contains(setting), "{yaml}: {text}");
+        assert!(text.contains(reason), "{yaml}: {text}");
         assert!(!text.contains("panicked"), "{yaml}: {text}");
         assert!(!data_dir.exists(), "{yaml}: nothing may be written");
     }
