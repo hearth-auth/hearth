@@ -16,7 +16,7 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde_json::json;
 use tower::ServiceExt;
 
-const SCIM_ROUTE_COUNT: usize = 15;
+const SCIM_ROUTE_COUNT: usize = 17;
 
 #[derive(Copy, Clone)]
 enum Payload {
@@ -46,7 +46,17 @@ const SCIM_ROUTES: &[ScimRoute] = &[
     },
     ScimRoute {
         method: "GET",
+        path: "/scim/v2/ResourceTypes/User",
+        payload: Payload::None,
+    },
+    ScimRoute {
+        method: "GET",
         path: "/scim/v2/Schemas",
+        payload: Payload::None,
+    },
+    ScimRoute {
+        method: "GET",
+        path: "/scim/v2/Schemas/urn:ietf:params:scim:schemas:core:2.0:User",
         payload: Payload::None,
     },
     ScimRoute {

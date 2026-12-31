@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -42,8 +43,12 @@ struct Rig {
     user_id: hearth::core::UserId,
 }
 
-#[allow(clippy::too_many_lines)]
 fn build_rig() -> Rig {
+    build_rig_with(None)
+}
+
+#[allow(clippy::too_many_lines)]
+fn build_rig_with(config: Option<hearth::config::Config>) -> Rig {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -153,7 +158,7 @@ fn build_rig() -> Rig {
         null_email_service(),
         data_dir,
     ));
-    let state = WebState::new(
+    let mut state = WebState::new(
         Arc::clone(&identity),
         Arc::clone(&rbac),
         audit,
@@ -165,6 +170,9 @@ fn build_rig() -> Rig {
     .with_dev_mode(true)
     .with_agent_identity(true)
     .with_agent_approval(true);
+    if let Some(config) = config {
+        state = state.with_config(Arc::new(config));
+    }
     let app = web::router(state);
 
     Rig {
@@ -465,6 +473,76 @@ async fn csv_import_gives_the_role_that_the_row_names() {
         page.contains("Row 5: fewer fields than the header"),
         "{page}"
     );
+}
+
+#[tokio::test]
+async fn csv_import_without_a_name_uses_the_address() {
+    let rig = build_rig();
+    let list = "/ui/admin/realms/testco/users";
+    let csv = "email,name,role\nnoname@testco.example,,\nalice@testco.example,,\n";
+    let answer = upload(&rig, list, csv).await;
+    let page = page_after(rig.app.clone(), &admin_cookie(&rig, "csrf"), answer).await;
+    assert!(page.contains("1 created, 0 updated, 1 unchanged"), "{page}");
+    let of = |email: &str| name_and_roles(&rig, &rig.tenant, email);
+    let expected = |name: &str| Some((name.to_owned(), Vec::new()));
+    assert_eq!(
+        of("noname@testco.example"),
+        expected("noname@testco.example")
+    );
+    assert_eq!(of("alice@testco.example"), expected("Alice"));
+}
+
+#[tokio::test]
+async fn a_csv_file_can_be_imported_again_and_only_the_changes_are_written() {
+    let rig = build_rig();
+    let list = "/ui/admin/realms/testco/users";
+    let rows = "email,name,role\none@testco.example,One,realm.member\n\
+                two@testco.example,Two,realm.member\n";
+    upload(&rig, list, &format!("{rows}three@testco.example,Three,\n")).await;
+    let written = |email: &str| {
+        let user = rig.identity.get_user_by_email(&rig.tenant, email);
+        user.expect("read").expect("user").updated_at()
+    };
+    let before = written("one@testco.example");
+
+    let again = format!("{rows}three@testco.example,Three,realm.member\n");
+    let answer = upload(&rig, list, &again).await;
+
+    let page = page_after(rig.app.clone(), &admin_cookie(&rig, "csrf"), answer).await;
+    assert!(page.contains("0 created, 1 updated, 2 unchanged"), "{page}");
+    assert_eq!(written("one@testco.example"), before);
+    let (_, roles) = name_and_roles(&rig, &rig.tenant, "three@testco.example").expect("three");
+    assert_eq!(roles, ["realm.member"]);
+}
+
+#[tokio::test]
+async fn a_csv_import_that_runs_out_of_time_says_how_to_go_on() {
+    const ROWS: usize = 60_000;
+    let config = hearth::config::Config::from_yaml_str_unchecked(
+        "operational:\n  request_timeout_secs: 1\n",
+    )
+    .expect("config");
+    let rig = build_rig_with(Some(config));
+    let mut csv = "email,name,role\n".to_owned();
+    for row in 0..ROWS {
+        writeln!(csv, "u{row}@testco.example,U,").expect("write");
+    }
+
+    let page = text_of(upload(&rig, "/ui/admin/realms/testco/users", &csv).await).await;
+
+    let users = rig
+        .identity
+        .list_users(&rig.tenant, &hearth::core::PageRequest::new(0, 1))
+        .expect("count")
+        .total;
+    let created = usize::try_from(users).expect("count") - 1;
+    assert!(created > 0 && created < ROWS, "{created}");
+    assert!(page.contains(&format!("{created} created")), "{page}");
+    let rest = format!("{} more rows were not read", ROWS - created);
+    assert!(page.contains(&rest), "{rest}: {page}");
+    assert!(page.contains("Import the same file again"), "{page}");
+    let next = format!("stopped before row {}", created + 2);
+    assert!(page.contains(&next), "{next}: {page}");
 }
 
 #[tokio::test]

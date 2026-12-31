@@ -22,12 +22,13 @@ use super::{
     PushedAuthorizationResponse, Realm, RealmId, RealmStatus, RefreshBindContext,
     RegisterClientRequest, RegisterUserRequest, RegisterUserResponse, RegistrationOptions,
     RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport, RevocationExport,
-    ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext, SessionId,
-    SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest, TokenIntrospectionRequest,
-    TokenIssuanceContext, TokenPair, TokenRevocationRequest, TotpEnrollment, UpdateClientRequest,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
-    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserId, UserInfoResponse,
-    UserStatus, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session, SessionContext,
+    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
+    TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
+    TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
+    UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
+    User, UserId, UserInfoResponse, UserStatus, VerificationOrigin, WebAuthnAuthResult,
+    WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 use crate::rbac::tool_permissions::ToolAccessDecision;
 use crate::storage::Precondition;
@@ -164,7 +165,7 @@ identity_facade! {
             user_id: &UserId,
             request: &UpdateScimUserRequest,
             turn: Option<&crate::rbac::OperatorTurn>,
-        ) -> Result<User, IdentityError>;
+        ) -> Result<ScimUserChange, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn update_user_in_turn(
             realm_id: &RealmId,

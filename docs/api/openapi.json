@@ -4331,6 +4331,42 @@
         }
       }
     },
+    "/realms/{realm_name}/scim/v2/ResourceTypes/{id}": {
+      "parameters": [
+        {
+          "name": "realm_name",
+          "in": "path",
+          "required": true,
+          "description": "The name of the realm to provision into. It selects the realm; no `X-Realm-ID` header is needed.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM resource type (realm path)",
+        "operationId": "scimRealmResourceType",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM resource type"
+          },
+          "404": {
+            "description": "No definition has this id"
+          }
+        }
+      }
+    },
     "/realms/{realm_name}/scim/v2/Schemas": {
       "parameters": [
         {
@@ -4352,6 +4388,42 @@
         "responses": {
           "200": {
             "description": "SCIM schema definitions"
+          }
+        }
+      }
+    },
+    "/realms/{realm_name}/scim/v2/Schemas/{id}": {
+      "parameters": [
+        {
+          "name": "realm_name",
+          "in": "path",
+          "required": true,
+          "description": "The name of the realm to provision into. It selects the realm; no `X-Realm-ID` header is needed.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM schema definition (realm path)",
+        "operationId": "scimRealmSchema",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM schema definition"
+          },
+          "404": {
+            "description": "No definition has this id"
           }
         }
       }
@@ -4698,6 +4770,33 @@
         }
       }
     },
+    "/scim/v2/ResourceTypes/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM resource type",
+        "operationId": "scimResourceType",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM resource type"
+          },
+          "404": {
+            "description": "No definition has this id"
+          }
+        }
+      }
+    },
     "/scim/v2/Schemas": {
       "get": {
         "summary": "SCIM Schemas",
@@ -4708,6 +4807,33 @@
         "responses": {
           "200": {
             "description": "SCIM schema definitions"
+          }
+        }
+      }
+    },
+    "/scim/v2/Schemas/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM schema definition",
+        "operationId": "scimSchema",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM schema definition"
+          },
+          "404": {
+            "description": "No definition has this id"
           }
         }
       }

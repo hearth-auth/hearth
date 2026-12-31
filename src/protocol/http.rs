@@ -7,6 +7,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, RawPathParams, R
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::routing::any;
 use axum::Router;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::{DefaultOnResponse, MakeSpan, TraceLayer};
@@ -497,6 +498,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
     let realm_routes = oauth::realm_routes(&state, oauth::admin_routes().route_layer(admin_dpop()))
         .merge(session::realm_routes())
         .nest("/scim/v2", realm_scim_routes)
+        .route("/scim/v2/", any(crate::protocol::scim::unknown_address))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             realm_path_header_agreement,
@@ -511,6 +513,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
         .merge(session::routes())
         .nest("/admin", admin_routes)
         .nest("/scim/v2", scim_routes)
+        .route("/scim/v2/", any(crate::protocol::scim::unknown_address))
         .merge(crate::protocol::web::openapi::openapi_router())
         .nest("/realms/{realm_name}", realm_routes);
 

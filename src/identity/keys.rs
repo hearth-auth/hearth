@@ -1031,8 +1031,8 @@ pub(crate) fn config_migration_destination_key(source_slug: &str) -> Vec<u8> {
 
 const CONFIG_MIGRATION_HISTORY_PREFIX: &str = "config:migration:hist:";
 
-pub(crate) fn config_migration_history_key(source_slug: &str) -> Vec<u8> {
-    format!("{CONFIG_MIGRATION_HISTORY_PREFIX}{source_slug}").into_bytes()
+pub(crate) fn config_migration_history_key(run: &str) -> Vec<u8> {
+    format!("{CONFIG_MIGRATION_HISTORY_PREFIX}{run}").into_bytes()
 }
 
 pub(crate) fn config_migration_history_scan_prefix() -> Vec<u8> {

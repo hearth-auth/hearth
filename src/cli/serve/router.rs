@@ -50,7 +50,8 @@ pub(super) fn build_router(
             Arc::clone(&onboarding.email_service),
             onboarding.data_dir.clone(),
         )
-        .with_dev_mode(config.dev_mode),
+        .with_dev_mode(config.dev_mode)
+        .with_enabled(config.onboarding.enabled),
     );
     let app_state = app_state(config, node, engines, audit_chain, &guards, onboarding);
 
