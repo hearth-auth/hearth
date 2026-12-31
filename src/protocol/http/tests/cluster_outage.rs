@@ -766,7 +766,7 @@ impl DeviceSignIn {
             .expect("session");
         let secret = crate::protocol::web::CookieSecret::from_bytes(WEB_SECRET);
         let cookies =
-            crate::protocol::web::auth::issue_auth_cookies(&secret, &realm, session.id(), false);
+            crate::protocol::web::auth::session_cookies(&secret, &realm, session.id(), false);
         Self {
             fixture,
             realm,

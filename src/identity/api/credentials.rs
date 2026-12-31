@@ -24,6 +24,13 @@ pub trait CredentialEngine: Send + Sync {
         password: &CleartextPassword,
     ) -> Result<bool, IdentityError>;
 
+    fn verify_password_from_known_device(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<bool, IdentityError>;
+
     fn password_has_expired(
         &self,
         realm_id: &RealmId,

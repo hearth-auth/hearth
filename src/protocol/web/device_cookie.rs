@@ -1,0 +1,469 @@
+use std::collections::HashSet;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use aws_lc_rs::rand::{SecureRandom, SystemRandom};
+use axum::http::HeaderMap;
+use data_encoding::BASE64URL_NOPAD;
+use hmac::{Hmac, Mac};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
+use zeroize::Zeroizing;
+
+use super::auth::{cookie_secret_bytes_32, cookie_value_from_headers, CookieSecret};
+use crate::config::DeviceCookiesYaml;
+use crate::core::{ExpiringMap, LimiterClock, LockUnpoisoned, RealmId, Timestamp};
+use crate::identity::validate_email;
+
+const VERSION: u8 = 1;
+const TAG_LEN: usize = 16;
+const MAC_LEN: usize = 32;
+const SIGNED_LEN: usize = 1 + TAG_LEN + size_of::<i64>() + TAG_LEN;
+const DAY_SECS: u64 = 86_400;
+const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+type Tag = [u8; TAG_LEN];
+
+struct RealmKey(Zeroizing<[u8; MAC_LEN]>);
+
+impl RealmKey {
+    fn of(secret: &CookieSecret, realm_id: &RealmId) -> Self {
+        let root = cookie_secret_bytes_32(secret);
+        let label = b"hearth device cookie v1".as_slice();
+        Self(Zeroizing::new(mac(
+            root,
+            &[label, realm_id.as_uuid().as_bytes()],
+        )))
+    }
+
+    fn account(&self, address: &str) -> Option<Tag> {
+        let address = validate_email(address).ok()?;
+        let full = mac(&self.0, &[b"acct", address.as_bytes()]);
+        full.first_chunk().copied()
+    }
+}
+
+fn mac(key: &[u8; MAC_LEN], parts: &[&[u8]]) -> [u8; MAC_LEN] {
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(key).expect("HMAC-SHA256 accepts any 32-byte key");
+    for part in parts {
+        mac.update(part);
+    }
+    mac.finalize().into_bytes().into()
+}
+
+struct DeviceCookie {
+    nonce: Tag,
+    issued_at: i64,
+    account: Tag,
+}
+
+impl DeviceCookie {
+    fn seal(&self, key: &RealmKey) -> String {
+        let mut raw = Vec::with_capacity(SIGNED_LEN + MAC_LEN);
+        raw.push(VERSION);
+        raw.extend(self.nonce);
+        raw.extend(self.issued_at.to_be_bytes());
+        raw.extend(self.account);
+        raw.extend(mac(&key.0, &[&raw]));
+        BASE64URL_NOPAD.encode(&raw)
+    }
+
+    fn open(key: &RealmKey, value: &str) -> Option<Self> {
+        if value.len() != BASE64URL_NOPAD.encode_len(SIGNED_LEN + MAC_LEN) {
+            return None;
+        }
+        let raw = BASE64URL_NOPAD.decode(value.as_bytes()).ok()?;
+        let (signed, tag) = raw.split_at_checked(SIGNED_LEN)?;
+        if !bool::from(mac(&key.0, &[signed]).ct_eq(tag)) {
+            return None;
+        }
+        let (version, rest) = signed.split_first()?;
+        let (nonce, rest) = rest.split_first_chunk()?;
+        let (issued_at, rest) = rest.split_first_chunk()?;
+        (*version == VERSION).then_some(Self {
+            nonce: *nonce,
+            issued_at: i64::from_be_bytes(*issued_at),
+            account: rest.try_into().ok()?,
+        })
+    }
+}
+
+fn cookie_name(realm_id: &RealmId) -> String {
+    format!("__Host-hearth_device_{}", realm_id.as_uuid().as_simple())
+}
+
+struct Devices {
+    trying: HashSet<Tag>,
+    failures: ExpiringMap<Tag, Vec<i64>, i64>,
+    denied: ExpiringMap<Tag, (), i64>,
+}
+
+pub struct DeviceCookies {
+    config: DeviceCookiesYaml,
+    devices: Mutex<Devices>,
+}
+
+impl DeviceCookies {
+    #[must_use]
+    pub fn new(config: DeviceCookiesYaml) -> Self {
+        let capacity = config.deny_list_capacity;
+        Self {
+            config,
+            devices: Mutex::new(Devices {
+                trying: HashSet::new(),
+                failures: ExpiringMap::new(capacity, SWEEP_INTERVAL),
+                denied: ExpiringMap::new(capacity, SWEEP_INTERVAL),
+            }),
+        }
+    }
+
+    fn ttl_secs(&self) -> u64 {
+        u64::from(self.config.ttl_days) * DAY_SECS
+    }
+
+    pub(super) fn issue(
+        &self,
+        secret: &CookieSecret,
+        realm_id: &RealmId,
+        address: &str,
+        now: Timestamp,
+    ) -> Option<String> {
+        if !self.config.enabled {
+            return None;
+        }
+        let key = RealmKey::of(secret, realm_id);
+        let mut nonce = Tag::default();
+        SystemRandom::new().fill(&mut nonce).ok()?;
+        let cookie = DeviceCookie {
+            nonce,
+            issued_at: now.as_micros(),
+            account: key.account(address)?,
+        };
+        Some(format!(
+            "{}={}; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age={}",
+            cookie_name(realm_id),
+            cookie.seal(&key),
+            self.ttl_secs()
+        ))
+    }
+
+    pub(super) fn trust(
+        self: &Arc<Self>,
+        secret: &CookieSecret,
+        realm_id: &RealmId,
+        address: &str,
+        headers: &HeaderMap,
+        now: Timestamp,
+    ) -> Option<TrustedAttempt> {
+        if !self.config.enabled {
+            return None;
+        }
+        let value = cookie_value_from_headers(headers, &cookie_name(realm_id))?;
+        let key = RealmKey::of(secret, realm_id);
+        let account = key.account(address)?;
+        let cookie = DeviceCookie::open(&key, value)?;
+        let now = now.as_micros();
+        let expires_at = cookie.issued_at.plus(Duration::from_secs(self.ttl_secs()));
+        if !bool::from(cookie.account.ct_eq(&account)) || now > expires_at {
+            return None;
+        }
+        let mut devices = self.devices.lock_unpoisoned();
+        if devices.denied.get(&cookie.nonce).is_some() || !devices.trying.insert(account) {
+            return None;
+        }
+        Some(TrustedAttempt {
+            cookies: Arc::clone(self),
+            nonce: cookie.nonce,
+            account,
+            at: now,
+            expires_at,
+            counts: false,
+        })
+    }
+
+    fn end(&self, attempt: &TrustedAttempt) {
+        let mut devices = self.devices.lock_unpoisoned();
+        devices.trying.remove(&attempt.account);
+        if !attempt.counts {
+            return;
+        }
+        let window = Duration::from_secs(self.config.failure_window_secs);
+        let recent = devices
+            .failures
+            .upsert(attempt.nonce, attempt.at, Vec::new, |failures| {
+                failures.retain(|at| at.plus(window) > attempt.at);
+                failures.push(attempt.at);
+                (failures.len(), attempt.at.plus(window))
+            });
+        if recent >= self.config.max_failures {
+            devices.failures.remove(&attempt.nonce);
+            devices.denied.upsert(
+                attempt.nonce,
+                attempt.at,
+                || (),
+                |()| ((), attempt.expires_at),
+            );
+        }
+    }
+}
+
+pub(super) struct TrustedAttempt {
+    cookies: Arc<DeviceCookies>,
+    nonce: Tag,
+    account: Tag,
+    at: i64,
+    expires_at: i64,
+    counts: bool,
+}
+
+impl TrustedAttempt {
+    pub(super) fn counts_unless_proved(&mut self) {
+        self.counts = true;
+    }
+
+    pub(super) fn proved(mut self) {
+        self.counts = false;
+    }
+}
+
+impl Drop for TrustedAttempt {
+    fn drop(&mut self) {
+        self.cookies.end(self);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::http::header::COOKIE;
+
+    const ANN: &str = "ann@example.com";
+    const START: i64 = 1_900_000_000_000_000;
+    const SEC: i64 = 1_000_000;
+    const DAY: i64 = 86_400 * SEC;
+
+    struct Rig {
+        cookies: Arc<DeviceCookies>,
+        secret: CookieSecret,
+        realm: RealmId,
+    }
+
+    fn at(micros: i64) -> Timestamp {
+        Timestamp::from_micros(micros)
+    }
+
+    fn rig(yaml: &str) -> Rig {
+        Rig {
+            cookies: Arc::new(DeviceCookies::new(
+                serde_norway::from_str(yaml).expect("yaml"),
+            )),
+            secret: CookieSecret::from_bytes([9; 32]),
+            realm: RealmId::generate(),
+        }
+    }
+
+    impl Rig {
+        fn value(&self, address: &str, now: i64) -> String {
+            let cookie = self
+                .cookies
+                .issue(&self.secret, &self.realm, address, at(now))
+                .expect("issued");
+            let pair = cookie.split(';').next().expect("pair");
+            pair.split_once('=').expect("value").1.to_string()
+        }
+
+        fn trust(&self, value: &str, address: &str, now: i64) -> Option<TrustedAttempt> {
+            self.trust_in(&self.realm, value, address, now)
+        }
+
+        fn trust_in(
+            &self,
+            realm: &RealmId,
+            value: &str,
+            address: &str,
+            now: i64,
+        ) -> Option<TrustedAttempt> {
+            let mut headers = HeaderMap::new();
+            let line = format!("{}={value}", cookie_name(realm));
+            headers.insert(COOKIE, line.parse().expect("header"));
+            self.cookies
+                .trust(&self.secret, realm, address, &headers, at(now))
+        }
+
+        fn fail(&self, value: &str, now: i64) {
+            self.trust(value, ANN, now)
+                .expect("trusted")
+                .counts_unless_proved();
+        }
+
+        fn is_trusted(&self, value: &str, now: i64) -> bool {
+            self.trust(value, ANN, now).is_some()
+        }
+    }
+
+    #[test]
+    fn an_issued_cookie_is_trusted_for_its_account_until_it_expires() {
+        let rig = rig("{ ttl_days: 3 }");
+        let value = rig.value(ANN, START);
+        assert!(rig.is_trusted(&value, START));
+        assert!(rig.is_trusted(&value, START + 3 * DAY));
+        assert!(!rig.is_trusted(&value, START + 3 * DAY + 1));
+        assert!(rig.trust(&value, " Ann@Example.COM ", START).is_some());
+        assert!(rig.trust(&value, "bob@example.com", START).is_none());
+        assert!(rig.trust(&value, "", START).is_none());
+    }
+
+    #[test]
+    fn a_cookie_of_another_realm_or_secret_is_untrusted() {
+        let mut rig = rig("{}");
+        let value = rig.value(ANN, START);
+        let other = RealmId::generate();
+        assert!(rig.trust_in(&other, &value, ANN, START).is_none());
+        rig.secret = CookieSecret::from_bytes([8; 32]);
+        assert!(!rig.is_trusted(&value, START));
+    }
+
+    #[test]
+    fn a_change_of_any_byte_is_untrusted() {
+        let rig = rig("{}");
+        let value = rig.value(ANN, START);
+        let raw = BASE64URL_NOPAD.decode(value.as_bytes()).expect("base64url");
+        assert_eq!(raw.len(), SIGNED_LEN + MAC_LEN);
+        for i in 0..raw.len() {
+            let mut changed = raw.clone();
+            changed[i] ^= 1;
+            let changed = BASE64URL_NOPAD.encode(&changed);
+            assert!(!rig.is_trusted(&changed, START), "byte {i}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_version_is_untrusted_even_with_a_valid_tag() {
+        let rig = rig("{}");
+        let raw = BASE64URL_NOPAD
+            .decode(rig.value(ANN, START).as_bytes())
+            .expect("base64url");
+        let key = RealmKey::of(&rig.secret, &rig.realm);
+        for (version, trusted) in [(VERSION, true), (VERSION + 1, false)] {
+            let mut signed = raw[..SIGNED_LEN].to_vec();
+            signed[0] = version;
+            signed.extend(mac(&key.0, &[&signed]));
+            let value = BASE64URL_NOPAD.encode(&signed);
+            assert_eq!(rig.is_trusted(&value, START), trusted);
+        }
+    }
+
+    #[test]
+    fn garbage_is_untrusted() {
+        let rig = rig("{}");
+        let value = rig.value(ANN, START);
+        let longer = format!("{value}AAAA");
+        let huge = "A".repeat(1 << 20);
+        let same_length = "!".repeat(value.len());
+        for garbage in ["", "x", &value[1..], &longer, &huge, &same_length] {
+            assert!(!rig.is_trusted(garbage, START));
+        }
+    }
+
+    #[test]
+    fn the_guard_when_off_issues_and_trusts_nothing() {
+        let mut rig = rig("{}");
+        let value = rig.value(ANN, START);
+        let off = serde_norway::from_str("{ enabled: false }").expect("yaml");
+        rig.cookies = Arc::new(DeviceCookies::new(off));
+        assert!(!rig.is_trusted(&value, START));
+        let issued = rig.cookies.issue(&rig.secret, &rig.realm, ANN, at(START));
+        assert_eq!(issued, None);
+    }
+
+    #[test]
+    fn one_account_has_one_trusted_attempt_at_a_time() {
+        let rig = rig("{}");
+        let first = rig.value(ANN, START);
+        let second = rig.value(ANN, START);
+        let bob = "bob@example.com";
+        let running = rig.trust(&first, ANN, START).expect("trusted");
+        assert!(!rig.is_trusted(&first, START));
+        assert!(!rig.is_trusted(&second, START));
+        assert!(rig.trust(&rig.value(bob, START), bob, START).is_some());
+        drop(running);
+        assert!(rig.is_trusted(&second, START));
+    }
+
+    #[test]
+    fn parallel_guesses_with_one_cookie_stop_at_the_limit() {
+        let rig = rig("{ max_failures: 5 }");
+        let value = rig.value(ANN, START);
+        let guesses = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|| {
+                    for _ in 0..200 {
+                        if let Some(mut attempt) = rig.trust(&value, ANN, START) {
+                            attempt.counts_unless_proved();
+                            guesses.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                            std::thread::yield_now();
+                        }
+                    }
+                });
+            }
+        });
+        assert_eq!(guesses.into_inner(), 5);
+    }
+
+    #[test]
+    fn only_an_unproved_password_check_is_a_failure() {
+        let rig = rig("{ max_failures: 1 }");
+        let value = rig.value(ANN, START);
+        drop(rig.trust(&value, ANN, START));
+        let mut attempt = rig.trust(&value, ANN, START).expect("trusted");
+        attempt.counts_unless_proved();
+        attempt.proved();
+        rig.fail(&value, START);
+        assert!(!rig.is_trusted(&value, START));
+    }
+
+    #[test]
+    fn failures_count_inside_any_window_of_the_configured_length() {
+        let rig = rig("{ max_failures: 3, failure_window_secs: 100 }");
+        let value = rig.value(ANN, START);
+        for secs in [0, 99, 100, 199, 200] {
+            rig.fail(&value, START + secs * SEC);
+        }
+        rig.fail(&value, START + 201 * SEC);
+        assert!(!rig.is_trusted(&value, START + 202 * SEC));
+    }
+
+    #[test]
+    fn a_denied_cookie_stays_denied_until_it_expires() {
+        let rig = rig("{ ttl_days: 2, max_failures: 1, failure_window_secs: 1 }");
+        let value = rig.value(ANN, START);
+        rig.fail(&value, START + SEC);
+        for i in 0..2_000 {
+            let other = rig.value(ANN, START + DAY);
+            rig.fail(&other, START + DAY + i);
+        }
+        assert!(!rig.is_trusted(&value, START + 2 * DAY));
+        let fresh = rig.value(ANN, START + 2 * DAY + 61 * SEC);
+        rig.fail(&fresh, START + 2 * DAY + 61 * SEC);
+        let devices = rig.cookies.devices.lock_unpoisoned();
+        assert_eq!(devices.denied.len(), 2_001, "only the expired one is gone");
+    }
+
+    #[test]
+    fn a_full_deny_list_drops_the_cookie_that_expires_first() {
+        let rig = rig("{ max_failures: 1, deny_list_capacity: 8 }");
+        let values: Vec<_> = (0..9)
+            .map(|i| rig.value(ANN, START + i64::from(i)))
+            .collect();
+        for value in &values {
+            rig.fail(value, START + SEC);
+        }
+        assert_eq!(rig.cookies.devices.lock_unpoisoned().denied.len(), 8);
+        assert!(rig.is_trusted(&values[0], START + SEC));
+        for value in &values[1..] {
+            assert!(!rig.is_trusted(value, START + SEC));
+        }
+    }
+}

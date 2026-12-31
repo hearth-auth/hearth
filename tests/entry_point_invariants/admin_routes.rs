@@ -5,7 +5,7 @@ use hearth::identity::{
     CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::AppState;
-use hearth::protocol::web::{auth::issue_auth_cookies, CookieSecret};
+use hearth::protocol::web::{auth::session_cookies, CookieSecret};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -390,7 +390,7 @@ fn console_cookie(rig: &Rig, secret: &CookieSecret, caller: &Caller) -> String {
         .identity()
         .create_session(&caller.realm, &caller.id, &context);
     let session = session.expect("session").id().clone();
-    let cookies = issue_auth_cookies(secret, &caller.realm, &session, false);
+    let cookies = session_cookies(secret, &caller.realm, &session, false);
     let session = cookies.session_cookie.split(';').next().expect("cookie");
     format!("{session}; hearth_ui_csrf={CSRF}")
 }

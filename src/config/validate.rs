@@ -419,6 +419,33 @@ impl SecurityYaml {
         Ok(())
     }
 
+    pub fn validate_device_cookies(&self) -> Result<(), ConfigError> {
+        let max_days = crate::identity::realm_limits::MAX_DAYS;
+        let yaml = &self.device_cookies;
+        if !(1..=max_days).contains(&yaml.ttl_days) {
+            return Err(invalid(
+                "security.device_cookies.ttl_days",
+                &format!(
+                    "must be from 1 to {max_days}; set security.device_cookies.enabled: false \
+                     to turn device cookies off"
+                ),
+            ));
+        }
+        for (field, is_zero) in [
+            ("max_failures", yaml.max_failures == 0),
+            ("failure_window_secs", yaml.failure_window_secs == 0),
+            ("deny_list_capacity", yaml.deny_list_capacity == 0),
+        ] {
+            if is_zero {
+                return Err(invalid(
+                    &format!("security.device_cookies.{field}"),
+                    "must be >= 1",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn resolve_kdf_gate(&self) -> crate::identity::KdfGateConfig {
         let yaml = &self.password.kdf;

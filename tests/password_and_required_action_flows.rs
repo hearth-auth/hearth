@@ -147,7 +147,7 @@ impl Rig {
                 },
             )
             .expect("session");
-        let issued = web::auth::issue_auth_cookies(
+        let issued = web::auth::session_cookies(
             &CookieSecret::from_bytes(SECRET),
             realm,
             session.id(),

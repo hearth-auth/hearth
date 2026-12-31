@@ -1420,6 +1420,11 @@ identity_facade! {
             user_id: &UserId,
             password: CleartextPassword,
         ) -> Result<bool, IdentityError>;
+        fn verify_password_from_known_device(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            password: CleartextPassword,
+        ) -> Result<bool, IdentityError>;
         fn verify_totp_enrollment(
             realm_id: &RealmId,
             user_id: &UserId,

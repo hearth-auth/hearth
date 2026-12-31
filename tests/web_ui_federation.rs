@@ -548,7 +548,7 @@ fn callback_reads_the_state_cookie_from_any_cookie_field() {
 
 #[test]
 fn callback_revokes_the_prior_session_and_issues_a_new_one() {
-    use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
+    use hearth::protocol::web::auth::{session_cookies, SESSION_COOKIE};
 
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(Arc::clone(&stub));
@@ -570,7 +570,7 @@ fn callback_revokes_the_prior_session_and_issues_a_new_one() {
         .identity
         .create_session(&rig.realm_id, existing.id(), &SessionContext::default())
         .expect("prior session");
-    let prior_cookie = issue_auth_cookies(
+    let prior_cookie = session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         prior.id(),
@@ -1809,7 +1809,7 @@ fn session_cookie(rig: &Rig, user: &hearth::core::UserId) -> String {
             &hearth::identity::SessionContext::default(),
         )
         .expect("session");
-    let cookies = web::auth::issue_auth_cookies(
+    let cookies = web::auth::session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         session.id(),

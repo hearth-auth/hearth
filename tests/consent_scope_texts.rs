@@ -10,7 +10,7 @@ use hearth::identity::{
     ConsentGrant, ConsentKey, ConsentSurface, CreateUserRequest, DeviceAuthorizationRequest,
     SessionContext,
 };
-use hearth::protocol::web::auth::issue_auth_cookies;
+use hearth::protocol::web::auth::session_cookies;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 use hearth_test_support::browser::{body_text, hidden_fields, location, Browser};
@@ -134,7 +134,7 @@ async fn rig() -> Rig {
         tempfile::tempdir().expect("tempdir").keep(),
     ));
     let secret = CookieSecret::from_bytes([61u8; 32]);
-    let cookies = issue_auth_cookies(&secret, &realm, session.id(), false);
+    let cookies = session_cookies(&secret, &realm, session.id(), false);
     let mut browser = Browser::new(web::router(WebState::new(
         h.identity_arc(),
         h.rbac_arc(),

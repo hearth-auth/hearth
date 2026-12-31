@@ -152,8 +152,7 @@ impl EmbeddedIdentityEngine {
         // INVARIANT: no thread hashes while it holds this lock: a hash can wait for
         // a permit whose holder waits for the lock.
         let known = self.dummy_hashes.lock_unpoisoned().get(realm_id).cloned();
-        if let Some(hash) =
-            known.filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
+        if let Some(hash) = known.filter(|hash| !credentials::argon2_params_need_rehash(hash, &cfg))
         {
             return hash;
         }
@@ -449,9 +448,8 @@ impl EmbeddedIdentityEngine {
 
             let cred = Self::deserialize_credential(&cred_bytes)?;
             let credential_cfg = self.credential_config_for_realm(realm_id)?;
-            let (matches, upgraded) = under_one_permit(|| {
-                self.verify_and_upgrade(password, &cred, &credential_cfg)
-            })?;
+            let (matches, upgraded) =
+                under_one_permit(|| self.verify_and_upgrade(password, &cred, &credential_cfg))?;
             if let Some(upgraded) = upgraded {
                 if !self.write_if(
                     realm_id,
@@ -550,6 +548,29 @@ impl CredentialEngine for EmbeddedIdentityEngine {
                 self.emit_login_failed_audit(realm_id, user_id, &guess);
             }
             Err(_) => self.give_back_password_guess(realm_id, user_id),
+        }
+        answer
+    }
+
+    fn verify_password_from_known_device(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<bool, IdentityError> {
+        self.check_allowed_auth_method(realm_id, "password")?;
+        let answer = self.compare_password(realm_id, user_id, password);
+        if matches!(
+            answer,
+            Ok(false) | Err(IdentityError::InvalidCredential { .. })
+        ) {
+            self.audit_failed_sign_in(
+                realm_id,
+                Account::Known(user_id),
+                Step::First("password"),
+                "wrong_password_known_device",
+                None,
+            );
         }
         answer
     }

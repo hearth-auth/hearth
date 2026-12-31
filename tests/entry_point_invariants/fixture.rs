@@ -509,7 +509,7 @@ impl Fx {
             .identity()
             .create_session(realm, user, context)
             .expect("create session");
-        let cookies = web::auth::issue_auth_cookies(&self.secret, realm, session.id(), false);
+        let cookies = web::auth::session_cookies(&self.secret, realm, session.id(), false);
         let mut browser = self.browser(host);
         browser.accept_set_cookie(&cookies.session_cookie, "/ui/login");
         browser.accept_set_cookie(&cookies.csrf_cookie, "/ui/login");

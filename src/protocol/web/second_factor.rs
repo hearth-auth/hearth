@@ -590,8 +590,7 @@ async fn start_passkey_mfa_session(
         .await
     {
         Ok(session) => {
-            let cookies =
-                issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+            let cookies = issue_auth_cookies(state, realm.id(), &session, secure);
             state.set_current_realm(realm.id().clone());
             let location = pending.return_to.as_deref().unwrap_or("/ui");
             let mut response = Json(serde_json::json!({ "redirect": location })).into_response();

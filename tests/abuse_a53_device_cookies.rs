@@ -1,0 +1,376 @@
+use hearth_test_support::abuse_rig;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use abuse_rig::{password, wrong_password, Rig};
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
+use data_encoding::BASE64URL_NOPAD;
+use hearth::audit::{AuditAction, AuditQuery};
+use hearth::core::{Clock, FakeClock, Timestamp, UserId};
+use hearth::identity::KdfGateConfig;
+use tower::ServiceExt as _;
+
+const LOCKOUT_FAILURES: usize = 5;
+const PAST_THE_IP_WINDOW: i64 = 61_000_000;
+const DAY: i64 = 86_400_000_000;
+
+fn a_clock() -> Arc<FakeClock> {
+    Arc::new(FakeClock::new(Timestamp::from_micros(
+        1_900_000_000_000_000,
+    )))
+}
+
+async fn a_rig(security: &str) -> (Rig, Arc<FakeClock>) {
+    let clock = a_clock();
+    let rig = Rig::with_clock(security, false, Arc::clone(&clock) as Arc<dyn Clock>).await;
+    (rig, clock)
+}
+
+fn user_id(rig: &Rig, email: &str) -> UserId {
+    let user = rig.h.identity().get_user_by_email(&rig.realm, email);
+    user.expect("lookup").expect("user").id().clone()
+}
+
+fn is_locked(rig: &Rig, email: &str) -> bool {
+    let user = user_id(rig, email);
+    rig.h
+        .identity()
+        .login_lockout_remaining(&rig.realm, &user)
+        .is_some()
+}
+
+async fn guess(rig: &Rig, cookies: &str, email: &str, times: usize) {
+    for i in 0..times {
+        let (status, _, _) = rig
+            .ui_login_from(cookies, email, &wrong_password(), None)
+            .await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "wrong password {i}");
+    }
+}
+
+async fn lock_the_account(rig: &Rig, clock: &FakeClock, email: &str) {
+    clock.advance(PAST_THE_IP_WINDOW);
+    guess(rig, "", email, LOCKOUT_FAILURES).await;
+    assert!(is_locked(rig, email));
+    clock.advance(PAST_THE_IP_WINDOW);
+}
+
+async fn signs_in(rig: &Rig, cookies: &str, email: &str) -> bool {
+    let (status, headers, page) = rig.ui_login_from(cookies, email, &password(), None).await;
+    let signed_in = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .any(|line| line.as_bytes().starts_with(b"hearth_ui_session="));
+    let expected = if signed_in {
+        StatusCode::OK
+    } else {
+        StatusCode::UNAUTHORIZED
+    };
+    assert_eq!(status, expected, "{page}");
+    signed_in
+}
+
+fn totp_code(secret_base32: &str, now: Timestamp) -> String {
+    let secret = data_encoding::BASE32_NOPAD
+        .decode(secret_base32.as_bytes())
+        .expect("base32");
+    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA1_FOR_LEGACY_USE_ONLY, &secret);
+    let tag = aws_lc_rs::hmac::sign(&key, &(now.as_unix_secs() / 30).to_be_bytes());
+    let hash = tag.as_ref();
+    let offset = usize::from(hash[hash.len() - 1] & 0x0f);
+    let mut word = [0u8; 4];
+    word.copy_from_slice(&hash[offset..offset + 4]);
+    format!(
+        "{:06}",
+        (u32::from_be_bytes(word) & 0x7fff_ffff) % 1_000_000
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_completed_sign_in_sets_the_cookie() {
+    let (rig, _) = a_rig("{}").await;
+    let email = rig.create_user();
+
+    let (status, headers, _) = rig.ui_login_from("", &email, &password(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let cookie = rig.device_cookie(&headers).expect("device cookie");
+    let mut parts = cookie.split("; ");
+    let (name, value) = parts
+        .next()
+        .and_then(|pair| pair.split_once('='))
+        .expect("name=value");
+    assert_eq!(name, rig.device_cookie_name());
+    let mut attributes: Vec<_> = parts.collect();
+    attributes.sort_unstable();
+    assert_eq!(
+        attributes,
+        [
+            "HttpOnly",
+            "Max-Age=7776000",
+            "Path=/",
+            "SameSite=Lax",
+            "Secure"
+        ]
+    );
+
+    let raw = BASE64URL_NOPAD.decode(value.as_bytes()).expect("base64url");
+    let user = user_id(&rig, &email);
+    for secret in [
+        email.as_bytes(),
+        user.as_uuid().as_bytes(),
+        user.as_uuid().to_string().as_bytes(),
+    ] {
+        for text in [value.as_bytes(), &raw] {
+            assert!(!text.windows(secret.len()).any(|part| part == secret));
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_password_alone_sets_no_cookie_when_mfa_is_required() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let user = user_id(&rig, &email);
+    let identity = rig.h.identity();
+    let secret = identity
+        .enroll_totp(&rig.realm, &user)
+        .expect("enrol")
+        .secret_base32
+        .clone();
+    identity
+        .verify_totp_enrollment(&rig.realm, &user, &totp_code(&secret, clock.now()))
+        .expect("confirm the enrolment");
+    clock.advance(60_000_000);
+
+    let (status, headers, _) = rig.ui_login_from("", &email, &password(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rig.device_cookie(&headers), None);
+    let pending = headers
+        .get_all(header::SET_COOKIE)
+        .iter()
+        .filter_map(|line| line.to_str().ok())
+        .find(|line| line.starts_with("hearth_ui_mfa_pending="))
+        .and_then(|line| line.split(';').next())
+        .expect("the password step is done");
+
+    let response = rig
+        .web
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/ui/mfa-challenge")
+                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                .header(header::COOKIE, pending)
+                .body(Body::from(format!(
+                    "code={}",
+                    totp_code(&secret, clock.now())
+                )))
+                .expect("build POST"),
+        )
+        .await
+        .expect("oneshot");
+    assert_eq!(response.status(), StatusCode::OK);
+    assert!(
+        rig.device_cookie(response.headers()).is_some(),
+        "the second factor completes the sign-in"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_owner_signs_in_while_the_account_is_locked_by_an_attacker() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    lock_the_account(&rig, &clock, &email).await;
+
+    assert!(!signs_in(&rig, "", &email).await, "the lockout holds");
+    assert!(signs_in(&rig, &browser, &email).await);
+    assert!(
+        is_locked(&rig, &email),
+        "the owner's sign-in gives the attacker no fresh guesses"
+    );
+    assert!(!signs_in(&rig, "", &email).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_cookie_is_bound_to_the_address_in_its_normal_form() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    lock_the_account(&rig, &clock, &email).await;
+
+    let shouted = format!(" {} ", email.to_uppercase());
+    assert!(signs_in(&rig, &browser, &shouted).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_cookie_for_another_account_does_not_help() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let other = rig.known_browser(&rig.create_user()).await;
+    lock_the_account(&rig, &clock, &email).await;
+
+    assert!(!signs_in(&rig, &other, &email).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_forged_cookie_does_not_help() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    let (name, value) = browser.split_once('=').expect("name=value");
+    let mut raw = BASE64URL_NOPAD.decode(value.as_bytes()).expect("base64url");
+    *raw.last_mut().expect("tag") ^= 1;
+    let forged = format!("{name}={}", BASE64URL_NOPAD.encode(&raw));
+    lock_the_account(&rig, &clock, &email).await;
+
+    assert!(!signs_in(&rig, &forged, &email).await);
+    assert!(signs_in(&rig, &browser, &email).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_expired_cookie_does_not_help() {
+    let (rig, clock) = a_rig("device_cookies: { ttl_days: 2 }").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+
+    clock.advance(2 * DAY - 10 * PAST_THE_IP_WINDOW);
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(signs_in(&rig, &browser, &email).await);
+
+    clock.advance(10 * PAST_THE_IP_WINDOW);
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(!signs_in(&rig, &browser, &email).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_stolen_cookie_is_limited() {
+    let (rig, clock) = a_rig("device_cookies: { max_failures: 5 }").await;
+    let email = rig.create_user();
+    let stolen = rig.known_browser(&email).await;
+    let fresh = rig.known_browser(&email).await;
+
+    guess(&rig, &stolen, &email, 5).await;
+    assert!(
+        !is_locked(&rig, &email),
+        "a trusted attempt does not count for the lockout of the account"
+    );
+    let mut failures = AuditQuery::for_realm(rig.realm.clone());
+    failures.action = Some(AuditAction::LoginFailed);
+    let audited = rig.h.audit().query(&failures).expect("audit log").len();
+    assert_eq!(audited, 5, "each wrong password is audited");
+
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(!signs_in(&rig, &stolen, &email).await, "denied");
+    clock.advance(DAY);
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(!signs_in(&rig, &stolen, &email).await, "still denied");
+    assert!(
+        signs_in(&rig, &fresh, &email).await,
+        "another browser of the same account keeps its trust"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_correct_password_is_no_failure_of_the_cookie() {
+    let (rig, clock) = a_rig("device_cookies: { max_failures: 1 }").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    lock_the_account(&rig, &clock, &email).await;
+
+    for _ in 0..3 {
+        assert!(signs_in(&rig, &browser, &email).await);
+    }
+    guess(&rig, &browser, &email, 1).await;
+    assert!(!signs_in(&rig, &browser, &email).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_cookie_is_renewed_on_each_sign_in() {
+    let (rig, _) = a_rig("{}").await;
+    let email = rig.create_user();
+    let first = rig.known_browser(&email).await;
+
+    let (_, headers, _) = rig.ui_login_from(&first, &email, &password(), None).await;
+    let second = rig.device_cookie(&headers).expect("a new cookie");
+    assert!(!second.starts_with(&first), "{second}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_turned_off_sets_no_cookie() {
+    let (rig, _) = a_rig("device_cookies: { enabled: false }").await;
+    let email = rig.create_user();
+    let (status, headers, _) = rig.ui_login_from("", &email, &password(), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(rig.device_cookie(&headers), None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_refusals_look_the_same_with_and_without_the_cookie() {
+    let (rig, _) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+
+    let mut answers = Vec::new();
+    for (cookies, address) in [
+        ("", email.as_str()),
+        (browser.as_str(), email.as_str()),
+        ("", "nobody@example.com"),
+        (browser.as_str(), "nobody@example.com"),
+    ] {
+        let started = std::time::Instant::now();
+        let (status, headers, page) = rig
+            .ui_login_from(cookies, address, &wrong_password(), None)
+            .await;
+        assert!(started.elapsed() >= Duration::from_millis(500));
+        assert_eq!(headers.get(header::SET_COOKIE), None);
+        answers.push((status, page.replace(address, "")));
+    }
+    assert_eq!(answers[0].0, StatusCode::UNAUTHORIZED);
+    assert!(answers.iter().all(|answer| *answer == answers[0]));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a53_one_trusted_attempt_per_account_waits_at_a_time() {
+    assert!(hearth::identity::init_gate(KdfGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: Duration::from_millis(40),
+        trusted_max_queue_wait: Duration::from_secs(60),
+        ..KdfGateConfig::default()
+    }));
+    let (rig, _) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browsers = [
+        rig.known_browser(&email).await,
+        rig.known_browser(&email).await,
+    ];
+
+    let gate = hearth::identity::gate();
+    let permit = gate.admit().await.expect("the only permit");
+    let secret = password();
+    let release = async {
+        while !gate.under_pressure() {
+            tokio::task::yield_now().await;
+        }
+        drop(permit);
+    };
+    let ((first, _, _), (second, _, _), ()) = tokio::join!(
+        rig.ui_login_from(&browsers[0], &email, &secret, None),
+        rig.ui_login_from(&browsers[1], &email, &secret, None),
+        release
+    );
+    let mut statuses = [first, second];
+    statuses.sort_unstable();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::SERVICE_UNAVAILABLE],
+        "one attempt waits as trusted, the other one is shed as untrusted"
+    );
+    assert!(
+        signs_in(&rig, &browsers[1], &email).await,
+        "the place is free again"
+    );
+}

@@ -442,9 +442,7 @@ fn matches_hash(password: &[u8], hash_str: &str) -> Result<bool, IdentityError> 
             .is_ok())
     } else if alg_id == scrypt::ALG_ID {
         scrypt_params_within(&parsed)?;
-        Ok(scrypt::Scrypt
-            .verify_password(password, &parsed)
-            .is_ok())
+        Ok(scrypt::Scrypt.verify_password(password, &parsed).is_ok())
     } else {
         Err(IdentityError::InvalidInput {
             reason: format!("unsupported password hash algorithm: {alg_id}"),

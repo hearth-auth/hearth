@@ -158,7 +158,7 @@ async fn rig(totp: bool) -> Rig {
             .expect("activate totp");
         enrollment.secret_base32
     });
-    let issued = web::auth::issue_auth_cookies(
+    let issued = web::auth::session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         realm.id(),
         session.id(),

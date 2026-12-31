@@ -78,10 +78,10 @@ pub use engine::{
 pub use error::IdentityError;
 pub use facade::{IdentityFacade, MAX_IDENTITY_CALLS};
 pub use kdf_gate::{
-    admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfClass, KdfGate,
-    KdfGateConfig, KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT,
-    DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS, DEFAULT_KDF_NICE, DEFAULT_PRESSURE_WINDOW_SECS,
-    DEFAULT_TRUSTED_MAX_QUEUE_WAIT_MS, MAX_KDF_NICE,
+    admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfClass, KdfGate, KdfGateConfig,
+    KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
+    DEFAULT_KDF_NICE, DEFAULT_PRESSURE_WINDOW_SECS, DEFAULT_TRUSTED_MAX_QUEUE_WAIT_MS,
+    MAX_KDF_NICE,
 };
 pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
 pub use mfa_policy::{
@@ -158,7 +158,8 @@ pub use user_create_gate::{
 };
 pub use validation::fuzz_validate_redirect_uri;
 pub(crate) use validation::{
-    validate_cors_origin, validate_logout_uri, validate_realm_name, validate_redirect_uri,
+    validate_cors_origin, validate_email, validate_logout_uri, validate_realm_name,
+    validate_redirect_uri,
 };
 pub(crate) use webauthn::PASSKEY_ALGORITHMS;
 pub use webauthn::{
