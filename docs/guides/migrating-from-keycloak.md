@@ -105,7 +105,7 @@ hearth migrate keycloak \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of using the one from the export. Useful when you need a predictable realm ID to match pre-configured applications. |
-| `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
+| `--config <path>` | Read `security.key_encryption_key` and the password costs (`password_memory_cost` and `password_time_cost`, from `auth` or from the entry in `realms` with the name of the imported realm) from this `hearth.yaml`. A higher Argon2id cost raises the [import limit](./admin-api.md#bulk-import). `HEARTH_KEK` takes precedence for the key. |
 | `--dry-run` | Validate without writing (see Step 2). |
 
 The command prints the same migration report as the dry run, but this time all records are written to the store.
@@ -122,7 +122,7 @@ The Keycloak importer (`src/identity/migration/keycloak.rs`) processes:
 
 - **Realm** — name, ID, and basic configuration
 - **Users** — email, given name, family name, email-verified flag, enabled/disabled status
-- **Password credentials** — PBKDF2-SHA256 is preserved verbatim as a PHC string. Hearth verifies it natively without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id.
+- **Password credentials** — PBKDF2-SHA256 is preserved verbatim as a PHC string. Hearth verifies it natively without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id. A hash with more than 1,200,000 iterations (600,000 when the digest is longer than 32 bytes) is above the [import limit](./admin-api.md#bulk-import): the user is imported without a password, and the report names the user. Send that user a password email.
 - **Realm roles** — created and assigned to the users who held them in Keycloak
 - **OAuth clients** — exact redirect URIs (see [Redirect URIs](#redirect-uris)), sign-in with the authorization code, service accounts, and confidential/public designation. The clients that Keycloak makes for itself (`account`, `admin-cli` and others) and SAML clients are not imported
 - **Second factor** — an authenticator app (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret) keeps working when the export contains its secret

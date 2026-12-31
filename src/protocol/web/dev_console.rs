@@ -321,7 +321,7 @@ async fn sign_in(
         }
     };
     let secure = state.is_secure_request(&headers);
-    let cookies = issue_auth_cookies(&state.cookie_secret, &realm_id, session.id(), secure);
+    let cookies = issue_auth_cookies(&state, &realm_id, &session, secure);
     state.set_current_realm(realm_id.clone());
 
     let target = if account == "console" {

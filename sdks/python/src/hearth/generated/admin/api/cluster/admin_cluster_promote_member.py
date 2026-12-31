@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_cluster_error import AdminClusterError
 from ...models.admin_cluster_members import AdminClusterMembers
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -29,7 +30,7 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminClusterError | AdminClusterMembers | None:
+) -> AdminClusterError | AdminClusterMembers | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminClusterMembers.from_dict(response.json())
 
@@ -39,6 +40,11 @@ def _parse_response(
         response_400 = AdminClusterError.from_dict(response.json())
 
         return response_400
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if response.status_code == 403:
         response_403 = AdminClusterError.from_dict(response.json())
@@ -63,7 +69,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminClusterError | AdminClusterMembers]:
+) -> Response[AdminClusterError | AdminClusterMembers | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -75,8 +81,8 @@ def _build_response(
 def sync_detailed(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminClusterError | AdminClusterMembers]:
+    client: AuthenticatedClient,
+) -> Response[AdminClusterError | AdminClusterMembers | RpcStatus]:
     """Promote a learner to voter
 
      Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
@@ -90,7 +96,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminClusterError | AdminClusterMembers]
+        Response[AdminClusterError | AdminClusterMembers | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -107,8 +113,8 @@ def sync_detailed(
 def sync(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminClusterError | AdminClusterMembers | None:
+    client: AuthenticatedClient,
+) -> AdminClusterError | AdminClusterMembers | RpcStatus | None:
     """Promote a learner to voter
 
      Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
@@ -122,7 +128,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminClusterError | AdminClusterMembers
+        AdminClusterError | AdminClusterMembers | RpcStatus
     """
 
     return sync_detailed(
@@ -134,8 +140,8 @@ def sync(
 async def asyncio_detailed(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminClusterError | AdminClusterMembers]:
+    client: AuthenticatedClient,
+) -> Response[AdminClusterError | AdminClusterMembers | RpcStatus]:
     """Promote a learner to voter
 
      Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
@@ -149,7 +155,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminClusterError | AdminClusterMembers]
+        Response[AdminClusterError | AdminClusterMembers | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -164,8 +170,8 @@ async def asyncio_detailed(
 async def asyncio(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminClusterError | AdminClusterMembers | None:
+    client: AuthenticatedClient,
+) -> AdminClusterError | AdminClusterMembers | RpcStatus | None:
     """Promote a learner to voter
 
      Makes the caught-up learner a voter. Answers once the new voter set commits. A voter answers the
@@ -179,7 +185,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminClusterError | AdminClusterMembers
+        AdminClusterError | AdminClusterMembers | RpcStatus
     """
 
     return (

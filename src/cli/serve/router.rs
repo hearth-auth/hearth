@@ -79,6 +79,7 @@ pub(super) fn build_router(
     .with_config(Arc::new(config.clone()))
     .with_webhook(Arc::clone(&audit_chain.webhook_engine))
     .with_abuse_guards(Arc::clone(&guards.abuse_guards))
+    .with_device_cookies(&config.security.device_cookies)
     .with_export_rate_limiter(Arc::clone(&app_state.export_rate_limiter))
     .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
         &config.security,
@@ -91,7 +92,7 @@ pub(super) fn build_router(
             "loaded trusted_proxies"
         );
     }
-    web_state = web_state.with_trusted_proxies(guards.trusted_proxies);
+    web_state = with_agent_pages(web_state, config).with_trusted_proxies(guards.trusted_proxies);
 
     if let Some((bytes, content_type)) = custom_logo {
         web_state = web_state.with_custom_logo(bytes, content_type);
@@ -207,6 +208,13 @@ fn app_state(
     } else {
         app_state
     })
+}
+
+fn with_agent_pages(web_state: WebState, config: &Config) -> WebState {
+    let agents = config.agent_auth.capabilities.switches(config.dev_mode);
+    web_state
+        .with_agent_identity(agents.identity)
+        .with_agent_approval(agents.approval)
 }
 
 fn with_assets_css(web_state: WebState, assets_dir: &Path) -> WebState {

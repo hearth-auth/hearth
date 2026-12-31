@@ -13,6 +13,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::core::SessionId;
 use crate::identity::credentials::{self, CredentialConfig};
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate::under_one_permit;
 
 const TOTP_PERIOD: u64 = 30;
 
@@ -303,20 +304,10 @@ pub(crate) fn hash_recovery_codes(
     codes: &[String],
     config: &CredentialConfig,
 ) -> Result<Vec<Option<String>>, IdentityError> {
-    std::thread::scope(|s| {
-        let handles: Vec<_> = codes
+    under_one_permit(|| {
+        codes
             .iter()
-            .map(|code| {
-                s.spawn(|| {
-                    let hash = credentials::hash_raw_secret(code.as_bytes(), config)?;
-                    Ok(Some(hash))
-                })
-            })
-            .collect();
-
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("recovery code hash thread panicked"))
+            .map(|code| credentials::hash_raw_secret(code.as_bytes(), config).map(Some))
             .collect()
     })
 }
@@ -331,14 +322,16 @@ pub(crate) fn verify_recovery_code(
         .map(|c| c.to_ascii_uppercase())
         .collect::<String>()
         .into();
-    for (i, slot) in hashes.iter().enumerate() {
-        if let Some(hash) = slot {
-            if credentials::verify_raw_secret(code.as_bytes(), hash)? {
-                return Ok(Some(i));
+    under_one_permit(|| {
+        for (i, slot) in hashes.iter().enumerate() {
+            if let Some(hash) = slot {
+                if credentials::verify_raw_secret(code.as_bytes(), hash)? {
+                    return Ok(Some(i));
+                }
             }
         }
-    }
-    Ok(None)
+        Ok(None)
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]

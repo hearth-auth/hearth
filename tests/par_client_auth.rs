@@ -595,6 +595,7 @@ async fn an_argon2id_secret_is_verified_behind_the_kdf_gate() {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
         retry_after: Duration::from_secs(2),
+        ..KdfGateConfig::default()
     });
     assert!(installed, "init_gate must win the process-global OnceLock");
 

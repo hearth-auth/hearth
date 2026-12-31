@@ -349,14 +349,14 @@ async fn a40_only_probe_routes_skip_host_check() {
 #[test]
 fn a40_session_cookie_hardening_attributes() {
     use hearth::core::{RealmId, SessionId};
-    use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
+    use hearth::protocol::web::auth::{session_cookies, SESSION_COOKIE};
     use hearth::protocol::web::CookieSecret;
 
     let secret = CookieSecret::random();
     let realm = RealmId::generate();
     let session = SessionId::generate();
 
-    let secure = issue_auth_cookies(&secret, &realm, &session, true);
+    let secure = session_cookies(&secret, &realm, &session, true);
     let sc = secure.session_cookie;
     assert!(
         sc.starts_with(&format!("{SESSION_COOKIE}=")),
@@ -379,7 +379,7 @@ fn a40_session_cookie_hardening_attributes() {
         "session cookie must set Secure over TLS: {sc}"
     );
 
-    let insecure = issue_auth_cookies(&secret, &realm, &session, false);
+    let insecure = session_cookies(&secret, &realm, &session, false);
     let ic = insecure.session_cookie;
     assert!(
         ic.contains("HttpOnly"),

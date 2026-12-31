@@ -137,7 +137,7 @@ mod tests {
     use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
     #[test]
-    fn a_gap_from_a_lost_cluster_keeps_what_the_client_may_do_next() {
+    fn a_gap_after_a_change_never_says_that_nothing_was_written() {
         let of = |error: StorageError| {
             IdentityError::from(AuditGap {
                 action: AuditAction::SessionRevoked,
@@ -153,7 +153,8 @@ mod tests {
         };
         for (error, class) in [
             (unknown, RetryClass::OutcomeUnknown),
-            (unavailable, RetryClass::Unavailable),
+            (unavailable, RetryClass::OutcomeUnknown),
+            (StorageError::DiskFull, RetryClass::OutcomeUnknown),
         ] {
             let error = of(error);
             assert!(

@@ -45,11 +45,19 @@ with the owning `RealmId`, except signing keys which live in the **system realm*
 | Live-session index | `ses:live:{session_uuid}` | empty | One entry per session that is not revoked; no PII |
 | Session created-time index | `ses:ct:a:{created_time}{session_uuid}`, `ses:ct:d:{created_time}{session_uuid}` | empty | Two entries per session that is not revoked (oldest-first and newest-first order of the admin session list); the key holds the session creation time; no PII |
 
+**Device cookie.** After a completed sign-in on the hosted pages, the browser gets the first-party
+cookie `__Host-hearth_device_<realm-id>`. It is used only to protect sign-in: Hearth recognises a browser
+from which this account signed in before. It holds a random number, the time of issue, a keyed hash (HMAC)
+of the user's email address and a signature. It holds no readable email address or user id, and the server
+stores no record of it; the node keeps the random number in memory only after wrong passwords. The browser
+keeps the cookie for `security.device_cookies.ttl_days` (90 days), also after a sign-out. Name it in your
+privacy notice, or turn it off with `security.device_cookies.enabled: false`.
+
 ### 1.4 MFA Secrets
 
 | Category | Storage Key | Format | Notes |
 |----------|-------------|--------|-------|
-| TOTP secret + recovery codes | `mfa:totp:{user_uuid}` | JSON | Contains base32 TOTP shared secret and recovery-code **hashes** (Argon2id); plaintext codes returned once at enrollment, never persisted |
+| TOTP secret + recovery codes | `mfa:totp:{user_uuid}` | JSON | Contains the TOTP shared secret, **encrypted** (AES-256-GCM), and recovery-code **hashes** (Argon2id); plaintext codes returned once at enrollment, never persisted |
 | WebAuthn credential | `webauthn:cred:{user_uuid}:{credential_id_b64url}` | JSON | Credential ID, public key (COSE), counter, AAGUID, attestation statement, `rp_id`, `user_handle`, created_at |
 | WebAuthn discoverable index | `webauthn:disc:{credential_id_b64url}` | JSON (`UserId`) | Maps credential ID → user; supports username-less assertion |
 | Email OTP (in-flight) | `email:pending_otp:{nonce_hex}` | JSON | HMAC of recipient + code, expiry, attempt count; nonce is 128-bit CSPRNG; 10-min lifetime |
@@ -107,7 +115,7 @@ Signing keys are **never realm-scoped** — they live in the system realm
 
 ### 1.9 Audit Events
 
-Stored as a SHA-256 hash chain under `audit:evt:{realm_uuid}:{seq}:{idx}` (see
+Stored as a hash chain (HMAC-SHA256) under `audit:evt:{timestamp}{seq}{event_uuid}` (see
 [§6](#6-audit-log-data) for field details).
 
 ---
@@ -119,8 +127,8 @@ Stored as a SHA-256 hash chain under `audit:evt:{realm_uuid}:{seq}:{idx}` (see
 | Data | Algorithm | Notes |
 |------|-----------|-------|
 | Passwords | Argon2id, 19 MiB memory, 2 iterations, 1 parallelism | OWASP 2023 parameters; stored in PHC format |
-| Passwords (Bcrypt import) | Bcrypt (`$2y$`/`$2b$`) | Verify-only; upgraded to Argon2id on next `change_password` |
-| Passwords (Keycloak import) | PBKDF2-HMAC-SHA256 | Verify-only; upgraded to Argon2id on next `change_password` |
+| Passwords (Bcrypt import) | Bcrypt (`$2y$`/`$2b$`) | Verify-only; upgraded to Argon2id at the next sign-in with the password |
+| Passwords (Keycloak import) | PBKDF2-HMAC-SHA256 | Verify-only; upgraded to Argon2id at the next sign-in with the password |
 | OAuth client secrets (Hearth-generated) | SHA-256 | 256-bit CSPRNG secret; stored as `$hearth-sha256$v=1$…`. Used by DCR (`POST /register`), the console, and secret regeneration |
 | OAuth client secrets (caller-chosen) | Argon2id | Same parameters as passwords. `hearth.yaml`, migration import, and any secret stored before the SHA-256 format existed |
 | TOTP recovery codes | Argon2id | Plaintext returned once at enrollment |
@@ -133,20 +141,23 @@ All hash comparisons use constant-time equality (`subtle::ConstantTimeEq`).
 
 ### 2.2 What is Encrypted
 
-Hearth does **not** apply application-level encryption to WAL/SST files.
-Operators requiring encryption-at-rest MUST use OS-level or disk-level
-encryption (e.g., dm-crypt/LUKS, encrypted volumes, or cloud provider disk
-encryption).  The WAL itself provides integrity via CRC-32 framing but not
-confidentiality.
+Hearth encrypts its WAL and SST files with AES-256-GCM. Each file has its own
+data key. A key-encryption key (KEK) in `hearth.keys` wraps the data keys, and
+`HEARTH_MASTER_KEY` encrypts that file. So a copy of the data directory is
+unreadable without the master key. One KEK covers all realms
+([Security Model](security-model.md)). Some secrets are encrypted a second time
+inside the store: signing keys with `HEARTH_KEK`, and TOTP secrets with a key of
+the realm.
 
-### 2.3 What is Plaintext in Storage
+### 2.3 What is Plaintext Inside the Encrypted Store
+
+The server and anyone who holds the master key can read these values.
 
 | Data | Location | Rationale |
 |------|----------|-----------|
 | Email address | `usr:id:…` value and `usr:email:…` key | Required for login lookup; must be readable |
 | Display name, first/last name | `usr:id:…` | Required for ID token claims |
 | Session IP address and user-agent | `ses:id:…` | Required for session management UI and audit |
-| TOTP shared secret | `mfa:totp:…` (base32 string) | Required for server-side TOTP validation (RFC 6238 requires knowing the secret) |
 | WebAuthn public key | `webauthn:cred:…` | Public key by definition; required for assertion verification |
 | Organization name, slug | `org:id:…` | Non-sensitive metadata |
 | Invitee email | `orgi:id:…` | Required to match against arriving users |
@@ -170,46 +181,49 @@ their memory when dropped.  They do **not** implement `Debug`, `Display`, or
 
 ## 3. Access Controls
 
-All admin endpoints require a valid `Authorization: Bearer <token>` with
-`admin` role in the realm (or a system-level admin token from
-`POST /admin/bootstrap` in dev mode, on a binary built with the opt-in
-`dev-endpoints` cargo feature).
+All admin endpoints require two headers: `X-Realm-ID` with the UUID of the
+realm, and `Authorization: Bearer <token>` with an access token of that realm.
+The user of the token must hold an admin permission that covers the endpoint:
+`hearth.admin`, or a narrower one such as `hearth.users.admin`. The operators of the system
+realm read tenant data in the admin console, where each page checks their rights.
 
 ### 3.1 User PII Endpoints
 
 | Endpoint | PII Exposed | Auth Required |
 |----------|-------------|---------------|
-| `GET /admin/realms/{rid}/users` | `email`, `display_name`, `first_name`, `last_name`, `status`, `created_at` | Admin bearer token |
-| `GET /admin/realms/{rid}/users/{id}` | Full user record including all name fields, `attributes`, `email_verified` | Admin bearer token |
-| `POST /admin/realms/{rid}/users` | Accepts email + name + optional password (hashed before storage) | Admin bearer token |
-| `PATCH /admin/realms/{rid}/users/{id}` | Updates user fields | Admin bearer token |
-| `DELETE /admin/realms/{rid}/users/{id}` | Triggers deletion + 90-day email tombstone (see §5) | Admin bearer token |
-| `GET /admin/realms/{rid}/users/{id}/sessions` | Session list including `ip_address` and `user_agent_raw` | Admin bearer token |
-| `DELETE /admin/realms/{rid}/users/{id}/sessions/{sid}` | Session revocation | Admin bearer token |
-| `GET /admin/realms/{rid}/users/{id}/credentials` | Credential metadata: algorithm, created_at — **hash value is `[REDACTED]` in all serialized output** | Admin bearer token |
-| `POST /admin/realms/{rid}/users/{id}/set-password` | Accepts plaintext password; hashes immediately, discards plaintext | Admin bearer token |
+| `GET /admin/users` | `email`, name fields, `status`, `created_at` of each user | Admin bearer token |
+| `GET /admin/users/export` | All users of the realm in one answer | Admin bearer token with `hearth.export` |
+| `GET /admin/users/{id}` | One user record with name fields and `attributes` | Admin bearer token |
+| `POST /admin/users` | Accepts email and names | Admin bearer token |
+| `PATCH /admin/users/{id}` | Updates user fields | Admin bearer token |
+| `DELETE /admin/users/{id}` | Triggers deletion + 90-day email tombstone (see §5) | Admin bearer token |
+| `GET /admin/users/{id}/sessions` | Session list including `ip_address` and `device_label` | Admin bearer token |
+| `DELETE /admin/sessions/{id}` | Session revocation | Admin bearer token |
+| `POST /admin/users/{id}/password-email` | Sends a link to set or reset the password | Admin bearer token |
+
+No endpoint returns a password hash.
 
 ### 3.2 Organization and Invitation Endpoints
 
 | Endpoint | PII Exposed | Auth Required |
 |----------|-------------|---------------|
-| `GET /admin/realms/{rid}/orgs` | Organization names, slugs | Admin bearer token |
-| `GET /admin/realms/{rid}/orgs/{id}/members` | User IDs + membership roles | Admin bearer token |
-| `GET /admin/realms/{rid}/orgs/{id}/invitations` | Invitee **email addresses**, invitation status, expiry | Admin bearer token |
+| `GET /admin/organizations` | Organization names, slugs | Admin bearer token |
+| `/ui/admin/realms/{realm}/organizations/{id}` | Members and invitations with their **email addresses** | Admin console session |
 
 ### 3.3 Authenticated User Self-Service Endpoints
 
 | Endpoint | PII Exposed | Auth Required |
 |----------|-------------|---------------|
-| `GET /v1/me` | Caller's own profile | Valid session token |
-| `GET /v1/me/permissions` | Caller's own RBAC permissions | Valid session token |
-| `GET /v1/me/sessions` | Caller's own session list (includes IP/UA) | Valid session token |
+| `GET /realms/{realm}/userinfo` | The claims of the caller that the scopes of the token release | Access token |
+| `GET /realms/{realm}/v1/me/permissions` | Caller's own RBAC permissions | Access token |
+| `/ui/account` | Caller's own profile | Browser session |
+| `/ui/account/sessions` | Caller's own session list | Browser session |
 
 ### 3.4 Audit Log Endpoints
 
 | Endpoint | PII Exposed | Auth Required |
 |----------|-------------|---------------|
-| `GET /admin/realms/{rid}/audit-log` | `actor` (user ID), `resource_id`, `metadata` (may include IP — see §6) | Admin bearer token |
+| `GET /admin/audit` | `actor` (user ID), `resource_id`, `metadata` (may include IP — see §6) | Admin bearer token |
 
 ---
 
@@ -218,7 +232,7 @@ All admin endpoints require a valid `Authorization: Bearer <token>` with
 | Item | Notes |
 |------|-------|
 | Plaintext passwords | Never written to WAL, logs, or any in-process data structure that outlives the hashing operation |
-| Plaintext OAuth / OIDC tokens | Bearer tokens are JWTs validated by signature + WAL-side counter; refresh tokens, auth codes, and one-time tokens stored as SHA-256 hashes only |
+| Plaintext OAuth / OIDC tokens | Access tokens are signed JWTs; refresh tokens, auth codes, and one-time tokens stored as SHA-256 hashes only |
 | Plaintext TOTP recovery codes | Returned once at enrollment, then discarded; only Argon2id hashes stored |
 | Plaintext invitation tokens | SHA-256 hash stored; plaintext delivered by email only |
 | Signing key material outside the system realm | Signing keys are scoped exclusively to the system realm WAL; tenant realm scans cannot reach them |
@@ -228,7 +242,7 @@ All admin endpoints require a valid `Authorization: Bearer <token>` with
 
 ## 5. 90-Day Email Tombstone (A-20)
 
-When a user account is deleted (`DELETE /admin/realms/{rid}/users/{id}` or
+When a user account is deleted (`DELETE /admin/users/{id}` or
 equivalent), Hearth writes a **`StoredEmailReservation`** record:
 
 ```
@@ -282,7 +296,7 @@ The next full compaction then drops the deleted data from the files.
 
 ### Behavior on Realm Deletion
 
-When a realm is deleted (`DELETE /admin/realms/{id}` or via `hearth migrate`),
+When a realm is deleted (`DELETE /admin/realms/{id}` or `hearth realm delete`),
 the cascade sweep **explicitly purges `email:reserved:` keys** along with the
 users, sessions, credentials, and OAuth artifacts.  No email tombstone survives
 a realm deletion — the residual PII lifetime is bounded by the realm's
@@ -331,17 +345,18 @@ completeness so operators can verify storage cleanliness via prefix scans.
   "resource_id":     String,   // UUID of the affected entity — PII (target identifier)
   "timestamp":       i64,      // Unix microseconds
   "metadata":        Object?,  // free-form JSON — see §6.3
-  "integrity_hash":  String    // SHA-256 chain link
+  "integrity_hash":  String    // HMAC-SHA256 chain link
 }
 ```
 
 The audit log forms a **hash chain**: each event's `integrity_hash` is
-`SHA-256(prev_hash || event_payload)`, seeded from `"genesis"` per realm.
+`HMAC-SHA256(realm_audit_key, prev_hash || event_payload)`, seeded from
+`"genesis"` per realm. Each realm has its own key.
 This makes tampering detectable.
 
 **Default retention:** 90 days (configurable via `realms.<name>.audit.retention_days` in
-`hearth.yaml`; see [`auditing.md`](auditing.md)).  Log pruning intentionally
-breaks the hash chain for pruned entries.
+`hearth.yaml`; see [`auditing.md`](auditing.md)).  Pruning deletes the oldest events
+and stores a new start of the chain, so the kept events still verify.
 
 ### 6.2 AuditAction Variants
 
@@ -353,12 +368,16 @@ The following action types are recorded.  PII-sensitive actions are marked **★
 | | `UserUpdated` ★ | Same; `metadata` may include changed field names |
 | | `UserDeleted` ★ | `resource_id` = deleted user ID |
 | | `CredentialSet` ★ | `resource_id` = user ID; no credential data in metadata |
-| | `EmailVerified` ★ | `resource_id` = user ID |
-| Sessions | `SessionCreated` ★ | `resource_id` = session ID; `metadata` may include `{"ip": "…"}` |
+| | `EmailChangeInitiated/Confirmed` ★ | `resource_id` = user ID |
+| | `InvitationCreated` ★ | `metadata` includes the invited `email` |
+| Sign-ins | `LoginFailed/LoginLocked` ★ | `metadata` includes `ip` |
+| | `IpLoginLimitExceeded` ★ | `metadata` and `resource_id` include the IP address |
+| | `AbuseDetected` ★ | `metadata` can include `ip` and the typed `username` |
+| Sessions | `SessionCreated` ★ | `resource_id` = session ID; `metadata` may include `ip` and `ua` |
 | | `SessionRevoked` ★ | `resource_id` = session ID |
 | | `SessionsRevoked` ★ | `metadata` = `{"user_id":"…","count":N,"trigger":"…"}` |
 | | `SessionEvicted` | `metadata` = `{"user_id":"…","session_id":"…","reason":"…"}` |
-| Tokens | `TokenIssued` | `resource_id` = session ID; no token material |
+| Tokens | `TokenIssued` ★ | `resource_id` = session ID; `metadata` may include `ip` and `ua`; no token material |
 | | `TokenRefreshed` | `resource_id` = session ID |
 | Realms | `RealmCreated/Updated/Deleted` | `resource_id` = realm ID |
 | RBAC | `RoleAssigned/Revoked` ★ | `resource_id` = user ID; `metadata` = `{"role":"…"}` |
@@ -366,7 +385,8 @@ The following action types are recorded.  PII-sensitive actions are marked **★
 | | `GroupMemberRoleChanged` ★ | `metadata` = `{"previous_role":"…","new_role":"…"}` |
 | OAuth | `ConsentGranted/Denied/Revoked` ★ | `resource_id` = user ID; `metadata` = `{"client_id":"…"}` |
 | Federation | `FederationJitProvisioned` ★ | `resource_id` = new user ID |
-| | `SamlLoginInitiated/Completed/Rejected` | `resource_id` = session or ticket ID |
+| | `SamlLoginInitiated/Completed` | `resource_id` = session or ticket ID |
+| | `SamlLoginFailed` ★ | `metadata` includes `ip` |
 | Orgs | `OrgCreated/Updated/Deleted` | `resource_id` = org ID |
 
 ### 6.3 PII in the Metadata Field
@@ -377,7 +397,10 @@ codebase that may contain PII are:
 
 | Metadata key | PII type | Appears in |
 |--------------|----------|-----------|
-| `ip` | IP address | `SessionCreated` |
+| `ip` | IP address | `SessionCreated`, `TokenIssued`, `LoginFailed`, `LoginLocked`, `IpLoginLimitExceeded` (also in `resource_id`), `SamlLoginFailed`, `AbuseDetected` |
+| `ua` | User agent of the browser or app | `SessionCreated`, `TokenIssued` |
+| `username` | The name typed at the sign-in, often an email address | `AbuseDetected` |
+| `email` | Email address | `InvitationCreated` |
 | `user_id` | User identifier | `SessionsRevoked`, `SessionEvicted` |
 | `session_id` | Session identifier | `SessionEvicted` |
 | `member_id` | User identifier | `GroupMemberAdded/Removed/RoleChanged` |
@@ -397,11 +420,12 @@ redact metadata.
 | Email address | Yes | Plaintext (normalized) | `usr:id:…`, `usr:email:…` key |
 | Password | Yes | Argon2id PHC hash | `cred:user:…` |
 | Plaintext password | **No** | — | Discarded after hashing |
-| TOTP secret | Yes | Plaintext base32 | `mfa:totp:…` |
+| TOTP secret | Yes | Encrypted (AES-256-GCM, key of the realm) | `mfa:totp:…` |
 | TOTP recovery codes | Yes | Argon2id hashes | `mfa:totp:…` |
 | WebAuthn public key | Yes | COSE JSON | `webauthn:cred:…` |
-| Session token (JWT) | **No** | — | JWT verified by signature + WAL counter |
+| Session token (JWT) | **No** | — | JWT verified by its signature and a lookup of the session record |
 | Session record (IP, UA) | Yes | Plaintext JSON | `ses:id:…` |
+| Device cookie | **No** (browser only) | Keyed hash of the email address, random number, time, signature | `__Host-hearth_device_…` cookie — 90 days |
 | OAuth client secret | Yes | SHA-256 (Hearth-generated) or Argon2id (caller-chosen) hash | `oauth:client:…` |
 | OAuth bearer / refresh tokens | **No** | — | Only SHA-256 hash of refresh stored |
 | Auth codes, magic links, reset tokens | Yes (hash only) | SHA-256 | Key-addressed |

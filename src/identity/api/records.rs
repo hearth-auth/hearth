@@ -21,6 +21,12 @@ pub trait RecordEngine: Send + Sync {
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError>;
 
+    fn check_importable_hash(
+        &self,
+        realm_id: &RealmId,
+        phc_string: &str,
+    ) -> Result<(), IdentityError>;
+
     fn import_user(
         &self,
         realm_id: &RealmId,

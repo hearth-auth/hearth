@@ -37,6 +37,7 @@ class AdminCreateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRole
      */
@@ -47,18 +48,21 @@ class AdminCreateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         if (is_null($contentType) === false && (201 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRole', 'json');
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (413 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException($response);
+        if (is_null($contentType) === false && (413 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

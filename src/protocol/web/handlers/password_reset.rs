@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::core::FormSecret;
 use crate::identity::Realm;
-use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
+use crate::identity::{gate_for_realm, CleartextPassword, IdentityError, KdfGateError};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::link_token;
@@ -640,8 +640,8 @@ async fn reset_password_submit_gated(
     };
     let shed_state = Arc::clone(&state);
     let retry_url = format!("{}/reset-password", prepared.action_prefix);
-    match gate()
-        .admitted(reset_password_submit_impl(state, form, prepared))
+    match gate_for_realm(prepared.realm.id())
+        .admitted(Box::pin(reset_password_submit_impl(state, form, prepared)))
         .await
     {
         Ok(resp) => resp,

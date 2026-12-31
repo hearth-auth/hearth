@@ -2,7 +2,7 @@ use std::path::Path;
 
 use super::unfinished::{restore, restore_with, rows, write_archive, Source};
 use super::*;
-use crate::identity::RegisterClientRequest;
+use crate::identity::{CreateCrossRealmPolicyRequest, RegisterClientRequest};
 use crate::webhook::CreateWebhookRequest;
 
 const SP: &str = "https://auth.example.com/saml";
@@ -74,11 +74,23 @@ fn a_dry_run_counts_what_the_restore_then_does() {
             event_filters: Vec::new(),
         })
         .expect("webhook");
+    for capability in ["hearth.admin", "agents:read"] {
+        let policy = CreateCrossRealmPolicyRequest {
+            source_realm_id: RealmId::new(uuid::Uuid::nil()),
+            allowed_capabilities: vec![capability.to_string()],
+            expires_in_secs: None,
+        };
+        rig.identity
+            .create_cross_realm_policy(realm, &policy)
+            .expect("trust policy");
+    }
     let path = source.archive("a.bak");
 
     for mode in [RestoreMode::Skip, RestoreMode::Merge] {
         let target = make_rig();
         dry_run_then_restore(&target, realm, &path, &mode);
+        let policies = target.identity.list_cross_realm_policies(realm);
+        assert_eq!(policies.expect("policies").len(), 2);
         dry_run_then_restore(&target, realm, &path, &mode);
         target.identity.delete_user(realm, ada).expect("delete");
         target.webhooks.delete(realm, &hook.id).expect("delete");

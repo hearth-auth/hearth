@@ -316,12 +316,21 @@ fn a_restore_names_the_user_whose_password_the_server_refuses_to_verify() {
     let digest = "A".repeat(43);
     let costly = format!("$argon2id$v=19$m=4194304,t=100,p=1$c29tZXNhbHQ${digest}");
     let normal = format!("$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ${digest}");
-    let lines = user(1, &costly) + &user(2, &normal);
+    let above_the_import_limit = [
+        format!("$argon2id$v=19$m=262144,t=4,p=1$c29tZXNhbHQ${digest}"),
+        format!("$scrypt$ln=18,r=8,p=1$c29tZXNhbHQ${digest}"),
+        format!("$pbkdf2-sha256$i=1500000$c29tZXNhbHQ${digest}"),
+        format!("$2b$14${}", "u".repeat(53)),
+    ];
+    let mut lines = user(1, &costly) + &user(2, &normal);
+    for (i, hash) in (3..).zip(&above_the_import_limit) {
+        lines += &user(i, hash);
+    }
     let rig = make_rig();
 
     let (report, realm, _) = restore_users(&rig, &lines, RestoreMode::Skip);
 
-    assert_eq!((report.users.created, report.users.errored), (2, 0));
+    assert_eq!((report.users.created, report.users.errored), (6, 0));
     let listed: Vec<_> = report
         .conflicts
         .iter()

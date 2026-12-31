@@ -518,4 +518,5 @@ async fn the_realm_in_the_address_decides() {
         .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(reply.json["error"], "realm_not_found");
+    assert_eq!(reply.json["error_code"], "HEARTH_NOT_FOUND");
 }

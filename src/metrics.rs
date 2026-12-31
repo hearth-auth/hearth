@@ -9,6 +9,7 @@ use prometheus::{
 
 mod cluster_state;
 mod groups;
+mod kdf_pressure;
 
 pub use cluster_state::ClusterState;
 
@@ -166,6 +167,8 @@ pub struct Metrics {
 
     pub kdf_admin_shed_total: Counter,
 
+    pub kdf_trusted_admitted_total: Counter,
+
     pub user_create_in_flight: Gauge,
 
     pub user_create_permits: IntGauge,
@@ -320,6 +323,7 @@ impl Metrics {
             kdf_compute_seconds: kdf.compute_seconds,
             kdf_shed_total: kdf.shed_total,
             kdf_admin_shed_total: kdf.admin_shed_total,
+            kdf_trusted_admitted_total: kdf.trusted_admitted_total,
             user_create_in_flight: write_admission.user_create_in_flight,
             user_create_permits: write_admission.user_create_permits,
             user_create_queue_wait_seconds: write_admission.user_create_queue_wait_seconds,

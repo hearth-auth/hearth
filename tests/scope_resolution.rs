@@ -8,7 +8,7 @@ use hearth::identity::{
     CreateOrganizationRequest, CreateUserRequest, IdentityError, OrganizationRole,
     TokenExchangeRequest, TokenIntrospectionRequest,
 };
-use hearth::protocol::web::auth::issue_auth_cookies;
+use hearth::protocol::web::auth::session_cookies;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 
@@ -206,7 +206,7 @@ impl Fixture {
             std::env::temp_dir(),
         );
         let secret = CookieSecret::random();
-        let cookies = issue_auth_cookies(&secret, &self.realm, session.id(), false);
+        let cookies = session_cookies(&secret, &self.realm, session.id(), false);
         let app = web::router(
             WebState::new(
                 self.h.identity_arc(),

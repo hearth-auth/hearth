@@ -501,6 +501,16 @@ pub async fn admin_user_reset_mfa_codes(
             "This user has no MFA, so there are no recovery codes to reset.",
             "error",
         ),
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            super::super::handlers::kdf_shed_html_response(
+                &state,
+                retry_after,
+                Some(format!(
+                    "/ui/admin/realms/{}/users/{user_id}",
+                    target.0.name()
+                )),
+            )
+        }
         Err(e) => {
             tracing::warn!(error = %e, "admin reset_mfa_codes failed");
             back_to_user(

@@ -13,7 +13,7 @@ use crate::abuse::detector::{
     DetectorOutcome, DistributedAttackDetector, OutboundVolumeShield, VolumeShieldConfig,
     VolumeShieldOutcome,
 };
-use crate::core::{rate_limit_key, CidrPolicy, ExpiringMap, LimiterClock};
+use crate::core::{rate_limit_key, CidrPolicy, ExpiringMap, LimiterClock, RealmId};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PreAuthVerdict {
@@ -26,6 +26,7 @@ pub enum PreAuthVerdict {
 pub enum ChallengeGuard {
     A3,
     A16,
+    A54,
 }
 
 impl ChallengeGuard {
@@ -34,6 +35,7 @@ impl ChallengeGuard {
         match self {
             Self::A3 => "a3",
             Self::A16 => "a16",
+            Self::A54 => "a54",
         }
     }
 }
@@ -58,6 +60,7 @@ pub struct AbuseGuardsConfig {
     pub detector: Option<DetectorConfig>,
     pub volume_shield: Option<VolumeShieldConfig>,
     pub agg_cap: Option<CrossRealmAggCapConfig>,
+    pub kdf_pressure: bool,
 }
 
 pub struct AbuseGuards {
@@ -65,6 +68,7 @@ pub struct AbuseGuards {
     detector: DistributedAttackDetector,
     volume_shield: OutboundVolumeShield,
     agg_cap: CrossRealmAggregationCap,
+    kdf_pressure: bool,
     captcha: Option<Arc<dyn CaptchaProvider>>,
     audit_limiter: Mutex<ExpiringMap<u64, Instant>>,
 }
@@ -104,6 +108,7 @@ impl AbuseGuards {
                 CrossRealmAggregationCap::disabled,
                 CrossRealmAggregationCap::new,
             ),
+            kdf_pressure: config.kdf_pressure,
             captcha: None,
             audit_limiter: audit_limiter(),
         }
@@ -163,15 +168,17 @@ impl AbuseGuards {
     pub fn should_audit_challenge(
         &self,
         challenge: &Challenge,
+        realm_id: &RealmId,
         ip: IpAddr,
         username: Option<&str>,
     ) -> bool {
-        self.should_audit_challenge_at(challenge, ip, username, Instant::now())
+        self.should_audit_challenge_at(challenge, realm_id, ip, username, Instant::now())
     }
 
     fn should_audit_challenge_at(
         &self,
         challenge: &Challenge,
+        realm_id: &RealmId,
         ip: IpAddr,
         username: Option<&str>,
         now: Instant,
@@ -179,12 +186,17 @@ impl AbuseGuards {
         let window = match challenge.guard {
             ChallengeGuard::A3 => self.detector.window(),
             ChallengeGuard::A16 => self.challenge.window(),
+            ChallengeGuard::A54 => challenge.retry_after,
         }
         .max(Duration::from_secs(1));
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         challenge.guard.hash(&mut hasher);
-        rate_limit_key(ip).hash(&mut hasher);
-        username.hash(&mut hasher);
+        if challenge.guard == ChallengeGuard::A54 {
+            realm_id.hash(&mut hasher);
+        } else {
+            rate_limit_key(ip).hash(&mut hasher);
+            username.hash(&mut hasher);
+        }
         self.limit_audit(hasher.finish(), window, now)
     }
 
@@ -266,6 +278,15 @@ impl AbuseGuards {
             }),
             None => PreAuthVerdict::Allow,
         }
+    }
+
+    #[must_use]
+    pub fn kdf_pressure_challenge(&self, window: Duration) -> Option<Challenge> {
+        (self.kdf_pressure && self.captcha.is_some()).then_some(Challenge {
+            guard: ChallengeGuard::A54,
+            reason: "a54_kdf_pressure",
+            retry_after: window,
+        })
     }
 
     pub fn record_login_failure(&self, ip: Option<IpAddr>) {
@@ -535,17 +556,24 @@ mod tests {
     #[test]
     fn challenge_audit_is_written_once_per_key_per_window() {
         let guards = a3_guards();
-        let src = ip(198, 51, 100, 37);
+        let (src, realm) = (ip(198, 51, 100, 37), RealmId::generate());
         let challenge = Challenge {
             guard: ChallengeGuard::A3,
             reason: "test",
             retry_after: Duration::from_secs(1),
         };
         let t0 = Instant::now();
-        assert!(guards.should_audit_challenge_at(&challenge, src, Some("a@example.com"), t0));
+        assert!(guards.should_audit_challenge_at(
+            &challenge,
+            &realm,
+            src,
+            Some("a@example.com"),
+            t0
+        ));
         assert!(
             !guards.should_audit_challenge_at(
                 &challenge,
+                &realm,
                 src,
                 Some("a@example.com"),
                 t0 + Duration::from_secs(1)
@@ -555,6 +583,7 @@ mod tests {
         assert!(
             guards.should_audit_challenge_at(
                 &challenge,
+                &realm,
                 src,
                 Some("b@example.com"),
                 t0 + Duration::from_secs(1)
@@ -566,18 +595,40 @@ mod tests {
             ..challenge.clone()
         };
         assert!(
-            guards.should_audit_challenge_at(&a16, src, Some("a@example.com"), t0),
+            guards.should_audit_challenge_at(&a16, &realm, src, Some("a@example.com"), t0),
             "another guard is another key"
         );
         assert!(
             guards.should_audit_challenge_at(
                 &challenge,
+                &realm,
                 src,
                 Some("a@example.com"),
                 t0 + Duration::from_secs(300)
             ),
             "the next window writes again"
         );
+    }
+
+    #[test]
+    fn a_pressure_challenge_is_audited_once_per_realm_per_window() {
+        let guards = a3_guards();
+        let realm = RealmId::generate();
+        let challenge = Challenge {
+            guard: ChallengeGuard::A54,
+            reason: "test",
+            retry_after: Duration::from_secs(10),
+        };
+        let t0 = Instant::now();
+        let audits = |realm: &RealmId, last: u8, name: &str, secs: u64| {
+            let at = t0 + Duration::from_secs(secs);
+            let from = ip(198, 51, 100, last);
+            guards.should_audit_challenge_at(&challenge, realm, from, Some(name), at)
+        };
+        assert!(audits(&realm, 1, "a@example.com", 0));
+        assert!(!audits(&realm, 2, "b@example.com", 9));
+        assert!(audits(&RealmId::generate(), 1, "a@example.com", 9));
+        assert!(audits(&realm, 2, "b@example.com", 10));
     }
 
     #[test]

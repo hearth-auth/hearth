@@ -25,5 +25,4 @@ If the request wrote before, all of them become "unknown outcome" in the functio
 
 ## Limits
 
-- A conditional write that found its condition false counts as a write. The answer can then be "unknown" although nothing was written.
 - The audit event is a write of its own. When the node loses the cluster between the change and the event, the change stays without its event. The log line at `error` names both.

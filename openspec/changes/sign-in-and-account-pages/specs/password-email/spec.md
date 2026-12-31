@@ -43,14 +43,14 @@ In a realm that allows `magic_link` or `passkey` but not `password`, an accepted
 - **THEN** its link works once and opens the passkey set-up
 
 ### Requirement: A dead password link is refused before the form
-The reset page SHALL answer a used, replaced or expired link with `400` and without a password form.
+When a person opens a used, replaced or expired link, the reset page SHALL answer `400` and SHALL show no password form. A form that is sent with such a link SHALL set no password.
 
 #### Scenario: A used link
 - **WHEN** a person opens a password link a second time
 - **THEN** the page says that the link was used or has expired, and shows no form
 
 ### Requirement: Own mail templates are checked before the first mail
-The server SHALL render each mail with the files of `email.templates_dir` at the start, and SHALL NOT start when the directory does not exist, when a file has a syntax error or an unknown variable, or when only one of the `.html` and `.txt` files of a mail exists. `hearth config validate` SHALL make the same check. The error SHALL name the file and the reason.
+The server SHALL render each mail that can be replaced (`verification`, `setup`, `magic_link`, `password_reset`, `welcome`, `invitation`, `test`) with the files of `email.templates_dir` at the start, and SHALL NOT start when the directory does not exist, when a file has a syntax error or an unknown variable, or when only one of the `.html` and `.txt` files of a mail exists. `hearth config validate` SHALL make the same check. The error SHALL name the file and the reason.
 
 #### Scenario: A template uses an unknown variable
 - **WHEN** `verification.txt` uses `{{ verify_url }}`

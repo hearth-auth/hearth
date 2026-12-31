@@ -186,7 +186,7 @@ pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 12] {
+pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 13] {
     [
         encode_credential_key(user_id),
         encode_credential_history_key(user_id),
@@ -200,6 +200,7 @@ pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 12] {
         encode_client_metadata_reads(user_id),
         encode_prompt_none_tracker(user_id),
         encode_mfa_guesses(user_id),
+        encode_approval_notice(user_id),
     ]
 }
 
@@ -439,6 +440,15 @@ pub(crate) fn parse_retiring_key_id(key_bytes: &[u8]) -> Option<String> {
 
 pub(crate) fn parse_retiring_key_deadline(key_bytes: &[u8]) -> Option<u64> {
     parse_retiring_deadline_after(key_bytes, REALM_RETIRING_KEY_PREFIX)
+}
+
+pub(crate) fn parse_realm_of_retiring_key(key: &[u8]) -> Option<RealmId> {
+    let key = std::str::from_utf8(key).ok()?;
+    let rest = key
+        .strip_prefix(REALM_RETIRING_KEY_PREFIX)
+        .or_else(|| key.strip_prefix(REALM_ID_TOKEN_RSA_RETIRING_PREFIX))?;
+    let realm = uuid::Uuid::parse_str(rest.split_once(':')?.0);
+    realm.ok().map(RealmId::new)
 }
 
 fn parse_retiring_kid_after(key_bytes: &[u8], prefix: &str) -> Option<String> {
@@ -1253,6 +1263,7 @@ pub(crate) fn actor_jti_scan_prefix() -> Vec<u8> {
 const DELEGATION_GRANT_PREFIX: &str = "dgrant:id:";
 const DELEGATION_GRANT_USER_PREFIX: &str = "dgrant:user:";
 const DELEGATION_GRANT_PARENT_PREFIX: &str = "dgrant:parent:";
+const REVOKED_ACTOR_PREFIX: &str = "dgrant:stopped:";
 
 pub(crate) fn encode_delegation_grant(delegation_id: &str) -> Vec<u8> {
     format!("{DELEGATION_GRANT_PREFIX}{delegation_id}").into_bytes()
@@ -1281,6 +1292,14 @@ pub(crate) fn delegation_grant_parent_scan_prefix() -> Vec<u8> {
     DELEGATION_GRANT_PARENT_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn encode_revoked_actor(user_sub: &str, actor: &ClientId) -> Vec<u8> {
+    format!("{REVOKED_ACTOR_PREFIX}{user_sub}:{}", actor.as_uuid()).into_bytes()
+}
+
+pub(crate) fn revoked_actor_user_prefix(user_sub: &str) -> Vec<u8> {
+    format!("{REVOKED_ACTOR_PREFIX}{user_sub}:").into_bytes()
+}
+
 const APPROVAL_REQUEST_ID_PREFIX: &str = "appreq:id:";
 const APPROVAL_REQUEST_LIST_PREFIX: &str = "appreq:list:";
 const APPROVAL_REQUEST_PENDING_PREFIX: &str = "appreq:pending:";
@@ -1299,6 +1318,42 @@ pub(crate) fn encode_approval_request_pending(request_id: &str) -> Vec<u8> {
 }
 pub(crate) fn approval_request_pending_scan_prefix() -> Vec<u8> {
     APPROVAL_REQUEST_PENDING_PREFIX.as_bytes().to_vec()
+}
+
+const APPROVAL_REQUEST_USER_PREFIX: &str = "appreq:user:";
+
+pub(crate) const APPROVAL_REQUESTS_INDEXED_BY_USER: &[u8] = b"appreq:indexed-by-user";
+
+pub(crate) fn approval_requests_of_user_scan_prefix(user_id: &UserId) -> Vec<u8> {
+    format!("{APPROVAL_REQUEST_USER_PREFIX}{}:", user_id.as_uuid()).into_bytes()
+}
+pub(crate) fn encode_approval_request_of_user(user_id: &UserId, request_id: &str) -> Vec<u8> {
+    let mut key = approval_requests_of_user_scan_prefix(user_id);
+    key.extend_from_slice(request_id.as_bytes());
+    key
+}
+
+const APPROVAL_NOTICE_PREFIX: &str = "appreq:notice:";
+
+pub(crate) fn encode_approval_notice(user_id: &UserId) -> Vec<u8> {
+    format!("{APPROVAL_NOTICE_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+pub(crate) fn approval_notice_scan_prefix() -> Vec<u8> {
+    APPROVAL_NOTICE_PREFIX.as_bytes().to_vec()
+}
+
+const APPROVALS_ASKED_PREFIX: &str = "appreq:asked:";
+
+pub(crate) fn encode_approvals_asked(user_id: &UserId, app: &ClientId) -> Vec<u8> {
+    format!(
+        "{APPROVALS_ASKED_PREFIX}{}:{}",
+        user_id.as_uuid(),
+        app.as_uuid()
+    )
+    .into_bytes()
+}
+pub(crate) fn approvals_asked_scan_prefix() -> Vec<u8> {
+    APPROVALS_ASKED_PREFIX.as_bytes().to_vec()
 }
 
 const CAPABILITY_JTI_PREFIX: &str = "appreq:cap-jti:";

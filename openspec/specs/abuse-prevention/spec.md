@@ -2,24 +2,24 @@
 
 ## Purpose
 Every live abuse guard, by its A-N or P-N identifier: limits, defaults, configuration and failure behaviour. `scripts/check-abuse-coverage.sh` requires a `tests/abuse_*.rs` test for every A-N id in this spec.
-
 ## Requirements
-
 ### Requirement: Abuse guards are opt-in and run before password hashing
-The guards listed below, except A-12, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. A-9 is no login-form guard: it SHALL answer `403` before any account is looked up, the same for every address with or without an account. One exception applies: when a CAPTCHA provider is configured, a caller that A-3 or A-16 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
+The guards listed below, except A-12 and A-53, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A-53 SHALL be on unless `security.device_cookies.enabled` is `false`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. A-9 is no login-form guard: it SHALL answer `403` before any account is looked up, the same for every address with or without an account. One exception applies: when a CAPTCHA provider is configured, a caller that A-3, A-16 or A-54 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
 
 | Guard | Where it is consulted |
 |-------|-----------------------|
 | A-3 distributed-attack detector | login form, before the admission gate; `POST /v1/{realm}/auth/magic-link` |
 | A-9 tenant CIDR policy | every public authentication request, before anything else (see A-9) |
 | A-16 CAPTCHA challenge state | login form, before the admission gate; `POST /v1/{realm}/auth/magic-link`; passkey sign-in completion (`POST /webauthn/auth/complete` and the login page's `POST .../login/passkey-complete`) |
+| A-53 device cookies | login form, before the admission gate (classifies the attempt as trusted or untrusted); every completed sign-in on the hosted pages (issues the cookie) |
+| A-54 challenge under KDF pressure | login form, before the admission gate |
 | A-4 outbound volume shield | self-service verification and password-reset sends |
 | A-50 cross-realm aggregation cap | self-service verification and password-reset sends |
 | A-12 adaptive backoff | `POST /ui/device` approval guard |
 
 #### Scenario: No guard is configured
 - **WHEN** `hearth.yaml` enables none of the guards above
-- **THEN** login, registration and outbound mail behave exactly as they do without the guards
+- **THEN** login, registration and outbound mail behave exactly as they do without the guards, except that A-53 issues and checks device cookies
 
 #### Scenario: A guard refuses a login
 - **WHEN** a login-form guard refuses a sign-in attempt, and no CAPTCHA provider is configured
@@ -27,7 +27,7 @@ The guards listed below, except A-12, SHALL be off by default. A-12 SHALL always
 - **AND** no Argon2 work is done for the attempt
 
 #### Scenario: A challenged login sees the widget when a provider is configured
-- **WHEN** a CAPTCHA provider is configured and A-3 or A-16 challenges a login-form attempt
+- **WHEN** a CAPTCHA provider is configured and A-3, A-16 or A-54 challenges a login-form attempt
 - **THEN** the response is the login page with the provider's widget at `<!-- captcha-widget-slot -->`
 - **AND** the page is the same for an address with an account and for one without
 - **AND** no Argon2 work is done for the attempt
@@ -626,13 +626,13 @@ The verified address of a disabled account SHALL be refused in every mode.
 - **THEN** the login fails, and the code is sent to no token endpoint
 
 ### Requirement: A-30 Backup and export hardening
-Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GET /admin/realms/{r}/audit/export`) and `POST /admin/backup/restore` SHALL require the caller's token to carry `hearth.export` in addition to an admin permission (`hearth.admin`, or the sub-admin permission the endpoint accepts). A missing permission SHALL answer `403 Forbidden`.
+Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GET /ui/admin/realms/{realm}/audit/export`, the user export of the admin console) and `POST /admin/backup/restore` SHALL require the caller's token, or the account of a console session, to carry `hearth.export` in addition to an admin permission (`hearth.admin`, or the sub-admin permission the endpoint accepts). A missing permission SHALL answer `403 Forbidden`. A backup token is the exception for `POST /admin/backup` (see "Backup-only token").
 
 - **Restore and system-wide backup.** Every backup restore, and every backup export by a system-realm caller, SHALL require `hearth.admin` itself; a sub-admin holding `hearth.export` SHALL receive `403`.
 - **Seeding.** `hearth.export` SHALL be seeded in every realm and included in the `realm.admin` role by default.
-- **Rate limit.** Exports SHALL be limited to 10 per user per hour (`security.backup.export_rate_limit`), counted per user and not per IP. Over the limit the response SHALL be `429 Too Many Requests`. The permission checks SHALL run first, so a refused caller sees `403`, never `429`, and spends no quota.
-- **Restore signature.** A backup manifest SHALL carry `detached_signature_b64`, a base64url Ed25519 signature over the manifest's canonical bytes (the manifest JSON with that field set to `null`). `security.backup.verify_key` SHALL hold the base64url-encoded 32-byte Ed25519 public key. A refused restore over HTTP SHALL answer `400` with `error` = `missing_manifest_signature` or `invalid_manifest_signature`, and the CLI SHALL exit `2`. Nothing SHALL override a configured key, and the CLI SHALL refuse `--skip-verify` alongside one. When no key is configured, restore SHALL be refused outside dev mode with `error` = `backup_verify_key_not_configured` over HTTP; the HTTP route SHALL have no override, the CLI SHALL accept `--allow-unsigned` as an explicit opt-in, and a `--dev` server SHALL restore with a warning. Both restore paths SHALL import from one private, unlinked copy of the archive, so the bytes imported are the bytes verified. `hearth backup create --sign-key <key.pem>` and `hearth backup sign` SHALL sign the canonical bytes, and `hearth backup keygen` SHALL generate a signing key.
-- **Watermark.** Every export call, whatever its outcome, SHALL emit a `RealmExportWatermarked` audit event before any export data is produced, with `action` `realm_export_watermarked`, `resource_type` `export`, `resource_id` a unique export UUID, `metadata.export_id` the same UUID, `metadata.export_type` `backup`, `users` or `audit`, and `metadata.realm_slug` when a realm filter was applied.
+- **Rate limit.** Exports SHALL be limited to 10 per user per hour (`security.backup.export_rate_limit`), counted per user or per backup token and not per IP, for the REST API and the admin console together. Over the limit the response SHALL be `429 Too Many Requests`. The checks of the caller's permissions SHALL run first, so a caller without them sees `403`, never `429`, and spends no quota. A `POST /admin/backup` that names a realm that the caller may not export SHALL answer `403` and SHALL count against the quota.
+- **Restore signature.** A backup manifest SHALL carry `detached_signature_b64`, a base64url Ed25519 signature over the manifest's canonical bytes (the manifest JSON without that field and without whitespace between its tokens). The check SHALL take these bytes from the text in the archive, so an archive that an earlier release of the same archive format signed SHALL verify, and a manifest with a member that was added, removed or changed after signing SHALL NOT, also when this release does not know the member. `security.backup.verify_key` SHALL hold the base64url-encoded 32-byte Ed25519 public key. A refused restore over HTTP SHALL answer `400` with `error` = `missing_manifest_signature` or `invalid_manifest_signature`, and the CLI SHALL exit `2`. Nothing SHALL override a configured key, and the CLI SHALL refuse `--skip-verify` alongside one. When no key is configured, restore SHALL be refused outside dev mode with `error` = `backup_verify_key_not_configured` over HTTP; the HTTP route SHALL have no override, the CLI SHALL accept `--allow-unsigned` as an explicit opt-in, and a `--dev` server SHALL restore with a warning. Both restore paths SHALL import from one private, unlinked copy of the archive, so the bytes imported are the bytes verified. `hearth backup create --sign-key <key.pem>` and `hearth backup sign` SHALL sign the canonical bytes, and `hearth backup keygen` SHALL generate a signing key.
+- **Watermark.** Every export that passes these checks SHALL emit a `RealmExportWatermarked` audit event before any export data is produced, with `action` `realm_export_watermarked`, `resource_type` `export`, `resource_id` a unique export UUID, `metadata.export_id` the same UUID, `metadata.export_type` `backup`, `users` or `audit`, and `metadata.realm_slug` when a realm filter was applied or the export comes from the admin console.
 
 | Control | Failure mode |
 |---------|--------------|
@@ -652,6 +652,14 @@ Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GE
 #### Scenario: Unsigned archive with a configured key
 - **WHEN** `security.backup.verify_key` is set and an archive without a signature is restored over HTTP
 - **THEN** the response is `400` with `error` = `missing_manifest_signature`
+
+#### Scenario: An archive that an earlier release signed
+- **WHEN** an archive that release 4.18.7 signed is restored with the matching verify key
+- **THEN** the signature verifies and the restore runs
+
+#### Scenario: A member added to a signed manifest
+- **WHEN** a member is added to the manifest of a signed archive, with any value and also one unknown to this release
+- **THEN** the restore is refused as `invalid_manifest_signature`
 
 ### Requirement: A-31 Federation JWT leeway
 The clock-skew leeway applied to an upstream OIDC ID token's `exp` and `nbf` SHALL be configurable per identity provider as `realms.<name>.federation.providers.<name>.leeway_seconds`, SHALL default to 60 seconds, and SHALL be capped at 300 seconds: a larger configured value SHALL be clamped to 300.
@@ -1484,3 +1492,205 @@ The server SHALL store how long a pause has lasted, so that a restart does not b
 #### Scenario: The clock is corrected
 - **WHEN** the clock is corrected during the pause
 - **THEN** the next run deletes only what is expired by the right clock
+
+### Requirement: A-53 Device cookies
+After a sign-in completes on the hosted pages, the server SHALL set a device cookie for the realm and the account. A sign-in is complete when every factor the realm requires has passed. The cookie SHALL be named `__Host-hearth_device_<realm-id>`, where `<realm-id>` is the realm UUID in simple form. It SHALL be `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`. Its `Max-Age` SHALL be `ttl_days` days. Its value SHALL be authenticated with a key that belongs to the realm and that every cluster node can verify. Its value SHALL bind the cookie to the normalized login identifier that the user submitted. The value SHALL NOT contain the identifier, the user id or any other personal data in readable form.
+
+A login-form attempt SHALL be **trusted** when it carries a device cookie for the realm that meets all of these conditions:
+
+- The authentication tag verifies, with a constant-time comparison.
+- The cookie is not older than `ttl_days`.
+- The cookie is bound to the identifier submitted in this attempt.
+- The cookie is not denied on this node.
+
+Every other attempt SHALL be **untrusted**. The check SHALL read no stored record. It SHALL take the same path for an address with an account and for one without.
+
+A trusted attempt SHALL get these treatments:
+
+- The KDF admission gate SHALL admit it before every untrusted attempt (see `credential-hashing`).
+- The per-account lockout of `login_per_account` SHALL NOT refuse it, unless the account's current password was set after the cookie was issued.
+- A-54 SHALL NOT challenge it.
+
+The admin console's login form SHALL treat a device cookie of the system realm the same way for the lockout. Its attempts use the admin gate, which has one class.
+
+All other guards SHALL apply to a trusted attempt as to an untrusted one.
+
+At most one trusted attempt per account SHALL run or wait on a node at a time. While it does, every other attempt for that account SHALL be untrusted, also with a valid device cookie. An attempt that waits for the CAPTCHA provider (A-3 or A-16) SHALL NOT hold this place.
+
+An account SHALL have at most 10 trusted attempts per node that begin a password check inside 15 minutes, right and wrong passwords together. Further attempts for that account SHALL be untrusted. An attempt that the gate sheds, or that a challenge stops, SHALL NOT count.
+
+When the account's current password was set after the cookie was issued, the attempt SHALL be checked and counted by `login_per_account` as an untrusted attempt is. The server SHALL decide this after the attempt passed the admission gate. An upgrade of the stored hash does not set a new password.
+
+In every other case a trusted attempt SHALL NOT change the count of `login_per_account`: a wrong password does not add to it, and a right password does not clear it. A wrong password on a trusted attempt SHALL still write the `login_failed` audit event.
+
+A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures in its lifetime, however slowly, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. A node SHALL remember at most `deny_list_capacity` denied cookies, and separately the failures of as many other cookies, and SHALL drop the cookies that expire first. Thus failures that deny no cookie never push out a denied one. Each successful sign-in SHALL replace the cookie with a new one.
+
+| Key (`security.device_cookies.*`) | Default | Meaning |
+|-----|---------|---------|
+| `enabled` | `true` | Whether device cookies are issued and checked |
+| `ttl_days` | `90` | Lifetime of one device cookie |
+| `max_failures` | `5` | Wrong passwords per device cookie before it is denied |
+| `deny_list_capacity` | `100000` | Denied cookies that a node remembers, and separately cookies with fewer failures |
+
+#### Scenario: A completed sign-in sets the cookie
+- **WHEN** a user completes a sign-in on the hosted login page
+- **THEN** the response sets `__Host-hearth_device_<realm-id>` with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`
+- **AND** the cookie value does not contain the user's email address or user id
+
+#### Scenario: An open required action sets no cookie
+- **WHEN** a sign-in on the hosted pages still owes a required action
+- **THEN** no device cookie is set until the action is done and the session starts
+
+#### Scenario: A password alone does not set the cookie when MFA is required
+- **WHEN** a user whose sign-in requires a second factor submits the correct password and has not yet passed the second factor
+- **THEN** no device cookie is set
+
+#### Scenario: A real user signs in while the account is locked by an attacker
+- **WHEN** an attacker without a device cookie locks an account by `login_per_account.max_failures` wrong passwords
+- **AND** the account's owner then submits the correct password from a browser that holds a valid device cookie for that account
+- **THEN** the lockout does not refuse the owner's attempt
+- **AND** the owner signs in
+- **AND** the lockout stays in force for attempts without a valid device cookie
+
+#### Scenario: An operator signs in while an attacker locks the admin login
+- **WHEN** an attacker without a device cookie locks an operator's account on the admin console's login form
+- **AND** the operator submits the correct password there from a browser that holds a valid device cookie for that account
+- **THEN** the lockout does not refuse the operator's attempt, and the second factor is still required
+
+#### Scenario: A cookie for another account does not help
+- **WHEN** an attempt carries a valid device cookie that is bound to a different identifier than the one submitted
+- **THEN** the attempt is untrusted
+- **AND** the per-account lockout applies to it
+
+#### Scenario: A forged or expired cookie does not help
+- **WHEN** an attempt carries a device cookie whose tag does not verify, or one older than `ttl_days`
+- **THEN** the attempt is untrusted
+
+#### Scenario: A stolen cookie is limited
+- **WHEN** attempts that carry one device cookie submit `max_failures` wrong passwords, also over several days
+- **THEN** later attempts with that cookie are untrusted on that node until the cookie expires
+
+#### Scenario: One trusted attempt per account at a time
+- **WHEN** a trusted attempt for an account waits at the KDF admission gate
+- **AND** a second attempt for the same account arrives with a valid device cookie
+- **THEN** the second attempt is untrusted
+
+#### Scenario: Correct sign-ins cannot fill the trusted queue
+- **WHEN** 10 trusted attempts for one account began a password check inside 15 minutes
+- **THEN** the next attempt for that account is untrusted, also with a valid device cookie
+- **AND** an attempt after the window is trusted again
+
+#### Scenario: A password change ends the exemption from the lockout
+- **WHEN** the password of an account is set after a device cookie for it was issued
+- **AND** the account is locked by `login_per_account`
+- **THEN** the lockout refuses an attempt with that cookie
+- **AND** wrong passwords with that cookie count for the lockout
+
+#### Scenario: A pending challenge does not hold the place of the account
+- **WHEN** a trusted attempt is challenged by A-16 and waits for the CAPTCHA provider
+- **AND** the user signs in from another address with a valid device cookie
+- **THEN** the second attempt is trusted
+
+#### Scenario: The other guards apply to a trusted attempt
+- **WHEN** an attempt with a valid device cookie comes from an IP that A-16 challenges or that `login_per_ip` refuses
+- **THEN** the attempt is challenged or refused as an untrusted one is
+
+#### Scenario: The cookie is renewed
+- **WHEN** a user signs in successfully with a valid device cookie
+- **THEN** the response sets a new device cookie whose value differs from the old one
+
+#### Scenario: The guard is turned off
+- **WHEN** `security.device_cookies.enabled` is `false`
+- **THEN** no device cookie is set
+- **AND** every login-form attempt is untrusted
+
+### Requirement: A-54 Challenge under KDF pressure
+While the shared KDF admission gate is under pressure (see `credential-hashing`), the server SHALL challenge every untrusted login-form attempt before it takes a permit. The challenge SHALL be answered as the A-16 table says for a configured provider. A trusted attempt (see A-53) SHALL NOT be challenged by this guard. The admin console's login form and the JSON sign-in endpoints SHALL NOT be challenged by this guard. A challenge by this guard SHALL NOT count as an A-16 failure; a token that the provider rejects SHALL. A token that the provider verifies SHALL let that one attempt continue to the admission gate. It SHALL NOT clear the pressure state. When no CAPTCHA provider is configured, this guard SHALL allow every attempt.
+
+Every challenge by this guard SHALL write an `AbuseDetected` audit event with metadata `ip`, `username`, `guard: "a54"` and `surface: "ui"`. At most one event SHALL be written per realm in each pressure window; it names the IP and the username of the first challenge.
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `security.captcha.kdf_pressure` | `true` | Whether this guard runs when a CAPTCHA provider is configured |
+
+#### Scenario: A flood with a provider configured
+- **WHEN** a CAPTCHA provider is configured and the shared KDF gate is under pressure
+- **AND** an untrusted attempt is submitted on the login form without a CAPTCHA token
+- **THEN** the response is the login page with the provider's widget at `<!-- captcha-widget-slot -->`
+- **AND** no Argon2 work is done for the attempt
+- **AND** an `AbuseDetected` audit event with `guard: "a54"` is written
+
+#### Scenario: Many challenges write one event
+- **WHEN** challenged attempts arrive in one pressure window from many addresses with many usernames
+- **THEN** one `AbuseDetected` event with `guard: "a54"` is written for the realm
+
+#### Scenario: A solved challenge continues
+- **WHEN** the gate is under pressure and an untrusted attempt carries a CAPTCHA token that the provider verifies
+- **THEN** the attempt continues to the KDF admission gate
+
+#### Scenario: A trusted attempt is not challenged
+- **WHEN** the gate is under pressure and an attempt is trusted by A-53
+- **THEN** this guard does not challenge the attempt
+
+#### Scenario: No pressure, no challenge
+- **WHEN** the shared KDF gate is not under pressure
+- **THEN** this guard does not challenge any attempt
+
+#### Scenario: No provider configured
+- **WHEN** no CAPTCHA provider is configured and the gate is under pressure
+- **THEN** this guard allows every attempt
+- **AND** the admission gate sheds excess attempts as it does without this guard
+
+### Requirement: The end of a sign-in ends the apps opened from it
+When a sign-in ends because the user signs out, because the user or an administrator ends it, or because the limit of concurrent sessions evicts it, the sessions of all apps and devices that were approved in it SHALL end in the same write. Two cases take more than one write: more than 500 sessions, and sessions that open during each of the first attempts. An app that is being opened at that moment SHALL get no usable token. Ending the session of one app SHALL end only that session. When a session cannot be ended, the request SHALL answer with an error, and a retry SHALL end what is left.
+
+An idle or an absolute timeout ends each session by its own deadlines.
+
+#### Scenario: An administrator ends a sign-in
+- **WHEN** an administrator ends the browser session of a user who opened two apps from it
+- **THEN** the refresh tokens of both apps are refused
+
+#### Scenario: One app is ended
+- **WHEN** a user ends the session of one app
+- **THEN** the browser session and the other apps stay valid
+
+#### Scenario: The sign-out cannot be stored
+- **WHEN** a user signs out and the write fails
+- **THEN** the page answers with an error, the browser keeps its session cookie, and a second sign-out ends the session and its apps
+
+### Requirement: A new sign-in replaces the one in the same browser
+When the same user signs in again in a browser that still holds a live session, the new sign-in SHALL replace the old one, and the app sessions opened from the old one SHALL belong to the new one. When another user signs in, or the same person signs in to another realm, the old sign-in SHALL end with its apps. The old sign-in SHALL stay as it is until all steps of the new one are done, required actions included.
+
+This SHALL also hold when the old sign-in has run out but an app opened from it is still signed in, and when the browser sends a sign-in that another one has already replaced: the sign-in that is current in that browser then takes its place. A new sign-in SHALL close a required action that is still open in the same browser.
+
+When an app or a device approval needs a second factor that the user holds and the realm offers, and the sign-in did not prove it, Hearth SHALL end the browser session, so that the next request asks for a sign-in, and SHALL keep the other apps signed in. A request with `prompt=none` SHALL leave the browser session as it is.
+
+#### Scenario: The user confirms a sign-in
+- **WHEN** a user opened an app and signs in again in the same browser
+- **THEN** the app stays signed in
+- **AND** a later sign-out ends it
+
+#### Scenario: Another user signs in
+- **WHEN** another user signs in in the same browser
+- **THEN** the apps that the first user opened from it are signed out
+
+#### Scenario: The sign-in ran out before the app
+- **WHEN** a sign-in has run out, an app opened from it is still signed in, and another user signs in in the same browser
+- **THEN** the app is signed out
+
+#### Scenario: The sign-in page is sent twice
+- **WHEN** a browser sends the sign-in page twice with the same old sign-in, and the user signs out afterwards
+- **THEN** the apps of the old sign-in are signed out
+
+#### Scenario: A required action in another tab
+- **WHEN** one user has a required action open in one tab and another user signs in in a second tab
+- **THEN** the first tab signs nobody in, and the browser stays with the second user
+
+#### Scenario: A sign-in that is not finished
+- **WHEN** a user who is signed in starts another sign-in in the same browser and has not yet done its required action
+- **THEN** the old sign-in and its apps stay signed in
+
+#### Scenario: An app needs a second factor
+- **WHEN** a user who holds a second factor signed in without it and opens an app that needs one
+- **THEN** the browser session ends, and the apps opened from it stay signed in
+

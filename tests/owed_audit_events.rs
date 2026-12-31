@@ -603,7 +603,7 @@ fn a_change_whose_event_failed_owes_it_whatever_the_caller_hears() {
     let deleted = identity.delete_user(&realm, user.id());
     assert_eq!(
         class(&deleted),
-        Some(RetryClass::Unavailable),
+        Some(RetryClass::OutcomeUnknown),
         "{deleted:?}"
     );
     let gone = identity.get_user(&realm, user.id()).expect("read");
@@ -1381,7 +1381,7 @@ fn a_change_is_done_and_recorded_in_full_when_none_of_its_events_can_be_written(
         cut_off.store.cut_off();
         let answer = change(&cut_off);
         assert!(
-            matches!(class(&answer), Some(RetryClass::Unavailable)) || answer.is_ok(),
+            matches!(class(&answer), Some(RetryClass::OutcomeUnknown)) || answer.is_ok(),
             "{name}: {answer:?}"
         );
         let (payment, _) = cut_off.store.pay(&cut_off.store.audit());
@@ -1451,7 +1451,11 @@ fn a_password_chosen_with_a_link_is_recorded_when_an_earlier_event_failed() {
     let new = CleartextPassword::from_string(AFTER.to_string());
     let answer = identity.verify_email_with_new_password(&realm, &link, &new);
     let answer = answer.map(drop);
-    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    assert_eq!(
+        class(&answer),
+        Some(RetryClass::OutcomeUnknown),
+        "{answer:?}"
+    );
     let (payment, _) = store.pay(&store.audit());
     assert_eq!(payment.left, 0);
     assert_eq!(count(AuditAction::CredentialSet), 2);
@@ -1480,7 +1484,11 @@ fn an_account_set_active_forgets_its_wrong_guesses_when_an_event_failed() {
     };
     let answer = identity.update_user_attributed(&realm, &user, &request, &admin);
     let answer = answer.map(drop);
-    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    assert_eq!(
+        class(&answer),
+        Some(RetryClass::OutcomeUnknown),
+        "{answer:?}"
+    );
     store.storage.reconnect();
     let next = guess();
     assert!(!matches!(next, Err(IdentityError::RateLimited)), "{next:?}");
@@ -1522,7 +1530,11 @@ fn a_batch_that_disabled_its_users_has_its_event_when_theirs_failed() {
     store.cut_off();
     let answer = identity.bulk_disable_users(&realm, &[user.id().clone()]);
     let answer = answer.map(drop);
-    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    assert_eq!(
+        class(&answer),
+        Some(RetryClass::OutcomeUnknown),
+        "{answer:?}"
+    );
     let (payment, _) = store.pay(&store.audit());
     assert_eq!(payment.left, 0);
     let disabled = identity.get_user(&realm, user.id()).expect("read");
@@ -1576,7 +1588,11 @@ fn what_a_deleted_user_got_during_the_deletion_goes_when_an_event_fails() {
     });
     let answer = identity.delete_user(&realm, &user);
     store.storage.assert_hook_ran();
-    assert_eq!(class(&answer), Some(RetryClass::Unavailable), "{answer:?}");
+    assert_eq!(
+        class(&answer),
+        Some(RetryClass::OutcomeUnknown),
+        "{answer:?}"
+    );
     assert_eq!(rows(b"rst:token:", b"rst:token;"), 0, "the link is gone");
     assert_eq!(rows(b"mfa:totp:", b"mfa:totp;"), 0, "the factor is gone");
     assert_eq!(store.pay(&store.audit()).0.left, 0);
@@ -1611,7 +1627,7 @@ fn a_removed_copy_gives_its_address_back_when_its_event_failed() {
     let removed = identity.remove_unfinished_copy(&realm, copy.id());
     assert_eq!(
         class(&removed),
-        Some(RetryClass::Unavailable),
+        Some(RetryClass::OutcomeUnknown),
         "{removed:?}"
     );
     store.storage.reconnect();

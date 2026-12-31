@@ -82,6 +82,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/config/abuse.rs (build_abuse_guards), src/abuse/challenge.rs (IpChallengeStore, A-16)",
     ),
     key(
+        "security.captcha.kdf_pressure",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/runtime.rs (AbuseGuards, A-54)",
+    ),
+    key(
         "security.captcha.provider",
         "src/abuse/captcha/turnstile.rs, src/cli/serve/guards.rs",
     ),
@@ -120,6 +124,22 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key(
         "security.captcha.turnstile.verify_url",
         "src/abuse/captcha/turnstile.rs",
+    ),
+    key(
+        "security.device_cookies.deny_list_capacity",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
+    ),
+    key(
+        "security.device_cookies.enabled",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
+    ),
+    key(
+        "security.device_cookies.max_failures",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
+    ),
+    key(
+        "security.device_cookies.ttl_days",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
     ),
     key(
         "security.distributed_attack_detector.enabled",
@@ -203,7 +223,19 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
     ),
     key(
+        "security.password.kdf.nice",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
+        "security.password.kdf.pressure_window_secs",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
         "security.password.kdf.retry_after_seconds",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
+        "security.password.kdf.trusted_max_queue_wait_ms",
         "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
     ),
     secret(

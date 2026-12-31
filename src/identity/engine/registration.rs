@@ -280,7 +280,7 @@ impl EmbeddedIdentityEngine {
             Err(IdentityError::DuplicateEmail | IdentityError::EmailReserved) => {
                 return self.answer_for_taken_address(realm_id, &email);
             }
-            created => created?,
+            created => created.inspect_err(give_place_back)?,
         };
         if password.is_some() {
             self.record_audit(

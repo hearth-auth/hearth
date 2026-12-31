@@ -129,7 +129,7 @@ fn an_approval_after_a_suspension_opens_the_tool() {
         .engine
         .authorize_approved_call(&asked.realm, &asked.claims(), &token, &deploy_call())
         .expect("the call");
-    assert_eq!(by, asked.agent);
+    assert_eq!(by, crate::identity::ToolCaller::Agent(asked.agent));
 }
 
 #[test]

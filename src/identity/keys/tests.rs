@@ -717,7 +717,9 @@ fn id_token_rsa_key_layout_is_disjoint_from_every_other_key_family() {
     assert!(is_key_material(&retiring));
 }
 
-const ROWS_DELETED_ELSEWHERE: [(&str, &str); 15] = [
+const ROWS_DELETED_ELSEWHERE: [(&str, &str); 17] = [
+    ("encode_approvals_asked", "sweep_approval_requests"),
+    ("encode_approval_request_of_user", "sweep_approval_records"),
     ("encode_user_id", "remove_user"),
     ("encode_ra_generation", "remove_user"),
     ("encode_former_email", "release_former_emails"),

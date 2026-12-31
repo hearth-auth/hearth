@@ -524,12 +524,7 @@ async fn finish_otp_login(
     {
         Ok(session) => {
             let secure = state.is_secure_request(headers);
-            let cookies = issue_auth_cookies(
-                &state.cookie_secret,
-                &pending.realm_id,
-                session.id(),
-                secure,
-            );
+            let cookies = issue_auth_cookies(state, &pending.realm_id, &session, secure);
             let location = pending.return_to.as_deref().unwrap_or("/ui");
             let mut response = Redirect::to(location).into_response();
             cookies.append_to(&mut response, secure);

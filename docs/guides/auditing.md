@@ -31,7 +31,7 @@ A sign-in, a token refresh and an import store the change and its event in one w
 
 ### Failed sign-ins
 
-A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why, see [When an OIDC sign-in fails](./federation.md#when-an-oidc-sign-in-fails)); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A right password, passkey or link for an account that gets no session is recorded too: `metadata.reason` is `account_disabled`, `account_unverified` or `access_ended` (the account was closed during the sign-in). For a link or a mailed code, `metadata.method` is then `email`. A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why, see [When an OIDC sign-in fails](./federation.md#when-an-oidc-sign-in-fails)); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A right password, passkey or link for an account that gets no session is recorded too: `metadata.reason` is `account_disabled`, `account_unverified` or `access_ended` (the account was closed during the sign-in). For a link or a mailed code, `metadata.method` is then `email`. A name that matches no account is recorded as `unknown_account`, never as typed. A wrong password from a browser with a valid [device cookie](configuration-reference.md#securitydevice_cookies-a-53) has the `metadata.reason` `wrong_password_known_device`; it does not count for the lockout of the account. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
 
 A refused SAML answer writes `saml_login_failed` instead, with the address and a `metadata.reason`:
 
@@ -62,7 +62,7 @@ To keep an attack from filling the disk, a realm records at most 600 failed sign
 
 ### Admin UI
 
-`GET /admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, agent, tool, or date range. Each row expands to show full metadata. The page shows the newest events first.
+`/ui/admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, agent, tool, or date range. Each row expands to show full metadata. The page shows the newest events first.
 
 ### Console API
 

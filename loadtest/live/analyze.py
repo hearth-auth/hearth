@@ -36,6 +36,9 @@ Knees:
                 server process was gone
   sustained     highest offered rate with error ratio <= 1%, p99 within
                 budget, and dropped <= 1% of offered
+  error_free    highest offered rate with no failed journey and dropped <= 1%
+                of offered: the sustained rate of the login-flood budgets
+                (openspec performance-budgets; flood.py)
 """
 import argparse
 import csv
@@ -88,6 +91,9 @@ def step_of(ts, start_s, step_s, steps, ramp_s):
 def read_k6(sources, args):
     """Per-step journey latencies, outcomes, failure classes and drops.
 
+    With `args.only`, of that journey alone: a login-flood run holds several,
+    each in the k6 scenario of its name.
+
     `sources` is a list of (raw CSV path, scenario start in epoch seconds),
     one per generator; the steps of all generators are added together.
     """
@@ -103,6 +109,7 @@ def read_k6(sources, args):
 
 
 def _read_k6_file(path, start_s, step_s, args, lat, ok, failed, classes, dropped):
+    only = getattr(args, "only", None)
     with open_text(path) as f:
         for row in csv.DictReader(f):
             name = row["metric_name"]
@@ -110,11 +117,15 @@ def _read_k6_file(path, start_s, step_s, args, lat, ok, failed, classes, dropped
                 continue
             tags = parse_tags(row.get("extra_tags"))
             if name == "dropped_iterations":
+                if only and row.get("scenario") != only:
+                    continue
                 step, phase = step_of(int(row["timestamp"]), start_s, step_s, args.steps, args.ramp_s)
                 if phase == "hold":
                     dropped[step] += int(float(row["metric_value"]))
                 continue
             if tags.get("phase") != "hold" or "step" not in tags:
+                continue
+            if only and tags.get("journey") != only:
                 continue
             step = int(tags["step"])
             value = float(row["metric_value"])
@@ -274,6 +285,17 @@ def analyze(args):
         and r["dropped_ratio"] <= DROPPED_LIMIT
     ]
     knees["sustained_rps"] = max((r["offered_rps"] for r in healthy), default=None)
+    knees["error_free_rps"] = max(
+        (
+            r["offered_rps"]
+            for r in rows
+            if r["finished"] > 0
+            and r["failed"] == 0
+            and r["dropped_ratio"] <= DROPPED_LIMIT
+            and r.get("hold_complete") is not False
+        ),
+        default=None,
+    )
     knees["sustained_ok_rps"] = max((r["ok_rps"] for r in healthy), default=None)
     return {
         "journey": args.journey,
@@ -303,7 +325,7 @@ def markdown(report):
         f"### {report['journey']} (p99 budget {report['budget_p99_ms']} ms)",
         "",
         f"Sustained: **{fmt(report['sustained_rps'])} offered/s** "
-        f"({fmt(report['sustained_ok_rps'])} ok/s). Latency knee: {fmt(report['latency_knee_rps'])}/s. "
+        f"({fmt(report['sustained_ok_rps'])} ok/s). Error-free: {fmt(report['error_free_rps'])}/s. Latency knee: {fmt(report['latency_knee_rps'])}/s. "
         f"Error knee: {fmt(report['error_knee_rps'])}/s. Collapse: {fmt(report['collapse_rps'])}/s.",
         "",
         "| offered/s | ok/s | errors | dropped | p50 ms | p99 ms | p99.9 ms | max ms | CPU % | RSS MB | free MB | write IOPS | gen CPU % |",

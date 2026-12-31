@@ -660,12 +660,18 @@ fn reload_finds_the_server_through_the_configured_data_dir() {
     let message = String::from_utf8_lossy(&missing.stderr);
     assert!(message.contains("store/hearth.pid"), "{message}");
 
-    let answers = "trap 'cp answer store/hearth.reload; exit 0' HUP; while :; do sleep 0.1; done";
+    let answers = "trap 'cp answer store/hearth.reload; exit 0' HUP; echo ready; \
+                   while :; do sleep 0.1; done";
     let mut server = Command::new("sh")
         .args(["-c", answers])
         .current_dir(dir.path())
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .expect("stand-in");
+    let mut ready = String::new();
+    let stdout = server.stdout.take().expect("piped");
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(stdout), &mut ready).expect("ready");
+    assert_eq!(ready, "ready\n", "the stand-in listens for the signal");
     let answer = |started_us: i64, applied: bool, message: &str| {
         serde_json::json!({ "started_us": started_us, "applied": applied, "message": message })
             .to_string()

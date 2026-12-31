@@ -12,6 +12,7 @@ mod consent_view;
 mod continue_page;
 #[cfg(feature = "dev-endpoints")]
 mod dev_console;
+mod device_cookie;
 mod embedded_assets;
 mod etag;
 pub mod federation;
@@ -24,6 +25,7 @@ mod network_gate;
 mod not_found;
 pub mod oauth_consent;
 pub mod openapi;
+mod operator_limit;
 pub mod passkey_prompt;
 pub mod realm_resolver;
 mod reauthentication;

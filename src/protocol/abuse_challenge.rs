@@ -46,7 +46,7 @@ pub(crate) fn audit_challenge(
     let Some(ip) = attempt.ip else {
         return;
     };
-    if !guards.should_audit_challenge(challenge, ip, attempt.username) {
+    if !guards.should_audit_challenge(challenge, attempt.realm_id, ip, attempt.username) {
         return;
     }
     let mut metadata = serde_json::json!({

@@ -1667,7 +1667,7 @@ fn a_saml_account_linked_to_an_existing_account_is_mailed_and_a_new_one_is_not()
                 .expect("session");
             let secret = CookieSecret::from_bytes(COOKIE_SECRET);
             let signed_in =
-                web::auth::issue_auth_cookies(&secret, &corp.realm_id, session.id(), false);
+                web::auth::session_cookies(&secret, &corp.realm_id, session.id(), false);
             let session = signed_in.session_cookie.split(';').next().expect("pair");
             let offered = cookie_pairs(&answer);
             let ticket = offered

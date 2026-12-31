@@ -1,9 +1,8 @@
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use serde::Serialize;
 
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, SessionId, UserId};
 use crate::protocol::admin_auth::{
     ExportRateLimitOutcome, RateLimitOutcome, TokenRateLimitOutcome,
 };
@@ -11,12 +10,19 @@ use crate::rbac::RbacError;
 
 use super::state::AppState;
 
+mod for_agents;
+mod proto_json;
 mod unavailable;
+
+use for_agents::any_audience_claims;
+pub(crate) use for_agents::refusal_with_reason;
+pub(crate) use proto_json::proto_to_rest_json;
 
 #[derive(Debug, Clone)]
 pub struct AdminAuth {
     pub(crate) realm_id: RealmId,
     pub(crate) user_id: UserId,
+    pub(crate) session_id: Option<SessionId>,
     pub(crate) permissions: Vec<String>,
 }
 
@@ -79,6 +85,7 @@ pub(crate) async fn extract_admin_auth(
     Ok(AdminAuth {
         realm_id,
         user_id,
+        session_id: claims.sid.parse().ok(),
         permissions,
     })
 }
@@ -88,59 +95,45 @@ pub(crate) async fn enforce_admin_dpop(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let path = req
-        .extensions()
-        .get::<axum::extract::OriginalUri>()
-        .map_or_else(|| req.uri().path().to_string(), |o| o.0.path().to_string());
-    let method = req.method().as_str().to_string();
-
-    let headers = req.headers();
-    let proof = match dpop_proof(headers) {
-        Ok(proof) => proof,
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
-    let bound = match (access_token(headers), extract_realm_id(headers)) {
-        (Some((_, token)), Ok(realm_id)) => match state.identity.validate_token(&realm_id, token) {
-            Ok(claims) => {
-                if let Err(refusal) = check_token_scheme(headers, claims.cnf.is_some()) {
-                    return refusal.into_response();
-                }
-                claims.cnf.as_ref().map(|cnf| {
-                    let proof = proof.map(str::to_owned);
-                    (token.to_owned(), realm_id, cnf.jkt.clone(), proof)
-                })
-            }
-            Err(e) if claims_a_binding(token) => return refused_token_response(&e).into_response(),
-            Err(_) => None,
-        },
-        _ => None,
-    };
-    let outcome = match bound {
-        Some((token, realm_id, jkt, proof)) => {
-            let htu = match issuer(&state.identity).await {
-                Ok(issuer) => format!("{issuer}{path}"),
-                Err(response) => return response,
-            };
-            Some(
-                enforce_dpop_binding(
-                    proof.as_deref(),
-                    &state,
-                    &realm_id,
-                    &token,
-                    &jkt,
-                    &method,
-                    &htu,
-                )
-                .await,
-            )
+    let (parts, body) = req.into_parts();
+    match check_admin_dpop(&state, &parts).await {
+        Ok(()) => {
+            next.run(axum::extract::Request::from_parts(parts, body))
+                .await
         }
-        None => None,
-    };
-
-    match outcome {
-        Some(Err(rejection)) => rejection.into_response(),
-        _ => next.run(req).await,
+        Err(refusal) => refusal.into_response(),
     }
+}
+
+pub(crate) async fn check_admin_dpop(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let headers = &parts.headers;
+    let proof = dpop_proof(headers).map_err(|e| identity_error_to_response(&e))?;
+    let (Some((_, token)), Ok(realm_id)) = (access_token(headers), extract_realm_id(headers))
+    else {
+        return Ok(());
+    };
+    let claims = match any_audience_claims(state, &realm_id, token).await {
+        Ok(claims) => claims,
+        Err(e) if claims_a_binding(token) => return Err(refused_token_response(&e)),
+        Err(_) => return Ok(()),
+    };
+    check_token_scheme(headers, claims.cnf.is_some())?;
+    let Some(cnf) = claims.cnf.as_ref() else {
+        return Ok(());
+    };
+    let discovery = state.identity.oidc_discovery().await;
+    let issuer = discovery
+        .map_err(|e| identity_error_to_response(&e))?
+        .issuer;
+    let path = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| parts.uri.path(), |original| original.0.path());
+    let (method, htu) = (parts.method.as_str(), format!("{issuer}{path}"));
+    enforce_dpop_binding(proof, state, &realm_id, token, &cnf.jkt, method, &htu).await
 }
 
 pub(crate) fn require_cluster_operator(
@@ -764,7 +757,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
             (StatusCode::FORBIDDEN, "attestation_policy_violation")
         }
         IdentityError::AgentNotFound => (StatusCode::NOT_FOUND, "agent not found"),
-        IdentityError::AgentRevoked => (StatusCode::FORBIDDEN, "agent revoked"),
+        IdentityError::AgentRevoked => (StatusCode::FORBIDDEN, "the agent is suspended or revoked"),
         IdentityError::AgentOwnerInactive => (StatusCode::FORBIDDEN, "agent_owner_inactive"),
         IdentityError::AgentRateLimitExceeded => {
             (StatusCode::TOO_MANY_REQUESTS, "agent_rate_limit_exceeded")
@@ -888,61 +881,6 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         })),
     )
 }
-pub(crate) fn proto_to_rest_json<T: Serialize>(value: &T) -> serde_json::Value {
-    match serde_json::to_value(value) {
-        Ok(mut v) => {
-            int64_strings_to_numbers(&mut v);
-            v
-        }
-        Err(e) => {
-            tracing::error!(error = %e, "proto serialization failed");
-            serde_json::Value::Null
-        }
-    }
-}
-
-const PROTO_INT64_FIELDS: &[&str] = &[
-    "added_at_micros",
-    "assigned_at_micros",
-    "created_at",
-    "created_at_micros",
-    "end_time",
-    "event_count",
-    "exp",
-    "expires_at",
-    "expires_in",
-    "granted_at",
-    "iat",
-    "interval",
-    "last_refreshed_at",
-    "session_ttl_micros",
-    "start_time",
-    "timestamp",
-    "updated_at",
-    "updated_at_micros",
-];
-
-const PROTO_STRING_MAP: &str = "attributes";
-
-fn int64_strings_to_numbers(value: &mut serde_json::Value) {
-    match value {
-        serde_json::Value::Object(map) => {
-            for (name, field) in map.iter_mut() {
-                if PROTO_INT64_FIELDS.contains(&name.as_str()) {
-                    let number = field.as_str().and_then(|s| s.parse::<i64>().ok());
-                    if let Some(number) = number {
-                        *field = number.into();
-                    }
-                } else if name != PROTO_STRING_MAP {
-                    int64_strings_to_numbers(field);
-                }
-            }
-        }
-        serde_json::Value::Array(items) => items.iter_mut().for_each(int64_strings_to_numbers),
-        _ => {}
-    }
-}
-
 async fn enforce_dpop_binding(
     proof: Option<&str>,
     state: &AppState,
@@ -1331,89 +1269,16 @@ pub(crate) async fn resolve_realm_by_name(
         Ok(Some(realm)) => Ok(realm.id().clone()),
         Ok(None) => Err((
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "realm_not_found"})),
+            Json(serde_json::json!({
+                "error": "realm_not_found",
+                "error_code": crate::protocol::error_codes::NOT_FOUND,
+            })),
         )
             .into_response()),
         Err(e) => {
             tracing::warn!(error = %e, realm_name = %name, "realm lookup failed");
             Err(identity_error_to_response(&e).into_response())
         }
-    }
-}
-
-#[cfg(test)]
-mod proto_json_tests {
-    use super::proto_to_rest_json;
-    use crate::protocol::proto::identity::v1 as pb;
-
-    #[test]
-    fn coerces_proto_int64_field_to_json_number() {
-        let resp = pb::ClientCredentialsResponse {
-            access_token: "tok".to_string(),
-            token_type: "Bearer".to_string(),
-            expires_in: 3600,
-            scope: Some("openid".to_string()),
-        };
-        let v = proto_to_rest_json(&resp);
-        let expires = v.get("expiresIn").or_else(|| v.get("expires_in"));
-        let expires = expires.expect("expires_in field present in serialized proto");
-        assert!(
-            expires.is_number(),
-            "int64 field must be coerced to a JSON number, got: {expires:?}"
-        );
-        assert_eq!(expires.as_i64(), Some(3600));
-    }
-
-    #[test]
-    fn preserves_large_int64_without_precision_loss() {
-        let big: i64 = 9_007_199_254_740_993;
-        let v = proto_to_rest_json(&serde_json::json!({ "users": [{ "exp": big.to_string() }] }));
-        assert_eq!(v["users"][0]["exp"].as_i64(), Some(big));
-    }
-
-    #[test]
-    fn a_string_of_digits_stays_a_string() {
-        let v = proto_to_rest_json(&serde_json::json!({
-            "display_name": "007",
-            "attributes": { "exp": "42" },
-        }));
-        assert_eq!(v["display_name"].as_str(), Some("007"));
-        assert_eq!(v["attributes"]["exp"].as_str(), Some("42"));
-    }
-
-    #[test]
-    fn every_int64_field_of_the_protos_is_listed() {
-        let protos = [
-            include_str!("../../../proto/hearth/identity/v1/identity.proto"),
-            include_str!("../../../proto/hearth/identity/v1/oauth.proto"),
-            include_str!("../../../proto/hearth/rbac/v1/rbac.proto"),
-            include_str!("../../../proto/hearth/events/v1/audit.proto"),
-        ];
-        let mut declared: Vec<&str> = protos
-            .iter()
-            .flat_map(|proto| proto.lines())
-            .filter_map(|line| {
-                let mut words = line
-                    .split_whitespace()
-                    .skip_while(|word| *word == "optional");
-                matches!(words.next(), Some("int64" | "uint64")).then(|| words.next())?
-            })
-            .collect();
-        declared.sort_unstable();
-        declared.dedup();
-        assert_eq!(declared, super::PROTO_INT64_FIELDS);
-    }
-
-    #[test]
-    fn leaves_non_integer_strings_untouched() {
-        let v = proto_to_rest_json(&serde_json::json!({
-            "token": "abc123def",
-            "flag": true,
-            "empty": "",
-        }));
-        assert_eq!(v["token"].as_str(), Some("abc123def"));
-        assert_eq!(v["flag"].as_bool(), Some(true));
-        assert_eq!(v["empty"].as_str(), Some(""));
     }
 }
 

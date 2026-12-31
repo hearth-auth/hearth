@@ -3,7 +3,7 @@
 > **⚠ EXPERIMENTAL — multi-node is NOT supported for production.** Single-node is the only
 > supported deployment. **Do not** use a multi-node cluster:
 >
-> - for **load-balanced traffic** — writes and logins on a follower now succeed (they are forwarded to the leader, [H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), but a follower's caches are only partly invalidated ([C-5](#c-5--follower-cache-invalidation-is-partial-was-followers-never-invalidate)) and per-node state (below) differs between nodes;
+> - for **load-balanced traffic** — writes and logins on a follower now succeed (they are forwarded to the leader, [H-3](#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed)), but a read on one node can be a moment behind a change on another ([C-5](#c-5--what-a-node-keeps-in-memory-follows-the-other-nodes-fixed)), and per-node state (below) differs between nodes;
 > - as **HA failover** — per-node state (below) does not survive a node switch.
 >
 > A cold cluster *does* start as of task 26.46 ([G-1](#g-1--a-cold-cluster-could-not-be-bootstrapped-fixed), fixed). Starting is not the same as being fit for production: the defects below still apply to a running cluster. (An earlier revision of this banner said a cluster could not start at all; that described the pre-fix state.)
@@ -157,31 +157,32 @@ bootstrap node. Verified on three nodes on 2026-09-21; the transcript is in
   single node. A node with `cluster.join_existing` waits instead, with no
   deadline, until a member adds it.
 
-### C-5 — Follower cache invalidation is partial (was: "followers never invalidate")
+### C-5 — What a node keeps in memory follows the other nodes (FIXED)
 
-Earlier revisions of this section said followers contain no cache-invalidation logic at all. That
-is no longer what the code does. Every node's identity engine is registered as the Raft state
-machine's replicated-write observer (`impl ReplicatedWriteObserver for EmbeddedIdentityEngine`,
-`src/identity/engine/state.rs`), and on every replicated put **and** delete it forwards:
+Every node keeps copies in memory of what it reads often. When another node makes a change, the
+change reaches this node through the Raft log, and the node renews what it holds:
 
-- the row to the **RBAC engine**, which bumps the realm's decision-cache generation for role,
-  permission and assignment rows (task 23.16) — so a role unassignment or permission revocation on
-  the leader stops resolving on followers;
-- the row to the **audit engine**, which drops its cached signed chain head (task 26.47). The
-  leader alone continues a realm's audit chain; a follower sends it the event
-  (`ForwardAuditedWrite`), so events recorded on several nodes at once stay in one chain
-  ([CONSISTENCY.md](../dev/CONSISTENCY.md) W7);
-- **revoked-token (JTI) rows** into the node's revocation cache;
-- the replicated **control epoch**, which makes the node reload its control caches.
+| In memory | Renewed by |
+|---|---|
+| Sessions and token claims, realm status, session limits, blocked DPoP keys | the control epoch: a counter that each revocation, suspension or change of a limit raises |
+| Revoked tokens | the row of the revoked token |
+| Roles, permissions, group memberships and assignments | the changed row |
+| Signing keys of a realm, retired keys included | the key epoch of the realm, and the row of a retired key |
+| The head of a realm's audit chain | each audit row |
+| Positions in the user list (SCIM `startIndex`) | the row of a new user or a new email address |
+| The secrets that protect second factors, audit events and DPoP nonces | the row of the secret |
 
-`tests/cluster_three_node_control_coherence.rs` covers a control asserted on the leader binding on
-both followers and a token revocation on the leader binding promptly on both followers.
+The counter is raised in a step after the change. When that step does not happen, for example
+because the node lost power in between, the other nodes see that the counter does not follow the
+change, and renew what they hold within about 2 s. A node that is told that it is not the leader
+keeps trying to raise the counter until it is raised.
 
-**What is still not established:** this is an allow-list of forwarded row types, not a general
-cache-coherence protocol, and no test proves coherence for every cached type (for example
-session-lookup caches). Treat a read served by a follower as up to `cluster.read_lag_threshold_ms`
-behind the leader, plus the cache delays of [CONSISTENCY.md](../dev/CONSISTENCY.md) V1. A node
-that loses contact with the leader refuses reads and credentials with `503` (R2, V2; see
+Tests: `tests/cluster_three_node_control_coherence.rs` (three nodes) and
+`src/identity/engine/tests/control_reload.rs`.
+
+A read on a node can be up to `cluster.read_lag_threshold_ms` behind the leader, plus the delays of
+[CONSISTENCY.md](../dev/CONSISTENCY.md) V1. A node that loses contact with the leader refuses reads
+and credentials with `503` (R2, V2; see
 [Reads on a node out of contact](#reads-on-a-node-out-of-contact)).
 
 ### C-6 — Cluster membership could not change after bootstrap (fixed)
@@ -406,7 +407,8 @@ so that no message a node builds exceeds what its peers accept (`src/cluster/wir
 Each send to a follower must be answered within 250 ms. An entry that needs longer, such as a write
 of 4 MiB on a link below about 150 Mbit/s, is sent in pieces, each with a heartbeat of the leader.
 After the first piece that does not arrive in time, the pieces are 64 KiB and grow only while they
-arrive quickly.
+arrive quickly (within 83 ms). They do not grow to a node that is 100 ms away, so a write of 4 MiB
+takes 6 s or more there.
 The follower puts it together before it writes it to its log, so a large write on a slow link takes
 longer but does not stop the copy or cost the leader its place. The smallest piece is 64 KiB, so each
 link needs at least 3 Mbit/s. Measured with a write of 4 MiB in a three-node cluster on one machine
@@ -498,14 +500,13 @@ because the format changed.
 ## When Clustering Will Be Production-Ready
 
 The Wave 5 roadmap items covering clustering are:
-- **HEA-2177 (W5-1)** — RBAC/claims cache invalidation on followers (C-5; partially addressed — RBAC, audit, revoked-token and control-epoch rows are now forwarded, see C-5)
+- ~~**HEA-2177 (W5-1)** — RBAC/claims cache invalidation on followers (C-5)~~ — done
 - ~~**HEA-2178 (W5-2)** — Online membership changes via `add_learner` / `change_membership` (C-6)~~ — done (`cluster-membership-changes`)
 - ~~**HEA-2173 (W3-3)** — Follower-write 307 redirect to leader instead of HTTP 500 (H-3)~~ — superseded: followers forward writes to the leader inside the cluster (H-3, fixed)
 - ~~**P-1** — Batch the disk sync per applied batch of Raft entries (group commit on apply)~~ — done: one disk sync for all entries that are applied together
 - ~~**P-2** — Persist Raft snapshots to disk~~ — done (`cluster-file-snapshots`)
 
-The open items of [CONSISTENCY.md](../dev/CONSISTENCY.md) (G1 to G9) are done too. What is left: the check of
-every cached type (C-5), and a cluster has not been part of an external penetration test. Hearth ships
+The open items of [CONSISTENCY.md](../dev/CONSISTENCY.md) (G1 to G9) are done too. What is left: a cluster has not been part of an external penetration test. Hearth ships
 **no supported multi-node path** until its label changes.
 
 Until then, the production deployment model is a single node with external backups and a tested restore ([Disaster Recovery Guide](./disaster-recovery.md#supported-deployment-shape)). If your reliability requirements exceed what a single node provides, contact us to understand the timeline.
@@ -973,26 +974,18 @@ served it and announced to the others by bumping the replicated control epoch. W
 be persisted (for example a leader change between the control's write and its bump, or while Raft
 has no leader) the control still binds on the serving node and the admin call still succeeds; the
 failed bump is logged at `ERROR`, counted in `hearth_control_epoch_bump_failures_total`, and
-recorded as **owed**. What happens next depends on why it failed:
+recorded as **owed**. Two things then bring the control to the other nodes:
 
-- **The node is still the leader** (a write timeout, a storage fault): a background thread on that
-  node retries the owed bump with backoff (100 ms doubling to 5 s) until it succeeds, and every
-  other node then reloads.
-- **Leadership moved** (the node is now a follower): the retry is forwarded to the new leader like
-  any follower write and succeeds there. In addition, **every node that becomes the Raft leader
-  bumps the control epoch once**. The control's row was committed before that bump in the new
-  leader's log, so every node, the new leader included, reloads and enforces it — which also
-  covers a bump owed while **no leader could be reached**: that one is refused as
-  `raft: not the leader` and dropped (logged once at `INFO`), and the gauge returns to 0.
+- The node that owes the bump retries it with backoff (100 ms doubling to 5 s) until it succeeds,
+  also when the answer is that it is not the leader.
+- Every other node that applies the row of the control and sees no bump after it reloads by itself
+  within about 2 s.
 
 `hearth_control_epoch_bumps_owed` is the number of controls still waiting, summed over the
-process. **Alert when it stays above 0 for more than a minute**: the node that owes the bump still
-believes it is the leader but cannot commit (it lost its quorum, or storage is failing), and until
-it succeeds or steps down the other nodes enforce stale controls. Check `/admin/cluster/status` on
-that node; if another node has been elected, step the stuck node down or restart it. Any election
-— including the one that follows restarting the stuck leader — makes every node reload, and so does
-the next control asserted anywhere. The owed count lives in memory: a node that stops while owing
-loses the count, and the election that follows covers it. A control-epoch row that does not decode
+process. **Alert when it stays above 0 for more than a minute**: the node that owes the bump cannot
+write to the cluster (it lost its quorum, it cannot reach the leader, or storage is failing). Check
+`/admin/cluster/status` on that node. A node that was removed from the cluster keeps trying: stop it. The owed count lives in memory: a node that stops while owing
+loses the count, and the other nodes have then reloaded by themselves. A control-epoch row that does not decode
 is repaired by the state machine on the next bump (every node the same way).
 
 ---

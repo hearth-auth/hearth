@@ -35,6 +35,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     response_default = RpcStatus.from_dict(response.json())
 
     return response_default
@@ -54,7 +59,7 @@ def _build_response(
 def sync_detailed(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[RpcStatus | V1OAuthClient]:
     """Replaces a confidential client's secret with a new Hearth-generated one
     (256 bits from the OS CSPRNG, stored only as a hash). The new secret is
@@ -86,7 +91,7 @@ def sync_detailed(
 def sync(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> RpcStatus | V1OAuthClient | None:
     """Replaces a confidential client's secret with a new Hearth-generated one
     (256 bits from the OS CSPRNG, stored only as a hash). The new secret is
@@ -113,7 +118,7 @@ def sync(
 async def asyncio_detailed(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[RpcStatus | V1OAuthClient]:
     """Replaces a confidential client's secret with a new Hearth-generated one
     (256 bits from the OS CSPRNG, stored only as a hash). The new secret is
@@ -143,7 +148,7 @@ async def asyncio_detailed(
 async def asyncio(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> RpcStatus | V1OAuthClient | None:
     """Replaces a confidential client's secret with a new Hearth-generated one
     (256 bits from the OS CSPRNG, stored only as a hash). The new secret is

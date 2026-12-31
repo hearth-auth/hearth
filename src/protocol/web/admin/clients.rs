@@ -4,6 +4,7 @@ use super::*;
 #[template(path = "ui/admin/applications/list.html")]
 struct AppListTemplate {
     applications: Vec<OAuthClient>,
+    agent_pages: bool,
     pagination: PaginationView,
     realm_name: String,
     chrome: bool,
@@ -37,6 +38,7 @@ pub async fn admin_apps_list(
             let pagination = PaginationView::new(&page, base_url, "");
             render(&AppListTemplate {
                 applications: page.items,
+                agent_pages: state.agent_identity_enabled,
                 pagination,
                 realm_name,
                 chrome: true,
@@ -63,6 +65,7 @@ pub async fn admin_apps_list(
 #[template(path = "ui/admin/applications/detail.html")]
 struct AppDetailTemplate {
     app: OAuthClient,
+    agent_pages: bool,
     endpoints: Option<[(&'static str, String); 5]>,
     realm_name: String,
     client_secret: Option<String>,
@@ -138,6 +141,7 @@ pub async fn admin_app_detail(
         Ok(Some(app)) => {
             let page = render(&AppDetailTemplate {
                 app,
+                agent_pages: state.agent_identity_enabled,
                 endpoints: endpoints_of(&state, target.id()).await,
                 realm_name: target.0.name().to_string(),
                 client_secret: state

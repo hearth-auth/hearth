@@ -25,7 +25,7 @@ below rather than booting an unprotected server.
 `hearth config validate [FILE]` takes the path as a **positional argument**
 (default `hearth.yaml`), not a flag. Its only option is `--help`.
 
-[`hearth.example.yaml`](../../hearth.example.yaml) is a catalogue of every key, not a starting
+[`hearth.example.yaml`](../../hearth.example.yaml) is a commented catalogue of the common keys, not a starting
 config: it does not validate as copied. The smallest config that validates is:
 
 ```yaml
@@ -38,11 +38,17 @@ storage:
   data_dir: "/var/lib/hearth/data"
 oidc:
   issuer: "https://auth.example.com"
+email:
+  transport: smtp
+  from: "Hearth <noreply@example.com>"
+  smtp:
+    host: "smtp.example.com"
+    port: 587
 ```
 
 It also needs `HEARTH_KEK` and `HEARTH_MASTER_KEY` in the environment (see the table below).
-`hearth config validate` does not stop on a missing environment variable: it only warns when
-`HEARTH_MASTER_KEY` is unset, and it exits `0`. A config that it accepts can still stop `serve`.
+`hearth config validate` does not stop on a missing `HEARTH_MASTER_KEY`: it only warns, and it
+exits `0`. A config that it accepts can still stop `serve`.
 Run a real `serve` on the target host before you cut over.
 
 ## Mandatory in Production
@@ -95,6 +101,7 @@ realms:
         name: "API"
         confidential: true
         client_secret: "${API_CLIENT_SECRET}"
+        grant_types: [client_credentials]
 ```
 
 A referenced variable that is **not set** is a **startup error** — there is no silent fallback. This prevents accidental deployment with missing secrets.
@@ -181,6 +188,8 @@ Network binding and TLS configuration.
 | `tls_require_client_cert` | bool | `false` | When `true`, all connections must present a valid client certificate signed by `tls_client_ca_path`. |
 | `trusted_proxies` | list of strings | `[]` | Trusted reverse proxies, each a single IP address (`10.0.0.7`, `2001:db8::7`) or a CIDR range (`10.42.0.0/16`, `2001:db8:42::/48`) — use a range when proxy addresses change, e.g. Kubernetes ingress-controller pods. When non-empty, the real client IP is extracted from `X-Forwarded-For` using the rightmost-non-trusted algorithm (a hop inside any listed range counts as trusted), `X-Forwarded-Proto` is honoured from a peer inside the list, and such peers are exempt from `operational.max_connections_per_ip`. When empty (the default), the peer socket address is used and both headers are ignored — the safe default for direct-to-internet deployments. Every entry is checked the same way by `hearth config validate` and at start-up; one bad entry refuses the whole config (nothing is silently dropped). Refused: anything that is not an address or `address/prefix`; a range with **host bits set** (`10.0.0.7/8` — write `10.0.0.0/8` for the range or `10.0.0.7` for the address; Hearth refuses rather than guess which you meant); the unspecified address or a range starting at it (`0.0.0.0`, `::`, `0.0.0.0/0`, `::/0`); and a range broader than `/8` (IPv4) or `/16` (IPv6), which would trust a large share of the internet. A loopback entry is refused on a non-loopback `bind_address`. An IPv4-mapped IPv6 entry (`::ffff:10.0.0.7`) is treated as its IPv4 form. |
 | `trust_forwarded_proto` | bool | `false` | Trust the `X-Forwarded-Proto: https` header when deciding whether a request arrived over HTTPS (session cookies carry `Secure`, HSTS is sent, the login Origin check). The header is honoured **only when the connection's TCP peer is listed in `trusted_proxies`**; from any other peer it is removed before the request is handled. **Requires a non-empty `trusted_proxies`** — setting it to `true` with an empty proxy list is refused at start-up and by `hearth config validate`, because the flag would then have no effect. |
+| `default_realm` | string | — | The realm of an address that names no realm, such as `/ui/login`, when the server has more than one realm. It must be a realm of this file. |
+| `assets_dir` | string | — | For work on Hearth itself: a directory whose `app.css` replaces the built-in style sheet. Read at startup. |
 
 When TLS is enabled, Hearth also spawns an HTTP → HTTPS redirect listener on `port - 1` (or port 80 when `port: 443`). Hearth looks at the certificate and key files once a minute and uses a renewed pair without downtime; send `SIGHUP` to load it at once. A key that does not belong to the certificate is refused: at start-up Hearth stops, later it keeps the pair in use and logs an error.
 
@@ -198,7 +207,7 @@ Embedded storage engine tuning. These control WAL, memtable, and hot tier behavi
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `data_dir` | string | `"./data"` | Directory for WAL files, SSTs, and metadata. Created if it does not exist. In `--dev` mode the effective data directory follows a three-level precedence rule — see [`--dev` mode and `HEARTH_DEV_DATA_DIR`](#--dev-mode-and-hearth_dev_data_dir) below. |
+| `data_dir` | string | `"./data"` | Directory for WAL files, SSTs, and metadata. Created if it does not exist. The first start with another path than the default logs `storage data_dir changed between startups`: on a new server you can ignore that warning. In `--dev` mode the effective data directory follows a three-level precedence rule — see [`--dev` mode and `HEARTH_DEV_DATA_DIR`](#--dev-mode-and-hearth_dev_data_dir) below. |
 | `wal_max_size_bytes` | integer | `268435456` (256 MiB) | WAL file rotation threshold. A rotation first flushes the memtable to an SST, and writes wait for that flush. So that this flush is small, the memtable is also flushed, without stopping writes, when the WAL reaches 1/32 of this size before the threshold (8 MiB before it at the default). |
 | `memtable_flush_bytes` | integer | `67108864` (64 MiB) | Memtable size threshold before flushing to an SST file. |
 | `hot_tier_capacity` | integer | auto | When set, uses this exact number of hot tier entries. When omitted, auto-sizes from the available memory, or from the memory limit of the container when that is smaller (or from `hot_tier_max_memory` if set). |
@@ -273,15 +282,15 @@ Background SST compaction. Two independent mechanisms share this section: a
 **periodic full compaction** (merges every SST into one, time-triggered) and a
 **count-triggered partial (size-tiered) compaction** (merges one size tier at a
 time when live SST count crosses a threshold). All fields are optional; the
-defaults preserve pre-HEA-1885 behaviour (partial compaction **off**).
+defaults run both.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Whether the background compaction task runs at all. When `false`, neither the periodic sweep nor the count trigger fires. |
 | `interval_secs` | integer | `3600` (1 h) | Seconds between periodic **full** compaction sweeps. A sweep merges all live SSTs into one. |
 | `min_sst_count` | integer | `3` | Floor gate *inside* the periodic sweep: a full compaction runs only when the live SST count is at least this. Not a trigger. |
-| `max_sst_count` | integer | `0` (OFF) | Count **trigger** for **partial (size-tiered)** compaction (HEA-1885). When live SST files reach this many, the engine merges one same-size tier off the write path, bounding cold-read SST fan-out at ~`merge_min·log(corpus)` between periodic sweeps. `0` disables the trigger entirely (default — current behaviour for existing operators). Prefer this over lowering `interval_secs` for bulk-import / high-write-rate deployments. A good starting value is `12`; **validate the per-merge write-stall on your hardware before enabling** — partial compaction still holds `flush_lock` for one tier's worth of data. |
-| `merge_min` | integer | `4` | Number of same-size-tier SSTs a single partial compaction merges at once (the per-merge fan-in). Larger values reduce merge frequency but increase each merge's stall; smaller values keep stalls short at the cost of more frequent merges. Clamped to a minimum of 2 internally. |
+| `max_sst_count` | integer | `12` | Count **trigger** for **partial (size-tiered)** compaction (HEA-1885). When live SST files reach this many, the engine merges one same-size tier off the write path, bounding cold-read SST fan-out at ~`merge_min·log(corpus)` between periodic sweeps. `0` disables the trigger entirely. Prefer this over lowering `interval_secs` for bulk-import / high-write-rate deployments. The merge does not hold up writes. |
+| `merge_min` | integer | `4` | Number of same-size-tier SSTs a single partial compaction merges at once (the per-merge fan-in). Larger values give fewer and larger merges. Clamped to a minimum of 2 internally. |
 
 Partial compaction is deliberately **size-tiered** rather than a full merge on
 every trigger: it re-writes a run of similarly-sized SSTs only once per size
@@ -417,8 +426,10 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_kdf_permits` | gauge | — | Configured max concurrent Argon2id operations (`security.password.kdf.max_in_flight`) |
 | `hearth_kdf_admin_permits` | gauge | — | Configured max concurrent Argon2id operations reserved for admin login (`security.password.kdf.admin_max_in_flight`) |
 | `hearth_kdf_queue_wait_seconds` | histogram | — | Seconds spent waiting for a KDF permit (successful acquisitions only) |
-| `hearth_kdf_compute_seconds` | histogram | — | Wall-clock seconds for one Argon2id operation (excludes queue wait) |
+| `hearth_kdf_compute_seconds` | histogram | — | Wall-clock seconds of the Argon2id work of one permit. It holds no queue wait and, since the permit ends with the hash, no session issuance, storage write or audit write |
 | `hearth_kdf_shed_total` | counter | — | Argon2id operations shed (`503`/`Retry-After`) due to a full KDF queue (HEA-1887) |
+| `hearth_kdf_trusted_admitted_total` | counter | — | Sign-ins from a known device (a valid device cookie) that got a permit of the shared pool |
+| `hearth_kdf_pressure` | gauge | — | `1` while a sign-in was shed in the last `security.password.kdf.pressure_window_secs` seconds on this node, else `0` |
 | `hearth_user_create_in_flight` | gauge | — | User creates holding a user-create admission permit (#446) |
 | `hearth_user_create_permits` | gauge | — | Configured max concurrent user creates (`operational.user_create.max_in_flight`) |
 | `hearth_user_create_queue_wait_seconds` | histogram | — | Seconds a user create waited for an admission permit (successful acquisitions only) |
@@ -661,7 +672,7 @@ OIDC Discovery metadata and authorization code behavior.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `issuer` | string | — | The `iss` claim in ID tokens and the `issuer` in the discovery document. Must be a valid HTTPS URL. **Required in production — no safe default exists.** Also used as the WebAuthn relying-party origin (scheme + host); passkey credentials registered under this origin will be unusable if the issuer URL later changes. |
-| `authorization_code_ttl` | duration | `"10m"` | How long an authorization code is valid after issuance. |
+| `authorization_code_ttl` | duration | `"60s"` | How long an authorization code is valid after issuance. |
 
 ```yaml
 oidc:
@@ -763,7 +774,7 @@ First-run setup flow configuration.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `enabled` | bool | `true` | When `true`, the `/ui/setup` page is available until the first administrator exists. Until that person opens the link in the mail, only the same address can ask for a new link. Then the page closes for good, on every node of a cluster, even if the administrator is deleted later. `hearth admin create` on the host makes a new administrator in that case ([No administrator can sign in](disaster-recovery.md#no-administrator-can-sign-in)). Set to `false` so that the server makes no setup token. |
+| `enabled` | bool | `true` | When `true`, the `/ui/setup` page is available until the first administrator exists. Until that person opens the link in the mail, only the same address can ask for a new link. Then the page closes for good, on every node of a cluster, even if the administrator is deleted later. `hearth admin create` on the host makes a new administrator in that case ([No administrator can sign in](disaster-recovery.md#no-administrator-can-sign-in)). With `false` the page is closed, also when a setup token file exists, and the server makes no setup token. |
 | `base_url` | string | — | Public base URL for the links that Hearth mails and for federation callback URLs (e.g. `https://auth.example.com`). When unset, Hearth uses `oidc.issuer`, and without an issuer the listener address. The `Host` header of a request is never used. |
 | `notification_email` | string | — | Email address that receives the setup URL on first boot (requires a working email transport). |
 
@@ -860,7 +871,7 @@ rely on their answer. In a cluster, use the
 #### `security.password.kdf`
 
 Bounded **admission control** for the Argon2id KDF path (HEA-1887 / R1). Password
-hashing and verification run on Tokio's blocking pool; without a bound, offered
+hashing and verification run on dedicated threads, one per permit; without a bound, offered
 concurrency past the core count oversubscribes the CPU and — at ~19 MiB per
 OWASP-parameter op — memory, turning a modest login burst into a multi-second p99
 tail (this was the confirmed mechanism behind the C9/HEA-1879 issuance tail, *not*
@@ -880,11 +891,14 @@ is released. Hearth-generated client secrets are SHA-256 and never take a permit
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_in_flight` | integer | host **core count** | Maximum concurrent Argon2id operations. Omit (or `null`) to default to [`available_parallelism`] — the Little's-Law bound at which Argon2id throughput saturates, so higher values buy no throughput and only add queue latency. An explicit `0` is **rejected at startup**. Calibrate against your hardware using the C7/HEA-1875 saturation sweep. |
-| `admin_max_in_flight` | integer | `2` | Maximum concurrent Argon2id operations reserved for **admin login** (`/ui/admin/login`), in a *separate* permit pool (HEA-1892 / F2). Admin login never draws from the shared `max_in_flight` pool, so a flood against a tenant realm's login form cannot exhaust it and lock the operator out of the admin console. Omit to default to a small reserved lane; an explicit `0` is **rejected at startup**. |
+| `max_in_flight` | integer | host **core count** | Maximum concurrent Argon2id operations. Omit (or `null`) to default to [`available_parallelism`] — the Little's-Law bound at which Argon2id throughput saturates, so higher values buy no throughput and only add queue latency. An explicit `0` or a value above `1024` is **rejected at startup**. Calibrate against your hardware using the C7/HEA-1875 saturation sweep. |
+| `admin_max_in_flight` | integer | `2` | Maximum concurrent Argon2id operations reserved for **admin login** (`/ui/admin/login`), in a *separate* permit pool (HEA-1892 / F2). Admin login never draws from the shared `max_in_flight` pool, so a flood against a tenant realm's login form cannot exhaust it and lock the operator out of the admin console. Omit to default to a small reserved lane; an explicit `0` or a value above `1024` is **rejected at startup**. |
 | `max_queue_wait_ms` | integer | `250` | Milliseconds a request waits for a permit before it is shed with `503`. Applies to the **shared** pool. Set it to roughly the patience of a user staring at the login form: too low sheds logins that a slightly longer wait would have served, too high converts shedding into queue latency. Omit to default; an explicit `0` is **rejected at startup** (it would shed every *contended* login). |
 | `admin_max_queue_wait_ms` | integer | `2500` | Milliseconds an **admin login** waits for a permit before it is shed (HEA-1895). Deliberately far longer than `max_queue_wait_ms`: admin login prefers *queueing* over *shedding* — its latency budget is seconds and its volume is low, so a longer wait on the tiny reserved pool denies a distributed flood the steady-state `503` it would otherwise hold the console in. The pool is only a couple of permits, so a longer wait cannot grow its memory footprint unboundedly. Omit to default; an explicit `0` is **rejected at startup**. |
+| `trusted_max_queue_wait_ms` | integer | `2500` | Milliseconds a sign-in from a **known device** waits for a permit of the shared pool before it is shed. A known device sends a valid device cookie for the account that signs in (`security.device_cookies`). Such a sign-in goes ahead of every waiting sign-in without one. An explicit `0` is **rejected at startup**. |
 | `retry_after_seconds` | integer | `1` | `Retry-After` value (seconds) advertised on a shed response. Shared by both pools. |
+| `pressure_window_secs` | integer | `10` | Seconds that the node counts as under pressure after it shed a sign-in without a device cookie. While it lasts, `hearth_kdf_pressure` is `1`, and a sign-in form can ask for a CAPTCHA (`security.captcha.kdf_pressure`). Each node decides for itself. An explicit `0` is **rejected at startup**. |
+| `nice` | integer | `10` | How much lower the CPU priority of the hashing threads is than that of the threads that serve requests, from `0` (the same) to `19`. On a full CPU, token checks and refreshes then stay fast while passwords are hashed. A higher value protects them more, and leaves less CPU for sign-ins when other requests fill the CPU. Linux only: on other systems the server logs at startup that it has no effect. A value above `19` is **rejected at startup**. |
 
 ```yaml
 security:
@@ -894,8 +908,15 @@ security:
       admin_max_in_flight: 2         # reserved pool for /ui/admin/login (HEA-1892)
       max_queue_wait_ms: 250         # shared-pool shed threshold
       admin_max_queue_wait_ms: 2500  # admin prefers queueing over shedding (HEA-1895)
+      trusted_max_queue_wait_ms: 2500 # sign-ins from a known device
       retry_after_seconds: 1
+      pressure_window_secs: 10
+      nice: 10                       # lower CPU priority of the hashing threads (Linux)
 ```
+
+A permit covers the Argon2id work and ends with it. The rest of the request (the
+second factor, the session, storage and audit writes) runs without one. A request
+that has to hash again later waits for a new permit, for at most 10 seconds.
 
 The allocation-free abuse fast-rejects on the login form — CSRF double-submit,
 cross-origin POST, and the per-IP login rate limit — run **before** a KDF permit
@@ -989,7 +1010,7 @@ Global per-IP and per-account rate-limit thresholds. These are the server-wide d
 | `login_per_ip.window_seconds` | integer | `60` | Sliding window length in seconds for per-IP failed-login counting. |
 | `login_per_account.max_failures` | integer | `5` | Maximum consecutive failures for a single account before it is locked out. |
 | `login_per_account.lockout_seconds` | integer | `300` | Duration (seconds) of the account lockout after `max_failures` is reached. |
-| `admin_per_minute` | integer | `100` | Maximum admin-API requests per minute per admin user. Requests beyond the cap receive `429 Too Many Requests`. Set to `0` to disable the limiter entirely. |
+| `admin_per_minute` | integer | `100` | Maximum admin-API requests per minute per admin user. It is also the maximum of SCIM requests per minute, counted per realm: raise it before a large first SCIM import. Requests beyond the cap receive `429 Too Many Requests`. Set to `0` to disable the limiter entirely. |
 | `registration_per_hour` | integer | `10` | Maximum registrations per hour from one source address (IPv6 per /64), over all realms. Each form that Hearth takes counts, also one for an address that has an account. Any hour holds at most this many. Behind a proxy, set `server.trusted_proxies`, or everybody shares one count. The count is kept in memory on each node. Set to `0` to disable the limit. The limit of 3 registrations per hour for one mail address stays. |
 | `token_per_minute` | integer | `200` | Maximum OAuth token, pushed-authorization (`/as/par`), introspection, revocation and device-authorization requests per minute and realm. A request that a confidential client completes counts against that client, from whatever address it comes. Every other request (a public client, a wrong secret, an unknown `client_id`, a failed grant) counts against its source address (IPv6 per /64), so nobody can use up the limit of a client by naming it. Behind a proxy, set `server.trusted_proxies` before you upgrade: without it every request comes from the address of the proxy, and a stranger who sends `token_per_minute` junk requests in a minute makes Hearth answer every app of the realm with `429`. `/as/par` (and its realm twin) has its **own** budget of this size, so a login's push and its code exchange each draw on a separate bucket; the other endpoints share one. Set to `0` to disable the limiter entirely. |
 
@@ -1046,17 +1067,19 @@ they could never enforce a block.
 | Self-registration rate | per email (hashed) | **Yes** — WAL-persisted and rehydrated at startup |
 | Self-registration rate | per source IP | **No** — in-memory only, cleared on restart |
 | MFA failed-attempt counter | per user | **Yes** — WAL-persisted and rehydrated at startup |
+| Wrong passwords of a known browser, and the ignored device cookies (A-53) | per device cookie | **No** — in-memory only, cleared on restart |
 
 Email addresses are never stored in the clear in a rate-limit key: the key
 suffix is a digest, and the rehydrator recomputes the same digest so the
 in-memory key matches the one the writer used.
 
-**Security implication:** one counter — the per-source-IP arm of the
-self-registration limiter — is cleared by a restart. An attacker who triggers or
-waits for a restart gets a fresh registration budget from a single IP. The
-per-email arm of the same limiter survives, so the bypass only helps an attacker
-who is also varying the address. Every other limit above holds across a restart,
-including a rolling one.
+**Security implication:** a restart clears two counters. One is the per-source-IP
+arm of the self-registration limiter: an attacker who triggers or waits for a
+restart gets a fresh registration budget from a single IP. The per-email arm of
+the same limiter survives, so the bypass only helps an attacker who is also
+varying the address. The other is the count of wrong passwords per device cookie:
+it only helps somebody who holds a valid device cookie of the account. Every other
+limit above holds across a restart, including a rolling one.
 
 **Recommended mitigations:**
 
@@ -1107,7 +1130,7 @@ security:
 #### Abuse-prevention guards
 
 The abuse-prevention guards documented in [`openspec/specs/abuse-prevention/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/abuse-prevention/spec.md) are configured here. **Every
-one is off by default** — an existing configuration is unaffected until an
+one except the device cookies (A-53) is off by default** — an existing configuration is unaffected until an
 operator opts in, which is the fail-open posture openspec/specs/abuse-prevention/spec.md requires.
 
 Until the keys below existed, `security:` carried `deny_unknown_fields` and none
@@ -1136,6 +1159,61 @@ failed passkey assertions count toward `challenge_threshold`; a magic-link
 request does not. Every challenge writes an `AbuseDetected` audit event
 (metadata `ip`, `username` where the endpoint has one, `guard`, `surface`), at
 most one per guard, IP and username per window.
+
+##### `security.captcha.kdf_pressure` (A-54)
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `kdf_pressure` | bool | `true` | Challenge sign-ins from unknown browsers while password hashing is overloaded. Needs a CAPTCHA provider; without one it does nothing. |
+
+Password hashing is overloaded while the shared admission gate
+(`security.password.kdf`) refused a sign-in in the last `pressure_window_secs`.
+In that time the login page shows the widget to every password attempt without
+a valid device cookie (A-53), before the attempt takes hashing capacity. A solved
+CAPTCHA lets that one attempt continue. The admin console and the JSON sign-in
+endpoints are not challenged by this guard. The overload belongs to the node: a
+flood on one realm switches the challenge on for the login pages of every realm on
+that node. Each challenge writes an
+`AbuseDetected` audit event with `guard: "a54"`, at most one per realm in each
+`pressure_window_secs`; it names the IP and username of the first challenge. The
+widget needs JavaScript; a browser with a device cookie is not challenged.
+
+##### `security.device_cookies` (A-53)
+
+A completed sign-in on the hosted pages (password, passkey, email link or
+federation, after every second factor) puts a signed cookie in the browser,
+`__Host-hearth_device_<realm-id>`. It proves only that this account signed in from
+this browser before; the password is still needed. A later password attempt for
+the same account from that browser:
+
+- is hashed before the attempts of unknown browsers when hashing is busy;
+- is not refused by the lockout of the account (`login_per_account`), and does not
+  count for it, so another person's wrong passwords do not keep the user out of the
+  sign-in form;
+- is not challenged by A-54.
+
+An account gets these advantages for one attempt at a time and for at most 10
+password checks per 15 minutes on each node. After that its attempts are
+ordinary ones.
+
+When the password of the account changes, the lockout applies again to every cookie
+from before the change, until the next completed sign-in renews it.
+
+All other limits apply as usual, among them `login_per_ip`, A-3 and A-16. The
+lockout also still applies where a signed-in user enters the password again: when
+Hearth asks for it before a sensitive change, and to change the password.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `true` | Whether device cookies are issued and checked. |
+| `ttl_days` | integer | `90` | Lifetime of a cookie, `1` to `36500`. Each sign-in renews it. |
+| `max_failures` | integer | `5` | Wrong passwords with one cookie, however slowly, before the node ignores that cookie until it expires. The next completed sign-in sets a new cookie. |
+| `deny_list_capacity` | integer | `100000` | Ignored cookies that a node remembers, and separately the same number of cookies with fewer wrong passwords. When a list is full, the cookies that expire first are dropped. |
+
+Browsers accept the cookie only over HTTPS (and on `localhost`). The counts and
+the list of ignored cookies are kept in memory on each node, and a restart clears
+them. The key is derived from the cookie secret that all nodes of a cluster share,
+so each node accepts the cookies of the others.
 
 ##### `security.distributed_attack_detector` (A-3)
 
@@ -1226,6 +1304,7 @@ TLS-specific security settings (A-44).
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
+| `min_version` | string | `"1.2"` | The oldest TLS version that Hearth accepts: `"1.2"` or `"1.3"`. |
 | `crl_paths` | list of strings | `[]` | Paths to PEM-encoded Certificate Revocation List (CRL) files for mTLS. When non-empty, client certificates are checked against every CRL on each TLS handshake. Revoked certificates are rejected. The files are re-read on `SIGHUP` alongside the server certificate, so a certificate revoked after startup is refused from the next handshake. A missing or malformed CRL stops startup; at reload it is logged and the previous CRLs stay in force. The client CA bundle (`server.tls_client_ca_path`) is read only at startup. Empty list = no revocation check (existing mTLS behaviour preserved). |
 
 ```yaml
@@ -1284,11 +1363,12 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, the login of an agent (`/v1/agents/{id}/login`, `/v1/agents/{id}/login/secret`), and `GET /.well-known/agent.json`. While it is `false`, no agent can sign in: the token endpoint answers `invalid_client`, the refusal is in the audit log, and a start with agents in the store logs one warning with their number. Tokens already issued to agents run until they expire. |
-| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, `POST /v1/tools/invoke`, and the page **Account → Approvals** where a user decides. Requires `identity: true`. |
+| `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, the login of an agent (`/v1/agents/{id}/login`, `/v1/agents/{id}/login/secret`), and `GET /.well-known/agent.json`. Adds the pages **Realm → Agents** to the console. While it is `false`, no agent can sign in: the token endpoint answers `invalid_client`, the refusal is in the audit log, and a start with agents in the store logs one warning with their number. Tokens already issued to agents run until they expire. |
+| `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, `POST /v1/tools/invoke`, the page **Account → Approvals** where a user decides, and **Realm → Approvals** in the console. Requires `identity: true`. |
 | `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
+| `requests_per_minute` | integer | `1000` | How many requests one agent may send in 60 seconds, on one node. The request above the limit answers `429 agent_rate_limit_exceeded` and **suspends the agent**: its tokens end, and it stays suspended until an administrator reactivates it. The limit holds for every agent of every realm. `0` is refused at the start. See [The request limit of an agent](api-reference.md#the-request-limit-of-an-agent). |
 
-All three capabilities default to `false` and all routes in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138).
+All three capabilities default to `false` and all routes and pages in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138). The page **Account → Manage delegations** is always served, because an ordinary application can exchange tokens too.
 
 With `--dev`, a capability that the configuration does not name is on. An explicit `false` stays off, and `identity: false` also leaves the unnamed `approval` and `advanced` off.
 
@@ -1298,6 +1378,7 @@ agent_auth:
     identity: true    # Phase A — /v1/agents, /.well-known/agent.json
     # approval: true  # Phase B+C — /v1/approval-requests, /v1/tools/invoke
     # advanced: true  # Phase D — /v1/aats, /v1/transaction-tokens, cross-realm
+  # requests_per_minute: 1000  # above it, the agent is suspended
 ```
 
 > **See also:** `openspec/specs/agent-identity/spec.md` for the full milestone map, normative phase definitions, and current implementation status.
@@ -1348,8 +1429,8 @@ Each realm entry supports:
 | `session_ttl` | duration | inherits `auth.session_ttl` | Per-realm session lifetime override. |
 | `session_idle_timeout_secs` | integer | inherits `auth.session_idle_timeout_secs` | Per-realm session idle timeout in seconds. |
 | `session_absolute_timeout_secs` | integer | inherits `auth.session_absolute_timeout_secs` | Per-realm session absolute timeout in seconds. |
-| `session_max_concurrent` | integer | inherits `auth.session_max_concurrent` | Per-realm limit of sessions per user. |
-| `session_over_limit_policy` | string | inherits `auth.session_over_limit_policy` | Per-realm `"reject_new"` or `"evict_oldest"`. |
+| `session_max_concurrent` | integer | inherits `auth.session_max_concurrent`; no limit when both are unset | How many sign-ins of one user may be open at the same time. |
+| `session_over_limit_policy` | string | inherits `auth.session_over_limit_policy`; `"reject_new"` when both are unset | What happens at that limit: `"reject_new"` refuses the new sign-in, `"evict_oldest"` ends the oldest one. |
 | `password_memory_cost` | integer | inherits `auth.password_memory_cost` | Per-realm Argon2id memory cost. Subject to the [Argon2id cost floor](#argon2id-cost-floor). |
 | `password_time_cost` | integer | inherits `auth.password_time_cost` | Per-realm Argon2id time cost. Subject to the [Argon2id cost floor](#argon2id-cost-floor). |
 | `email` | object | — | Per-realm email branding overrides. |
@@ -1357,6 +1438,7 @@ Each realm entry supports:
 | `auth` | object | — | Per-realm auth policy (MFA, password policy, rate limits, token TTLs, self-registration, and DCR). |
 | `applications` | map | — | Declarative OAuth 2.0 client definitions. |
 | `audit` | object | — | How long this realm keeps audit events. |
+| `scim` | object | — | The token for SCIM provisioning. See [`realms.<name>.scim`](#realmsnamescim). |
 
 ### `realms.<name>.email`
 
@@ -1393,6 +1475,21 @@ realms:
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `retention_days` | integer | `90` | The daily prune deletes audit events older than this. `0` keeps events for ever. At most `36500`. `quotas.max_audit_rows` still applies. |
+
+### `realms.<name>.scim`
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `bearer_token` | string | — | The token that your identity provider sends to `/scim/v2`. Use a long random value, for example from `openssl rand -hex 32`, and `${ENV_VAR}` substitution. Hearth stores only its hash. While the key is set, the routes for users and groups accept no other token. Without it, SCIM takes an admin access token of the realm. An empty value is refused. |
+
+To replace the token, change it and run `hearth config reload`. The old token stops working at once, and no restart is needed. If the value comes from an environment variable, restart instead: a running server keeps the environment that it started with. See the [SCIM guide](./scim-provisioning.md).
+
+```yaml
+realms:
+  corp:
+    scim:
+      bearer_token: "${SCIM_BEARER_TOKEN}"
+```
 
 ### `realms.<name>.security`
 
@@ -1695,7 +1792,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `grant_types` | list | `["authorization_code", "refresh_token"]` | Allowed grant types: `authorization_code`, `client_credentials`, `refresh_token`, `urn:ietf:params:oauth:grant-type:device_code`. Hearth enforces the list that you write: without `refresh_token` in it, the client gets no refresh token. |
 | `confidential` | bool | `false` | Whether this is a confidential client (has a client secret). |
 | `client_secret` | string | — | Client secret. Supports `${ENV_VAR}` substitution. **Required** when `confidential: true`. Use a long random secret, for example from `openssl rand -base64 32`. Stored as an Argon2id hash. After the first successful check Hearth remembers the secret in memory until the next start or change, so later requests do not pay for the hash. |
-| `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry only what the granted scopes allow, and every token request must name a scope. `first_party`: no consent screen; only for applications that you control. |
+| `trust_level` | string | `third_party` | `third_party`: the user approves the application on the consent screen, its tokens carry no roles, groups or permissions (only the `tool.*` and `toolgroup.*` permissions of the granted scopes), and every token request must name a scope. `first_party`: no consent screen, and the tokens carry the user's roles, groups and permissions; only for applications that you control. |
 | `require_consent` | bool | follows `trust_level` | Without `trust_level`, `false` means `first_party`. Next to `trust_level`, it must agree with it: `third_party` with `false`, or `first_party` with `true`, fails `hearth config validate` and startup. |
 | `declared_scopes` | list | `[]` | Scopes that the client may request, in addition to the OpenID Connect scopes. An empty list sets no limit. |
 | `token_exchange_clients` | list | `[]` | Clients that may exchange an access token of this application (token exchange, RFC 8693): the key of another application of the realm, or a `client_id`. An agent is listed by its agent ID. The application itself may always exchange its own tokens. |
@@ -1776,13 +1873,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 |-------|------|---------|-------------|
 | `type` | string | *required* | Protocol selector: `oidc` (generic), `google`, `apple`, `github`, or `saml`. Presets (`google`, `github`, etc.) have discovery URLs and scopes pre-filled. |
 | `display_name` | string | preset default | Human-readable label shown on the login button. Overrides the preset default. |
-| `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
-| `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
-| `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
+| `client_id` | string | — | OAuth client ID registered at the upstream IdP. **Required**, except for `type: saml`. |
+| `client_secret` | string | — | OAuth client secret. **Required**, except for `type: apple` and `type: saml`. Use `${ENV_VAR}` substitution — never commit plaintext. |
+| `issuer` | string | preset default | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
 | `authorization_endpoint`, `token_endpoint`, `jwks_uri` | string | preset default | **Required** for `type: oidc`. Hearth calls the last two itself, over `https`; for a private address see [`security.login_providers`](#securitylogin_providers). |
 | `userinfo_endpoint` | string | preset default | Asked for details that the ID token leaves out: `email`, `email_verified`, `name`, and claims named in `claim_mappings`. |
-| `entity_id`, `sso_url`, `idp_certificate_pem` | string | — | **Required** for `type: saml`. See the [SAML field reference](./federation.md#saml-field-reference), also for `attribute_map`, `sign_authn_requests`, `portal_sign_in`, `want_assertions_signed` and `trust_asserted_email`. |
-| `slo_url` | string | — | Not used: signing out of Hearth does not sign the user out of the provider. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
 | `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. Used for `oidc` and `google` only. |
@@ -1790,6 +1885,15 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `apple_team_id` | string | — | **Required for `type: apple`.** Apple Developer Team ID (10 characters, e.g. `A1B2C3D4E5`). |
 | `apple_key_id` | string | — | **Required for `type: apple`.** Key ID of the Sign In with Apple key from the Apple Developer portal. |
 | `apple_private_key_pem` | string | — | **Required for `type: apple`.** The P-256 private key in PKCS#8 PEM form (`-----BEGIN PRIVATE KEY-----`) downloaded once from the Apple Developer portal. Use `${ENV_VAR}` substitution — never commit the key. Parsed at load and reload with the same parser the token exchange uses; a key that is not P-256 PKCS#8 refuses startup, naming the realm and connector. |
+| `entity_id` | string | — | **Required for `type: saml`.** The entity ID of the provider (`entityID` in its metadata). |
+| `sso_url` | string | — | **Required for `type: saml`.** The provider's Single Sign-On URL (HTTP-Redirect binding). |
+| `idp_certificate_pem` | string | — | **Required for `type: saml`.** The provider's RSA signing certificate as PEM text, not a path. During a key rollover, write the old and the new certificate one after the other. An unusable one refuses startup. |
+| `sign_authn_requests` | bool | `false` | SAML only. Sign the sign-in requests with RSA-SHA256. |
+| `want_assertions_signed` | bool | `false` | SAML only. With `true`, the assertion itself must be signed; with `false`, a signature on the whole response is enough. Recommended: `true`. |
+| `portal_sign_in` | bool | `false` | SAML only. Let users start from the provider's portal. |
+| `trust_asserted_email` | bool | `false` | SAML only. Treat the email address that the provider sends as verified. |
+| `attribute_map` | map | — | SAML only. Maps `email`, `display_name`, `first_name`, `last_name` and `external_sub` to the attribute names of the provider. The value `NameID` takes the subject of the assertion. |
+| `slo_url` | string | — | SAML only. Has no effect today: Hearth has no SAML single logout. |
 
 > **Sign In with Apple** does not use a static `client_secret`: every token-endpoint
 > call presents an ES256 `private_key_jwt` assertion built from the three
@@ -1832,6 +1936,9 @@ realms:
           type: oidc
           display_name: "Corp SSO"
           issuer: "https://idp.corp.example.com"
+          authorization_endpoint: "https://idp.corp.example.com/oauth2/authorize"
+          token_endpoint: "https://idp.corp.example.com/oauth2/token"
+          jwks_uri: "https://idp.corp.example.com/oauth2/keys"
           client_id: "${CORP_SSO_CLIENT_ID}"
           client_secret: "${CORP_SSO_CLIENT_SECRET}"
           leeway_seconds: 120   # corp IdP has known 2-minute clock drift
@@ -1904,30 +2011,30 @@ configuration key 'security.tarpit' is no longer supported: the A-17 login tarpi
 
 Declarative role, permission, group, and scope setup for the realm's RBAC model. A role, permission or scope that leaves the file is switched off, also when its whole block leaves: it grants nothing in new tokens. The built-in roles and permissions stay. A group that leaves the file keeps its members and roles and can then be changed in the console. See [`openspec/specs/rbac-model/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) for the semantic model and [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md) for the full registry, scope-bundle, and claim-profile surfaces.
 
-**Authoring model:** permissions, roles, and scope bundles are YAML-only. The admin UI displays them read-only. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A reload applies them without a restart; a reference to something that is switched off grants nothing.
+**Authoring model:** scope bundles, and the permissions with their labels, are YAML-only. The admin UI displays them read-only, and so are the roles of the file. You can make more roles in the admin UI or with the admin API, also with permission names that the file does not declare. Runtime data (group memberships, user role assignments, user extras, OAuth consents) is admin-UI-managed. A reload applies them without a restart; a reference to something that is switched off grants nothing.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `permissions` | array of permission | `[]` | Permission definitions. See rules below. |
-| `permissions[].name` | string | *required* | Permission identifier. Must contain `.`, must not contain `:`. Pattern: `^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)+$`. ≤128 chars. Reserved namespace `hearth.*` rejected. Single-word names (e.g. `admin`) rejected — use `system.admin`. |
-| `permissions[].display_name` | string | *required* | Human-readable label for admin UI and consent screens. |
+| `permissions[].name` | string | *required* | Permission identifier. Must contain `.`, must not contain `:`. Pattern: `^[A-Za-z0-9_\-]+(\.[A-Za-z0-9_\-]+)+$`. ≤128 chars. The namespace `hearth.*` is reserved: do not declare names in it. A role that holds one is refused. Single-word names (e.g. `admin`) rejected — use `system.admin`. |
+| `permissions[].display_name` | string | *required* | Label on the consent screen. The admin UI and the admin API show the `name`. |
 | `permissions[].description` | string | — | Optional longer explanation. |
-| `permissions[].category` | string | — | Optional tag for admin UI grouping. |
+| `permissions[].category` | string | — | Optional tag for your own order. Hearth shows it nowhere. |
 | `roles` | array of role | `[]` | Role definitions. |
 | `roles[].name` | string | *required* | Role identifier, unique per realm: letters, digits, `.`, `_` and `-`, ≤128 chars. The name of a built-in role is refused; use that role as a parent instead. If a role with this name was made by hand, the file takes it over only when both grant the same permissions, parents included, and have the same `scope_kind`. Otherwise the role is [not applied](#when-a-part-of-the-file-cannot-be-applied), and the log names it: declare it as it is, or leave it out of the file until you have renamed or deleted it. Roles of the file that have it as a parent, and new seed users that get it, wait and are named too. |
 | `roles[].scope_kind` | `realm` \| `organization` \| `any` | `realm` | Controls where this role may be assigned. Realm-kind roles cannot be assigned at org scope and vice versa; `any` accepts either. |
-| `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list. |
+| `roles[].permissions` | array of strings | `[]` | Permission names granted by this role. All must be declared in the realm's `permissions` list or be built in. A `hearth.*` permission is refused: only the built-in roles may hold one. |
 | `roles[].parents` | array of strings | `[]` | Parent role names: roles of this file, in any order, or built-in roles. An unknown name is refused. Resolution unions parent permissions (composition depth capped at 10, cycle-detected). |
 | `roles[].description` | string | — | Optional description for admin UI display. |
 | `groups` | array of group | `[]` | Group definitions. **A list, not a map.** Group memberships are runtime data (admin-UI-managed). |
 | `groups[].name` | string | *required* | Human-readable name, not empty. |
 | `groups[].slug` | string | derived from `name` | Realm-unique handle. Two groups with the same slug are refused. |
 | `groups[].description` | string | — | Optional description. |
-| `scopes` | array of scope bundle | `[]` | OPTIONAL coarse-grained consent bundles. When a token request specifies `scope=<name>`, the user's effective permissions are intersected with the bundle's permissions (per AUTHZ_EXPANSION). A client may also request individual permission names directly as scopes without needing a bundle. |
+| `scopes` | array of scope bundle | `[]` | OPTIONAL coarse-grained consent bundles. A client asks for one with `scope=<name>` at the start of the sign-in. The token of a first-party app then carries only the permissions of the bundles that it asked for; a `scope` in the code exchange has no effect. The user must hold **every** permission of a bundle: otherwise a third-party app gets `invalid_scope`, also when the user holds a part of it, and a first-party app gets a token without that bundle. A first-party app may also ask for a permission name directly, without a bundle; a third-party app gets `invalid_scope` for that. |
 | `scopes[].name` | string | *required* | Bundle identifier. Must contain `:`, must not contain `.`. Pattern: `^[A-Za-z0-9_\-]+(:[A-Za-z0-9_\-]+)+$`. ≤128 chars. Single-word names rejected. |
 | `scopes[].display_name` | string | *required* | Shown on consent screens. |
 | `scopes[].description` | string | — | Shown on consent screens. |
-| `scopes[].permissions` | array of strings | *required* | Permission names this bundle expands to. All must be declared in the realm's `permissions` list. |
+| `scopes[].permissions` | array of strings | *required* | Permission names this bundle expands to, at least one: an empty bundle is refused. All must be declared in the realm's `permissions` list or be built in. So a scope such as `mcp:tools:list` needs a permission too, and each user who grants it must hold that permission. |
 | `claims` | object | *(defaults)* | OPTIONAL override of the realm's token claim profile. Absent → default profile emits `roles`, `groups`, `permissions`, `oid` with their standard shapes. Note: under the layered profile model in [`openspec/specs/custom-permissions/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/custom-permissions/spec.md), `roles`, `groups`, AND `permissions` are gated `first_party_only: true` by default. The access token of a third-party client carries only the tool permissions of the scopes that the user agreed to. |
 | `claims.mappings` | array of mapping | `[]` | Ordered list of claim mappings appended after the built-in defaults and evaluated under the **layered gate-aware fallback model** per (claim-name, token-target) tuple. NOT last-wins replacement — when a YAML override's release gates fail for a given context, evaluation falls back to the default mapping for the same (claim, target) rather than suppressing the claim entirely. See `openspec/specs/custom-permissions/spec.md` §"Evaluation and merge model" for the authoritative rule. |
 | `claims.mappings[].claim` | string | *required* | Target JWT claim name. Tier 1 claims (JWT-registered, identity, authorization, tenant-routing, OIDC flow, token-binding, client-identity, proof-of-possession, delegation-attestation, and verification-attestation claims, and the token fields `token_type`, `fid` and `org_groups`) rejected at config load. See `openspec/specs/custom-permissions/spec.md` §"Claim name tiers" for the full Tier 1 list. |
@@ -2011,7 +2118,7 @@ realms:
           # to third-party clients.
 ```
 
-The first user created in a realm is automatically assigned the seed `realm.admin` role (not configurable). All other role assignments happen at runtime via the admin API.
+Hearth gives no role to a new user, also not to the first user of a realm. Give roles in the admin UI, with the admin API, or with `roles` in [`seed_users`](#realmsnameseed_users).
 
 ### `realms.<name>.quotas`
 
@@ -2064,6 +2171,10 @@ Each entry in the list is a `SeedUserYamlConfig`:
 ```yaml
 realms:
   my-app:
+    permissions:
+      - { name: docs.view, display_name: "View documents" }
+    roles:
+      - { name: viewer, permissions: [docs.view] }
     seed_users:
       - email: "admin@example.com"
         display_name: "Admin User"
@@ -2129,7 +2240,7 @@ Each list entry declares one attribute:
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
 | `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
-| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. A user attribute with `required: true` and without `ask_user` closes self-registration: the realm shows no "Create account", and a first sign-in with a mail link or a provider creates no account. Startup and `hearth config validate` warn when `auth.registration` is not `disabled`. Create these accounts through the admin console, the admin API or SCIM. |
+| `required` | bool | `false` | When `true`, the attribute must be present when a record is created, and each time its attributes are replaced or cleared. A required user attribute without `ask_user: true` closes self-registration: the realm shows no "Create account", and a first sign-in with a mail link or a provider creates no account. Startup and `hearth config validate` warn when `auth.registration` is not `disabled`. Set `ask_user: true`, or create these accounts through the admin console, the admin API or SCIM. |
 | `ask_user` | bool | `false` | Users only, and only with `required: true`. When a new user lacks the value, Hearth creates the account and asks the user for the value at the first sign-in. See [Ask the user for a value](#ask-the-user-for-a-value). |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
 | `enum_values` | list of strings | `[]` | Allowed values when `type: enum`; at least one, or `hearth config validate`, start and reload refuse the file. Ignored for other types. |
@@ -2188,7 +2299,7 @@ Hearth then creates the account with the required action `COMPLETE_PROFILE`. At 
 
 Declares named tool groups for the realm. Used by the Phase C agent tool-permission grammar (`toolgroup.*` permissions).
 
-A **tool group** is a named collection of tool identifiers. Agents granted `toolgroup.<name>.invoke` (or `.deny` / `.invoke_with_approval`) receive that permission applied to every tool in the group. Membership is a static deployment configuration, not per-principal RBAC state.
+A **tool group** is a named collection of tool identifiers. A user or a role that holds `toolgroup.<name>.invoke` (or `.deny` / `.invoke_with_approval`) has that permission for every tool in the group. An agent gets it from a user, through the token that the user's application or the agent [exchanges](api-reference.md#token-exchange-acting-for-a-user). A role that you give to the agent itself has no effect. Membership is a static deployment configuration, not per-principal RBAC state.
 
 When `tool_registry` is absent (the default), no tool groups are defined and `toolgroup.*` permissions have no effect.
 
@@ -2211,7 +2322,7 @@ realms:
           - delete_event
 ```
 
-With this config, an agent granted `toolgroup.email_suite.invoke` can call any of `search_emails`, `send_email`, or `get_email_thread`. An agent granted `toolgroup.email_suite.deny` is blocked from all three regardless of other `tool.*` grants (deny-wins evaluation).
+With this config, an agent that acts for a user with `toolgroup.email_suite.invoke`, with a scope that names this permission, can call any of `search_emails`, `send_email`, or `get_email_thread`. If the user holds `toolgroup.email_suite.deny`, all three are blocked regardless of other `tool.*` grants (deny-wins evaluation).
 
 A new deny or a removed role counts at once in Hearth's own answers: the next call to `POST /v1/tools/invoke`, the decision endpoint and introspection. An API that reads the `permissions` claim itself sees the change only in the next token.
 
@@ -2364,14 +2475,14 @@ Every field's default value at a glance.
 | `email.smtp` | `encryption` | `"starttls"` |
 | `email.mailgun` | `region` | `"us"` |
 | `oidc` | `issuer` | required (no default) |
-| `metrics` | `enabled` | `true` |
+| `metrics` | `enabled` | `false` |
 | `metrics` | `bearer_token` | — (endpoint unauthenticated when absent) |
 | `security` | `key_encryption_key` | — (**required in production**; or `HEARTH_KEK`) |
 | `server` | `tls_cert_path` / `tls_key_path` | — (**one of TLS or `trust_forwarded_proto` required in production**) |
 | `storage` | `block_cache_bytes` | `268435456` (256 MiB) |
 | `storage` | `max_writes_in_flight` | `32` |
 | `storage` | `hot_tier_per_realm_metrics` | `true` |
-| `oidc` | `authorization_code_ttl` | `"10m"` |
+| `oidc` | `authorization_code_ttl` | `"60s"` |
 | `token` | `issuer` | same as `oidc.issuer` |
 | `token` | `audience` | `"hearth"` |
 | `token` | `access_token_ttl` | `"15m"` |
@@ -2407,8 +2518,9 @@ Every field's default value at a glance.
 | `realms.<name>.auth.token` | `allow_unsafe_ttl` | `false` |
 | `realms.<name>.federation.providers.<idp>` | `leeway_seconds` | `60` |
 | `agent_auth.capabilities` | `identity` | `false` |
-| `agent_auth.capabilities` | `delegation` | `false` |
-| `agent_auth.capabilities` | `mcp` | `false` |
+| `agent_auth.capabilities` | `approval` | `false` |
+| `agent_auth.capabilities` | `advanced` | `false` |
+| `agent_auth` | `requests_per_minute` | `1000` |
 | `realms.<name>.seed_users[*]` | `email_verified` | `true` |
 | `realms.<name>.seed_users[*]` | `roles` | `[]` |
 | `demo` | `enabled` | `false` |
@@ -2441,6 +2553,11 @@ Every field's default value at a glance.
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |
+| `security.captcha` | `kdf_pressure` | `true` |
+| `security.device_cookies` | `enabled` | `true` |
+| `security.device_cookies` | `ttl_days` | `90` |
+| `security.device_cookies` | `max_failures` | `5` |
+| `security.device_cookies` | `deny_list_capacity` | `100000` |
 | `security.distributed_attack_detector` | `enabled` | `false` |
 | `security.distributed_attack_detector` | `window` | `"300s"` |
 | `security.distributed_attack_detector` | `username_per_ip_threshold` | `20` |

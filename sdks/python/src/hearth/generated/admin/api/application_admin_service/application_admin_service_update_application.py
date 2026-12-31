@@ -44,6 +44,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     response_default = RpcStatus.from_dict(response.json())
 
     return response_default
@@ -63,7 +68,7 @@ def _build_response(
 def sync_detailed(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1UpdateClientRequest,
 ) -> Response[RpcStatus | V1OAuthClient]:
     """
@@ -94,7 +99,7 @@ def sync_detailed(
 def sync(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1UpdateClientRequest,
 ) -> RpcStatus | V1OAuthClient | None:
     """
@@ -120,7 +125,7 @@ def sync(
 async def asyncio_detailed(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1UpdateClientRequest,
 ) -> Response[RpcStatus | V1OAuthClient]:
     """
@@ -149,7 +154,7 @@ async def asyncio_detailed(
 async def asyncio(
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1UpdateClientRequest,
 ) -> RpcStatus | V1OAuthClient | None:
     """

@@ -377,10 +377,10 @@ impl SecurityYaml {
             ("max_in_flight", self.password.kdf.max_in_flight),
             ("admin_max_in_flight", self.password.kdf.admin_max_in_flight),
         ] {
-            if bound.is_some_and(|bound| bound > tokio::sync::Semaphore::MAX_PERMITS) {
+            if bound.is_some_and(|bound| bound > crate::identity::MAX_KDF_IN_FLIGHT) {
                 return Err(invalid(
                     &format!("security.password.kdf.{field}"),
-                    "is larger than the server can count",
+                    "must be <= 1024: each of them is one thread",
                 ));
             }
         }
@@ -389,6 +389,25 @@ impl SecurityYaml {
                 "security.password.kdf.max_queue_wait_ms",
                 "must be >= 1 (a 0 ms wait would shed every contended login with 503); \
                  omit the key to default to 250 ms",
+            ));
+        }
+        if self.password.kdf.trusted_max_queue_wait_ms == 0 {
+            return Err(invalid(
+                "security.password.kdf.trusted_max_queue_wait_ms",
+                "must be >= 1 (a 0 ms wait would shed every queued sign-in from a known \
+                 device); omit the key to default to 2500 ms",
+            ));
+        }
+        if self.password.kdf.pressure_window_secs == 0 {
+            return Err(invalid(
+                "security.password.kdf.pressure_window_secs",
+                "must be >= 1; omit the key to default to 10 seconds",
+            ));
+        }
+        if self.password.kdf.nice > crate::identity::MAX_KDF_NICE {
+            return Err(invalid(
+                "security.password.kdf.nice",
+                "must be from 0 to 19; 0 gives password hashing the normal CPU priority",
             ));
         }
         if self.password.kdf.admin_max_queue_wait_ms == Some(0) {
@@ -401,6 +420,32 @@ impl SecurityYaml {
         Ok(())
     }
 
+    pub fn validate_device_cookies(&self) -> Result<(), ConfigError> {
+        let max_days = crate::identity::realm_limits::MAX_DAYS;
+        let yaml = &self.device_cookies;
+        if !(1..=max_days).contains(&yaml.ttl_days) {
+            return Err(invalid(
+                "security.device_cookies.ttl_days",
+                format!(
+                    "must be from 1 to {max_days}; set security.device_cookies.enabled: false \
+                     to turn device cookies off"
+                ),
+            ));
+        }
+        for (field, is_zero) in [
+            ("max_failures", yaml.max_failures == 0),
+            ("deny_list_capacity", yaml.deny_list_capacity == 0),
+        ] {
+            if is_zero {
+                return Err(invalid(
+                    &format!("security.device_cookies.{field}"),
+                    "must be >= 1",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn resolve_kdf_gate(&self) -> crate::identity::KdfGateConfig {
         let yaml = &self.password.kdf;
@@ -408,7 +453,12 @@ impl SecurityYaml {
         crate::identity::KdfGateConfig {
             max_in_flight: yaml.max_in_flight.unwrap_or(default.max_in_flight),
             max_queue_wait: std::time::Duration::from_millis(yaml.max_queue_wait_ms),
+            trusted_max_queue_wait: std::time::Duration::from_millis(
+                yaml.trusted_max_queue_wait_ms,
+            ),
             retry_after: std::time::Duration::from_secs(yaml.retry_after_seconds),
+            pressure_window: std::time::Duration::from_secs(yaml.pressure_window_secs),
+            nice: yaml.nice,
         }
     }
 
@@ -424,6 +474,8 @@ impl SecurityYaml {
                     .unwrap_or(crate::identity::DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS),
             ),
             retry_after: std::time::Duration::from_secs(yaml.retry_after_seconds),
+            nice: yaml.nice,
+            ..crate::identity::KdfGateConfig::default()
         }
     }
 
@@ -1234,6 +1286,12 @@ fn validate_agent_auth_all(
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
+    if agent_auth.requests_per_minute == 0 {
+        issues.push(ValidationIssue {
+            field: "agent_auth.requests_per_minute".to_string(),
+            reason: "must be at least 1; an agent over this limit is suspended".to_string(),
+        });
+    }
     let on = agent_auth.capabilities.switches(dev_mode);
     for (name, enabled) in [("approval", on.approval), ("advanced", on.advanced)] {
         if enabled && !on.identity {
@@ -1295,10 +1353,15 @@ fn validate_mfa_is_satisfiable(
                 strong,
             );
         }
-        for (key, app) in cfg.applications.iter().flatten() {
-            if app.mfa_required == Some(true) {
-                let field = format!("applications.{key}.mfa_required");
-                refuse(field, "this application requires MFA", strong);
+        for (block, apps) in [
+            ("applications", &cfg.applications),
+            ("oauth_clients", &cfg.oauth_clients),
+        ] {
+            for (key, app) in apps.iter().flatten() {
+                if app.mfa_required == Some(true) {
+                    let field = format!("{block}.{key}.mfa_required");
+                    refuse(field, "this application requires MFA", strong);
+                }
             }
         }
     }

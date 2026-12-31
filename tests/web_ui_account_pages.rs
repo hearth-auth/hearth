@@ -102,7 +102,7 @@ fn rig(config: RealmConfig) -> Rig {
         dir,
     );
     let secret = CookieSecret::from_bytes(COOKIE_SECRET);
-    let cookies = web::auth::issue_auth_cookies(&secret, &realm, &session, false);
+    let cookies = web::auth::session_cookies(&secret, &realm, &session, false);
     let names = HashMap::from([(realm.as_uuid().to_string(), PRODUCT.to_string())]);
     let mut browser = Browser::new(web::router(
         WebState::new(

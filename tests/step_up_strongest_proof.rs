@@ -257,7 +257,7 @@ impl Rig {
     fn browser_of(&self, user: &UserId, context: &SessionContext) -> Browser {
         let session = self.h.identity().create_session(&self.realm, user, context);
         let session = session.expect("setup: session");
-        let issued = web::auth::issue_auth_cookies(
+        let issued = web::auth::session_cookies(
             &CookieSecret::from_bytes(COOKIE_SECRET),
             &self.realm,
             session.id(),

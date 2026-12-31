@@ -1,17 +1,20 @@
 use crate::audit::AuditAction;
-use crate::core::{CustomClaims, RealmId};
-use crate::identity::tokens::verify_jwt_typed;
+use crate::core::{AgentId, CustomClaims, RealmId};
+use crate::identity::tokens::{verify_jwt_typed, TokenClaims};
 use crate::identity::types::{
-    AatClaims, AatConstraints, AatResponse, AatToolPermission, DeriveAatRequest, IssueAatRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, AgentAatRequest, DeriveAatRequest,
+    IssueAatRequest, ToolCaller,
 };
 
 use crate::identity::prelude::*;
 use crate::identity::{keys, IdentityError};
+use crate::rbac::tool_permissions::ToolAccessDecision;
 
 use super::EmbeddedIdentityEngine;
 
 const MAX_AAT_TTL_SECS: i64 = 3_600;
 const MAX_AAT_CHAIN_DEPTH: usize = 5;
+const MAX_AAT_BYTES: usize = 16 * 1024;
 const AAT_TYP: &str = "aat+jwt";
 
 impl EmbeddedIdentityEngine {
@@ -19,6 +22,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         request: &IssueAatRequest,
+        source: Option<&TokenClaims>,
     ) -> Result<AatResponse, IdentityError> {
         self.serve_agent(realm_id, &request.agent_id)?;
         self.refuse_agent_not_ready(realm_id, &request.agent_id)?;
@@ -33,6 +37,11 @@ impl EmbeddedIdentityEngine {
             .expires_in_secs
             .unwrap_or(MAX_AAT_TTL_SECS)
             .clamp(1, MAX_AAT_TTL_SECS);
+        let ttl = match source.map(|token| token.exp.saturating_sub(now_secs)) {
+            Some(left) if left < 1 => return Err(IdentityError::TokenExpired),
+            Some(left) => ttl.min(left),
+            None => ttl,
+        };
         let exp = now_secs + ttl;
 
         let jti = uuid::Uuid::new_v4().to_string();
@@ -53,9 +62,21 @@ impl EmbeddedIdentityEngine {
             scope: request.scope.clone(),
             aat_parent: None,
             aat_chain: vec![jti.clone()],
+            on_behalf_of: source
+                .filter(|token| token.act.is_some())
+                .map(|token| token.sub.clone()),
+            cnf: source.and_then(|token| token.cnf.clone()),
         };
 
-        self.store_aat_record(realm_id, &claims)?;
+        let mut rows = vec![record_row(&claims.jti, &claims)?];
+        rows.extend(
+            source
+                .map(|token| source_row(&jti, exp, token))
+                .transpose()?,
+        );
+        self.storage
+            .put_batch(realm_id, &rows)
+            .map_err(Self::storage_err)?;
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let aat = signing_key.sign_jwt(&claims, AAT_TYP)?;
 
@@ -73,7 +94,18 @@ impl EmbeddedIdentityEngine {
         request: &DeriveAatRequest,
     ) -> Result<AatResponse, IdentityError> {
         let parent = self.parse_and_validate_aat(realm_id, &request.parent_aat, None)?;
+        self.derive_from(realm_id, &parent, request)
+    }
 
+    fn derive_from(
+        &self,
+        realm_id: &RealmId,
+        parent: &AatClaims,
+        request: &DeriveAatRequest,
+    ) -> Result<AatResponse, IdentityError> {
+        if parent.aud.is_some() && request.aud.is_some() && request.aud != parent.aud {
+            return Err(IdentityError::AatAudienceMismatch);
+        }
         if parent.aat_chain.len() >= MAX_AAT_CHAIN_DEPTH {
             return Err(IdentityError::AatChainBroken {
                 reason: format!(
@@ -120,9 +152,14 @@ impl EmbeddedIdentityEngine {
             scope: request.scope.clone(),
             aat_parent: Some(parent.jti.clone()),
             aat_chain: chain,
+            on_behalf_of: parent.on_behalf_of.clone(),
+            cnf: parent.cnf.clone(),
         };
 
-        self.store_aat_record(realm_id, &claims)?;
+        let (key, record) = record_row(&claims.jti, &claims)?;
+        self.storage
+            .put(realm_id, &key, &record)
+            .map_err(Self::storage_err)?;
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let aat = signing_key.sign_jwt(&claims, AAT_TYP)?;
 
@@ -140,6 +177,17 @@ impl EmbeddedIdentityEngine {
         aat: &str,
         expected_aud: Option<&str>,
     ) -> Result<AatClaims, IdentityError> {
+        let (claims, agent_id) = self.checked_aat(realm_id, aat, expected_aud)?;
+        self.count_agent_request(realm_id, &agent_id)?;
+        Ok(claims)
+    }
+
+    pub(super) fn checked_aat(
+        &self,
+        realm_id: &RealmId,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<(AatClaims, AgentId), IdentityError> {
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let public_key_bytes = signing_key.public_key_bytes().to_vec();
 
@@ -178,22 +226,154 @@ impl EmbeddedIdentityEngine {
             records.push(self.load_aat_record(realm_id, jti)?);
         }
         check_chain_records(&claims, &records)?;
-
-        self.serve_agent(realm_id, &agent_id)?;
-        Ok(claims)
+        self.require_live_source_of_aat(realm_id, &claims)?;
+        self.require_active_agent(realm_id, &agent_id)?;
+        Ok((claims, agent_id))
     }
 
-    fn store_aat_record(
+    pub(super) fn mint_aat_of_agent(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        request: &AgentAatRequest,
+    ) -> Result<AatResponse, IdentityError> {
+        let agent_id = self.agent_of_live_token(realm_id, token)?;
+        if request.agent_id.as_ref().is_some_and(|id| *id != agent_id) {
+            return Err(IdentityError::InvalidInput {
+                reason: "an agent asks only for itself: agent_id is not the agent of this token"
+                    .to_string(),
+            });
+        }
+        let held = token.scope.as_deref().unwrap_or_default();
+        if request
+            .scope
+            .iter()
+            .any(|scope| !held.split_whitespace().any(|h| h == scope))
+        {
+            return Err(IdentityError::AatScopeEscalation);
+        }
+        for permission in &request.tools {
+            self.require_allowed_tool(realm_id, token, &permission.tool)?;
+        }
+        let mut request = request.clone().for_agent(agent_id);
+        if !token.aud.contains(&self.config.token.audience) {
+            let asked = request.aud.take();
+            request.aud = token
+                .aud
+                .members()
+                .iter()
+                .find(|aud| asked.as_ref().is_none_or(|asked| *aud == asked))
+                .cloned();
+            if request.aud.is_none() {
+                return Err(IdentityError::AatAudienceMismatch);
+            }
+        }
+        self.mint_aat(realm_id, &request, Some(token))
+    }
+
+    fn require_allowed_tool(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        tool: &str,
+    ) -> Result<(), IdentityError> {
+        let tool = tool.to_string();
+        match self.tool_access(realm_id, token, &tool)? {
+            ToolAccessDecision::Allow => Ok(()),
+            ToolAccessDecision::RequireApproval => {
+                Err(IdentityError::ToolApprovalRequired { tool })
+            }
+            ToolAccessDecision::Deny => Err(IdentityError::ToolAccessDenied { tool }),
+        }
+    }
+
+    pub(super) fn agent_of_live_token(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+    ) -> Result<AgentId, IdentityError> {
+        self.require_active_realm(realm_id)?;
+        if !self.introspected_token_is_live(realm_id, token)? {
+            return Err(IdentityError::InvalidToken);
+        }
+        match self.tool_caller(realm_id, token)? {
+            Some(ToolCaller::Agent(id)) => Ok(id),
+            _ => Err(IdentityError::Unauthorized),
+        }
+    }
+
+    pub(super) fn mint_derived_aat_for_agent(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        request: &DeriveAatRequest,
+    ) -> Result<AatResponse, IdentityError> {
+        self.agent_of_live_token(realm_id, token)?;
+        let (parent, _) = self.checked_aat(realm_id, &request.parent_aat, None)?;
+        if parent.cnf.is_some() && parent.cnf != token.cnf {
+            return Err(IdentityError::DPopBindingMismatch);
+        }
+        self.derive_from(realm_id, &parent, request)
+    }
+
+    pub(super) fn mark_own_aat_revoked(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        jti: &str,
+    ) -> Result<bool, IdentityError> {
+        let agent_id = self.agent_of_live_token(realm_id, token)?;
+        if uuid::Uuid::parse_str(jti).is_err() {
+            return Ok(false);
+        }
+        let own = match self.load_aat_record(realm_id, jti) {
+            Ok(record) => subject_agent(&record.sub)? == agent_id,
+            Err(IdentityError::AatChainBroken { .. }) => false,
+            Err(e) => return Err(e),
+        };
+        if own {
+            self.mark_aat_revoked(realm_id, jti)?;
+        }
+        Ok(own)
+    }
+
+    fn require_live_source_of_aat(
         &self,
         realm_id: &RealmId,
         claims: &AatClaims,
     ) -> Result<(), IdentityError> {
-        let bytes = serde_json::to_vec(claims).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .put(realm_id, &keys::encode_aat_record(&claims.jti), &bytes)
-            .map_err(Self::storage_err)
+        let root = claims.aat_chain.first().unwrap_or(&claims.jti);
+        let Some(token) = self.source_of(realm_id, root)? else {
+            return if claims.on_behalf_of.is_none() {
+                Ok(())
+            } else {
+                Err(IdentityError::AatRevoked)
+            };
+        };
+        if !self.introspected_token_is_live(realm_id, &token)? {
+            return Err(IdentityError::AatRevoked);
+        }
+        for permission in &claims.tools {
+            self.require_allowed_tool(realm_id, &token, &permission.tool)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn source_of(
+        &self,
+        realm_id: &RealmId,
+        jti: &str,
+    ) -> Result<Option<TokenClaims>, IdentityError> {
+        let row = self
+            .storage
+            .get(realm_id, &source_key(jti))
+            .map_err(Self::storage_err)?;
+        row.map(|bytes| serde_json::from_slice::<SourceToken>(&bytes))
+            .transpose()
+            .map(|source| source.map(|source| source.token))
+            .map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })
     }
 
     fn load_aat_record(&self, realm_id: &RealmId, jti: &str) -> Result<AatClaims, IdentityError> {
@@ -221,6 +401,44 @@ impl EmbeddedIdentityEngine {
         self.record_audit(realm_id, None, AuditAction::AatRevoked, "aat", jti)?;
         Ok(())
     }
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct SourceToken {
+    exp: i64,
+    token: TokenClaims,
+}
+
+fn source_key(jti: &str) -> Vec<u8> {
+    keys::encode_aat_record(&format!("source:{jti}"))
+}
+
+pub(super) fn source_row(
+    jti: &str,
+    exp: i64,
+    token: &TokenClaims,
+) -> Result<(Vec<u8>, Vec<u8>), IdentityError> {
+    let source = SourceToken {
+        exp,
+        token: token.clone(),
+    };
+    Ok((source_key(jti), encoded(&source)?))
+}
+
+fn record_row(jti: &str, claims: &AatClaims) -> Result<(Vec<u8>, Vec<u8>), IdentityError> {
+    let record = encoded(claims)?;
+    if record.len() > MAX_AAT_BYTES {
+        return Err(IdentityError::InvalidInput {
+            reason: "the claims of an AAT must not exceed 16 KiB".to_string(),
+        });
+    }
+    Ok((keys::encode_aat_record(jti), record))
+}
+
+fn encoded(row: &impl serde::Serialize) -> Result<Vec<u8>, IdentityError> {
+    serde_json::to_vec(row).map_err(|e| IdentityError::Serialization {
+        reason: e.to_string(),
+    })
 }
 
 fn chain_broken(reason: &str) -> IdentityError {
@@ -270,10 +488,10 @@ fn check_chain_records(claims: &AatClaims, records: &[AatClaims]) -> Result<(), 
     Ok(())
 }
 
-fn subject_agent(sub: &str) -> Result<crate::core::AgentId, IdentityError> {
+fn subject_agent(sub: &str) -> Result<AgentId, IdentityError> {
     let raw = sub.strip_prefix("agt_").unwrap_or(sub);
     uuid::Uuid::parse_str(raw)
-        .map(crate::core::AgentId::new)
+        .map(AgentId::new)
         .map_err(|_| IdentityError::AgentNotFound)
 }
 

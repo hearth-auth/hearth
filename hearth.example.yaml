@@ -13,20 +13,15 @@
 # NOT validate:
 #
 #   $ cp hearth.example.yaml hearth.yaml && hearth config validate hearth.yaml
-#   ✗ Configuration invalid — 22 error(s)
+#   ✗ Configuration invalid — 3 error(s)
 #
-# Twenty of those errors come from the dollar-brace environment placeholders in
-# the commented examples below. Substitution runs over the raw file text BEFORE
-# the YAML parse, so a placeholder inside a `#` comment is still expanded and an
-# unset variable is still a hard error. Delete the commented blocks you do not
-# use, or add a `:-` default (dollar-brace VAR colon dash close-brace) to
-# declare the empty value intentional. This applies to comments in YOUR config
-# too — a placeholder you commented out is still resolved.
+# These are the production gates: no key-encryption key, no HTTPS decision and
+# no real e-mail transport. An empty file (`{}`) does not start a production
+# server either. Only `--dev` waives these gates.
 #
-# The other two are the production gates: no key-encryption key, and no HTTPS
-# decision. An empty file (`{}`) does not start a production server either —
-# it fails on `server.tls_cert_path` and `oidc.issuer`. Only `--dev` waives
-# these gates.
+# A dollar-brace placeholder in a `#` comment is not read. When you uncomment
+# it, set the variable, or add a `:-` default (dollar-brace VAR colon dash
+# close-brace) to declare the empty value intentional.
 #
 # ┌─────────────────────────────────────────────────────────────────────┐
 # │               PRODUCTION READINESS CHECKLIST                        │
@@ -93,11 +88,8 @@
 #
 # ── Minimum production config (copy, fill in, then delete this block) ─
 #
-# Uncomment it as-is and it will NOT validate: the HEARTH_KEK placeholder two
-# stanzas down is expanded even while commented out. Either export HEARTH_KEK,
-# or drop the `security:` stanza entirely and rely on the env var alone.
-#
-# Two things must also be in the environment before `serve` will start:
+# These must be in the environment before `serve` will start, and also
+# SMTP_USERNAME and SMTP_PASSWORD:
 #   export HEARTH_MASTER_KEY=$(openssl rand -hex 32)   # host key
 #   export HEARTH_KEK=$(openssl rand -hex 32)          # key-encryption key
 # `hearth config validate` fails without HEARTH_KEK (or security.key_encryption_key)
@@ -315,7 +307,7 @@ email:
 
 oidc:
   issuer: "https://auth.example.com"   # REQUIRED — set to your public HTTPS URL
-#   authorization_code_ttl: "10m"        # default: 10 minutes
+#   authorization_code_ttl: "60s"        # default: 60 seconds
 
 # --- Token issuance ---------------------------------------------------------
 # Controls JWT claims and expiration. `token.issuer` defaults to `oidc.issuer`
@@ -346,7 +338,7 @@ oidc:
 #     # measurement then reports the limiter instead of the server. A 0 emits a
 #     # startup WARN and raises hearth_rate_limiters_disabled{reason="config_zero"}.
 #     # Never set 0 on a production bind.
-#     admin_per_minute: 100   # default: 100; per admin user
+#     admin_per_minute: 100   # default: 100; per admin user, and per realm for SCIM
 #     token_per_minute: 200   # default: 200; per confidential client, else per
 #                             #   source address, on the OAuth endpoints
 #     registration_per_hour: 10  # default: 10; registrations per source address
@@ -362,7 +354,7 @@ oidc:
 
 # --- Host header allowlist (A-40) -------------------------------------------
 # Reject requests with unexpected Host headers (DNS rebinding protection).
-# Include the port for non-standard ports: "auth.example.com:8420"
+# Case and port do not matter. Default: the host of `oidc.issuer`.
 #
 # security:
 #   allowed_hosts:
@@ -472,7 +464,8 @@ oidc:
 # lock operators out of the admin console.
 #
 # Observability: hearth_kdf_in_flight, hearth_kdf_permits, hearth_kdf_shed_total,
-# hearth_kdf_queue_wait_seconds (see /metrics).
+# hearth_kdf_queue_wait_seconds, hearth_kdf_trusted_admitted_total,
+# hearth_kdf_pressure (see /metrics).
 #
 # Tuning:
 #   max_in_flight — start at the host core count (the default). Raise only if
@@ -487,16 +480,31 @@ oidc:
 #       admin_max_in_flight: 2         # default: 2 — reserved pool for /ui/admin/login
 #       max_queue_wait_ms: 250         # default: 250 ms — shared pool shed threshold (>= 1)
 #       admin_max_queue_wait_ms: 2500  # default: 2500 ms — admin prefers queueing over shedding
+#       trusted_max_queue_wait_ms: 2500 # default: 2500 ms — wait of a sign-in from a known device (>= 1)
 #       retry_after_seconds: 1         # default: 1 s — Retry-After header on shed 503 responses
+#       pressure_window_secs: 10       # default: 10 s — a shed login counts as pressure this long (>= 1)
+#       nice: 10                       # default: 10 — lower CPU priority of hashing threads, 0 to 19 (Linux)
+#
+#   # A browser in which an account signed in before gets a signed cookie. While
+#   # hashing is overloaded its sign-ins go first, and the lockout of the account
+#   # does not stop them.
+#   device_cookies:
+#     enabled: true                    # default: true
+#     ttl_days: 90                     # default: 90
+#     max_failures: 5                  # default: 5 — wrong passwords before the cookie is ignored
+#
+#   # With a CAPTCHA provider: challenge unknown browsers while hashing is overloaded.
+#   captcha:
+#     kdf_pressure: true               # default: true
 
 # --- Auth defaults (global) -------------------------------------------------
 # These apply to all realms unless overridden per-realm below.
 
 # auth:
 #   session_ttl: "24h"              # duration: 30s, 5m, 8h, 1d
-#   password_memory_cost: 65536     # Argon2id memory parameter (KiB)
-#   password_time_cost: 3           # Argon2id time parameter (iterations)
-#   mfa_required: false             # require MFA for all users (global default)
+#   password_memory_cost: 65536     # Argon2id memory parameter (KiB); default: 19456
+#   password_time_cost: 3           # Argon2id time parameter (iterations); default: 2
+#   mfa_required: false             # default: true, MFA for all users
 #   passkey_requires_mfa: false     # enforce TOTP even after passkey login (global default)
 #   passkey_prompt: "every_login"   # offer a passkey after a sign-in without one: every_login | interval | off
 #   passkey_prompt_interval_days: 7 # with "interval": days without the offer after "Not now"
@@ -575,6 +583,11 @@ oidc:
 #       rate_limit:
 #         max_failed_logins: 5
 #         lockout_duration: "15m"
+#     scim:
+#       # The token that your identity provider sends to /scim/v2. Take it from a
+#       # variable, as `client_secret` below. A changed token counts after a
+#       # reload (`hearth config reload`); no restart is needed.
+#       bearer_token: "<long random token>"
 #   internal-tools:
 #     session_ttl: "8h"
 #     password_memory_cost: 131072      # stricter for internal use
@@ -585,8 +598,9 @@ oidc:
 #     # Declare the allowed attribute keys for user and organization records
 #     # in this realm. When defined, the identity engine enforces:
 #     #   • Only keys listed here are accepted (unknown keys → 400)
-#     #   • Keys with required: true must be present on record creation,
-#     #     or with ask_user: true the user is asked at the first sign-in
+#     #   • Keys with required: true must be present on record creation and
+#     #     each time the attributes are replaced; with ask_user: true the
+#     #     user is asked at the first sign-in
 #     #   • Enum keys reject values not in enum_values (→ 400)
 #     #
 #     # When attribute_definitions is omitted, free-form key-value pairs
@@ -621,7 +635,7 @@ oidc:
 #           type: number
 #           required: false
 #
-#         - key: is_contractor       # rendered as a checkbox in the admin UI
+#         - key: is_contractor       # rendered as a choice of true and false
 #           label: Is Contractor
 #           type: boolean
 #           required: false
@@ -889,3 +903,5 @@ onboarding:
 #                      # requires: identity = true
 #     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust
 #                      # requires: identity = true
+#   requests_per_minute: 1000   # requests of one agent in 60 seconds, on one node;
+#                               # above it, the agent is suspended

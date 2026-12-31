@@ -488,6 +488,13 @@ pub async fn enroll_mfa_submit(
             let login_page = super::super::auth::login_page_of(&state, &realm).await;
             return Redirect::to(&login_page).into_response();
         }
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            return super::super::handlers::kdf_shed_html_response(
+                &state,
+                retry_after,
+                Some("/required-action/enroll-mfa".to_string()),
+            );
+        }
         Err(e) => {
             tracing::warn!(error = %e, "enroll_mfa_submit: verify_totp_enrollment failed");
             return enroll_mfa_error_page(

@@ -1,4 +1,5 @@
 use crate::core::LockUnpoisoned;
+use std::collections::VecDeque;
 use std::net::IpAddr;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -79,28 +80,26 @@ pub enum ShaperOutcome {
     RealmLimited,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct SlidingWindow {
-    count: u32,
-    window_start: Instant,
+    admitted: VecDeque<Instant>,
 }
 
 impl SlidingWindow {
-    fn new(now: Instant) -> Self {
-        Self {
-            count: 0,
-            window_start: now,
+    fn admits(&mut self, limit: u32, now: Instant) -> (bool, Instant) {
+        while self
+            .admitted
+            .front()
+            .is_some_and(|first| now.duration_since(*first) >= WINDOW)
+        {
+            self.admitted.pop_front();
         }
-    }
-
-    fn increment(&mut self, now: Instant) -> (u32, Instant) {
-        if now.duration_since(self.window_start) >= WINDOW {
-            self.count = 1;
-            self.window_start = now;
-        } else {
-            self.count = self.count.saturating_add(1);
+        let admits = self.admitted.len() < usize::try_from(limit).unwrap_or(usize::MAX);
+        if admits {
+            self.admitted.push_back(now);
         }
-        (self.count, self.window_start.plus(WINDOW))
+        let last = self.admitted.back().copied().unwrap_or(now);
+        (admits, last.plus(WINDOW))
     }
 }
 
@@ -133,25 +132,25 @@ impl RequestShaper {
 
     fn check_at(&self, peer_ip: IpAddr, realm: Option<RealmKey>, now: Instant) -> ShaperOutcome {
         if let Some(ip_limit) = self.config.ip_rps {
-            let count = self.ip_windows.lock_unpoisoned().upsert(
+            let admits = self.ip_windows.lock_unpoisoned().upsert(
                 rate_limit_key(peer_ip),
                 now,
-                || SlidingWindow::new(now),
-                |w| w.increment(now),
+                SlidingWindow::default,
+                |w| w.admits(ip_limit, now),
             );
-            if count > ip_limit {
+            if !admits {
                 return ShaperOutcome::IpLimited;
             }
         }
 
         if let (Some(realm_limit), Some(realm)) = (self.config.realm_rps, realm) {
-            let count = self.realm_windows.lock_unpoisoned().upsert(
+            let admits = self.realm_windows.lock_unpoisoned().upsert(
                 realm,
                 now,
-                || SlidingWindow::new(now),
-                |w| w.increment(now),
+                SlidingWindow::default,
+                |w| w.admits(realm_limit, now),
             );
-            if count > realm_limit {
+            if !admits {
                 return ShaperOutcome::RealmLimited;
             }
         }
@@ -287,6 +286,29 @@ mod tests {
         }
         let cfg = ShaperConfig::from_operator(7, 9);
         assert_eq!((cfg.ip_rps, cfg.realm_rps), (Some(7), Some(9)));
+    }
+
+    #[test]
+    fn a_burst_on_each_side_of_a_second_shares_one_limit() {
+        let shaper = RequestShaper::with_config(ShaperConfig {
+            ip_rps: Some(10),
+            realm_rps: None,
+        });
+        let start = Instant::now();
+        let allowed_at = |millis| {
+            let now = start + Duration::from_millis(millis);
+            (0..20)
+                .filter(|_| shaper.check_at(loopback(), None, now) == ShaperOutcome::Allow)
+                .count()
+        };
+        assert_eq!(
+            shaper.check_at(loopback(), None, start),
+            ShaperOutcome::Allow
+        );
+        assert_eq!(allowed_at(900), 9);
+        assert_eq!(allowed_at(1_100), 1);
+        assert_eq!(allowed_at(1_899), 0);
+        assert_eq!(allowed_at(1_900), 9);
     }
 
     #[test]

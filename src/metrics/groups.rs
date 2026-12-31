@@ -73,6 +73,7 @@ pub(super) struct KdfMetrics {
     pub(super) compute_seconds: Histogram,
     pub(super) shed_total: Counter,
     pub(super) admin_shed_total: Counter,
+    pub(super) trusted_admitted_total: Counter,
 }
 
 pub(super) struct WriteAdmissionMetrics {
@@ -674,6 +675,15 @@ pub(super) fn kdf_metrics(registry: &Registry) -> KdfMetrics {
         .register(Box::new(kdf_admin_shed_total.clone()))
         .expect("metric registration succeeds on a fresh registry");
 
+    let kdf_trusted_admitted_total = Counter::new(
+        "hearth_kdf_trusted_admitted_total",
+        "Total sign-ins from a known device that the shared KDF pool admitted",
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(kdf_trusted_admitted_total.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+
     KdfMetrics {
         in_flight: kdf_in_flight,
         admin_in_flight: kdf_admin_in_flight,
@@ -683,6 +693,7 @@ pub(super) fn kdf_metrics(registry: &Registry) -> KdfMetrics {
         compute_seconds: kdf_compute_seconds,
         shed_total: kdf_shed_total,
         admin_shed_total: kdf_admin_shed_total,
+        trusted_admitted_total: kdf_trusted_admitted_total,
     }
 }
 
@@ -767,8 +778,8 @@ pub(super) fn write_admission_metrics(registry: &Registry) -> WriteAdmissionMetr
 pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
     let control_epoch_bump_failures_total = Counter::new(
         "hearth_control_epoch_bump_failures_total",
-        "Control-epoch bumps that could not be persisted (other nodes miss the control \
-         until the next successful bump)",
+        "Control-epoch bumps that could not be persisted (other nodes enforce the \
+         control later than usual)",
     )
     .expect("metric descriptor is valid");
     registry
@@ -777,8 +788,8 @@ pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
 
     let control_epoch_bumps_owed = IntGauge::new(
         "hearth_control_epoch_bumps_owed",
-        "Controls whose control-epoch bump failed and is being retried; other nodes do \
-         not enforce them until it succeeds",
+        "Controls whose control-epoch bump failed and is being retried; other nodes \
+         enforce them later than usual",
     )
     .expect("metric descriptor is valid");
     registry

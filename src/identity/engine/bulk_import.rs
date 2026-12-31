@@ -3,9 +3,11 @@ use crate::core::{ClientId, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, StoredCredential};
 use crate::identity::error::IdentityError;
 use crate::identity::oidc::OAuthClient;
-use crate::identity::types::{ImportClientRequest, ImportUserRequest, RealmConfig, User};
-use crate::identity::RealmEngine as _;
+use crate::identity::types::{
+    ImportClientRequest, ImportUserRequest, RawCredential, RealmConfig, User,
+};
 use crate::identity::{keys, validation};
+use crate::identity::{RealmEngine as _, RecordEngine as _};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
 use crate::storage::{Precondition, RowWrite};
 
@@ -127,6 +129,27 @@ impl EmbeddedIdentityEngine {
         Ok(user)
     }
 
+    fn imported_credential(
+        &self,
+        raw: &RawCredential,
+        live_realm: Option<&RealmConfig>,
+        now: i64,
+    ) -> Result<Vec<u8>, IdentityError> {
+        if let Some(realm) = live_realm {
+            self.check_password_hash_field(realm, &raw.phc_string)?;
+        }
+        let algorithm =
+            classify_phc_algorithm(&raw.phc_string).ok_or_else(|| IdentityError::InvalidInput {
+                reason: "unrecognized password hash format".to_string(),
+            })?;
+        Self::serialize_credential(&StoredCredential {
+            algorithm,
+            hash: raw.phc_string.clone(),
+            created_at: raw.created_at_micros.map_or(now, |at| at.min(now)),
+            pepper_version: raw.pepper_version,
+        })
+    }
+
     pub(super) fn prepare_import(
         &self,
         realm_id: &RealmId,
@@ -216,20 +239,7 @@ impl EmbeddedIdentityEngine {
         entries.extend(crate::identity::user_index::index_writes(None, Some(&user)).0);
 
         if let Some(raw) = &request.credential {
-            let algorithm = classify_phc_algorithm(&raw.phc_string).ok_or_else(|| {
-                IdentityError::InvalidInput {
-                    reason: "unrecognized password hash format".to_string(),
-                }
-            })?;
-            let now = now.as_micros();
-            let created_at = raw.created_at_micros.map_or(now, |at| at.min(now));
-            let stored = StoredCredential {
-                algorithm,
-                hash: raw.phc_string.clone(),
-                created_at,
-                pepper_version: raw.pepper_version,
-            };
-            let cred_bytes = Self::serialize_credential(&stored)?;
+            let cred_bytes = self.imported_credential(raw, live_realm, now.as_micros())?;
             let cred_key = keys::encode_credential_key(&user_id);
             entries.push((cred_key, cred_bytes));
         }
@@ -239,6 +249,20 @@ impl EmbeddedIdentityEngine {
             unclaimed,
             puts: entries,
             deletes,
+        })
+    }
+
+    fn check_password_hash_field(
+        &self,
+        realm: &RealmConfig,
+        phc_string: &str,
+    ) -> Result<(), IdentityError> {
+        let config = self.credential_config_with(realm);
+        credentials::check_importable_hash(phc_string, &config).map_err(|e| match e {
+            IdentityError::InvalidInput { reason } => IdentityError::InvalidInput {
+                reason: format!("password_hash: {reason}"),
+            },
+            other => other,
         })
     }
 
@@ -475,10 +499,7 @@ impl EmbeddedIdentityEngine {
                         .to_string(),
                 });
             }
-            (Some(secret), None) => Some(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?),
+            (Some(secret), None) => Some(self.hash_client_secret(secret)?),
             (None, Some(hash)) => {
                 credentials::validate_stored_client_secret_hash(hash)?;
                 Some(hash.clone())
@@ -561,6 +582,9 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "import_user",
             });
+        }
+        if let Some(raw) = &request.credential {
+            self.check_importable_hash(realm_id, &raw.phc_string)?;
         }
         self.import_user_record(realm_id, request)
     }

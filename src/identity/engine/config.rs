@@ -67,6 +67,7 @@ pub struct IdentityConfig {
     pub leave_clear_records: bool,
     pub max_act_chain_depth: u8,
     pub agents_enabled: bool,
+    pub agent_requests_per_minute: u64,
     pub backchannel_logout: crate::identity::backchannel_logout::BackchannelLogoutDispatcher,
 }
 
@@ -89,6 +90,7 @@ impl Default for IdentityConfig {
             leave_clear_records: false,
             max_act_chain_depth: 3,
             agents_enabled: true,
+            agent_requests_per_minute: 1_000,
             backchannel_logout:
                 crate::identity::backchannel_logout::BackchannelLogoutDispatcher::default(),
         }

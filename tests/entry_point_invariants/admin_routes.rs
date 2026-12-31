@@ -7,7 +7,7 @@ use hearth::identity::{
     CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::http::AppState;
-use hearth::protocol::web::{auth::issue_auth_cookies, CookieSecret};
+use hearth::protocol::web::{auth::session_cookies, CookieSecret};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Scope, Subject};
 use hearth_test_support::common::TestHarness;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +40,15 @@ const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
     "GET /v1/approval-requests/{id}",
     "POST /v1/approval-requests/{id}/approve",
     "POST /v1/approval-requests/{id}/deny",
+];
+
+const ALSO_FOR_AN_AGENT: [&str; 6] = [
+    "POST /v1/aats",
+    "POST /v1/aats/derive",
+    "POST /v1/aats/validate",
+    "DELETE /v1/aats/{jti}",
+    "POST /v1/transaction-tokens",
+    "POST /v1/transaction-tokens/consume",
 ];
 
 const ADMIN_BODIES: [(&str, &str); 35] = [
@@ -282,6 +291,7 @@ pub(super) fn is_admin_route(route: &super::FoundRoute) -> bool {
     !route.file.starts_with("src/protocol/scim/")
         && admin_prefix(route).is_some()
         && !ALSO_FOR_THE_USER_OF_AN_AGENT.contains(&&*template)
+        && !ALSO_FOR_AN_AGENT.contains(&&*template)
 }
 
 struct AdminRoute {
@@ -420,7 +430,7 @@ fn console_cookie(rig: &Rig, secret: &CookieSecret, caller: &Caller) -> String {
         .identity()
         .create_session(&caller.realm, &caller.id, &context);
     let session = session.expect("session").id().clone();
-    let cookies = issue_auth_cookies(secret, &caller.realm, &session, false);
+    let cookies = session_cookies(secret, &caller.realm, &session, false);
     let session = cookies.session_cookie.split(';').next().expect("cookie");
     format!("{session}; hearth_ui_csrf={CSRF}")
 }
@@ -724,6 +734,8 @@ async fn no_console_page_shows_a_message_from_its_link() {
         "/admin/realms/{realm}/users/{id}",
         "/admin/realms/{realm}/webhooks",
         "/admin/realms/{realm}/approvals",
+        "/admin/realms/{realm}/agents",
+        "/admin/realms/{realm}/agents/new",
     ] {
         assert!(opened.iter().any(|p| p == page), "{page} did not open");
     }

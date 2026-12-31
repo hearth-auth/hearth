@@ -15,6 +15,7 @@ pub fn build_abuse_guards(security: &SecurityYaml) -> AbuseGuards {
         detector: detector_config(security),
         volume_shield: volume_shield_config(security),
         agg_cap: agg_cap_config(security),
+        kdf_pressure: security.captcha.as_ref().is_some_and(|c| c.kdf_pressure),
     })
 }
 

@@ -343,6 +343,7 @@ async fn an_agent_signs_in_with_the_secret_of_its_login() {
             "authentication": "client_secret",
             "scopes": ["docs:read"],
             "token_exchange_clients": [],
+            "dpop_bound_access_tokens": false,
         })
     );
 }
@@ -684,14 +685,27 @@ async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_l
     assert_eq!(refused["error"], "agent_rate_limit_exceeded");
     assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
 
-    let (status, _) = call(token.to_string()).await;
+    let status = loop {
+        pace.tick().await;
+        let (status, body) = call(token.to_string()).await;
+        if body["limiter"] != "shaper" {
+            break status;
+        }
+    };
     assert_eq!(status, StatusCode::UNAUTHORIZED, "its token ended");
-    let (status, _) = f.sign_in(&login, None).await;
+    let mut sign_in = async |scope| loop {
+        pace.tick().await;
+        let (status, body) = f.sign_in(&login, scope).await;
+        if body["limiter"] != "shaper" {
+            break (status, body);
+        }
+    };
+    let (status, _) = sign_in(None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
 
     f.transition(&login, "reactivate").await;
-    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    let (status, body) = sign_in(Some("docs:read")).await;
     assert_eq!(body["error_code"], "agent_not_ready", "{status}: {body}");
     let request = hearth::identity::IssueAatRequest {
         agent_id: login.agent.clone(),
@@ -1616,4 +1630,160 @@ async fn a_token_without_a_cut_off_is_refused_when_the_owner_is_gone() {
     f.h.storage().delete(&f.realm, row.as_bytes()).unwrap();
     let (status, body) = f.call(Method::GET, path, delegated, None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+}
+
+fn dpop_proof(f: &Fixture, pair: &Ed25519KeyPair, nonce: &str) -> String {
+    let x = URL_SAFE_NO_PAD.encode(pair.public_key().as_ref());
+    let header = json!({"alg": "EdDSA", "typ": "dpop+jwt",
+        "jwk": {"kty": "OKP", "crv": "Ed25519", "x": x}});
+    let discovery = f.h.identity().realm_oidc_discovery(&f.realm).unwrap();
+    let claims = json!({
+        "htm": "POST",
+        "htu": discovery.token_endpoint,
+        "iat": f.h.clock_arc().now().as_secs(),
+        "jti": uuid::Uuid::new_v4().to_string(),
+        "nonce": nonce,
+    });
+    let input = format!(
+        "{}.{}",
+        URL_SAFE_NO_PAD.encode(header.to_string()),
+        URL_SAFE_NO_PAD.encode(claims.to_string())
+    );
+    let signature = URL_SAFE_NO_PAD.encode(pair.sign(input.as_bytes()).as_ref());
+    format!("{input}.{signature}")
+}
+
+async fn sign_in_with_proof(f: &Fixture, login: &Login) -> (StatusCode, Value) {
+    let (pair, _) = key();
+    let base = f.h.base_url().unwrap();
+    let address = format!("{base}/realms/{}/token", f.realm_name);
+    let send = |proof: String| {
+        let form = [
+            ("grant_type", "client_credentials"),
+            ("client_id", login.id.as_str()),
+            ("client_secret", login.secret.as_str()),
+            ("scope", "docs:read"),
+        ];
+        let request = f.http.post(&address).header("DPoP", proof);
+        request.form(&form).send()
+    };
+    let first = send(dpop_proof(f, &pair, "none")).await.unwrap();
+    let nonce = first.headers()["DPoP-Nonce"].to_str().unwrap().to_string();
+    let answer = send(dpop_proof(f, &pair, &nonce)).await.unwrap();
+    let status = answer.status();
+    (status, answer.json().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn an_agent_can_be_made_to_prove_its_key() {
+    let f = fixture().await;
+    let bound = json!({"scopes": ["docs:read"], "dpop_bound_access_tokens": true});
+    let login = f.agent_with(bound).await;
+    let path = format!("/v1/agents/{}/login", login.id);
+
+    let (_, seen) = f.admin(Method::GET, &path, None).await;
+    assert_eq!(seen["dpop_bound_access_tokens"], true, "{seen}");
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_dpop_proof");
+    let (status, body) = f.exchange(&login, &f.subject_token()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_dpop_proof");
+
+    let (status, body) = sign_in_with_proof(&f, &login).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["token_type"], "DPoP");
+    assert!(claims(access(&body))["cnf"]["jkt"].is_string());
+
+    let off = json!({"dpop_bound_access_tokens": false});
+    let (status, body) = f.admin(Method::PATCH, &path, Some(off)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["dpop_bound_access_tokens"], false);
+    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_need_not_prove_its_key_unless_asked_to() {
+    let f = fixture().await;
+    let login = f.agent(&["docs:read"]).await;
+    let path = format!("/v1/agents/{}/login", login.id);
+    let (_, seen) = f.admin(Method::GET, &path, None).await;
+    assert_eq!(seen["dpop_bound_access_tokens"], false, "{seen}");
+    let (status, _) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::OK);
+
+    let on = json!({"dpop_bound_access_tokens": true});
+    let (status, body) = f.admin(Method::PATCH, &path, Some(on)).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let scopes = json!({"scopes": ["docs:read"]});
+    let (_, body) = f.admin(Method::PATCH, &path, Some(scopes)).await;
+    assert_eq!(
+        body["dpop_bound_access_tokens"], true,
+        "another change keeps it"
+    );
+    let (status, _) = f.sign_in(&login, Some("docs:read")).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+
+    let changed: Vec<String> =
+        f.h.audit()
+            .query(&AuditQuery {
+                action: Some(AuditAction::AgentUpdated),
+                ..AuditQuery::for_realm(f.realm.clone())
+            })
+            .unwrap()
+            .iter()
+            .map(|e| format!("{:?}", e.metadata))
+            .collect();
+    assert!(
+        changed
+            .iter()
+            .any(|m| m.contains("dpop_bound_access_tokens")),
+        "{changed:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_server_sets_how_many_requests_an_agent_may_send() {
+    let small = |config: &mut hearth::identity::IdentityConfig| {
+        config.agent_requests_per_minute = 3;
+    };
+    let clock = Arc::new(SystemClock);
+    let h = common::TestHarness::in_process_with_identity(small, clock);
+    let h = h.await.unwrap();
+    let realm = h.create_realm();
+    let owner = user(&h, &realm);
+    let request = CreateAgentRequest {
+        display_name: "Busy".into(),
+        description: None,
+        owner: AgentOwner::User(owner),
+        capabilities: vec![],
+        max_delegation_depth: 1,
+        endpoint_url: None,
+    };
+    let login = AgentLoginRequest::default();
+    let id = h.identity();
+    let created = id.create_agent_with_login(&realm, &request, &login, None);
+    let created = created.unwrap();
+    let secret = created.client_secret.as_ref().unwrap().expose();
+    let sign_in = || {
+        let request = ClientCredentialsRequest {
+            client_id: created.login.client_id().clone(),
+            client_secret: Some(secret.to_string()),
+            scope: None,
+            resource: None,
+            dpop_jkt: None,
+            client_assertion: None,
+            client_assertion_type: None,
+        };
+        id.client_credentials_token(&realm, &request)
+    };
+    for n in 1..=3 {
+        sign_in().unwrap_or_else(|e| panic!("request {n}: {e:?}"));
+    }
+    assert!(matches!(
+        sign_in(),
+        Err(IdentityError::AgentRateLimitExceeded)
+    ));
+    assert_suspended_once_by_its_rate(&h, &realm, created.agent.id());
 }

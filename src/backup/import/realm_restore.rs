@@ -4,7 +4,7 @@ use tracing::warn;
 
 use crate::audit::{Actor, AuditAction, AuditEvent, AuditMetadata, ChainBreaks, CreateAuditEvent};
 use crate::core::{ImportOutcome, RealmId};
-use crate::identity::{IdentityError, RealmStatus};
+use crate::identity::{CrossRealmTrustPolicy, IdentityError, RealmStatus};
 
 use super::{
     identity_to_backup_err, open_member, preview, tally, ArchiveReader, BackupError,
@@ -74,6 +74,17 @@ impl BackupImporter {
         };
         if matches!(target, Target::New | Target::StartOver) {
             self.check_realm_name(realm_id, name)?;
+        }
+        if target == Target::Live && opts.obey_operator_limits {
+            let policies = self
+                .identity
+                .list_cross_realm_policies(realm_id)
+                .map_err(|e| identity_to_backup_err(&e))?;
+            if policies.iter().any(CrossRealmTrustPolicy::is_of_operators) {
+                return Err(BackupError::RealmLimitsOperators {
+                    name: name.to_string(),
+                });
+            }
         }
         Ok(target)
     }

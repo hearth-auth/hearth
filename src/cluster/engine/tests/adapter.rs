@@ -297,3 +297,36 @@ fn after_a_write_of_unknown_outcome_the_same_request_is_never_just_unavailable()
     });
     assert_eq!(class(&no_leader()), Some(RetryClass::Unavailable));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_conditional_write_is_not_a_write_of_the_request() {
+    use crate::cluster::engine::adapter::write_answer;
+    use crate::storage::{InTimeWrite, LeaderChain, WriteTrace};
+    let dir = tempfile::tempdir().expect("tempdir");
+    let adapter = ClusterStorageAdapter::new(Arc::new(ClusterEngine::single_node(open_engine(
+        dir.path(),
+    ))));
+    let realm = RealmId::generate();
+    let row = |key: &[u8]| vec![(key.to_vec(), b"v".to_vec())];
+    adapter.put(&realm, b"taken", b"v").expect("put");
+    let free = [Precondition::absent(b"taken".to_vec())];
+
+    WriteTrace::default().during(|| {
+        let puts = row(b"other");
+        let refused = adapter.put_if_absent(&realm, b"taken", b"w");
+        assert!(!refused.expect("put_if_absent"));
+        let refused = adapter.write_batch_if(&realm, &free, &puts, &[]);
+        assert!(!refused.expect("write_batch_if"));
+        let refused = adapter.enqueue_batch_if_absent(&realm, b"taken", b"w", &puts);
+        assert!(refused.expect("enqueue_batch_if_absent").is_none());
+        for refused in [InTimeWrite::ConditionUnmet, InTimeWrite::TooLate] {
+            write_answer(Ok(refused)).expect("an answer");
+        }
+        write_answer(Ok(LeaderChain::ConditionUnmet)).expect("an answer");
+        assert!(!WriteTrace::has_written(), "nothing was written");
+
+        let made = adapter.put_if_absent(&realm, b"free", b"v");
+        assert!(made.expect("put_if_absent"));
+        assert!(WriteTrace::has_written());
+    });
+}

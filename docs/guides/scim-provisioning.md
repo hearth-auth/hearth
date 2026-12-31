@@ -321,7 +321,8 @@ of users in the realm. Pages are in user-id order. `count` is at most 200.
 
 Page in sequence (`startIndex=1`, then `1 + count`, and so on). Hearth remembers where each page
 ended, so the next page in sequence starts there: it reads only its own users, and a user deleted
-from an earlier page does not make the client skip a user. Another `startIndex` (a jump) also
+from an earlier page does not make the client skip a user. In a cluster this holds when one node
+answers all pages: a user can be skipped when another user is deleted while different nodes answer. Another `startIndex` (a jump) also
 works, but it reads the user keys up to that position.
 
 `/Groups` pages in the same way, and lists every group of the realm. A `startIndex` below 1 is read as 1, and a
@@ -394,4 +395,5 @@ The following SCIM features are deferred to a future hardening release:
 | `403 Forbidden` on a group `PUT` / `PATCH` that names an owner or administrator | SCIM cannot remove an owner or administrator of the organization. Change the member's role in Hearth, then retry. |
 | `400 Bad Request` / `invalidValue` that names `userName` | The IdP sends a `userName` that is not the primary email. Map both to the same attribute. |
 | `429 Too Many Requests` | Rate limit exceeded (100 requests per minute and realm by default). Wait for the seconds in `Retry-After`, or raise `security.rate_limiting.admin_per_minute`. |
+| `429 Too Many Requests` with `HEARTH_QUOTA_EXCEEDED` in `detail`, without `Retry-After` | The realm is full: `realms.<name>.quotas.max_users` or `max_orgs` is reached. Raise the limit or delete users or groups. Waiting does not help. |
 | User created but cannot log in | `active` was `false` on provisioning. Send a PATCH to set `active: true`. |

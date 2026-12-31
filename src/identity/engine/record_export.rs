@@ -404,6 +404,17 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 return Ok(());
             }
         }
+        let mut policies = self.load_cross_realm_policies(realm_id)?;
+        let now = self.clock.now();
+        policies.sort_by_key(|policy| {
+            let ends = policy.expires_at.map_or(i64::MAX, |end| end.as_micros());
+            (!policy.permits_operators(now), std::cmp::Reverse(ends))
+        });
+        for policy in policies {
+            if visit(RevocationExport::TrustPolicy { policy }).is_break() {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -711,6 +722,15 @@ impl RecordEngine for EmbeddedIdentityEngine {
             crate::identity::ImportRecords::MfaFactors(std::slice::from_ref(factor)),
             overwrite,
         )
+    }
+
+    fn check_importable_hash(
+        &self,
+        realm_id: &RealmId,
+        phc_string: &str,
+    ) -> Result<(), IdentityError> {
+        let config = self.credential_config_for_realm(realm_id)?;
+        crate::identity::credentials::check_importable_hash(phc_string, &config)
     }
 
     fn import_user(

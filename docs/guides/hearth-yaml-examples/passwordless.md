@@ -69,8 +69,8 @@ realms:
 
 - Restricting `allowed_auth_methods` to `[passkey]` disables all other login methods for this
   realm, sign-in through a provider included (add `federation` to keep it); Hearth will reject password and magic-link login attempts with `401`.
-- WebAuthn relying-party policy (user verification requirement, resident-key preference) is
-  configured at runtime via the Admin API — these are not `hearth.yaml` keys.
+- To require user verification or a resident key, set `webauthn_user_verification` and
+  `webauthn_resident_key` under `realms.<name>.auth` (or under `auth` for all realms).
 - A new person proves their email address and then sets up a passkey, before the first session
   starts. An invitation does this, and so does the **Set-password email** of the console
   (`POST /admin/users/{id}/password-email`): in this realm the mail opens the passkey set-up and

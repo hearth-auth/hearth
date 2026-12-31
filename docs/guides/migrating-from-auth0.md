@@ -113,7 +113,7 @@ hearth migrate auth0 \
 | Flag | Purpose |
 |---|---|
 | `--realm <uuid>` | Force the realm to a specific UUID instead of the tenant's `id` field (or a fresh UUID). Useful for predictable realm IDs that your apps reference. |
-| `--config <path>` | Read `security.key_encryption_key` from this `hearth.yaml`. `HEARTH_KEK` takes precedence. |
+| `--config <path>` | Read `security.key_encryption_key` and the password costs (`password_memory_cost` and `password_time_cost`, from `auth` or from the entry in `realms` with the name of the imported realm) from this `hearth.yaml`. A higher Argon2id cost raises the [import limit](./admin-api.md#bulk-import). `HEARTH_KEK` takes precedence for the key. |
 | `--dry-run` | Validate without writing. |
 
 An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. If you suspended the realm in the meantime, it is still suspended after the import: unsuspend it to open it. To give up the import instead, take the realm out of `hearth.yaml`, reload Hearth and delete the realm. The unfinished realm cannot be unsuspended (`409`, `HEARTH_REALM_IMPORT_UNFINISHED`). It never deletes another realm: when a finished import or any other realm has the name, the command stops, names the realm and writes nothing.
@@ -128,7 +128,7 @@ The Auth0 importer (`src/identity/migration/auth0.rs`) processes:
 
 - **Tenant** → realm name and optional realm UUID
 - **Users** — email, given name, family name, nickname, email-verified flag, blocked (→ `UserStatus::Disabled`)
-- **Password credentials** — bcrypt hashes via `custom_password_hash` are passed through as PHC strings and verified natively. Unsupported algorithms are noted in the report; those users import without a credential.
+- **Password credentials** — bcrypt hashes via `custom_password_hash` are passed through as PHC strings and verified natively. Unsupported algorithms, and hashes above the [import limit](./admin-api.md#bulk-import) such as bcrypt with a cost above 13, are noted in the report; those users import without a credential. Send them a password email.
 - **Auth0 user IDs** — when the `user_id` is a valid UUID (e.g. `550e8400-e29b-41d4-a716-446655440000`), it is preserved as the Hearth `UserId`. Non-UUID IDs (e.g. `auth0|abc123`, `google-oauth2|...`) generate a fresh UUID — record the mapping if you need to correlate.
 - **OAuth clients** — exact redirect URIs (`callbacks`; the report names each one with a wildcard, which is left out), grant types, public/confidential designation, trust level (`is_first_party`)
 - **Roles** — created in the Hearth RBAC engine; assignments to users are preserved

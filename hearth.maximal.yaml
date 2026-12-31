@@ -1,23 +1,32 @@
 # ============================================================================
 # Hearth — 100% feature-coverage config for admin-UI exercise/test.
-# Single-node, --dev-friendly. Set env vars below before booting.
+# Single-node. It does NOT start as it is: supply the files and the variables
+# below first. Then it starts with and without --dev, from the root of the
+# repository.
 # ============================================================================
 #
-# Required env vars (export before `cargo run -- serve -c hearth.yaml`):
+# Files to supply (or remove the key):
+#   branding.custom_css                 ./ui/brand.css
+#   realms.customer-portal.web          /etc/hearth/customer-portal.css and .svg
+#   idp_certificate_pem of `okta-saml`  the certificate of your provider, in
+#                                       place of the one written below
+#
+# Required env vars (export before `cargo run -- serve -c hearth.maximal.yaml`):
 #   HEARTH_MASTER_KEY                                  (envelope encryption)
 #   HEARTH_KEK                                         (security.key_encryption_key)
 #   HEARTH_DPOP_NONCE_SECRET                           (DPoP nonce HMAC)
 #   HEARTH_PASSWORD_PEPPER_KEY_HEX                     (active password pepper)
 #   HEARTH_PASSWORD_PEPPER_PREVIOUS_KEY_HEX            (previous password pepper)
-#   HEARTH_BACKUP_VERIFY_KEY                           (base64url Ed25519 pubkey)
+#   HEARTH_BACKUP_VERIFY_KEY                           (Ed25519 public key that
+#                                                       `hearth backup keygen` prints)
 #   TURNSTILE_SECRET_KEY                               (CAPTCHA verification)
 #   SMTP_USERNAME / SMTP_PASSWORD
-#   SENDGRID_API_KEY / POSTMARK_SERVER_TOKEN / MAILGUN_API_KEY / MAILTRAP_API_KEY
-#   TWILIO_AUTH_TOKEN / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
 #   INTERNAL_API_SECRET / DASHBOARD_CLIENT_SECRET / API_GATEWAY_SECRET
 #   GOOGLE_CLIENT_SECRET / OKTA_CLIENT_SECRET / GITHUB_CLIENT_SECRET
-#   OKTA_CLIENT_SECRET
+#   APPLE_TEAM_ID / APPLE_KEY_ID
+#   APPLE_PRIVATE_KEY_PEM                              (P-256 key, PKCS#8 PEM)
 #   SCIM_BEARER_CUSTOMER / SCIM_BEARER_INTERNAL
+# Another e-mail transport needs the variable of its own block instead of SMTP_*.
 # Generate any HMAC/master key with: openssl rand -hex 32
 # ============================================================================
 
@@ -115,8 +124,7 @@ token:
 # ============================================================================
 security:
   # --- Host / origin allowlists ---------------------------------------------
-  # Empty list = fail-open (any Host accepted). Listed hosts are matched
-  # verbatim against the request's Host header, port included.
+  # Left out = the host of `oidc.issuer` only. Case and port do not matter.
   allowed_hosts:
     - "auth.example.com"
     - "127.0.0.1:8420"
@@ -177,6 +185,9 @@ security:
     kdf:                                    # Argon2id admission control
       max_in_flight: 8                      # null = host core count
       max_queue_wait_ms: 250                # then 503 + Retry-After
+      trusted_max_queue_wait_ms: 2500       # the same for a browser that signed in before
+      pressure_window_secs: 10              # "overloaded" lasts this long after a 503
+      nice: 10                              # lower CPU priority of the hashing threads (Linux)
       admin_max_in_flight: 2                # reserved pool for admin login
       admin_max_queue_wait_ms: 2000         # admin prefers queueing to shedding
       retry_after_seconds: 1
@@ -191,6 +202,7 @@ security:
     challenge_threshold: 25                 # failures in `window_secs` per IP
     window_secs: 60
     challenge_ttl_secs: 1800
+    kdf_pressure: true                      # challenge unknown browsers while hashing is overloaded
     turnstile:
       site_key: "1x00000000000000000000AA"  # Cloudflare's always-passes test key
       secret_key: "${TURNSTILE_SECRET_KEY}"
@@ -206,6 +218,11 @@ security:
                                             # besides the public authorities
 
   # --- Abuse guards constructed on the production path (audit §4.17#9) ------
+  device_cookies:
+    enabled: true
+    ttl_days: 90
+    max_failures: 5                         # wrong passwords per cookie
+    deny_list_capacity: 100000              # per node
   adaptive_backoff:
     durations: ["1m", "5m", "30m", "24h"]   # nth offence -> nth duration
     offense_cooldown: "7d"                  # clean streak that resets the ladder
@@ -253,7 +270,7 @@ onboarding:
   notification_email: "ops@example.com"
 
 # ============================================================================
-# REALMS — four realms, each exercising a different slice of features.
+# REALMS — five realms, each exercising a different slice of features.
 # ============================================================================
 realms:
 
@@ -307,7 +324,7 @@ realms:
         mode: domain_restricted             # disabled | open | invite_only | domain_restricted
         allowed_domains: [example.com, partners.example.com]
       dcr:
-        mode: open                          # disabled | open
+        mode: open                          # disabled | open | authenticated
       password_policy:
         min_length: 12
         require_uppercase: true
@@ -503,7 +520,7 @@ realms:
 
   # --------------------------------------------------------------------------
   # 2) internal-tools — enterprise SSO realm.
-  #    First-party clients (no consent), SAML SP (Hearth as IdP),
+  #    First-party clients (no consent), corporate OIDC sign-in,
   #    strict Argon2, midnight theme, invite-only registration.
   # --------------------------------------------------------------------------
   internal-tools:

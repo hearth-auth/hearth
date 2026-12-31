@@ -78,9 +78,12 @@ pub use engine::{
 };
 pub use error::IdentityError;
 pub use facade::{IdentityFacade, MAX_IDENTITY_CALLS};
+pub(crate) use kdf_gate::admitted_for_hashing;
 pub use kdf_gate::{
-    admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfGate, KdfGateConfig,
+    admin_gate, gate, gate_for_realm, init_admin_gate, init_gate, KdfClass, KdfGate, KdfGateConfig,
     KdfGateError, KdfPermit, DEFAULT_ADMIN_MAX_IN_FLIGHT, DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS,
+    DEFAULT_KDF_NICE, DEFAULT_PRESSURE_WINDOW_SECS, DEFAULT_TRUSTED_MAX_QUEUE_WAIT_MS,
+    MAX_KDF_IN_FLIGHT, MAX_KDF_NICE,
 };
 pub use magic_link::{MagicLinkResponse, MagicLinkSignIn};
 pub use mfa_policy::{
@@ -139,16 +142,17 @@ pub use types::{
     User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
-    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,
-    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, ApprovalDecider, ApprovalRequest,
-    ApprovalRequestStatus, CallParameters, CapabilityTokenInfo, CreateAgentRequest,
-    CreateApprovalRequestInput, CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest,
-    CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
-    ListAgentsQuery, ParameterValue, ProtectedResource, ProtectedResourceReconcileReport,
-    RealmRestoreStart, RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport,
-    RevocationExport, Rfc8693Request, Rfc8693Response, StoredDelegationGrant, ToolCall,
-    TransactionTokenClaims, TransactionTokenResponse, UpdateAgentLoginRequest, UpdateAgentRequest,
-    UpdateProtectedResourceRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentAatRequest, AgentExport,
+    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, AgentTransactionRequest,
+    ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, CallParameters, CapabilityTokenInfo,
+    CreateAgentRequest, CreateApprovalRequestInput, CreateCrossRealmPolicyRequest,
+    CreateTransactionTokenRequest, CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry,
+    DeriveAatRequest, IssueAatRequest, ListAgentsQuery, ParameterValue, ProtectedResource,
+    ProtectedResourceReconcileReport, RealmRestoreStart, RegisterProtectedResourceRequest,
+    RestoreRunId, RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
+    StoredDelegationGrant, ToolCall, ToolCaller, TransactionTokenClaims, TransactionTokenResponse,
+    UpdateAgentLoginRequest, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    CROSS_REALM_ADMIN_CAPABILITY,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,
@@ -157,7 +161,8 @@ pub use user_create_gate::{
 };
 pub use validation::fuzz_validate_redirect_uri;
 pub(crate) use validation::{
-    validate_cors_origin, validate_logout_uri, validate_realm_name, validate_redirect_uri,
+    validate_cors_origin, validate_email, validate_logout_uri, validate_realm_name,
+    validate_redirect_uri,
 };
 pub(crate) use webauthn::{attestation_to_ask_for, PASSKEY_ALGORITHMS};
 pub use webauthn::{
@@ -168,8 +173,8 @@ pub use webauthn::{
 
 use crate::audit::AuditContext;
 use crate::core::{
-    AgentId, ClientId, ImportOutcome, InvitationId, OrganizationId, PageRequest, PagedResult,
-    RealmId, ResourceServerId, SessionId, Timestamp, UserId, WebhookId,
+    ClientId, ImportOutcome, InvitationId, OrganizationId, PageRequest, PagedResult, RealmId,
+    ResourceServerId, SessionId, Timestamp, UserId, WebhookId,
 };
 
 pub trait IdentityEngine:

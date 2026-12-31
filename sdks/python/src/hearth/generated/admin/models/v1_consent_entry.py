@@ -19,68 +19,96 @@ T = TypeVar("T", bound="V1ConsentEntry")
 class V1ConsentEntry:
     """
     Attributes:
-        client_id (str | Unset):
-        client_name (str | Unset):
-        granted_scopes (list[str] | Unset):
-        granted_at (int | Unset):
-        updated_at (int | Unset):
+        client_id (str):
+        scopes (list[str]):
+        granted_at (int): Microseconds since the Unix epoch.
+        updated_at (int): Microseconds since the Unix epoch.
+        client_name (None | str | Unset):
+        client_logo_url (None | str | Unset):
     """
 
-    client_id: str | Unset = UNSET
-    client_name: str | Unset = UNSET
-    granted_scopes: list[str] | Unset = UNSET
-    granted_at: int | Unset = UNSET
-    updated_at: int | Unset = UNSET
+    client_id: str
+    scopes: list[str]
+    granted_at: int
+    updated_at: int
+    client_name: None | str | Unset = UNSET
+    client_logo_url: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         client_id = self.client_id
 
-        client_name = self.client_name
-
-        granted_scopes: list[str] | Unset = UNSET
-        if not isinstance(self.granted_scopes, Unset):
-            granted_scopes = self.granted_scopes
+        scopes = self.scopes
 
         granted_at = self.granted_at
 
         updated_at = self.updated_at
 
+        client_name: None | str | Unset
+        if isinstance(self.client_name, Unset):
+            client_name = UNSET
+        else:
+            client_name = self.client_name
+
+        client_logo_url: None | str | Unset
+        if isinstance(self.client_logo_url, Unset):
+            client_logo_url = UNSET
+        else:
+            client_logo_url = self.client_logo_url
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
-        if client_id is not UNSET:
-            field_dict["client_id"] = client_id
+        field_dict.update(
+            {
+                "client_id": client_id,
+                "scopes": scopes,
+                "granted_at": granted_at,
+                "updated_at": updated_at,
+            }
+        )
         if client_name is not UNSET:
             field_dict["client_name"] = client_name
-        if granted_scopes is not UNSET:
-            field_dict["granted_scopes"] = granted_scopes
-        if granted_at is not UNSET:
-            field_dict["granted_at"] = granted_at
-        if updated_at is not UNSET:
-            field_dict["updated_at"] = updated_at
+        if client_logo_url is not UNSET:
+            field_dict["client_logo_url"] = client_logo_url
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
         d = dict(src_dict)
-        client_id = d.pop("client_id", UNSET)
+        client_id = d.pop("client_id")
 
-        client_name = d.pop("client_name", UNSET)
+        scopes = cast(list[str], d.pop("scopes"))
 
-        granted_scopes = cast(list[str], d.pop("granted_scopes", UNSET))
+        granted_at = d.pop("granted_at")
 
-        granted_at = d.pop("granted_at", UNSET)
+        updated_at = d.pop("updated_at")
 
-        updated_at = d.pop("updated_at", UNSET)
+        def _parse_client_name(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        client_name = _parse_client_name(d.pop("client_name", UNSET))
+
+        def _parse_client_logo_url(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        client_logo_url = _parse_client_logo_url(d.pop("client_logo_url", UNSET))
 
         v1_consent_entry = cls(
             client_id=client_id,
-            client_name=client_name,
-            granted_scopes=granted_scopes,
+            scopes=scopes,
             granted_at=granted_at,
             updated_at=updated_at,
+            client_name=client_name,
+            client_logo_url=client_logo_url,
         )
 
         v1_consent_entry.additional_properties = d
