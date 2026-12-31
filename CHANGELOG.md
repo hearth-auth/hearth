@@ -19,7 +19,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Breaking:** a third-party application always asks the user for consent, also when it was imported from Keycloak with `"consentRequired": false`. This includes applications that an earlier release imported: their users see the consent page at the next sign-in, and until then a refresh is refused with `invalid_grant` (`consent_required`) and the application can use no tool in their name. For your own applications set `trust_level` to `first_party`. The import report names the applications that had no consent page in Keycloak.
 - The log of the storage engine is shortened at 3/4 of `storage.wal_max_size_bytes`, while writes go on. Before, the server stopped all writes when the log was full, for up to 13 disk syncs.
 - The default of `storage.max_writes_in_flight` is 128. It was 32, which one short pause of a healthy disk could fill. A stalled disk can hold up to 128 waiting writes, about 20 MB more memory. A value in your `hearth.yaml` stays as it is.
-- A server with a steady load gives back most of the threads that a stalled disk added. It kept all of them until the load ended.
+- The threads that a stalled disk added for sign-ins and other requests end after 10 seconds without work, also under a steady load. They stayed until the load ended.
 
 ### Fixed
 

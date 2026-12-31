@@ -319,64 +319,6 @@ async fn a_call_over_the_limit_waits_and_a_full_queue_refuses_it() {
     assert_eq!(waiting.await.unwrap(), 7);
 }
 
-#[tokio::test(start_paused = true)]
-async fn calls_that_arrive_together_share_threads_when_calls_end() {
-    use super::off_thread::{off_thread, MAX_IDENTITY_CALLS, USUAL_CALLS};
-    let (end_one, may_end) = std::sync::mpsc::channel();
-    let may_end = std::sync::Arc::new(std::sync::Mutex::new(may_end));
-    let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
-    let burst: Vec<_> = (0..MAX_IDENTITY_CALLS)
-        .map(|_| {
-            let (may_end, started) = (std::sync::Arc::clone(&may_end), started.clone());
-            tokio::spawn(off_thread("short", None, move || {
-                started.send(std::thread::current().id()).unwrap();
-                may_end.lock().unwrap().recv().unwrap();
-                Ok(())
-            }))
-        })
-        .collect();
-    let mut threads = std::collections::HashSet::new();
-    for _ in 0..USUAL_CALLS {
-        threads.insert(starts.recv().await.unwrap());
-    }
-    for _ in 0..MAX_IDENTITY_CALLS {
-        tokio::task::yield_now().await;
-    }
-    for _ in 0..MAX_IDENTITY_CALLS {
-        end_one.send(()).unwrap();
-    }
-    for call in burst {
-        call.await.unwrap().unwrap();
-    }
-    while let Ok(thread) = starts.try_recv() {
-        threads.insert(thread);
-    }
-    let used = threads.len();
-    assert!(used < 2 * USUAL_CALLS, "the burst used {used} threads");
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn calls_that_wait_for_each_other_all_get_a_thread() {
-    use super::off_thread::{off_thread, MAX_IDENTITY_CALLS};
-    let all = std::sync::Arc::new(std::sync::Barrier::new(MAX_IDENTITY_CALLS));
-    let calls: Vec<_> = (0..MAX_IDENTITY_CALLS)
-        .map(|_| {
-            let all = std::sync::Arc::clone(&all);
-            tokio::spawn(off_thread("waits", None, move || {
-                all.wait();
-                Ok(())
-            }))
-        })
-        .collect();
-    for call in calls {
-        tokio::time::timeout(std::time::Duration::from_secs(30), call)
-            .await
-            .expect("in time")
-            .unwrap()
-            .unwrap();
-    }
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn calls_that_wait_for_a_password_hash_leave_places_for_the_others() {
     use super::off_thread::{
@@ -476,31 +418,71 @@ async fn a_call_refused_after_a_write_of_its_request_has_an_unknown_outcome() {
     );
 }
 
+#[cfg(target_os = "linux")]
+fn identity_threads() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .filter(|name| name.trim() == "identity-call")
+        .count()
+}
+
+#[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread")]
-async fn a_read_during_a_stall_of_writes_does_not_wait_for_each_of_them() {
+async fn the_threads_of_a_stall_end_under_a_steady_load() {
     use super::off_thread::off_thread;
-    const STALLED: usize = 400;
-    let (end, may_end) = std::sync::mpsc::channel::<()>();
-    let may_end = std::sync::Arc::new(std::sync::Mutex::new(may_end));
+    const STALLED: usize = 200;
+    let all_wait = Arc::new(std::sync::Barrier::new(STALLED));
     let calls: Vec<_> = (0..STALLED)
         .map(|_| {
-            let may_end = std::sync::Arc::clone(&may_end);
+            let all_wait = Arc::clone(&all_wait);
             tokio::spawn(off_thread("stalled", None, move || {
-                let _ = may_end.lock().unwrap().recv();
+                if all_wait.wait().is_leader() {
+                    assert!(identity_threads() >= STALLED);
+                }
+                all_wait.wait();
                 Ok(())
             }))
         })
         .collect();
-    tokio::task::yield_now().await;
-    let started = std::time::Instant::now();
-    off_thread("read", None, || Ok(())).await.unwrap();
-    let waited = started.elapsed();
-    drop(end);
     for call in calls {
         call.await.unwrap().unwrap();
     }
-    assert!(
-        waited < std::time::Duration::from_millis(500),
-        "a read waited {waited:?} behind {STALLED} stalled calls"
-    );
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while identity_threads() > 4 {
+        off_thread("steady", None, || Ok(())).await.unwrap();
+        assert!(
+            std::time::Instant::now() < give_up,
+            "{}",
+            identity_threads()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_meets_a_thread_about_to_end_still_runs() {
+    use super::off_thread::off_thread;
+    let callers: Vec<_> = (0..8)
+        .map(|caller| {
+            tokio::spawn(async move {
+                for n in 0..2_000_u64 {
+                    assert_eq!(
+                        off_thread("near the end", None, move || Ok(n))
+                            .await
+                            .unwrap(),
+                        n
+                    );
+                    if n % 4 == 0 {
+                        std::thread::sleep(std::time::Duration::from_micros(900 + 30 * caller));
+                    }
+                }
+            })
+        })
+        .collect();
+    for caller in callers {
+        tokio::time::timeout(std::time::Duration::from_secs(60), caller)
+            .await
+            .expect("every call ends")
+            .unwrap();
+    }
 }
