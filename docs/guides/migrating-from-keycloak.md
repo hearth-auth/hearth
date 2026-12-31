@@ -112,7 +112,7 @@ The command prints the same migration report as the dry run, but this time all r
 
 An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. To give up the import instead, take the realm out of `hearth.yaml`, reload Hearth and delete the realm. The unfinished realm cannot be unsuspended (`409`, `HEARTH_REALM_IMPORT_UNFINISHED`). It never deletes another realm: when a finished import or any other realm has the name, the command stops, names the realm and writes nothing.
 
-The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure: a user with the e-mail address or the username, and the Keycloak ID. The users that Keycloak makes for service accounts are not imported and are no failure.
+The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure: a user with the position in the file and the Keycloak ID, without personal data. The users that Keycloak makes for service accounts are not imported and are no failure.
 
 ---
 

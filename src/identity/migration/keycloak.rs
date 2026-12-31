@@ -86,11 +86,10 @@ impl KeycloakUser {
                 && self.username.as_ref().is_some_and(named))
     }
 
-    fn named(&self) -> String {
-        let name = filled(self.email.as_deref()).or(filled(self.username.as_deref()));
+    fn named(&self, idx: usize) -> String {
         format!(
-            "'{}' (Keycloak ID {})",
-            name.unwrap_or("without a name"),
+            "number {} of the export (Keycloak ID {})",
+            idx + 1,
             filled(self.id.as_deref()).unwrap_or("unknown")
         )
     }
@@ -244,7 +243,7 @@ impl KeycloakImporter {
                     user_ids_by_keycloak_key.insert(key, outcome.user_id);
                 }
                 Err(e) => {
-                    report.fail(format!("failed to import user {}: {e}", ku.named()));
+                    report.fail(format!("failed to import user {}: {e}", ku.named(idx)));
                 }
             }
         }
@@ -348,7 +347,7 @@ impl KeycloakImporter {
                 let Some(role_id) = role_ids.get(role_name.as_str()) else {
                     report.fail(format!(
                         "missing role '{role_name}' for user {}",
-                        ku.named()
+                        ku.named(idx)
                     ));
                     continue;
                 };
@@ -365,7 +364,7 @@ impl KeycloakImporter {
                     Err(e) => {
                         report.fail(format!(
                             "failed to assign role '{role_name}' to user {}: {e}",
-                            ku.named()
+                            ku.named(idx)
                         ));
                     }
                 }

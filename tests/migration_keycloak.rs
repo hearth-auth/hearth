@@ -820,16 +820,19 @@ async fn a_service_account_is_no_failure_and_a_failure_names_the_user() {
         (2, 3),
         "{report:?}"
     );
-    assert!(
-        failed[0].contains("'alice@acme.test'")
-            && failed[0].contains("55555555-5555-4555-8555-555555555555"),
-        "{failed:?}"
-    );
-    assert!(failed[1].contains("'no-address'"), "{failed:?}");
-    assert!(
-        failed[2].contains("'empty-address' (Keycloak ID unknown)"),
-        "{failed:?}"
-    );
+    for (warning, named) in failed.iter().zip([
+        "number 5 of the export (Keycloak ID 55555555-5555-4555-8555-555555555555)",
+        "number 6 of the export (Keycloak ID unknown)",
+        "number 7 of the export (Keycloak ID unknown)",
+    ]) {
+        assert!(warning.contains(named), "{named}: {warning}");
+    }
+    for personal in ["alice", "no-address", "empty-address"] {
+        assert!(
+            !report.warnings.iter().any(|w| w.contains(personal)),
+            "{report:?}"
+        );
+    }
     for note in [
         "2 service account(s)",
         "2 user(s) have a username that is not their email address",

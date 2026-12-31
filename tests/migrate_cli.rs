@@ -48,7 +48,7 @@ fn a_dry_run_shows_the_report_of_the_import_and_writes_nothing() {
             [
                 "requires MFA",
                 "alice@acme.test: credential 'webauthn'",
-                "failed to import user 'no-address'",
+                "failed to import user number ",
                 "no consent page",
             ],
         ),
