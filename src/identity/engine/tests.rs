@@ -68,6 +68,7 @@ mod par_consume_race;
 mod passkey_prompt;
 mod password_email;
 mod refresh_durable_write;
+mod repeated_removals;
 mod replaced_secrets;
 mod retiring_key_import_kid;
 mod revocation_reload_races;

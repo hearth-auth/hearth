@@ -72,8 +72,7 @@ impl EmbeddedIdentityEngine {
     ) -> Self {
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
         let agent_rate = AgentRateConfig::per_minute(config.agent_requests_per_minute);
-        let control =
-            control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
+        let control = control::ControlPlane::new(Arc::clone(&storage), caches.clone());
         Self {
             storage,
             clock,
@@ -157,8 +156,7 @@ impl EmbeddedIdentityEngine {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
         let agent_rate = AgentRateConfig::per_minute(config.agent_requests_per_minute);
-        let control =
-            control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
+        let control = control::ControlPlane::new(Arc::clone(&storage), caches.clone());
         let mut engine = Self {
             storage,
             clock,

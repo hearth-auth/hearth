@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 pub(super) use super::sharded_cache::ClaimsCache;
 use super::sharded_cache::ShardedEpochMap;
-use crate::core::{Clock, EpochCell, RealmId, SessionId};
+use crate::core::{EpochCell, RealmId, SessionId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::types::{Realm, RealmStatus, Session, SessionLimits};
@@ -95,7 +95,6 @@ struct Scan {
 
 pub(super) struct ControlPlane {
     storage: Arc<dyn StorageEngine>,
-    clock: Arc<dyn Clock>,
     caches: ControlCaches,
     applied: AtomicU64,
     target: AtomicU64,
@@ -155,14 +154,9 @@ fn is_read_fence(err: &IdentityError) -> bool {
 }
 
 impl ControlPlane {
-    pub(super) fn new(
-        storage: Arc<dyn StorageEngine>,
-        clock: Arc<dyn Clock>,
-        caches: ControlCaches,
-    ) -> Arc<Self> {
+    pub(super) fn new(storage: Arc<dyn StorageEngine>, caches: ControlCaches) -> Arc<Self> {
         Arc::new(Self {
             storage,
-            clock,
             caches,
             applied: AtomicU64::new(0),
             target: AtomicU64::new(0),
@@ -344,10 +338,9 @@ impl ControlPlane {
     }
 
     pub(super) fn apply(&self, op: Option<ControlOp>, epoch: Option<u64>) {
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
         let mut journal = lock(&self.journal);
         if let Some(op) = op {
-            self.apply_to_caches(&op, now_secs);
+            self.apply_to_caches(&op);
             if journal.recording {
                 journal.ops.push(op);
             }
@@ -357,13 +350,9 @@ impl ControlPlane {
         }
     }
 
-    fn apply_to_caches(&self, op: &ControlOp, now_secs: i64) {
+    fn apply_to_caches(&self, op: &ControlOp) {
         match op {
-            ControlOp::RevokeJti { key, exp } => {
-                self.caches
-                    .revoked_jti
-                    .insert_retaining(key, *exp, |_, &e| e == i64::MAX || now_secs < e);
-            }
+            ControlOp::RevokeJti { key, exp } => self.caches.revoked_jti.insert(key, *exp),
             ControlOp::ForgetJti { key } => self.caches.revoked_jti.remove(key.as_str()),
             ControlOp::BlockJkt(jkt) => self.caches.blocked_jkt.insert(jkt, ()),
             ControlOp::UnblockJkt(jkt) => self.caches.blocked_jkt.remove(jkt.as_str()),

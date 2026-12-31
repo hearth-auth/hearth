@@ -174,7 +174,7 @@ async fn a_restored_key_whose_successor_is_unusable_is_refused() {
     );
     assert_ne!(bad, good);
 
-    let refused = engine.import_realm_saml_key(&realm, bad.as_bytes());
+    let refused = engine.import_realm_saml_key(&realm, bad.as_bytes(), true);
 
     assert!(
         matches!(refused, Err(IdentityError::SigningError { .. })),
@@ -182,7 +182,7 @@ async fn a_restored_key_whose_successor_is_unusable_is_refused() {
     );
     assert_eq!(published(engine, &realm)[0], old);
     engine
-        .import_realm_saml_key(&realm, good.as_bytes())
+        .import_realm_saml_key(&realm, good.as_bytes(), true)
         .expect("the good one is accepted");
 }
 

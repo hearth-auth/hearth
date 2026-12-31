@@ -45,7 +45,7 @@ impl SstFiles {
             block_cache: Arc::new(BlockCache::new(config.block_cache_bytes)),
             skipped_ssts: AtomicBool::new(false),
         };
-        let mut manifest = files.hold()?;
+        let manifest = files.hold()?;
         let readers = open::open_sst_readers(
             &manifest,
             &files.data_dir,
@@ -61,7 +61,6 @@ impl SstFiles {
             Ordering::Relaxed,
         );
         files.publish(readers);
-        manifest.delete_retired();
         drop(manifest);
         Ok(files)
     }

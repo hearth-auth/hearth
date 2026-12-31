@@ -47,6 +47,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("audit:config:retention", REALM),
     ("audit:evt:", Swept("prune_realm_audit")),
     ("audit:hmac:key", REALM),
+    ("audit:restored:", Swept("prune_realm_audit")),
     ("cleanup:time", SETTING),
     ("config:applied_files", SETTING),
     (

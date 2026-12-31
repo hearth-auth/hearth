@@ -154,6 +154,10 @@ pub trait StorageEngine: Send + Sync {
         Ok(())
     }
 
+    fn await_writes_so_far(&self) -> Result<(), StorageError> {
+        Ok(())
+    }
+
     fn put_if_absent(
         &self,
         realm_id: &RealmId,

@@ -72,19 +72,18 @@ where
         });
     }
 
-    pub(crate) fn insert_retaining<F>(&self, key: &K, value: V, mut retain: F)
-    where
-        F: FnMut(&K, &V) -> bool,
-    {
-        self.shard(key).rcu(|old| {
-            let mut next: HashMap<K, V> = old
-                .iter()
-                .filter(|(k, v)| retain(k, v))
-                .map(|(k, v)| (k.clone(), v.clone()))
-                .collect();
-            next.insert(key.clone(), value.clone());
-            next
-        });
+    pub(crate) fn retain(&self, keep: impl Fn(&K, &V) -> bool) {
+        for shard in &self.shards {
+            if shard.load().iter().all(|(k, v)| keep(k, v)) {
+                continue;
+            }
+            shard.rcu(|old| {
+                old.iter()
+                    .filter(|(k, v)| keep(k, v))
+                    .map(|(k, v)| (k.clone(), v.clone()))
+                    .collect()
+            });
+        }
     }
 
     pub(crate) fn remove<Q>(&self, key: &Q)
@@ -328,20 +327,18 @@ mod tests {
     }
 
     #[test]
-    fn insert_retaining_evicts_and_inserts() {
+    fn retain_evicts_in_every_shard() {
         let map: ShardedEpochMap<String, i64> = ShardedEpochMap::new();
         for i in 0..100 {
             map.insert(&format!("k:{i}"), 0);
         }
-        map.insert_retaining(&"live".to_string(), 1, |_, &v| v != 0);
+        map.insert(&"live".to_string(), 1);
+        map.retain(|_, &v| v != 0);
 
         assert_eq!(map.get("live"), Some(1));
-        let live_shard = map.shard_index(&"live".to_string());
         for i in 0..100 {
             let key = format!("k:{i}");
-            if map.shard_index(&key) == live_shard {
-                assert!(!map.contains_key(&key), "{key} should be evicted");
-            }
+            assert!(!map.contains_key(&key), "{key} should be evicted");
         }
     }
 

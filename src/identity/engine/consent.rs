@@ -197,6 +197,11 @@ impl EmbeddedIdentityEngine {
             .storage
             .scan(realm_id, prefix, &end)
             .map_err(Self::storage_err)?;
+        if entries.is_empty() {
+            self.storage
+                .await_writes_so_far()
+                .map_err(Self::storage_err)?;
+        }
         let mut deleted = Made::new(entries.len());
         for entry in &entries {
             let rec: ConsentRecord =
