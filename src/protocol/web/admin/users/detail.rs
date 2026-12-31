@@ -88,31 +88,6 @@ pub(super) async fn user_org_membership_rows(
     org_memberships
 }
 
-pub(super) fn available_role_rows(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
-    state
-        .rbac
-        .list_roles(realm_id, None, usize::MAX)
-        .map(|p| p.items)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| {
-            let mut perms: Vec<String> = r
-                .permissions
-                .iter()
-                .map(|p| p.as_str().to_string())
-                .collect();
-            perms.sort_unstable();
-            AvailableRole {
-                id: r.id.as_uuid().to_string(),
-                description: r.description.unwrap_or_default(),
-                scope_kind: format!("{:?}", r.scope_kind),
-                name: r.name,
-                permissions: perms,
-            }
-        })
-        .collect()
-}
-
 pub(super) fn role_perms_json(available_roles: &[AvailableRole]) -> String {
     let role_perms_map: std::collections::HashMap<&str, &[String]> = available_roles
         .iter()

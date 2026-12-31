@@ -17,7 +17,7 @@ use crate::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, DeclaredUser, DemoSeedSpec,
     EmbeddedIdentityEngine, IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest,
 };
-use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
+use crate::rbac::{AssignRoleRequest, RbacEngine, RoleScopeKind, Scope, Subject};
 use crate::storage::{existing_or_created, StorageEngine, StorageError};
 
 mod applications;
@@ -189,16 +189,28 @@ pub(super) fn check_seed_users(
                     )
                 }),
         );
-        let declared = |role: &String| {
-            config.roles.iter().any(|r| r.name == *role) || crate::rbac::is_seed_role(role)
-        };
-        if let Some(role) = user.roles.iter().find(|role| !declared(role)) {
-            check(
-                "roles",
-                Err(IdentityError::InvalidInput {
-                    reason: format!("the file declares no role '{role}'"),
-                }),
-            );
+        let definitions = config.attribute_definitions.as_ref();
+        check(
+            "attributes",
+            validation::validate_attributes(
+                &user.attributes,
+                definitions.map(|d| d.users.as_slice()),
+            ),
+        );
+        for role in &user.roles {
+            let declared = config.roles.iter().find(|r| r.name == *role);
+            let reason = match declared
+                .map(|r| r.scope_kind)
+                .or_else(|| crate::rbac::seed_role_scope_kind(role))
+            {
+                None => format!("the file declares no role '{role}'"),
+                Some(RoleScopeKind::Organization) => format!(
+                    "the role '{role}' may only be assigned in an organization, and a seed user \
+                     gets roles for the whole realm"
+                ),
+                Some(RoleScopeKind::Realm | RoleScopeKind::Any) => continue,
+            };
+            check("roles", Err(IdentityError::InvalidInput { reason }));
         }
     }
     issues
@@ -320,6 +332,7 @@ fn reconcile_seed_user(
                 user: CreateUserRequest {
                     email: user_cfg.email.clone(),
                     display_name: user_cfg.display_name.clone(),
+                    attributes: user_cfg.attributes.clone(),
                     ..Default::default()
                 },
                 password: &CleartextPassword::from_string(user_cfg.password.clone()),

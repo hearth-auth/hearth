@@ -5,6 +5,7 @@ pub mod cluster_fixture;
 pub mod cluster_threads;
 pub mod common;
 pub mod connector;
+pub mod console;
 pub mod hooked_storage;
 pub mod hostenv;
 pub mod poll;

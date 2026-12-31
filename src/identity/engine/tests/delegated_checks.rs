@@ -108,6 +108,7 @@ fn an_exchange_takes_tools_from_the_organization_only_while_it_is_active() {
     let role = CreateRoleRequest {
         name: "mail".to_string(),
         permissions: vec![Permission::new(TOOL).expect("permission")],
+        scope_kind: crate::rbac::RoleScopeKind::Any,
         ..CreateRoleRequest::default()
     };
     let role_id = engine.rbac.create_role(&realm, &role).expect("role").id;
