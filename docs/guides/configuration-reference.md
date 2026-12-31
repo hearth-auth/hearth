@@ -1009,17 +1009,19 @@ they could never enforce a block.
 | Self-registration rate | per email (hashed) | **Yes** — WAL-persisted and rehydrated at startup |
 | Self-registration rate | per source IP | **No** — in-memory only, cleared on restart |
 | MFA failed-attempt counter | per user | **Yes** — WAL-persisted and rehydrated at startup |
+| Wrong passwords of a known browser, and the ignored device cookies (A-53) | per device cookie | **No** — in-memory only, cleared on restart |
 
 Email addresses are never stored in the clear in a rate-limit key: the key
 suffix is a digest, and the rehydrator recomputes the same digest so the
 in-memory key matches the one the writer used.
 
-**Security implication:** one counter — the per-source-IP arm of the
-self-registration limiter — is cleared by a restart. An attacker who triggers or
-waits for a restart gets a fresh registration budget from a single IP. The
-per-email arm of the same limiter survives, so the bypass only helps an attacker
-who is also varying the address. Every other limit above holds across a restart,
-including a rolling one.
+**Security implication:** a restart clears two counters. One is the per-source-IP
+arm of the self-registration limiter: an attacker who triggers or waits for a
+restart gets a fresh registration budget from a single IP. The per-email arm of
+the same limiter survives, so the bypass only helps an attacker who is also
+varying the address. The other is the count of wrong passwords per device cookie:
+it only helps somebody who holds a valid device cookie of the account. Every other
+limit above holds across a restart, including a rolling one.
 
 **Recommended mitigations:**
 

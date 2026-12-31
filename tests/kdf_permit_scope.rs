@@ -368,9 +368,11 @@ async fn an_operators_password_takes_a_permit_of_the_admin_gate() {
     assert_shed("set_password of an operator", set().await);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reset_link_survives_a_shed_of_its_last_hash() {
-    let rig = rig();
+async fn assert_the_reset_link_survives_a_shed_at(
+    rig: Rig,
+    row: &str,
+    first: impl FnOnce() + Send + 'static,
+) {
     let realm = rig.realm.id();
     let policy = PasswordPolicy {
         history_depth: Some(2),
@@ -398,14 +400,40 @@ async fn a_reset_link_survives_a_shed_of_its_last_hash() {
     };
     let flood = Arc::new(Mutex::new(None));
     let starts = Arc::clone(&flood);
-    rig.storage.before_next_write(RESET_LINK_CLAIM, move || {
+    rig.storage.before_next_write(row, move || {
+        first();
         let admit = tokio::runtime::Handle::current().block_on(gate().admit());
         *starts.lock().expect("flood") = Some(admit.expect("a free permit"));
     });
 
-    assert_shed("the last hash of the reset", reset().await);
+    assert_shed("the next hash of the reset", reset().await);
 
     rig.storage.assert_hook_ran();
     flood.lock().expect("flood").take();
     reset().await.expect("the same link sets the password");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_link_survives_a_shed_of_its_last_hash() {
+    assert_the_reset_link_survives_a_shed_at(rig(), RESET_LINK_CLAIM, || ()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_link_survives_a_shed_after_a_lost_write_race() {
+    let rig = rig();
+    let (identity, realm, user) = (
+        Arc::clone(&rig.identity),
+        rig.realm.id().clone(),
+        rig.user.id().clone(),
+    );
+    let renames = move || {
+        let renamed = UpdateUserRequest {
+            display_name: Some("Countess".to_string()),
+            ..Default::default()
+        };
+        identity
+            .update_user(&realm, &user, &renamed)
+            .expect("another change of the user");
+    };
+    assert_the_reset_link_survives_a_shed_at(rig, CREDENTIAL_ROW, renames).await;
 }

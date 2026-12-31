@@ -162,6 +162,8 @@ for journey in login refresh introspect userinfo; do
       "$out/ramp-$journey.json")
     [ -n "$rate" ] || die "$journey served no ramp step without errors: lower ${ramp} (see ramp-$journey.json)"
     if [ "$rate" = $((start + step * (steps - 1))) ]; then
+      # A login rate below the true one makes the goodput budget too easy.
+      [ "$journey" != login ] || die "login served its last ramp step, so its sustained rate is unknown: raise LOGIN_RAMP"
       log "$journey served its last ramp step: its sustained rate may be higher than $rate/s"
       echo "- The \`$journey\` ramp ended before it reached saturation: $rate/s is a lower bound (\`$ramp\`)." \
         >> "$work/notes.md"

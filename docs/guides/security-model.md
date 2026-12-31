@@ -150,7 +150,9 @@ The primary goals are credential theft, token forgery, and denial of service.
 
 - *Credential stuffing / brute force*: Per-IP rate limiting (10 attempts/60s window,
   in-memory) and per-account lockout after 5 consecutive failures (5-minute lockout,
-  WAL-persisted so it survives server restarts). A successful login, a new password, the end of the
+  WAL-persisted so it survives server restarts). The lockout does not refuse the login form of a
+  browser in which the account signed in before (a device cookie, `security.device_cookies`); such a browser has its own
+  limit of wrong passwords. A successful login, a new password, the end of the
   lockout or an administrator who sets the user to active through the admin API clears an account's counter. For second
   factors the end of the lockout does not clear it, so one more wrong code locks again.
 - *Token forgery*: Ed25519 (EdDSA) for everything Hearth issues and validates — no HS256, no
@@ -217,7 +219,7 @@ client configurations, and read the audit log for that realm.
 
 | Vector | Defense |
 |--------|---------|
-| Credential stuffing | Argon2id slow-hash; per-IP rate limit; per-account WAL-persisted lockout |
+| Credential stuffing | Argon2id slow-hash; per-IP rate limit; per-account WAL-persisted lockout (with a separate limit for each known browser) |
 | Token forgery | Ed25519 for all issued/validated tokens (RS256 only for opted-in ID tokens, never accepted as access tokens); no HS256; no `alg:none`; per-realm keys |
 | Cross-realm data leakage | Compile-time `RealmId` enforcement; key prefix isolation; bounded scans |
 | Replay attacks | JTI blocklist; single-use refresh tokens with theft detection |
