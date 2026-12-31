@@ -176,7 +176,7 @@ pub(super) async fn mfa_use_gate(
         Ok(true) => {}
         Err(e) => {
             tracing::warn!(error = %e, "authorize: factor lookup failed at the MFA-use gate");
-            return Some(handlers_common::server_error());
+            return Some(handlers_common::lookup_failed(&e));
         }
     }
 
@@ -214,13 +214,13 @@ pub(super) async fn send_app_back_to_sign_in(
         Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(e) => {
             tracing::warn!(error = %e, "authorize: get_client failed before a new sign-in");
-            return handlers_common::server_error();
+            return handlers_common::lookup_failed(&e);
         }
     }
     if let Some(session_id) = params.session_id.as_ref() {
         if let Err(e) = state.identity.require_new_sign_in(realm, session_id).await {
             tracing::warn!(error = %e, "authorize: revoking an unproved session failed");
-            return handlers_common::server_error();
+            return handlers_common::lookup_failed(&e);
         }
     }
     let error_return = ErrorReturn {
@@ -247,7 +247,7 @@ pub(super) async fn refuse_if_silent(
         Ok(None) => return Some(handlers_common::bad_request("unknown client")),
         Err(e) => {
             tracing::warn!(error = %e, "authorize: get_client failed refusing a silent request");
-            return Some(handlers_common::server_error());
+            return Some(handlers_common::lookup_failed(&e));
         }
     }
     let error_return = ErrorReturn {
@@ -293,7 +293,7 @@ async fn consent_gate(
         Ok(None) => return handlers_common::bad_request("unknown client"),
         Err(e) => {
             tracing::warn!(error = %e, "authorize: get_client failed at the consent gate");
-            return handlers_common::server_error();
+            return handlers_common::lookup_failed(&e);
         }
     }
     let client_id_str = params.client_id.to_string();
@@ -379,7 +379,7 @@ async fn consent_gate(
         Ok(t) => t,
         Err(e) => {
             tracing::warn!(error = %e, "put_pending_authorization failed");
-            return handlers_common::server_error();
+            return handlers_common::lookup_failed(&e);
         }
     };
     let cookie = issue_ticket_cookie(&state.cookie_secret, user_id, &ticket, secure);
@@ -439,7 +439,7 @@ async fn resolve_granted_scopes(
         }
         Err(e) => {
             tracing::warn!(error = %e, "authorize: scope resolution failed");
-            Err(handlers_common::server_error())
+            Err(handlers_common::lookup_failed(&e))
         }
     }
 }
@@ -553,23 +553,36 @@ pub(super) async fn issue_code(
         Err(
             crate::identity::IdentityError::InvalidGrant { reason }
             | crate::identity::IdentityError::InvalidInput { reason },
-        ) => {
-            tracing::info!(
-                reason,
-                "authorize: the request was refused at code issuance"
-            );
-            let to = ErrorReturn {
-                redirect_uri: &params.redirect_uri,
-                state: &params.state,
-                response_mode: params.response_mode.as_ref(),
-            };
-            authorization_error_redirect(state, realm, &to, "invalid_request", &reason).await
+        ) => refused_at_the_app(state, realm, params, "invalid_request", &reason).await,
+        Err(crate::identity::IdentityError::UnsupportedGrantType) => {
+            let reason = "the client may not use the authorization_code grant";
+            refused_at_the_app(state, realm, params, "unauthorized_client", reason).await
         }
         Err(e) => {
             tracing::warn!(error = %e, "authorize: code issuance failed");
-            handlers_common::server_error()
+            handlers_common::lookup_failed(&e)
         }
     }
+}
+
+async fn refused_at_the_app(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    params: &AuthorizeParams,
+    error: &str,
+    reason: &str,
+) -> Response {
+    tracing::info!(
+        error,
+        reason,
+        "authorize: the request was refused at code issuance"
+    );
+    let to = ErrorReturn {
+        redirect_uri: &params.redirect_uri,
+        state: &params.state,
+        response_mode: params.response_mode.as_ref(),
+    };
+    authorization_error_redirect(state, realm, &to, error, reason).await
 }
 
 #[cfg(test)]

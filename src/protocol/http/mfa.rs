@@ -529,18 +529,15 @@ async fn webauthn_auth_complete(
         .sign_in_with_passkey(&realm_id, params)
         .await
     {
-        Ok(result) => {
-            state.abuse_guards.record_login_success(guard_ip);
-            (
-                StatusCode::OK,
-                Json(WbaCompleteRes {
-                    credential_id: b64_encode(result.credential_id()),
-                    user_id: result.user_id().to_string(),
-                    sign_count: result.sign_count(),
-                }),
-            )
-                .into_response()
-        }
+        Ok(result) => (
+            StatusCode::OK,
+            Json(WbaCompleteRes {
+                credential_id: b64_encode(result.credential_id()),
+                user_id: result.user_id().to_string(),
+                sign_count: result.sign_count(),
+            }),
+        )
+            .into_response(),
         Err(e) => {
             state.abuse_guards.record_login_failure(guard_ip);
             identity_error_to_response(&e).into_response()

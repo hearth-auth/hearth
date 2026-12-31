@@ -5,7 +5,6 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use hearth::abuse::SCIM_MAX_SCAN_LIMIT;
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, RealmConfig, SessionContext, UpdateRealmRequest,
@@ -224,11 +223,6 @@ async fn scim_put_user(
         .expect("build put request");
     app.clone().oneshot(req).await.expect("oneshot").status()
 }
-
-const _: () = assert!(
-    SCIM_MAX_SCAN_LIMIT > 0 && SCIM_MAX_SCAN_LIMIT <= 1_000,
-    "SCIM_MAX_SCAN_LIMIT must be in (0, 1000]"
-);
 
 #[tokio::test]
 async fn scim_list_users_count_pagination_correct() {

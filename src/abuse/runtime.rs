@@ -156,7 +156,9 @@ impl AbuseGuards {
         }
         let peer = ip.unwrap_or(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST));
         if provider.verify(token, peer) {
-            self.record_login_success(ip);
+            if let Some(ip) = ip {
+                self.challenge.clear(ip);
+            }
             true
         } else {
             self.record_login_failure(ip);
@@ -292,12 +294,6 @@ impl AbuseGuards {
     pub fn record_login_failure(&self, ip: Option<IpAddr>) {
         if let Some(ip) = ip {
             let _ = self.challenge.record_failure(ip);
-        }
-    }
-
-    pub fn record_login_success(&self, ip: Option<IpAddr>) {
-        if let Some(ip) = ip {
-            self.challenge.clear(ip);
         }
     }
 

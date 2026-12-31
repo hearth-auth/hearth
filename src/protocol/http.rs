@@ -35,7 +35,9 @@ pub(super) mod tests;
 mod tool_invocation;
 mod users;
 
-pub use crate::identity::backchannel_logout::{BackchannelDelivery, BackchannelLogoutDispatcher};
+pub use crate::identity::backchannel_logout::{
+    BackchannelDelivery, BackchannelLogoutDispatcher, NoticeError,
+};
 pub use auth::has_export_capability;
 pub use serve::{
     serve, serve_redirect, serve_router, serve_router_on, serve_tls, serve_tls_router,

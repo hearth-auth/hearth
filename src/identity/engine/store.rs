@@ -12,9 +12,8 @@ use crate::identity::prelude::*;
 use crate::storage::StorageEngine;
 
 use super::{
-    audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob,
-    prune_rate_tracker, AttemptTracker, EmbeddedIdentityEngine, RateTrackerLastFailure,
-    RecentFailures,
+    audit_metadata, failure_count_is_forgotten, forget_failure_counts, parse_blob, AttemptTracker,
+    EmbeddedIdentityEngine, RateTrackerLastFailure,
 };
 
 impl EmbeddedIdentityEngine {
@@ -67,33 +66,20 @@ impl EmbeddedIdentityEngine {
 
 impl EmbeddedIdentityEngine {
     fn prune_in_memory_rate_trackers(&self, now: i64) -> u64 {
-        let mut pruned = 0;
-        pruned += prune_rate_tracker(
-            &mut self.magic_link_rate_trackers.lock_unpoisoned(),
-            |t| t.last_failure_micros,
-            now - Self::MAGIC_LINK_RATE_WINDOW_MICROS * 2,
-        );
-        pruned += prune_rate_tracker(
-            &mut self.password_reset_rate_trackers.lock_unpoisoned(),
-            |t| t.last_failure_micros,
-            now - Self::PASSWORD_RESET_RATE_WINDOW_MICROS * 2,
-        );
-        pruned += prune_rate_tracker(
-            &mut self.registration_email_rate_trackers.lock_unpoisoned(),
-            |t| t.last_failure_micros,
-            now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
-        );
-        pruned += prune_rate_tracker(
-            &mut self.registration_ip_rate_trackers.lock_unpoisoned(),
-            RecentFailures::last_micros,
-            now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
-        );
-        pruned += prune_rate_tracker(
-            &mut self.ip_login_rate_trackers.lock_unpoisoned(),
-            RecentFailures::last_micros,
-            now - self.config.rate_limit.ip_window_micros * 2,
-        );
-        pruned
+        let pruned = [
+            self.magic_link_rate_trackers.lock_unpoisoned().sweep(now),
+            self.password_reset_rate_trackers
+                .lock_unpoisoned()
+                .sweep(now),
+            self.registration_email_rate_trackers
+                .lock_unpoisoned()
+                .sweep(now),
+            self.registration_ip_rate_trackers
+                .lock_unpoisoned()
+                .sweep(now),
+            self.ip_login_rate_trackers.lock_unpoisoned().sweep(now),
+        ];
+        pruned.iter().map(|&dropped| dropped as u64).sum()
     }
 
     fn sweep_rate_tracker_rows(

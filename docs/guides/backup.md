@@ -1017,7 +1017,8 @@ loaded: the old settings stay, and the token keeps working. The audit log names 
 An administrator's token works too. It needs the `hearth.export` permission in addition to
 an admin permission: `hearth.admin` itself for a system-realm caller, whose export covers
 every realm. Either way the endpoint allows **10 calls per hour** for each user and for each
-backup token, which caps how tight a cadence you can schedule.
+backup token, which caps how tight a cadence you can schedule. A request that is refused with
+`403` does not count.
 
 The server holds no signing key, so these archives are **unsigned**, and a
 production restore refuses them until they are signed. Sign each one on the

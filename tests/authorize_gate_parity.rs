@@ -1573,6 +1573,7 @@ struct UserReadFault {
     client_seen: AtomicBool,
     one_shot_live: Arc<AtomicBool>,
     one_shot_fired: Arc<AtomicBool>,
+    disk_full: Arc<AtomicBool>,
 }
 
 impl UserReadFault {
@@ -1625,6 +1626,9 @@ impl StorageEngine for UserReadFault {
     }
 
     fn put(&self, realm_id: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        if self.disk_full.load(Ordering::SeqCst) {
+            return Err(StorageError::DiskFull);
+        }
         self.inner.put(realm_id, key, value)
     }
 
@@ -1673,6 +1677,7 @@ struct FaultRig {
     one_shot: Arc<Mutex<Option<Vec<u8>>>>,
     one_shot_live: Arc<AtomicBool>,
     one_shot_fired: Arc<AtomicBool>,
+    disk_full: Arc<AtomicBool>,
 }
 
 fn fault_rig() -> FaultRig {
@@ -1691,6 +1696,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
     let one_shot = Arc::new(Mutex::new(None));
     let one_shot_live = Arc::new(AtomicBool::new(false));
     let one_shot_fired = Arc::new(AtomicBool::new(false));
+    let disk_full = Arc::new(AtomicBool::new(false));
     let storage: Arc<dyn StorageEngine> = Arc::new(UserReadFault {
         inner,
         armed: Arc::clone(&armed),
@@ -1700,6 +1706,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
         client_seen: AtomicBool::new(false),
         one_shot_live: Arc::clone(&one_shot_live),
         one_shot_fired: Arc::clone(&one_shot_fired),
+        disk_full: Arc::clone(&disk_full),
     });
     let clock: Arc<dyn Clock> = Arc::new(SystemClock);
     let rbac: Arc<dyn RbacEngine> = Arc::new(EmbeddedRbacEngine::new(
@@ -1774,6 +1781,7 @@ fn fault_rig_with(config: Option<RealmConfig>, pending: Vec<RequiredAction>) -> 
         one_shot,
         one_shot_live,
         one_shot_fired,
+        disk_full,
     }
 }
 
@@ -1907,6 +1915,22 @@ async fn authorize_fails_closed_when_the_client_mfa_lookup_errors() {
         StatusCode::INTERNAL_SERVER_ERROR,
         "got {loc}"
     );
+}
+
+#[tokio::test]
+async fn authorize_asks_to_try_again_when_the_disk_is_full() {
+    let rig = fault_rig_with(None, Vec::new());
+    let client = fault_client(&rig, false);
+    let cookies = fault_session_cookie(&rig);
+    rig.disk_full.store(true, Ordering::SeqCst);
+    for (step, extra) in [("the code", ""), ("the consent page", "&prompt=consent")] {
+        let resp = fault_get(&rig, &plain_uri(&client, extra), &cookies).await;
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "{step}");
+    }
+
+    rig.disk_full.store(false, Ordering::SeqCst);
+    let resp = fault_get(&rig, &plain_uri(&client, ""), &cookies).await;
+    assert!(location(&resp).starts_with(REDIRECT));
 }
 
 #[tokio::test]
@@ -2340,6 +2364,39 @@ async fn a_refused_request_says_what_is_wrong_with_it() {
         Some("code_challenge requires code_challenge_method=S256"),
         "got {loc}"
     );
+}
+
+#[tokio::test]
+async fn an_app_without_the_code_grant_gets_the_error_at_its_own_address() {
+    let rig = rig().await;
+    let client = rig
+        .identity
+        .register_client(
+            &rig.realm_id,
+            &RegisterClientRequest {
+                client_name: "Device app".to_string(),
+                redirect_uris: vec![REDIRECT.to_string()],
+                grant_types: vec!["refresh_token".to_string()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("register client");
+    let loc = location(&get(&rig, &plain_uri(&client, ""), &session_cookie(&rig)).await);
+    assert!(loc.starts_with(REDIRECT), "got {loc}");
+    assert_eq!(
+        redirect_param(&loc, "error", false).as_deref(),
+        Some("unauthorized_client"),
+        "got {loc}"
+    );
+    assert_eq!(
+        redirect_param(&loc, "state", false).as_deref(),
+        Some("plain-state")
+    );
+
+    let elsewhere = plain_uri(&client, "").replace("app", "evil");
+    let resp = get(&rig, &elsewhere, &session_cookie(&rig)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]

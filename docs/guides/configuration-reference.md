@@ -1116,7 +1116,7 @@ Global per-client and per-realm one-second sliding-window request limiter (A-2),
 | `ip_rps` | integer | `100` | Maximum requests per second from one client across all endpoints. A client is an IPv4 address, or an IPv6 `/64` (one host is routinely assigned a whole `/64`). `0` disables. |
 | `realm_rps` | integer | `1000` | Maximum requests per second to one realm, across all clients. A request counts against a realm only when it names one: the realm segment of a `/realms/{realm}/…`, `/ui/realms/{realm}/…` or `/v1/{realm}/…` path, otherwise a UUID `X-Realm-ID` header. Requests that name no realm — `/health`, root discovery, the admin console — are limited per client only. A realm addressed by name on one route and by id on another is counted in two buckets. `0` disables. |
 
-Every in-process rate limiter (this one, the JWKS/discovery, token, admin and export limiters, the CAPTCHA challenge store, and the A-3/A-4/A-50 detectors) keeps its per-key state in a bounded map: entries are dropped once their window closes, and each limiter holds at most a fixed number of keys (100 000; 16 384 realm buckets; 65 536 per detector dimension), evicting the soonest-expiring entries when full. Per-IP limiters all bucket IPv6 per `/64`, like `operational.max_connections_per_ip`.
+Every in-process rate limiter (this one, the JWKS/discovery, token, admin and export limiters, the CAPTCHA challenge store, the counters of sign-in failures and registrations by address and of mails by email address, and the A-3/A-4/A-50 detectors) keeps its per-key state in a bounded map: entries are dropped once their window closes, and each limiter holds at most a fixed number of keys (100 000; 16 384 realm buckets; 65 536 per detector dimension), evicting the soonest-expiring entries when full. Per-IP limiters all bucket IPv6 per `/64`, like `operational.max_connections_per_ip`.
 
 ```yaml
 security:
@@ -1143,7 +1143,7 @@ server refuse to boot.
 |-------|------|---------|-------------|
 | `challenge_threshold` | integer | — | Failures per IP within `window_secs` before a challenge is demanded. Absent = disabled. |
 | `window_secs` | integer | `60` | Rolling window for counting failures. |
-| `challenge_ttl_secs` | integer | `1800` | How long challenge state persists once the threshold is crossed. |
+| `challenge_ttl_secs` | integer | `1800` | How long challenge state persists once the threshold is crossed. Only a solved CAPTCHA ends it sooner. |
 
 What a challenge from A-16 or A-3 does depends on whether a CAPTCHA provider
 (`security.captcha.provider` with its settings) is configured:

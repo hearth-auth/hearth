@@ -48,10 +48,6 @@ pub(super) async fn admin_backup_create(
             .into_response();
     }
 
-    if let Err(e) = check_export_rate_limit(&state, &caller.quota) {
-        return e.into_response();
-    }
-
     let scope_identity = state.identity.clone();
     let scope_realm = caller.realm_id.clone();
     let scope_slug = params.realm.clone();
@@ -62,6 +58,10 @@ pub(super) async fn admin_backup_create(
             }
             Ok(realms) => realms,
         };
+
+    if let Err(e) = check_export_rate_limit(&state, &caller.quota) {
+        return e.into_response();
+    }
 
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(

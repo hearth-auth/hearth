@@ -12,7 +12,7 @@ use crate::identity::CleartextPassword;
 use crate::identity::{keys, validation};
 
 use super::users::NewUser;
-use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob};
+use super::{AttemptTracker, EmbeddedIdentityEngine, RateTrackerBlob, RecentFailures};
 
 impl EmbeddedIdentityEngine {
     pub(super) fn registration_email_tracker_key(realm_id: &RealmId, email: &str) -> String {
@@ -84,15 +84,18 @@ impl EmbeddedIdentityEngine {
             );
         });
         if let Some(ip) = client_ip {
-            self.registration_ip_rate_trackers
-                .lock_unpoisoned()
-                .entry(crate::core::rate_limit_key_str(ip))
-                .or_default()
-                .record(
-                    self.config.rate_limit.registrations_per_hour,
-                    Self::REGISTRATION_RATE_WINDOW_MICROS,
-                    now,
-                );
+            let key = crate::core::rate_limit_key_str(ip);
+            let per_hour = self.config.rate_limit.registrations_per_hour;
+            let window = Self::REGISTRATION_RATE_WINDOW_MICROS;
+            self.registration_ip_rate_trackers.lock_unpoisoned().upsert(
+                key,
+                now,
+                RecentFailures::default,
+                |attempts| {
+                    attempts.record(per_hour, window, now);
+                    ((), attempts.kept_until(window))
+                },
+            );
         }
     }
 
@@ -123,12 +126,15 @@ impl EmbeddedIdentityEngine {
         let email_key = Self::registration_email_tracker_key(realm_id, email);
         let counted = {
             let mut trackers = self.registration_email_rate_trackers.lock_unpoisoned();
-            let tracker = trackers.entry(email_key).or_insert(AttemptTracker {
+            let first = || AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
-            });
-            change(tracker);
-            tracker.clone()
+            };
+            trackers.upsert(email_key, now, first, |tracker| {
+                change(tracker);
+                let until = tracker.kept_until(Self::REGISTRATION_RATE_WINDOW_MICROS);
+                (tracker.clone(), until)
+            })
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
         let blob = RateTrackerBlob {

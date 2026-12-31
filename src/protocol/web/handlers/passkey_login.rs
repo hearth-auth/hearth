@@ -387,10 +387,7 @@ async fn passkey_complete_for_user(
         .complete_webauthn_authentication(realm.id(), params)
         .await
     {
-        Ok(r) => {
-            state.abuse_guards.record_login_success(guard_ip);
-            r
-        }
+        Ok(r) => r,
         Err(e) => {
             tracing::debug!(error = %e, "passkey-login-complete: authentication failed");
             state.abuse_guards.record_login_failure(guard_ip);

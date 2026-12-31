@@ -340,11 +340,12 @@ fn wal_rate_trackers_survive_restart() {
         engine.record_registration_attempt(&realm, test_email, None);
 
         let now = clock.now().as_micros();
-        engine
-            .registration_ip_rate_trackers
-            .lock()
-            .expect("lock")
-            .insert("10.0.0.1".to_string(), RecentFailures(vec![now]));
+        put_tracker(
+            &mut engine.registration_ip_rate_trackers.lock().expect("lock"),
+            "10.0.0.1",
+            RecentFailures(vec![now]),
+            now,
+        );
     }
 
     let engine2 = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
@@ -527,43 +528,43 @@ fn sweep_expired_keeps_a_failure_count_at_the_lockout_threshold() {
     );
 }
 
+fn put_tracker<T>(map: &mut BoundedTrackers<T>, key: &str, tracker: T, now: i64) {
+    let two_hours = 2 * 60 * 60 * 1_000_000;
+    map.upsert(key.to_string(), now, || tracker, |_| ((), now + two_hours));
+}
+
+#[test]
+fn a_flood_of_new_addresses_keeps_a_bounded_number_of_counters() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    for n in 0..100_100u32 {
+        let ip = std::net::Ipv4Addr::from(0x0a00_0000 + n).to_string();
+        engine.track_ip_login_failure(&realm, &ip);
+    }
+    let held = engine.ip_login_rate_trackers.lock().expect("lock").len();
+    assert!(held <= 100_000, "{held} counters are held in memory");
+}
+
 #[test]
 fn sweep_expired_prunes_stale_rate_tracker_entries() {
     let (_dir, engine, clock) = setup_engine();
     let realm = create_test_realm(&engine);
 
     let t0 = clock.now().as_micros();
-    {
+    let three_hours = 3 * 60 * 60 * 1_000_000;
+    for (key, at) in [
+        ("magic:realm1:recent@example.com", t0 + three_hours),
+        ("magic:realm1:old1@example.com", t0),
+        ("magic:realm1:old2@example.com", t0),
+    ] {
+        let tracker = AttemptTracker {
+            failed_count: 1,
+            last_failure_micros: at,
+        };
         let mut map = engine.magic_link_rate_trackers.lock().expect("lock");
-        map.insert(
-            "magic:realm1:old1@example.com".to_string(),
-            AttemptTracker {
-                failed_count: 3,
-                last_failure_micros: t0,
-            },
-        );
-        map.insert(
-            "magic:realm1:old2@example.com".to_string(),
-            AttemptTracker {
-                failed_count: 1,
-                last_failure_micros: t0,
-            },
-        );
+        put_tracker(&mut map, key, tracker, at);
     }
-
-    clock.advance(3 * 60 * 60 * 1_000_000);
-
-    let t_fresh = clock.now().as_micros();
-    {
-        let mut map = engine.magic_link_rate_trackers.lock().expect("lock");
-        map.insert(
-            "magic:realm1:recent@example.com".to_string(),
-            AttemptTracker {
-                failed_count: 1,
-                last_failure_micros: t_fresh,
-            },
-        );
-    }
+    clock.advance(three_hours);
 
     let stats = engine.sweep_expired(&realm).expect("sweep");
 
@@ -575,7 +576,7 @@ fn sweep_expired_prunes_stale_rate_tracker_entries() {
     let map = engine.magic_link_rate_trackers.lock().expect("lock");
     assert_eq!(map.len(), 1, "only the recent entry must survive");
     assert!(
-        map.contains_key("magic:realm1:recent@example.com"),
+        map.get("magic:realm1:recent@example.com").is_some(),
         "fresh entry must be kept"
     );
 }
@@ -588,13 +589,11 @@ fn sweep_expired_does_not_prune_recent_rate_tracker_entries() {
     let now = clock.now().as_micros();
     {
         let mut map = engine.magic_link_rate_trackers.lock().expect("lock");
-        map.insert(
-            "magic:realm1:fresh@example.com".to_string(),
-            AttemptTracker {
-                failed_count: 2,
-                last_failure_micros: now,
-            },
-        );
+        let tracker = AttemptTracker {
+            failed_count: 2,
+            last_failure_micros: now,
+        };
+        put_tracker(&mut map, "magic:realm1:fresh@example.com", tracker, now);
     }
 
     let stats = engine.sweep_expired(&realm).expect("sweep");
@@ -614,50 +613,44 @@ fn sweep_expired_prunes_all_five_rate_tracker_maps() {
     let realm = create_test_realm(&engine);
 
     let t0 = clock.now().as_micros();
+    let tracker = AttemptTracker {
+        failed_count: 1,
+        last_failure_micros: t0,
+    };
 
-    engine
-        .magic_link_rate_trackers
-        .lock()
-        .expect("lock")
-        .insert(
-            "k".to_string(),
-            AttemptTracker {
-                failed_count: 1,
-                last_failure_micros: t0,
-            },
-        );
-    engine
-        .password_reset_rate_trackers
-        .lock()
-        .expect("lock")
-        .insert(
-            "k".to_string(),
-            AttemptTracker {
-                failed_count: 1,
-                last_failure_micros: t0,
-            },
-        );
-    engine
-        .registration_email_rate_trackers
-        .lock()
-        .expect("lock")
-        .insert(
-            "k".to_string(),
-            AttemptTracker {
-                failed_count: 1,
-                last_failure_micros: t0,
-            },
-        );
-    engine
-        .registration_ip_rate_trackers
-        .lock()
-        .expect("lock")
-        .insert("k".to_string(), RecentFailures(vec![t0]));
-    engine
-        .ip_login_rate_trackers
-        .lock()
-        .expect("lock")
-        .insert("k".to_string(), RecentFailures(vec![t0]));
+    put_tracker(
+        &mut engine.magic_link_rate_trackers.lock().expect("lock"),
+        "k",
+        tracker.clone(),
+        t0,
+    );
+    put_tracker(
+        &mut engine.password_reset_rate_trackers.lock().expect("lock"),
+        "k",
+        tracker.clone(),
+        t0,
+    );
+    put_tracker(
+        &mut engine
+            .registration_email_rate_trackers
+            .lock()
+            .expect("lock"),
+        "k",
+        tracker.clone(),
+        t0,
+    );
+    put_tracker(
+        &mut engine.registration_ip_rate_trackers.lock().expect("lock"),
+        "k",
+        RecentFailures(vec![t0]),
+        t0,
+    );
+    put_tracker(
+        &mut engine.ip_login_rate_trackers.lock().expect("lock"),
+        "k",
+        RecentFailures(vec![t0]),
+        t0,
+    );
 
     clock.advance(3 * 60 * 60 * 1_000_000);
 

@@ -42,16 +42,11 @@ impl EmbeddedIdentityEngine {
         let now = self.clock.now().as_micros();
         let new_count = {
             let mut trackers = self.magic_link_rate_trackers.lock_unpoisoned();
-            let tracker = trackers.entry(key).or_insert(AttemptTracker {
-                failed_count: 0,
-                last_failure_micros: now,
-            });
-            tracker.count_failure(
-                Self::MAGIC_LINK_MAX_REQUESTS,
-                Self::MAGIC_LINK_RATE_WINDOW_MICROS,
-                now,
-            );
-            tracker.failed_count
+            trackers.upsert(key, now, AttemptTracker::default, |tracker| {
+                let window = Self::MAGIC_LINK_RATE_WINDOW_MICROS;
+                tracker.count_failure(Self::MAGIC_LINK_MAX_REQUESTS, window, now);
+                (tracker.failed_count, tracker.kept_until(window))
+            })
         };
         let wal_key = keys::encode_magic_link_rl_tracker(email);
         let blob = RateTrackerBlob {

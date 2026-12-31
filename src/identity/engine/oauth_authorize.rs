@@ -352,9 +352,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidClient);
         }
         self.refuse_unaccepted_metadata_client(realm_id, &client)?;
-        if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
-            return Err(IdentityError::UnsupportedGrantType);
-        }
         if bearer.is_some_and(|claims| claims.client_id().is_none())
             && client.trust_level() != crate::identity::oidc::ClientTrustLevel::FirstParty
         {
@@ -363,6 +360,9 @@ impl EmbeddedIdentityEngine {
 
         if !client.accepts_redirect_uri(&request.redirect_uri) {
             return Err(IdentityError::InvalidRedirectUri);
+        }
+        if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
+            return Err(IdentityError::UnsupportedGrantType);
         }
         Ok(client)
     }
