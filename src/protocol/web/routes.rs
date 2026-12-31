@@ -440,6 +440,10 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(consent_delegations::revoke_delegation),
         )
         .route(
+            "/consent/delegations/actors/{client_id}/revoke",
+            axum::routing::post(consent_delegations::revoke_actor),
+        )
+        .route(
             "/account/linked-accounts",
             axum::routing::get(account_linked::linked_accounts_index),
         )

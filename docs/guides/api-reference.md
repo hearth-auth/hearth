@@ -708,8 +708,10 @@ A service or an agent exchanges a user's access token (`subject_token`) for a de
   the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
   third-party application, the user must have agreed to the scopes for that target, or the answer is
   `invalid_grant`.
-- After the user revokes the delegation, the same caller cannot exchange the same subject token
-  again (`invalid_grant`).
+- After the user revokes the caller under **Account → Manage delegations**, the caller cannot act for
+  this user (`invalid_grant`) until the user signs in to the application again. A refresh is not a new
+  sign-in. `POST /ui/consent/delegations/{delegation_id}/revoke` ends one delegation only: after it, the
+  caller cannot exchange the same subject token again.
 
 ### Realm-scoped token endpoint
 

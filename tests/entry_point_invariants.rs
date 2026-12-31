@@ -596,6 +596,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/applications/{client_id}/revoke revoke_consent",
             "GET /consent/delegations delegations_index",
             "POST /consent/delegations/{delegation_id}/revoke revoke_delegation",
+            "POST /consent/delegations/actors/{client_id}/revoke revoke_actor",
             "GET /account/email email_page",
             "POST /account/email email_submit",
             "GET /account/linked-accounts linked_accounts_index",

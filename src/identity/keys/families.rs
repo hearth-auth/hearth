@@ -65,6 +65,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("demo:seed:count", SETTING),
     ("dgrant:id:", Swept("sweep_delegation_grants")),
     ("dgrant:parent:", Swept("sweep_delegation_parent_index")),
+    ("dgrant:stopped:", USER),
     ("dgrant:user:", Swept("sweep_delegation_grants")),
     ("email:change:", Swept("sweep_address_links")),
     ("email:former:", USER),
