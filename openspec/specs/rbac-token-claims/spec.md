@@ -79,7 +79,7 @@ Every OAuth client SHALL carry an `access_token_authorization` field that decide
 
 `embedded` MUST be the mode of every client whose `access_token_authorization` is omitted. An admin SHALL set the mode of a client registered at runtime through the admin API, at registration (`POST /admin/applications`) or later (`PATCH /admin/applications/{id}`).
 
-An operator SHALL set the mode of an application declared in `hearth.yaml` with the application's `access_token_authorization` key: `embedded`, `introspection` or `decision`. `hearth.yaml` SHALL own that mode. Every reconcile SHALL apply the declared mode, and SHALL apply `embedded` when the key is omitted. Config load SHALL refuse any other value. The admin API SHALL refuse a request that changes the mode of a `hearth.yaml`-declared application with `409`, and SHALL leave the client unchanged. A request that names the mode the client already has SHALL NOT be refused for that field.
+An operator SHALL set the mode of an application declared in `hearth.yaml` with the application's `access_token_authorization` key: `embedded`, `introspection` or `decision`. `hearth.yaml` SHALL own that mode. Every reconcile SHALL apply the declared mode, except for an application that Hearth leaves unchanged because the file takes its last credential away (see `rbac-admin-api`), and SHALL apply `embedded` when the key is omitted. Config load SHALL refuse any other value. The admin API SHALL refuse a request that changes the mode of a `hearth.yaml`-declared application with `409`, and SHALL leave the client unchanged. A request that names the mode the client already has SHALL NOT be refused for that field.
 
 #### Scenario: A client registered without the field
 - **WHEN** an admin registers a client and omits `access_token_authorization`
@@ -157,7 +157,7 @@ Every other case SHALL return `{ "active": false }`.
 - **THEN** the token is reported according to its state
 
 ### Requirement: The decision endpoint answers one permission per call
-In `decision` mode, resource servers MUST call `POST /oauth/authorize` once per protected request. The request SHALL carry `Authorization: Bearer <access_token>`, `X-Realm-ID: <realm_uuid>`, `Content-Type: application/json`, and a JSON body with `permission` (required), `organization_id` (optional) and `resource` (optional, an RFC 8707 resource URI). The organization context SHALL be the token's own `oid`; without `oid`, only realm scope applies. `organization_id` MAY restate the token's `oid`; naming any other organization, or naming any organization for a token minted without `oid`, SHALL answer `{"allowed": false}`. When `resource` is present it MUST be named by the token's `aud`, compared in canonical form; otherwise the answer SHALL be `{"allowed": false}`. The token MUST pass every check that token validation applies, and the decision SHALL be taken against the token's live authority. For a `tool.<name>.invoke` permission, the answer SHALL follow the same rule as `/v1/tools/invoke`: a permission through a tool group counts, and a deny of the tool or of its group wins. Client-credential tokens have no user and SHALL always be denied. Every valid request SHALL get HTTP `200` with `{ "allowed": true }` or `{ "allowed": false }`. A request with no `permission` field SHALL get HTTP `400`.
+In `decision` mode, resource servers MUST call `POST /oauth/authorize` once per protected request. The request SHALL carry `Authorization: Bearer <access_token>` (for a DPoP-bound token `Authorization: DPoP <access_token>` and a proof), `X-Realm-ID: <realm_uuid>`, `Content-Type: application/json`, and a JSON body with `permission` (required), `organization_id` (optional) and `resource` (optional, an RFC 8707 resource URI). The organization context SHALL be the token's own `oid`; without `oid`, only realm scope applies. `organization_id` MAY restate the token's `oid`; naming any other organization, or naming any organization for a token minted without `oid`, SHALL answer `{"allowed": false}`. When `resource` is present it MUST be named by the token's `aud`, compared in canonical form; otherwise the answer SHALL be `{"allowed": false}`. The token MUST pass every check that token validation applies, and the decision SHALL be taken against the token's live authority. For a `tool.<name>.invoke` permission, the answer SHALL follow the same rule as `/v1/tools/invoke`: a permission through a tool group counts, and a deny of the tool or of its group wins. Client-credential tokens have no user and SHALL always be denied. Every valid request SHALL get HTTP `200` with `{ "allowed": true }` or `{ "allowed": false }`. A request with no `permission` field SHALL get HTTP `400`.
 
 #### Scenario: A held permission
 - **WHEN** a valid user token whose live authority includes `docs.edit` asks for `docs.edit`
@@ -329,4 +329,27 @@ When Hearth issues a delegated token by RFC 8693 token exchange (`urn:ietf:param
 - **WHEN** a client exchanges Alice's access token and sends no `actor_token`
 - **THEN** the delegated token carries `act` naming that client
 - **AND** its `permissions` follow the same rule as with an `actor_token`
+
+### Requirement: The token header names the kind of token
+The JOSE header of every access token Hearth issues SHALL carry `typ` `at+jwt` (RFC 9068 §2.1), for every grant, token exchange included. A refresh token's header SHALL carry `rt+jwt`, an ID token's `JWT`, and a capability token's `cap+jwt`. An API that verifies tokens locally SHOULD accept only `at+jwt` (RFC 9068 §4), so a refresh token never works as an access token. Hearth SHALL refuse a token whose header `typ` is not the one for its `token_type` claim.
+
+#### Scenario: A code exchange
+- **WHEN** a client exchanges an authorization code with the scope `openid`
+- **THEN** the access token's header carries `typ` `at+jwt`, the refresh token's `rt+jwt` and the ID token's `JWT`
+
+#### Scenario: A client-credentials token
+- **WHEN** a machine client obtains a token with the `client_credentials` grant
+- **THEN** its header carries `typ` `at+jwt`
+
+#### Scenario: The header contradicts the claim
+- **WHEN** a token signed by the realm's key carries `typ` `at+jwt` and `token_type` `refresh`
+- **THEN** Hearth refuses it
+
+#### Scenario: An access token without a kind
+- **WHEN** a token signed by the realm's key carries `typ` `JWT` and `token_type` `access`
+- **THEN** Hearth refuses it
+
+#### Scenario: Another kind of token as a bearer token
+- **WHEN** a refresh token or an ID token is sent as the bearer token of any endpoint
+- **THEN** Hearth refuses it
 
