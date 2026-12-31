@@ -49,12 +49,15 @@ export type PermissionChecker = (token: string) => Promise<boolean>;
  *
  * @param permission - The permission string to check (e.g. `"docs.write"`).
  * @param opts - Mode, client reference, and optional scoping parameters.
+ * @throws {@link ConfigurationError} at setup, when the client cannot serve the
+ *   mode: see {@link assertMiddlewareOptions}.
  */
 export function requirePermission(
   permission: string,
   opts: RequirePermissionOptions,
 ): PermissionChecker {
   const { mode, client, organizationId, resource } = opts;
+  assertMiddlewareOptions({ client, mode, requiredPermission: permission });
 
   return async (token: string): Promise<boolean> => {
     // Embedded mode reads permissions from the claims, so it must verify them.

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::core::{RealmId, Timestamp, UserId};
+use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::federation::apple::AppleConnector;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
 use crate::identity::federation::fresh::FreshSignIn;
@@ -59,6 +59,7 @@ impl FederationService {
         idp_name: &str,
         return_to: &str,
         fresh: Option<FreshSignIn>,
+        replaces: Option<(SessionId, RealmId)>,
         now: Timestamp,
     ) -> Result<(AuthorizeUrl, String), IdentityError> {
         let cfg = self
@@ -76,6 +77,7 @@ impl FederationService {
             expires_at: Timestamp::from_micros(now.as_micros() + FED_STATE_TTL_MICROS),
             apple_user_json: None,
             fresh,
+            replaces,
         };
         let state_token = bag.state_token.clone();
         self.engine.put_federation_state(&bag)?;

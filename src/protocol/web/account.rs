@@ -709,7 +709,9 @@ async fn replace_totp(
         realm,
         user,
         Some(&session.session_id),
-    ) {
+    )
+    .await
+    {
         Ok(generation) => generation,
         Err(response) => return response,
     };
@@ -1142,7 +1144,7 @@ pub async fn passkey_register_begin(
         .unwrap_or("localhost")
         .to_string();
 
-    let access_generation = match step_up::generation_before_the_proof(&state, &session) {
+    let access_generation = match step_up::generation_before_the_proof(&state, &session).await {
         Ok(generation) => generation,
         Err(resp) => return resp,
     };

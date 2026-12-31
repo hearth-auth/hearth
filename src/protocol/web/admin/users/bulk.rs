@@ -128,13 +128,13 @@ pub(super) fn assign_role(
     outcome.message("Gave the role to", user_ids.len())
 }
 
-pub(super) fn export(
+pub(super) async fn export(
     state: &WebState,
     session: &UiSession,
     realm: &Realm,
     user_ids: &[UserId],
 ) -> Response {
-    if let Err(refusal) = begin_export(state, session, realm, "users") {
+    if let Err(refusal) = begin_export(state, session, realm, "users").await {
         return refusal;
     }
     let mut csv = "email,name,status\n".to_string();

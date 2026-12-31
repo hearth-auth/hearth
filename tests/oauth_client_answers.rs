@@ -79,8 +79,8 @@ async fn rig_with(config: RealmConfig) -> Rig {
     let (sent, notices) = tokio::sync::mpsc::unbounded_channel();
     let dispatcher =
         BackchannelLogoutDispatcher::with_delivery(Arc::new(move |uri: &str, token: &str| {
-            sent.send((uri.to_owned(), token.to_owned()))
-                .map_err(|e| e.to_string())
+            let _ = sent.send((uri.to_owned(), token.to_owned()));
+            Ok(())
         }));
     let h = common::TestHarness::in_process_with_identity(
         |identity| identity.backchannel_logout = dispatcher,

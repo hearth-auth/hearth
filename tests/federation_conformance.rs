@@ -56,6 +56,7 @@ fn bag_with_nonce(nonce: &str) -> StateBag {
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     }
 }
 

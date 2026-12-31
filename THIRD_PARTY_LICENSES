@@ -450,6 +450,8 @@ License: Apache License 2.0 (Apache-2.0)
 Used by:
   - hearth 6.0.0
   - hearth 6.0.0
+  - hearth 6.0.0
+  - hearth 6.0.0
   - encoding_rs 0.8.35
   - qrcode 0.14.1
   - secrecy 0.8.0
@@ -1751,6 +1753,7 @@ Used by:
   - ciborium-ll 0.2.2
   - ciborium 0.2.2
   - email-encoding 0.4.4
+  - email_address 0.3.1
   - opentelemetry-proto 0.32.0
   - redb 2.6.3
   - rustls-platform-verifier 0.7.1
@@ -6952,9 +6955,9 @@ Used by:
   - syn 3.0.12
   - sync_wrapper 1.0.2
   - thiserror-impl 1.0.69
-  - thiserror-impl 2.0.24
+  - thiserror-impl 2.0.26
   - thiserror 1.0.69
-  - thiserror 2.0.24
+  - thiserror 2.0.26
   - time-core 0.1.9
   - time-macros 0.2.32
   - time 0.3.55
@@ -8389,10 +8392,10 @@ WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 --------------------------------------------------------------------------------
 License: MIT License (MIT)
 Used by:
-  - lettre 0.11.26
+  - lettre 0.11.27
 
 Copyright (c) 2014-2024 Alexis Mousset <contact@amousset.me>
-Copyright (c) 2019-2025 Paolo Barbolini <paolo@paolo565.org>
+Copyright (c) 2019-2026 Paolo Barbolini <paolo@paolobarbolini.it>
 Copyright (c) 2018 K. <kayo@illumium.org>
 
 Permission is hereby granted, free of charge, to any
@@ -9026,33 +9029,6 @@ MIT License
 
 Copyright (c) 2016 fengcen
 Copyright (c) 2019 svartalf
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-
---------------------------------------------------------------------------------
-License: MIT License (MIT)
-Used by:
-  - email_address 0.2.9
-
-MIT License
-
-Copyright (c) 2019 Simon Johnston
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal

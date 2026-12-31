@@ -779,7 +779,7 @@ impl LogoutTokenClaims {
     }
 }
 
-const LOGOUT_TOKEN_TTL_SECS: i64 = 120;
+pub(in crate::identity) const LOGOUT_TOKEN_TTL_SECS: i64 = 120;
 
 const LOGOUT_TOKEN_TYPE: &str = "logout+JWT";
 

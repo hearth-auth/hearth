@@ -116,7 +116,7 @@ pub async fn email_submit(
     if let Some(first) = mailed_code::before_new_address(&state, &session).await {
         return first;
     }
-    let access_generation = match step_up::generation_before_the_proof(&state, &session) {
+    let access_generation = match step_up::generation_before_the_proof(&state, &session).await {
         Ok(generation) => generation,
         Err(resp) => return resp,
     };

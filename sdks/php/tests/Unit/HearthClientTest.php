@@ -33,6 +33,23 @@ final class HearthClientTest extends TestCase
         );
     }
 
+    public function testEmptyCredentialsCountAsMissing(): void
+    {
+        foreach ([['', 'secret'], ['app', '']] as [$id, $secret]) {
+            try {
+                new HearthClient(
+                    issuerUrl: 'https://auth.example.com',
+                    clientId: $id,
+                    clientSecret: $secret,
+                    tokenAuthorizationMode: 'introspection',
+                );
+                self::fail("accepted '{$id}' and '{$secret}'");
+            } catch (ConfigurationException $e) {
+                self::assertStringContainsString('clientId and clientSecret', $e->getMessage());
+            }
+        }
+    }
+
     public function testConstructionSucceedsWithValidMinimalConfig(): void
     {
         $client = new HearthClient('https://auth.example.com');

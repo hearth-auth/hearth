@@ -2113,6 +2113,31 @@ async fn the_permission_checks_answer_before_the_export_rate_limit() {
 }
 
 #[tokio::test]
+async fn a_backup_of_a_realm_that_the_caller_may_not_export_spends_no_quota() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (own, other) = (h.create_realm(), h.create_realm());
+    h.rbac().seed_realm(&own).expect("seed");
+    let token = make_admin_token(&h, &own);
+    let app = router(Arc::new(
+        AppState::new(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
+            .with_webhook(h.webhooks_arc())
+            .with_rate_limits(None, None, Some(1)),
+    ));
+
+    let foreign = format!("/admin/backup?realm={}", other.as_uuid());
+    assert_eq!(
+        post_status_on(&app, &foreign, &token, &own).await,
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(
+        post_status_on(&app, "/admin/backup", &token, &own).await,
+        StatusCode::OK,
+        "the refused export left the caller's one export"
+    );
+}
+
+#[tokio::test]
 async fn an_online_backup_records_its_completion_time() {
     use hearth::backup::marker::{last_success, BackupSource};
 

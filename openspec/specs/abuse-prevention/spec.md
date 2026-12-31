@@ -2,7 +2,9 @@
 
 ## Purpose
 Every live abuse guard, by its A-N or P-N identifier: limits, defaults, configuration and failure behaviour. `scripts/check-abuse-coverage.sh` requires a `tests/abuse_*.rs` test for every A-N id in this spec.
+
 ## Requirements
+
 ### Requirement: Abuse guards are opt-in and run before password hashing
 The guards listed below, except A-12 and A-53, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A-53 SHALL be on unless `security.device_cookies.enabled` is `false`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. A-9 is no login-form guard: it SHALL answer `403` before any account is looked up, the same for every address with or without an account. One exception applies: when a CAPTCHA provider is configured, a caller that A-3, A-16 or A-54 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
 
@@ -309,7 +311,7 @@ Configuration load SHALL refuse a realm whose `auth.token.password_reset_token_t
 - **THEN** startup fails with a validation error naming the field
 
 ### Requirement: A-16 CAPTCHA-of-last-resort challenge
-The server SHALL count failed authentications per IP and SHALL put an IP into a challenge state for `challenge_ttl_secs` once `challenge_threshold` failures occur inside `window_secs`. A solved CAPTCHA, or expiry of the window, SHALL return the IP to `Allow`.
+The server SHALL count failed authentications per IP and SHALL put an IP into a challenge state for `challenge_ttl_secs` once `challenge_threshold` failures occur inside `window_secs`. Only a solved CAPTCHA, or the end of `challenge_ttl_secs`, SHALL return the IP to `Allow`. A successful sign-in SHALL neither end the challenge state nor set the count back, and a failure in a later window SHALL NOT end it.
 
 A challenge by A-3 or A-16 SHALL be answered as follows:
 
@@ -338,6 +340,14 @@ When `challenge_threshold` is absent the store SHALL be disabled and every check
 - **WHEN** an IP reaches `challenge_threshold` failed logins inside `window_secs`
 - **THEN** its next API attempt receives `403` with `HEARTH_ABUSE_CHALLENGE_REQUIRED`
 - **AND** its next UI attempt is shown the CAPTCHA widget
+
+#### Scenario: A guess after the window
+- **WHEN** an IP is in the challenge state, `window_secs` have passed and `challenge_ttl_secs` have not, and one more sign-in fails
+- **THEN** the IP stays in the challenge state
+
+#### Scenario: A sign-in with an account of one's own
+- **WHEN** an IP has `challenge_threshold - 1` failures inside `window_secs`, signs in successfully with one account, and fails once more in that window
+- **THEN** the IP is in the challenge state
 
 #### Scenario: The challenge is solved
 - **WHEN** the IP solves the CAPTCHA
@@ -678,7 +688,7 @@ Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GE
 
 - **Restore and system-wide backup.** Every backup restore, and every backup export by a system-realm caller, SHALL require `hearth.admin` itself; a sub-admin holding `hearth.export` SHALL receive `403`.
 - **Seeding.** `hearth.export` SHALL be seeded in every realm and included in the `realm.admin` role by default.
-- **Rate limit.** Exports SHALL be limited to 10 per user per hour (`security.backup.export_rate_limit`), counted per user or per backup token and not per IP, for the REST API and the admin console together. Over the limit the response SHALL be `429 Too Many Requests`. The checks of the caller's permissions SHALL run first, so a caller without them sees `403`, never `429`, and spends no quota. A `POST /admin/backup` that names a realm that the caller may not export SHALL answer `403` and SHALL count against the quota.
+- **Rate limit.** Exports SHALL be limited to 10 per user per hour (`security.backup.export_rate_limit`), counted per user or per backup token and not per IP, for the REST API and the admin console together. Over the limit the response SHALL be `429 Too Many Requests`. The checks of the caller's permissions SHALL run first, so a caller without them sees `403`, never `429`, and spends no quota. A `POST /admin/backup` that names a realm that the caller may not export SHALL answer `403` and SHALL spend no quota.
 - **Restore signature.** A backup manifest SHALL carry `detached_signature_b64`, a base64url Ed25519 signature over the manifest's canonical bytes (the manifest JSON without that field and without whitespace between its tokens). The check SHALL take these bytes from the text in the archive, so an archive that an earlier release of the same archive format signed SHALL verify, and a manifest with a member that was added, removed or changed after signing SHALL NOT, also when this release does not know the member. `security.backup.verify_key` SHALL hold the base64url-encoded 32-byte Ed25519 public key. A refused restore over HTTP SHALL answer `400` with `error` = `missing_manifest_signature` or `invalid_manifest_signature`, and the CLI SHALL exit `2`. Nothing SHALL override a configured key, and the CLI SHALL refuse `--skip-verify` alongside one. When no key is configured, restore SHALL be refused outside dev mode with `error` = `backup_verify_key_not_configured` over HTTP; the HTTP route SHALL have no override, the CLI SHALL accept `--allow-unsigned` as an explicit opt-in, and a `--dev` server SHALL restore with a warning. Both restore paths SHALL import from one private, unlinked copy of the archive, so the bytes imported are the bytes verified. `hearth backup create --sign-key <key.pem>` and `hearth backup sign` SHALL sign the canonical bytes, and `hearth backup keygen` SHALL generate a signing key.
 - **Watermark.** Every export that passes these checks SHALL emit a `RealmExportWatermarked` audit event before any export data is produced, with `action` `realm_export_watermarked`, `resource_type` `export`, `resource_id` a unique export UUID, `metadata.export_id` the same UUID, `metadata.export_type` `backup`, `users` or `audit`, and `metadata.realm_slug` when a realm filter was applied or the export comes from the admin console.
 
@@ -691,6 +701,10 @@ Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GE
 
 #### Scenario: A token without the export permission
 - **WHEN** a token with `hearth.admin` but without `hearth.export` calls `POST /admin/backup`
+- **THEN** the response is `403` and no export quota is spent
+
+#### Scenario: A backup of a realm that is not the caller's
+- **WHEN** an administrator of one realm calls `POST /admin/backup` with the name of another realm
 - **THEN** the response is `403` and no export quota is spent
 
 #### Scenario: The eleventh export in an hour
@@ -1725,7 +1739,7 @@ An idle or an absolute timeout ends each session by its own deadlines.
 ### Requirement: A new sign-in replaces the one in the same browser
 When the same user signs in again in a browser that still holds a live session, the new sign-in SHALL replace the old one, and the app sessions opened from the old one SHALL belong to the new one. When another user signs in, or the same person signs in to another realm, the old sign-in SHALL end with its apps. The old sign-in SHALL stay as it is until all steps of the new one are done, required actions included.
 
-This SHALL also hold when the old sign-in has run out but an app opened from it is still signed in, and when the browser sends a sign-in that another one has already replaced: the sign-in that is current in that browser then takes its place. A new sign-in SHALL close a required action that is still open in the same browser.
+This SHALL also hold when the old sign-in has run out but an app opened from it is still signed in, and when the browser sends a sign-in that another one has already replaced: the sign-in that is current in that browser then takes its place. A new sign-in SHALL close a required action that is still open in the same browser. When the provider posts its answer (SAML and Apple), the browser does not send its session cookie along; the session in which the sign-in began SHALL then count as the old one.
 
 When an app or a device approval needs a second factor that the user holds and the realm offers, and the sign-in did not prove it, Hearth SHALL end the browser session, so that the next request asks for a sign-in, and SHALL keep the other apps signed in. A request with `prompt=none` SHALL leave the browser session as it is.
 
@@ -1737,6 +1751,10 @@ When an app or a device approval needs a second factor that the user holds and t
 #### Scenario: Another user signs in
 - **WHEN** another user signs in in the same browser
 - **THEN** the apps that the first user opened from it are signed out
+
+#### Scenario: Another user signs in through a SAML provider
+- **WHEN** a browser that holds the session of one user starts a SAML sign-in, and the assertion names another user
+- **THEN** the session of the first user ends
 
 #### Scenario: The sign-in ran out before the app
 - **WHEN** a sign-in has run out, an app opened from it is still signed in, and another user signs in in the same browser
@@ -1876,3 +1894,16 @@ In a realm with a required user attribute that does not have `ask_user`, no page
 - **WHEN** a realm has `registration.mode: open` and a required user attribute without `ask_user`
 - **THEN** the sign-in page has no "Create account", and `hearth config validate` prints a warning that names the realm
 
+### Requirement: A request for a password link does not wait for the account
+When a person asks for a mail with a password link, the answer SHALL NOT wait for the lookup of the account. The lookup, the token and the mail SHALL follow off the request path, so that the time of the answer does not depend on whether the address has an account. The same SHALL hold for a sign-in link.
+
+#### Scenario: Known and unknown address
+- **WHEN** somebody asks for a password link, once for an address with an account and once for an address without one
+- **THEN** both requests get the same answer, and neither waits for the lookup
+
+### Requirement: Counters of attempts are bounded in memory
+Each in-memory map that counts sign-in failures by address, registrations by address or by email address, and requests for a sign-in link or a password reset by email address SHALL hold at most 100 000 entries. When a map is full, the entries that expire first SHALL be dropped.
+
+#### Scenario: A flood of new addresses
+- **WHEN** sign-ins fail from more than 100 000 different addresses
+- **THEN** the server holds at most 100 000 counters for them

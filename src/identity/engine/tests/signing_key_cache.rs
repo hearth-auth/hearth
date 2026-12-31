@@ -1,5 +1,7 @@
 use super::*;
 
+use crate::cluster::ReplicatedWriteObserver as _;
+
 fn setup_engine_gated() -> (tempfile::TempDir, EmbeddedIdentityEngine, Arc<RotationGate>) {
     let dir = tempfile::tempdir().expect("tempdir");
     let config = StorageConfig::dev(dir.path().to_path_buf());
@@ -286,6 +288,59 @@ fn a_retiring_key_read_before_an_emergency_rotation_is_not_kept() {
             .len(),
         0,
         "a key that an emergency rotation ended must not come back from the cache"
+    );
+}
+
+#[test]
+fn a_retired_key_restored_by_another_node_during_a_read_is_not_missed() {
+    let (_dir, engine, gate) = setup_engine_gated();
+    let engine = Arc::new(engine);
+    let realm = create_test_realm(&engine);
+    engine
+        .rotate_realm_signing_key(&realm, 3600)
+        .expect("rotate with a grace period");
+    let system = keys::system_realm_id();
+    let prefix = keys::realm_retiring_key_scan_prefix(&realm);
+    let rows = engine
+        .storage
+        .scan(&system, &prefix, &keys::prefix_end(&prefix))
+        .expect("scan");
+    let [row] = rows.as_slice() else {
+        panic!("one retired key, found {}", rows.len())
+    };
+    engine.storage.delete(&system, &row.key).expect("delete");
+    engine.realm_retiring_keys.remove(&realm);
+    gate.arm(prefix);
+
+    let reader = {
+        let (engine, realm) = (Arc::clone(&engine), realm.clone());
+        std::thread::spawn(move || {
+            engine
+                .get_or_load_realm_retiring_keys(&realm)
+                .expect("keys")
+                .len()
+        })
+    };
+    gate.wait_reached();
+    engine
+        .storage
+        .put(&system, &row.key, &row.value)
+        .expect("restore the row");
+    engine.on_replicated_put(&system, &row.key, &row.value);
+    gate.release();
+
+    assert_eq!(
+        reader.join().expect("reader"),
+        0,
+        "the reader was too early"
+    );
+    assert_eq!(
+        engine
+            .get_or_load_realm_retiring_keys(&realm)
+            .expect("keys")
+            .len(),
+        1,
+        "the restored key must not stay unknown"
     );
 }
 

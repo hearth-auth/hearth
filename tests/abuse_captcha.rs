@@ -243,6 +243,19 @@ async fn a16_solved_captcha_lets_the_login_continue() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a16_a_sign_in_to_an_own_account_does_not_set_the_count_back() {
+    let rig = Rig::new(&a16(2, false), true).await;
+    let (own, other) = (rig.create_user(), rig.create_user());
+    fail_logins(&rig, &other, 1).await;
+    let (status, page) = rig.ui_login(&own, &abuse_rig::password(), None).await;
+    assert_ne!(status, StatusCode::UNAUTHORIZED, "{page}");
+    fail_logins(&rig, &other, 1).await;
+
+    let (_, _, page) = rig.ui_login_page().await;
+    assert!(page.contains(WIDGET), "two failures reach the threshold");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a16_solved_captcha_lets_the_json_sign_in_continue() {
     let rig = Rig::new(&a16(1, false), true).await;
     let user = rig.create_user();

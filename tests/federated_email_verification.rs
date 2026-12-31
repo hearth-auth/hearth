@@ -221,6 +221,7 @@ fn seed_state(rig: &FedRig, state: &str, nonce: &str) {
             expires_at: Timestamp::from_micros(i64::MAX),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         })
         .expect("seed federation state");
 }

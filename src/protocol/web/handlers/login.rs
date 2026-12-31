@@ -581,10 +581,7 @@ async fn verify_login_password(
             .await
     };
     match verified {
-        Ok(true) => {
-            state.abuse_guards.record_login_success(guard_ip);
-            true
-        }
+        Ok(true) => true,
         Ok(false) => {
             state
                 .identity

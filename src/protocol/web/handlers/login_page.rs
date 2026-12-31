@@ -91,6 +91,9 @@ fn sign_in_error_text(code: &str) -> Option<String> {
     let text = match code {
         "federation_denied" => "The sign-in was cancelled, or your provider refused it.",
         "federation_failed" => "The sign-in with your provider did not finish. Try again.",
+        "federation_no_user_id" => {
+            "Your provider did not send the user ID that this service needs. Ask an administrator."
+        }
         "federation_not_fresh" => {
             "Your provider did not confirm a new sign-in. Sign out at the provider and try again, \
              or sign in another way."

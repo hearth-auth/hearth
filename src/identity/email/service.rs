@@ -181,10 +181,14 @@ impl EmailService {
     pub fn send_password_reset_off_request_path(
         self: &std::sync::Arc<Self>,
         check: OutboundCheck,
-        email: LinkEmail,
+        make_link: impl FnOnce() -> Option<LinkEmail> + Send + 'static,
         valid_for: Duration,
     ) {
-        self.deliver_off_request_path(LinkKind::PasswordReset(valid_for), check, email, || {});
+        self.off_request_path(move |service| {
+            if let Some(email) = make_link() {
+                service.deliver_link(LinkKind::PasswordReset(valid_for), &check, &email);
+            }
+        });
     }
 
     pub fn send_verification_off_request_path(

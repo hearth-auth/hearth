@@ -33,8 +33,8 @@ async fn env() -> Env {
     let (sent, delivered) = tokio::sync::mpsc::unbounded_channel();
     let dispatcher =
         BackchannelLogoutDispatcher::with_delivery(Arc::new(move |uri: &str, token: &str| {
-            sent.send((uri.to_owned(), token.to_owned()))
-                .map_err(|e| e.to_string())
+            let _ = sent.send((uri.to_owned(), token.to_owned()));
+            Ok(())
         }));
     let h = common::TestHarness::in_process_with_identity(
         |config| config.backchannel_logout = dispatcher,

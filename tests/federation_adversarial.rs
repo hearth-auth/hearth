@@ -72,6 +72,7 @@ async fn state_token_cannot_be_consumed_twice() {
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
     h.identity()
@@ -104,6 +105,7 @@ async fn state_token_put_in_one_realm_is_invisible_to_another() {
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
 
@@ -217,6 +219,7 @@ fn state_bag_for(nonce: &str) -> StateBag {
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     }
 }
 

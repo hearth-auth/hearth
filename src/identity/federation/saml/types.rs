@@ -63,6 +63,8 @@ pub struct SamlStateBag {
     pub created_at: Timestamp,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<FreshSignIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<(crate::core::SessionId, crate::core::RealmId)>,
 }
 
 #[cfg(test)]

@@ -109,8 +109,8 @@ use epochs::REALM_EPOCH_WINDOWS;
 use passwords::classify_phc_algorithm;
 use prompt_none::{StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES, PROMPT_NONE_WINDOW_MICROS};
 use rate_limit::{
-    failure_count_is_forgotten, forget_failure_counts, parse_blob, prune_rate_tracker,
-    remaining_lockout, AttemptTracker, PasswordResetWatermark, RateTrackerBlob,
+    bounded_trackers, failure_count_is_forgotten, forget_failure_counts, parse_blob,
+    remaining_lockout, AttemptTracker, BoundedTrackers, PasswordResetWatermark, RateTrackerBlob,
     RateTrackerLastFailure, RecentFailures,
 };
 pub(in crate::identity) use realms::StoredSlugReservation;

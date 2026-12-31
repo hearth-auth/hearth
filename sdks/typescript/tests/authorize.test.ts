@@ -490,4 +490,16 @@ describe("requirePermission() — introspection mode", () => {
     });
     await expect(check(liveToken())).rejects.toThrow(AuthorizationModeMismatchError);
   });
+
+  it("refuses at setup a client that cannot introspect", () => {
+    const issuerUrl = "https://auth.example.com";
+    for (const client of [
+      new HearthClient({ issuerUrl }),
+      new HearthClient({ issuerUrl, clientId: "cid" }),
+    ]) {
+      expect(() => requirePermission("docs.read", { mode: "introspection", client })).toThrow(
+        ConfigurationError,
+      );
+    }
+  });
 });

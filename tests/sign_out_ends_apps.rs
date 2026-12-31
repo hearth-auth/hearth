@@ -52,7 +52,8 @@ impl Rig {
         let (sent, notices) = tokio::sync::mpsc::unbounded_channel();
         let dispatcher =
             BackchannelLogoutDispatcher::with_delivery(Arc::new(move |_: &str, token: &str| {
-                sent.send(token.to_owned()).map_err(|e| e.to_string())
+                let _ = sent.send(token.to_owned());
+                Ok(())
             }));
         let h = common::TestHarness::in_process_with_identity(
             |config| config.backchannel_logout = dispatcher,

@@ -613,6 +613,7 @@ async fn the_cleanup_reclaims_expired_saml_state_bags() {
             return_to: None,
             created_at: Timestamp::from_micros(now_micros - 3_600 * 1_000_000),
             fresh: None,
+            replaces: None,
         })
         .expect("seed abandoned bag");
     assert_eq!(
@@ -632,6 +633,7 @@ async fn the_cleanup_reclaims_expired_saml_state_bags() {
             return_to: None,
             created_at: Timestamp::from_micros(now_micros),
             fresh: None,
+            replaces: None,
         })
         .expect("write fresh bag");
     h.identity().sweep_expired(&realm_id).expect("cleanup");
@@ -666,6 +668,7 @@ async fn many_open_saml_sign_ins_do_not_stop_the_next_one() {
         return_to: None,
         created_at: SystemClock.now(),
         fresh: None,
+        replaces: None,
     };
     let rows: Vec<_> = (0..10_000)
         .map(|i| {

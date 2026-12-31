@@ -186,16 +186,34 @@ pub async fn sp_acs(
             }
             SamlSpOutcome::Rejected { error } => {
                 let refused = reject_saml_response(&caller, &realm, &error).await;
-                if !matches!(error, IdentityError::FederationInvalidState) {
-                    return for_browser(refused);
-                }
-                tracing::warn!(idp = %idp_cfg.name, "the provider's answer has an empty user ID");
-                login_failed(&realm_name, &bag)
+                back_to_login(&error, &headers, &realm_name, &bag, &idp_cfg)
+                    .unwrap_or_else(|| for_browser(refused))
             }
         }
     }
     .instrument(span)
     .await
+}
+
+fn back_to_login(
+    error: &IdentityError,
+    headers: &axum::http::HeaderMap,
+    realm_name: &str,
+    bag: &SamlStateBag,
+    idp: &IdpConfig,
+) -> Option<Response> {
+    match error {
+        IdentityError::Saml(SamlError::UserIdMissing { .. }) if accepts_html(headers) => {
+            let code = super::federation::link_error_code(error);
+            let return_to = bag.return_to.as_deref();
+            Some(super::federation::login_error(realm_name, code, return_to))
+        }
+        IdentityError::FederationInvalidState => {
+            tracing::warn!(idp = %idp.name, "the provider's answer has an empty user ID");
+            Some(login_failed(realm_name, bag))
+        }
+        _ => None,
+    }
 }
 
 fn end_portal_round(
@@ -337,10 +355,11 @@ async fn accept_saml_assertion(
     };
 
     let secure = state.is_secure_request(headers);
+    let client = super::federation::client_since(state, headers, peer_addr, bag.replaces.as_ref());
     let response = super::federation::complete_federation_outcome(
         state,
         headers,
-        peer_addr,
+        &client,
         realm,
         realm_name,
         &bag.idp_id,
@@ -624,6 +643,7 @@ pub(super) async fn begin_sign_in(
         return_to: validated_return_to,
         created_at: now,
         fresh,
+        replaces: super::auth::session_in_cookie(headers, &state.cookie_secret),
     };
     if state.identity.put_saml_state(&bag).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "state persist failed").into_response();

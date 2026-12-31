@@ -282,6 +282,7 @@ fn seed_saml_state(
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
             fresh: None,
+            replaces: None,
         })
         .expect("put saml state");
 }
@@ -364,7 +365,14 @@ struct StartedSignIn {
 }
 
 fn start_sign_in() -> StartedSignIn {
+    start_sign_in_over(|_, _| String::new())
+}
+
+fn start_sign_in_over(
+    open: impl FnOnce(&dyn IdentityEngine, &hearth::core::RealmId) -> String,
+) -> StartedSignIn {
     let (app, identity, realm_id) = build_app_full();
+    let cookie = open(identity.as_ref(), &realm_id);
     let idp_key =
         hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
             .expect("key");
@@ -377,6 +385,7 @@ fn start_sign_in() -> StartedSignIn {
     );
     let begin = Request::builder()
         .uri("/ui/realms/demo/federation/saml/begin?idp=corp")
+        .header("cookie", cookie)
         .body(Body::empty())
         .expect("request");
     let resp = send(&app, begin);
@@ -411,6 +420,47 @@ fn signs_in(resp: &axum::http::Response<Body>) -> bool {
         let cookie = v.to_str().expect("ascii cookie");
         cookie.starts_with("hearth_ui_session=") && !cookie.contains("Max-Age=0")
     })
+}
+
+#[test]
+fn a_saml_sign_in_ends_the_session_of_another_person_in_the_same_browser() {
+    let mut bobs = None;
+    let started = start_sign_in_over(|identity, realm| {
+        let request = hearth::identity::CreateUserRequest {
+            email: "bob@corp.example".to_string(),
+            display_name: "Bob".to_string(),
+            ..Default::default()
+        };
+        let bob = identity.create_user(realm, &request).expect("bob");
+        let session = identity
+            .create_session(
+                realm,
+                bob.id(),
+                &hearth::identity::SessionContext::default(),
+            )
+            .expect("session");
+        let secret = CookieSecret::from_bytes(COOKIE_SECRET);
+        let issued = web::auth::session_cookies(&secret, realm, session.id(), false);
+        bobs = Some(session.id().clone());
+        let pair = issued.session_cookie.split(';').next();
+        pair.expect("cookie").to_string()
+    });
+    let bobs = bobs.expect("session");
+    let open = |id| {
+        let session = started.identity.get_session(&started.realm_id, id);
+        session.expect("read").is_some()
+    };
+    assert!(open(&bobs));
+
+    let resp = post_acs(
+        &started.app,
+        &started.response_b64,
+        &started.relay_state,
+        &[],
+    );
+
+    assert!(signs_in(&resp));
+    assert!(!open(&bobs), "the first person's session is still open");
 }
 
 #[test]
@@ -806,6 +856,41 @@ fn an_empty_saml_name_signs_nobody_in() {
         let users = identity.list_users(&realm_id, &page).expect("users");
         assert_eq!(users.total, 0, "{name:?}");
     }
+}
+
+#[test]
+fn an_assertion_without_the_mapped_user_id_signs_nobody_in() {
+    let (app, identity, realm_id, audit) = build_app_audited();
+    let key = hearth::identity::tokens::RsaSigningKey::generate("corp", 365, SystemClock.now())
+        .expect("key");
+    let issuer = "https://corp-idp.example";
+    let pem = cert_der_to_pem(key.cert_der());
+    let idp_id = register_saml_idp(identity.as_ref(), &realm_id, "corp", issuer, pem);
+    let read = identity.get_idp(&realm_id, &idp_id);
+    let mut config = read.expect("read").expect("connector");
+    let (to, from) = ("external_sub".to_string(), "uid".to_string());
+    config.claim_mappings.insert(to, from);
+    identity.register_idp(&config).expect("update");
+
+    let sp = "http://localhost:8420/ui/realms/demo";
+    let acs = format!("{sp}/federation/saml/acs");
+    seed_saml_state(identity.as_ref(), &realm_id, &idp_id, "relay", "_req");
+    let answer = signed_saml_response_b64(&key, "_req", &acs, sp, issuer, "ann@corp.example");
+    let resp = post_acs(&app, &answer, "relay", &[("accept", "text/html")]);
+    assert!(!signs_in(&resp));
+    let at = location_of(&resp);
+    assert!(
+        at.starts_with("/ui/realms/demo/login?error=federation_no_user_id"),
+        "{at}"
+    );
+    let page = hearth::core::PageRequest::new(0, 1);
+    let users = identity.list_users(&realm_id, &page).expect("users");
+    assert_eq!(users.total, 0);
+    let mut query = hearth::audit::AuditQuery::for_realm(realm_id);
+    query.action = Some(hearth::audit::AuditAction::SamlLoginFailed);
+    let events = audit.query(&query).expect("audit query");
+    let reason = events[0].metadata.as_ref().map(|m| format!("{m:?}"));
+    assert!(reason.expect("metadata").contains("user_id"));
 }
 
 #[test]

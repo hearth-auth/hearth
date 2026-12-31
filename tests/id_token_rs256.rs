@@ -835,7 +835,10 @@ async fn an_rs256_id_token_is_never_accepted_as_an_access_token() {
 async fn an_rs256_logout_token_verifies_and_is_good_for_nothing_else() {
     let (sent, mut notices) = tokio::sync::mpsc::unbounded_channel();
     let dispatcher = hearth::protocol::http::BackchannelLogoutDispatcher::with_delivery(Arc::new(
-        move |_: &str, token: &str| sent.send(token.to_owned()).map_err(|e| e.to_string()),
+        move |_: &str, token: &str| {
+            let _ = sent.send(token.to_owned());
+            Ok(())
+        },
     ));
     let h = common::TestHarness::in_process_with_identity(
         |identity| identity.backchannel_logout = dispatcher,

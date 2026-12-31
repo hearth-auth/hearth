@@ -194,7 +194,7 @@ mod tests {
         );
         rig.service.send_password_reset_off_request_path(
             check(&rig, AbuseGuards::disabled()),
-            link("reset@example.com", "https://h.test/reset"),
+            || Some(link("reset@example.com", "https://h.test/reset")),
             Duration::from_secs(1_800),
         );
         rig.service.send_verification_off_request_path(
@@ -253,16 +253,23 @@ mod tests {
     async fn the_link_of_a_requested_mail_is_made_off_the_request_path() {
         let rig = rig();
         let (made_on, on) = std::sync::mpsc::channel();
-        rig.service.send_magic_link_off_request_path(
-            check(&rig, AbuseGuards::disabled()),
+        let make_link = || {
+            let made_on = made_on.clone();
             move || {
                 made_on.send(std::thread::current().id()).unwrap();
                 None
-            },
-            Duration::from_secs(900),
-        );
-        let made_on = on.recv_timeout(Duration::from_secs(10)).unwrap();
-        assert_ne!(made_on, std::thread::current().id());
+            }
+        };
+        let valid_for = Duration::from_secs(900);
+        let unchecked = || check(&rig, AbuseGuards::disabled());
+        rig.service
+            .send_magic_link_off_request_path(unchecked(), make_link(), valid_for);
+        rig.service
+            .send_password_reset_off_request_path(unchecked(), make_link(), valid_for);
+        for _ in 0..2 {
+            let made_on = on.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert_ne!(made_on, std::thread::current().id());
+        }
         assert!(rig.sent.0.lock().unwrap().is_empty());
     }
 }
