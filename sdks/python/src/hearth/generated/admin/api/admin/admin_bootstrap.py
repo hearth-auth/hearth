@@ -55,7 +55,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[AdminBootstrapResponse200 | RpcStatus]:
     """Dev bootstrap (--dev mode only)
 
@@ -84,7 +84,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> AdminBootstrapResponse200 | RpcStatus | None:
     """Dev bootstrap (--dev mode only)
 
@@ -109,7 +109,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[AdminBootstrapResponse200 | RpcStatus]:
     """Dev bootstrap (--dev mode only)
 
@@ -136,7 +136,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> AdminBootstrapResponse200 | RpcStatus | None:
     """Dev bootstrap (--dev mode only)
 

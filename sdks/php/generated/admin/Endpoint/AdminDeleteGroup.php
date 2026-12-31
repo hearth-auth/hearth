@@ -33,6 +33,7 @@ class AdminDeleteGroup extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteGroupNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteGroupUnauthorizedException
      *
      * @return null
      */
@@ -45,6 +46,9 @@ class AdminDeleteGroup extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminDeleteGroupNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminDeleteGroupUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

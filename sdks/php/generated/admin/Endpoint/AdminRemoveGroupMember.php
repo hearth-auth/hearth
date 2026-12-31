@@ -49,6 +49,7 @@ class AdminRemoveGroupMember extends \Hearth\Generated\Admin\Runtime\Client\Base
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberUnauthorizedException
      *
      * @return null
      */
@@ -61,6 +62,9 @@ class AdminRemoveGroupMember extends \Hearth\Generated\Admin\Runtime\Client\Base
         }
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

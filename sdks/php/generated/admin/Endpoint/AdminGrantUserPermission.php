@@ -41,6 +41,7 @@ class AdminGrantUserPermission extends \Hearth\Generated\Admin\Runtime\Client\Ba
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminUserPermission
      */
@@ -59,6 +60,9 @@ class AdminGrantUserPermission extends \Hearth\Generated\Admin\Runtime\Client\Ba
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

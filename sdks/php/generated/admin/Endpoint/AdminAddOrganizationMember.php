@@ -42,6 +42,7 @@ class AdminAddOrganizationMember extends \Hearth\Generated\Admin\Runtime\Client\
      * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnprocessableEntityException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminOrganizationMember
      */
@@ -63,6 +64,9 @@ class AdminAddOrganizationMember extends \Hearth\Generated\Admin\Runtime\Client\
         }
         if (is_null($contentType) === false && (422 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnprocessableEntityException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

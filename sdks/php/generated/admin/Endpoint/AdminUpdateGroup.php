@@ -39,6 +39,7 @@ class AdminUpdateGroup extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateGroupNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateGroupUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminGroup
      */
@@ -51,6 +52,9 @@ class AdminUpdateGroup extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminUpdateGroupNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateGroupUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

@@ -55,6 +55,7 @@ class AdminBackupCreate extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateTooManyRequestsException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateUnauthorizedException
      *
      * @return null
      */
@@ -75,6 +76,9 @@ class AdminBackupCreate extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
         }
         if (is_null($contentType) === false && (503 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBackupCreateUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

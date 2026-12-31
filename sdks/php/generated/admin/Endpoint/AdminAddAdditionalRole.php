@@ -44,6 +44,7 @@ class AdminAddAdditionalRole extends \Hearth\Generated\Admin\Runtime\Client\Base
      * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleUnauthorizedException
      *
      * @return null
      */
@@ -62,6 +63,9 @@ class AdminAddAdditionalRole extends \Hearth\Generated\Admin\Runtime\Client\Base
         }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

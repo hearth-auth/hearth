@@ -33,6 +33,11 @@ def _parse_response(
         response_204 = cast(Any, None)
         return response_204
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     response_default = RpcStatus.from_dict(response.json())
 
     return response_default

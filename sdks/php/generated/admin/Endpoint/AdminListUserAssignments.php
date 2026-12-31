@@ -33,6 +33,7 @@ class AdminListUserAssignments extends \Hearth\Generated\Admin\Runtime\Client\Ba
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRoleAssignmentList
      */
@@ -45,6 +46,9 @@ class AdminListUserAssignments extends \Hearth\Generated\Admin\Runtime\Client\Ba
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

@@ -49,6 +49,7 @@ class AdminListUserSessions extends \Hearth\Generated\Admin\Runtime\Client\BaseE
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminListUserSessionsBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminListUserSessionsNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListUserSessionsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminSessionPage
      */
@@ -64,6 +65,9 @@ class AdminListUserSessions extends \Hearth\Generated\Admin\Runtime\Client\BaseE
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminListUserSessionsNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListUserSessionsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

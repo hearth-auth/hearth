@@ -45,6 +45,7 @@ class AdminListGroups extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminListGroupsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminGroupPage
      */
@@ -54,6 +55,9 @@ class AdminListGroups extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminGroupPage', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListGroupsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

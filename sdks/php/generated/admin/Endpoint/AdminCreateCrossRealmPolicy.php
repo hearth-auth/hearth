@@ -39,6 +39,7 @@ class AdminCreateCrossRealmPolicy extends \Hearth\Generated\Admin\Runtime\Client
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\CrossRealmPolicy
      */
@@ -54,6 +55,9 @@ class AdminCreateCrossRealmPolicy extends \Hearth\Generated\Admin\Runtime\Client
         }
         if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

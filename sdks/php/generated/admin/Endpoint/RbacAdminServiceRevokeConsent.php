@@ -48,6 +48,7 @@ class RbacAdminServiceRevokeConsent extends \Hearth\Generated\Admin\Runtime\Clie
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\RbacAdminServiceRevokeConsentUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -57,6 +58,9 @@ class RbacAdminServiceRevokeConsent extends \Hearth\Generated\Admin\Runtime\Clie
         $body = (string) $response->getBody();
         if (204 === $status) {
             return null;
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\RbacAdminServiceRevokeConsentUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');

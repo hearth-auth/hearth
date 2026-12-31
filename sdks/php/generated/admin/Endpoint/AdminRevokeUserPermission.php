@@ -50,6 +50,7 @@ class AdminRevokeUserPermission extends \Hearth\Generated\Admin\Runtime\Client\B
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionUnauthorizedException
      *
      * @return null
      */
@@ -62,6 +63,9 @@ class AdminRevokeUserPermission extends \Hearth\Generated\Admin\Runtime\Client\B
         }
         if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

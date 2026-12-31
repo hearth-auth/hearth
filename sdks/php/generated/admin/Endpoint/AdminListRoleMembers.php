@@ -47,6 +47,7 @@ class AdminListRoleMembers extends \Hearth\Generated\Admin\Runtime\Client\BaseEn
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminListRoleMembersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRoleMemberPage
      */
@@ -56,6 +57,9 @@ class AdminListRoleMembers extends \Hearth\Generated\Admin\Runtime\Client\BaseEn
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRoleMemberPage', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListRoleMembersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

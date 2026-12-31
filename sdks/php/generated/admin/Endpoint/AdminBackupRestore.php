@@ -83,6 +83,7 @@ class AdminBackupRestore extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreTooManyRequestsException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRestoreAnswer
      */
@@ -116,6 +117,9 @@ class AdminBackupRestore extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
         }
         if (is_null($contentType) === false && (507 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBackupRestoreUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

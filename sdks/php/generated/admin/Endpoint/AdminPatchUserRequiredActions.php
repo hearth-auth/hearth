@@ -41,6 +41,7 @@ class AdminPatchUserRequiredActions extends \Hearth\Generated\Admin\Runtime\Clie
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminPatchUserRequiredActionsBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminPatchUserRequiredActionsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1User
      */
@@ -53,6 +54,9 @@ class AdminPatchUserRequiredActions extends \Hearth\Generated\Admin\Runtime\Clie
         }
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminPatchUserRequiredActionsBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminPatchUserRequiredActionsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

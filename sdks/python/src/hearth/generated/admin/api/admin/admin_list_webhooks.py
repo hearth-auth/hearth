@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_list_webhooks_response_200 import AdminListWebhooksResponse200
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
 from typing import cast
 
@@ -35,11 +36,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminListWebhooksResponse200 | None:
+) -> AdminListWebhooksResponse200 | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminListWebhooksResponse200.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -49,7 +55,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminListWebhooksResponse200]:
+) -> Response[AdminListWebhooksResponse200 | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -62,7 +68,7 @@ def sync_detailed(
     *,
     client: AuthenticatedClient,
     enabled_only: bool | Unset = False,
-) -> Response[AdminListWebhooksResponse200]:
+) -> Response[AdminListWebhooksResponse200 | RpcStatus]:
     """List webhooks
 
     Args:
@@ -73,7 +79,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminListWebhooksResponse200]
+        Response[AdminListWebhooksResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -91,7 +97,7 @@ def sync(
     *,
     client: AuthenticatedClient,
     enabled_only: bool | Unset = False,
-) -> AdminListWebhooksResponse200 | None:
+) -> AdminListWebhooksResponse200 | RpcStatus | None:
     """List webhooks
 
     Args:
@@ -102,7 +108,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminListWebhooksResponse200
+        AdminListWebhooksResponse200 | RpcStatus
     """
 
     return sync_detailed(
@@ -115,7 +121,7 @@ async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
     enabled_only: bool | Unset = False,
-) -> Response[AdminListWebhooksResponse200]:
+) -> Response[AdminListWebhooksResponse200 | RpcStatus]:
     """List webhooks
 
     Args:
@@ -126,7 +132,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminListWebhooksResponse200]
+        Response[AdminListWebhooksResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -142,7 +148,7 @@ async def asyncio(
     *,
     client: AuthenticatedClient,
     enabled_only: bool | Unset = False,
-) -> AdminListWebhooksResponse200 | None:
+) -> AdminListWebhooksResponse200 | RpcStatus | None:
     """List webhooks
 
     Args:
@@ -153,7 +159,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminListWebhooksResponse200
+        AdminListWebhooksResponse200 | RpcStatus
     """
 
     return (

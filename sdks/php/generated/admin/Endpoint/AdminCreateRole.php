@@ -37,6 +37,7 @@ class AdminCreateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRole
      */
@@ -55,6 +56,9 @@ class AdminCreateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         }
         if (is_null($contentType) === false && (413 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateRoleUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

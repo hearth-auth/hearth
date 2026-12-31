@@ -56,6 +56,7 @@ class IdentityAdminServiceListUsers extends \Hearth\Generated\Admin\Runtime\Clie
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceListUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceListUsersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1UserPage|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -68,6 +69,9 @@ class IdentityAdminServiceListUsers extends \Hearth\Generated\Admin\Runtime\Clie
         }
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceListUsersBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceListUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');

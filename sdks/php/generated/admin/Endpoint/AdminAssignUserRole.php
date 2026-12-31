@@ -41,6 +41,7 @@ class AdminAssignUserRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRoleAssignment
      */
@@ -59,6 +60,9 @@ class AdminAssignUserRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAssignUserRoleUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

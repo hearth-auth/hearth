@@ -47,6 +47,7 @@ class AdminDeleteRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRoleUnauthorizedException
      *
      * @return null
      */
@@ -62,6 +63,9 @@ class AdminDeleteRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminDeleteRoleConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminDeleteRoleUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

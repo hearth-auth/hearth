@@ -35,6 +35,7 @@ class AdminImportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminImportUsersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminImportUsersAnswer
      */
@@ -44,6 +45,9 @@ class AdminImportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminImportUsersAnswer', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminImportUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

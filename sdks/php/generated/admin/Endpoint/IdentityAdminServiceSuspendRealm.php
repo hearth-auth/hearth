@@ -36,6 +36,7 @@ class IdentityAdminServiceSuspendRealm extends \Hearth\Generated\Admin\Runtime\C
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmConflictException
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1Realm
      */
@@ -54,6 +55,9 @@ class IdentityAdminServiceSuspendRealm extends \Hearth\Generated\Admin\Runtime\C
         }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

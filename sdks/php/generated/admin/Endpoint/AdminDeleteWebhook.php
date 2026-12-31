@@ -33,6 +33,7 @@ class AdminDeleteWebhook extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteWebhookNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteWebhookUnauthorizedException
      *
      * @return null
      */
@@ -45,6 +46,9 @@ class AdminDeleteWebhook extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminDeleteWebhookNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminDeleteWebhookUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

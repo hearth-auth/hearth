@@ -37,6 +37,7 @@ class IdentityAdminServiceUpdateUser extends \Hearth\Generated\Admin\Runtime\Cli
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceUpdateUserUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1User|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -46,6 +47,9 @@ class IdentityAdminServiceUpdateUser extends \Hearth\Generated\Admin\Runtime\Cli
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\V1User', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUpdateUserUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');

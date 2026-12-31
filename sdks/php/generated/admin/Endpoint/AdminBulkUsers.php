@@ -38,6 +38,7 @@ class AdminBulkUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoint
      * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminBulkUsersAnswer
      */
@@ -56,6 +57,9 @@ class AdminBulkUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoint
         }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminBulkUsersConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminBulkUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

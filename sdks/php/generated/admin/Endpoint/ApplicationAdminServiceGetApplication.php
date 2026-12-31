@@ -32,6 +32,7 @@ class ApplicationAdminServiceGetApplication extends \Hearth\Generated\Admin\Runt
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceGetApplicationUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1OAuthClient|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -41,6 +42,9 @@ class ApplicationAdminServiceGetApplication extends \Hearth\Generated\Admin\Runt
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\V1OAuthClient', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\ApplicationAdminServiceGetApplicationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');

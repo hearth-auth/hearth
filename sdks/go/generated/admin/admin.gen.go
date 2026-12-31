@@ -10194,6 +10194,8 @@ type ApplicationAdminServiceListApplicationsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClientPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10201,6 +10203,11 @@ type ApplicationAdminServiceListApplicationsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceListApplicationsResponse) GetJSON200() *V1OAuthClientPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceListApplicationsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10242,6 +10249,8 @@ type ApplicationAdminServiceCreateApplicationResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10249,6 +10258,11 @@ type ApplicationAdminServiceCreateApplicationResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r ApplicationAdminServiceCreateApplicationResponse) GetJSON201() *V1OAuthClient {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceCreateApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10288,8 +10302,15 @@ func (r ApplicationAdminServiceCreateApplicationResponse) ContentType() string {
 type ApplicationAdminServiceDeleteApplicationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceDeleteApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10331,6 +10352,8 @@ type ApplicationAdminServiceGetApplicationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10338,6 +10361,11 @@ type ApplicationAdminServiceGetApplicationResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceGetApplicationResponse) GetJSON200() *V1OAuthClient {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceGetApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10379,6 +10407,8 @@ type ApplicationAdminServiceUpdateApplicationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10386,6 +10416,11 @@ type ApplicationAdminServiceUpdateApplicationResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceUpdateApplicationResponse) GetJSON200() *V1OAuthClient {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceUpdateApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10427,6 +10462,8 @@ type ApplicationAdminServiceRegenerateApplicationSecretResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10434,6 +10471,11 @@ type ApplicationAdminServiceRegenerateApplicationSecretResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceRegenerateApplicationSecretResponse) GetJSON200() *V1OAuthClient {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceRegenerateApplicationSecretResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10473,6 +10515,13 @@ func (r ApplicationAdminServiceRegenerateApplicationSecretResponse) ContentType(
 type AdminUnassignRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUnassignRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10511,6 +10560,8 @@ type AdminListAuditEventsResponse struct {
 	JSON200 *AdminAuditEventList
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -10521,6 +10572,11 @@ func (r AdminListAuditEventsResponse) GetJSON200() *AdminAuditEventList {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminListAuditEventsResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListAuditEventsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10560,6 +10616,8 @@ type AdminVerifyAuditResponse struct {
 		EventCount int64 `json:"event_count"`
 		Ok         bool  `json:"ok"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -10568,6 +10626,11 @@ func (r AdminVerifyAuditResponse) GetJSON200() *struct {
 	Ok         bool  `json:"ok"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminVerifyAuditResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10602,6 +10665,8 @@ func (r AdminVerifyAuditResponse) ContentType() string {
 type AdminBackupCreateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -10610,6 +10675,11 @@ type AdminBackupCreateResponse struct {
 	JSON429 *RpcStatus
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminBackupCreateResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -10668,6 +10738,8 @@ type AdminBackupRestoreResponse struct {
 	JSON200 *AdminRestoreAnswer
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -10692,6 +10764,11 @@ func (r AdminBackupRestoreResponse) GetJSON200() *AdminRestoreAnswer {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminBackupRestoreResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -10774,6 +10851,10 @@ type AdminBootstrapResponse struct {
 		// `/ui/admin/login`.
 		AdminPassword *string `json:"admin_password,omitempty"`
 
+		// AdminTotpSecret TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+		// Non-empty **only** on the **first** bootstrap call.
+		AdminTotpSecret *string `json:"admin_totp_secret,omitempty"`
+
 		// Quickstart Ready-to-copy shell commands with the actual realm ID and token
 		// interpolated for convenience. Only populated in --dev mode.
 		Quickstart *string `json:"quickstart,omitempty"`
@@ -10797,6 +10878,10 @@ type AdminBootstrapResponse struct {
 		// alongside `system_access_token` for cross-realm admin API calls.
 		SystemRealmId *string `json:"system_realm_id,omitempty"`
 
+		// TotpSecret TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+		// Non-empty **only** on the **first** bootstrap call.
+		TotpSecret *string `json:"totp_secret,omitempty"`
+
 		// UserId UUID of the admin user in the dev realm.
 		UserId *string `json:"user_id,omitempty"`
 	}
@@ -10816,6 +10901,10 @@ func (r AdminBootstrapResponse) GetJSON200() *struct {
 	// value securely; it is never returned again. Use for browser login at
 	// `/ui/admin/login`.
 	AdminPassword *string `json:"admin_password,omitempty"`
+
+	// AdminTotpSecret TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+	// Non-empty **only** on the **first** bootstrap call.
+	AdminTotpSecret *string `json:"admin_totp_secret,omitempty"`
 
 	// Quickstart Ready-to-copy shell commands with the actual realm ID and token
 	// interpolated for convenience. Only populated in --dev mode.
@@ -10839,6 +10928,10 @@ func (r AdminBootstrapResponse) GetJSON200() *struct {
 	// `00000000-0000-0000-0000-000000000000`). Send as the `X-Realm-ID` header
 	// alongside `system_access_token` for cross-realm admin API calls.
 	SystemRealmId *string `json:"system_realm_id,omitempty"`
+
+	// TotpSecret TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+	// Non-empty **only** on the **first** bootstrap call.
+	TotpSecret *string `json:"totp_secret,omitempty"`
 
 	// UserId UUID of the admin user in the dev realm.
 	UserId *string `json:"user_id,omitempty"`
@@ -10889,6 +10982,10 @@ type AdminClusterBootstrapResponse struct {
 		NodeId   int64  `json:"node_id"`
 		Term     int64  `json:"term"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -10902,6 +10999,16 @@ func (r AdminClusterBootstrapResponse) GetJSON200() *struct {
 	Term     int64  `json:"term"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
@@ -10953,6 +11060,8 @@ type AdminClusterListMembersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminClusterMembers
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -10964,6 +11073,11 @@ type AdminClusterListMembersResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminClusterListMembersResponse) GetJSON200() *AdminClusterMembers {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterListMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11017,6 +11131,8 @@ type AdminClusterAddMemberResponse struct {
 	JSON202 *AdminClusterMember
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -11037,6 +11153,11 @@ func (r AdminClusterAddMemberResponse) GetJSON202() *AdminClusterMember {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterAddMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11100,6 +11221,8 @@ type AdminClusterRemoveMemberResponse struct {
 	JSON200 *AdminClusterMembers
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -11118,6 +11241,11 @@ func (r AdminClusterRemoveMemberResponse) GetJSON200() *AdminClusterMembers {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterRemoveMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11176,6 +11304,8 @@ type AdminClusterPromoteMemberResponse struct {
 	JSON200 *AdminClusterMembers
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -11194,6 +11324,11 @@ func (r AdminClusterPromoteMemberResponse) GetJSON200() *AdminClusterMembers {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterPromoteMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11252,6 +11387,8 @@ type AdminClusterReplaceMemberResponse struct {
 	JSON200 *AdminClusterMembers
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -11272,6 +11409,11 @@ func (r AdminClusterReplaceMemberResponse) GetJSON200() *AdminClusterMembers {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterReplaceMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11328,6 +11470,10 @@ type AdminClusterStatusResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminClusterStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 	// JSON503 the response for an HTTP 503 `application/json` response
 	JSON503 *RpcStatus
 }
@@ -11335,6 +11481,16 @@ type AdminClusterStatusResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminClusterStatusResponse) GetJSON200() *AdminClusterStatus {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterStatusResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterStatusResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetJSON503 returns the response for an HTTP 503 `application/json` response
@@ -11382,6 +11538,10 @@ type AdminClusterTransferLeadershipResponse struct {
 	}
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
 	// JSON422 the response for an HTTP 422 `application/json` response
@@ -11402,6 +11562,16 @@ func (r AdminClusterTransferLeadershipResponse) GetJSON200() *struct {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterTransferLeadershipResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
@@ -11453,11 +11623,18 @@ type AdminListGroupsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroupPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListGroupsResponse) GetJSON200() *AdminGroupPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListGroupsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -11494,6 +11671,8 @@ type AdminCreateGroupResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminGroup
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
 }
@@ -11501,6 +11680,11 @@ type AdminCreateGroupResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateGroupResponse) GetJSON201() *AdminGroup {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
@@ -11540,8 +11724,15 @@ func (r AdminCreateGroupResponse) ContentType() string {
 type AdminDeleteGroupResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -11583,6 +11774,8 @@ type AdminGetGroupResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroup
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -11590,6 +11783,11 @@ type AdminGetGroupResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetGroupResponse) GetJSON200() *AdminGroup {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -11631,6 +11829,8 @@ type AdminUpdateGroupResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroup
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -11638,6 +11838,11 @@ type AdminUpdateGroupResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminUpdateGroupResponse) GetJSON200() *AdminGroup {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -11679,6 +11884,8 @@ type AdminListGroupMembersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroupMemberPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -11686,6 +11893,11 @@ type AdminListGroupMembersResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListGroupMembersResponse) GetJSON200() *AdminGroupMemberPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListGroupMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -11729,6 +11941,8 @@ type AdminAddGroupMemberResponse struct {
 	JSON201 *AdminGroupMembership
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -11745,6 +11959,11 @@ func (r AdminAddGroupMemberResponse) GetJSON201() *AdminGroupMembership {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminAddGroupMemberResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAddGroupMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11796,11 +12015,18 @@ type AdminRemoveGroupMemberResponse struct {
 	HTTPResponse *http.Response
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminRemoveGroupMemberResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRemoveGroupMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -11837,6 +12063,8 @@ type AdminAssignGroupRoleResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminRoleAssignment
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -11846,6 +12074,11 @@ type AdminAssignGroupRoleResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminAssignGroupRoleResponse) GetJSON201() *AdminRoleAssignment {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAssignGroupRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11892,11 +12125,18 @@ type AdminListOrganizationsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganizationPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListOrganizationsResponse) GetJSON200() *AdminOrganizationPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListOrganizationsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -11933,6 +12173,8 @@ type AdminCreateOrganizationResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminOrganization
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 }
@@ -11940,6 +12182,11 @@ type AdminCreateOrganizationResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateOrganizationResponse) GetJSON201() *AdminOrganization {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -11979,8 +12226,15 @@ func (r AdminCreateOrganizationResponse) ContentType() string {
 type AdminDeleteOrganizationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -12022,6 +12276,8 @@ type AdminGetOrganizationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganization
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -12029,6 +12285,11 @@ type AdminGetOrganizationResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetOrganizationResponse) GetJSON200() *AdminOrganization {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -12072,6 +12333,8 @@ type AdminUpdateOrganizationResponse struct {
 	JSON200 *AdminOrganization
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 }
@@ -12084,6 +12347,11 @@ func (r AdminUpdateOrganizationResponse) GetJSON200() *AdminOrganization {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminUpdateOrganizationResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -12125,6 +12393,8 @@ type AdminListOrganizationInvitationsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganizationInvitationPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -12132,6 +12402,11 @@ type AdminListOrganizationInvitationsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListOrganizationInvitationsResponse) GetJSON200() *AdminOrganizationInvitationPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListOrganizationInvitationsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -12173,6 +12448,8 @@ type AdminCreateOrganizationInvitationResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminOrganizationInvitation
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -12184,6 +12461,11 @@ type AdminCreateOrganizationInvitationResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateOrganizationInvitationResponse) GetJSON201() *AdminOrganizationInvitation {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -12233,8 +12515,15 @@ func (r AdminCreateOrganizationInvitationResponse) ContentType() string {
 type AdminRevokeOrganizationInvitationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRevokeOrganizationInvitationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -12276,6 +12565,8 @@ type AdminListOrganizationMembersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganizationMemberPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -12283,6 +12574,11 @@ type AdminListOrganizationMembersResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListOrganizationMembersResponse) GetJSON200() *AdminOrganizationMemberPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListOrganizationMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -12324,6 +12620,8 @@ type AdminAddOrganizationMemberResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminOrganizationMember
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -12337,6 +12635,11 @@ type AdminAddOrganizationMemberResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminAddOrganizationMemberResponse) GetJSON201() *AdminOrganizationMember {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -12391,12 +12694,19 @@ func (r AdminAddOrganizationMemberResponse) ContentType() string {
 type AdminRemoveOrganizationMemberResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRemoveOrganizationMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -12448,6 +12758,8 @@ type AdminUpdateOrganizationMemberResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganizationMember
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -12459,6 +12771,11 @@ type AdminUpdateOrganizationMemberResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminUpdateOrganizationMemberResponse) GetJSON200() *AdminOrganizationMember {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -12510,11 +12827,18 @@ type AdminListAdditionalRolesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRoleNameList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListAdditionalRolesResponse) GetJSON200() *AdminRoleNameList {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListAdditionalRolesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -12549,12 +12873,19 @@ func (r AdminListAdditionalRolesResponse) ContentType() string {
 type AdminAddAdditionalRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAddAdditionalRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -12604,6 +12935,13 @@ func (r AdminAddAdditionalRoleResponse) ContentType() string {
 type AdminRemoveAdditionalRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRemoveAdditionalRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -12645,6 +12983,8 @@ type AdminListPermissionsResponse struct {
 			Status string `json:"status"`
 		} `json:"items"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -12655,6 +12995,11 @@ func (r AdminListPermissionsResponse) GetJSON200() *struct {
 	} `json:"items"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListPermissionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -12691,6 +13036,8 @@ type IdentityAdminServiceListRealmsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1RealmPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -12698,6 +13045,11 @@ type IdentityAdminServiceListRealmsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceListRealmsResponse) GetJSON200() *V1RealmPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceListRealmsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -12737,8 +13089,15 @@ func (r IdentityAdminServiceListRealmsResponse) ContentType() string {
 type IdentityAdminServiceDeleteRealmResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceDeleteRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -12780,6 +13139,8 @@ type IdentityAdminServiceGetRealmResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1Realm
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -12787,6 +13148,11 @@ type IdentityAdminServiceGetRealmResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceGetRealmResponse) GetJSON200() *V1Realm {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceGetRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -12828,11 +13194,18 @@ type AdminGetRealmBrandingResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRealmBranding
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetRealmBrandingResponse) GetJSON200() *AdminRealmBranding {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetRealmBrandingResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -12869,11 +13242,18 @@ type AdminListRealmEmailTemplatesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *map[string]AdminEmailTemplate
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListRealmEmailTemplatesResponse) GetJSON200() *map[string]AdminEmailTemplate {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListRealmEmailTemplatesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -12910,6 +13290,8 @@ type AdminGetRealmEmailTemplateResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminEmailTemplate
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -12917,6 +13299,11 @@ type AdminGetRealmEmailTemplateResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetRealmEmailTemplateResponse) GetJSON200() *AdminEmailTemplate {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetRealmEmailTemplateResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -12966,6 +13353,8 @@ type AdminMoveRealmUsersResponse struct {
 		NotCopied     []string            `json:"not_copied"`
 		Organizations []string            `json:"organizations"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -12985,6 +13374,11 @@ func (r AdminMoveRealmUsersResponse) GetJSON200() *struct {
 	Organizations []string            `json:"organizations"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminMoveRealmUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -13044,6 +13438,8 @@ type AdminReplaceSamlKeyResponse struct {
 	}
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -13064,6 +13460,11 @@ func (r AdminReplaceSamlKeyResponse) GetJSON200() *struct {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminReplaceSamlKeyResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminReplaceSamlKeyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -13115,6 +13516,8 @@ type AdminRotateRealmSigningKeyResponse struct {
 	}
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -13128,6 +13531,11 @@ func (r AdminRotateRealmSigningKeyResponse) GetJSON200() *struct {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminRotateRealmSigningKeyResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRotateRealmSigningKeyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -13164,6 +13572,8 @@ type IdentityAdminServiceSuspendRealmResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1Realm
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -13175,6 +13585,11 @@ type IdentityAdminServiceSuspendRealmResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceSuspendRealmResponse) GetJSON200() *V1Realm {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceSuspendRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -13226,6 +13641,8 @@ type IdentityAdminServiceUnsuspendRealmResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1Realm
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -13237,6 +13654,11 @@ type IdentityAdminServiceUnsuspendRealmResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON200() *V1Realm {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -13288,11 +13710,18 @@ type AdminListCrossRealmPoliciesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *CrossRealmPolicyList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListCrossRealmPoliciesResponse) GetJSON200() *CrossRealmPolicyList {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListCrossRealmPoliciesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -13331,6 +13760,8 @@ type AdminCreateCrossRealmPolicyResponse struct {
 	JSON201 *CrossRealmPolicy
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 }
@@ -13343,6 +13774,11 @@ func (r AdminCreateCrossRealmPolicyResponse) GetJSON201() *CrossRealmPolicy {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminCreateCrossRealmPolicyResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateCrossRealmPolicyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -13382,8 +13818,15 @@ func (r AdminCreateCrossRealmPolicyResponse) ContentType() string {
 type AdminDeleteCrossRealmPolicyResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteCrossRealmPolicyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -13427,6 +13870,8 @@ type AdminPatchUserRequiredActionsResponse struct {
 	JSON200 *V1User
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -13437,6 +13882,11 @@ func (r AdminPatchUserRequiredActionsResponse) GetJSON200() *V1User {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminPatchUserRequiredActionsResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminPatchUserRequiredActionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -13473,11 +13923,18 @@ type AdminListRolesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRolePage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListRolesResponse) GetJSON200() *AdminRolePage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListRolesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -13516,6 +13973,8 @@ type AdminCreateRoleResponse struct {
 	JSON201 *AdminRole
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
 	// JSON413 the response for an HTTP 413 `application/json` response
@@ -13530,6 +13989,11 @@ func (r AdminCreateRoleResponse) GetJSON201() *AdminRole {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminCreateRoleResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON409 returns the response for an HTTP 409 `application/json` response
@@ -13574,10 +14038,17 @@ func (r AdminCreateRoleResponse) ContentType() string {
 type AdminDeleteRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
 	JSON409 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -13624,6 +14095,8 @@ type AdminGetRoleResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRole
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -13631,6 +14104,11 @@ type AdminGetRoleResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetRoleResponse) GetJSON200() *AdminRole {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -13674,6 +14152,8 @@ type AdminUpdateRoleResponse struct {
 	JSON200 *AdminRole
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -13692,6 +14172,11 @@ func (r AdminUpdateRoleResponse) GetJSON200() *AdminRole {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminUpdateRoleResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -13748,11 +14233,18 @@ type AdminListRoleMembersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRoleMemberPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListRoleMembersResponse) GetJSON200() *AdminRoleMemberPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListRoleMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -13789,6 +14281,8 @@ type AdminRevokeSessionResponse struct {
 	HTTPResponse *http.Response
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -13796,6 +14290,11 @@ type AdminRevokeSessionResponse struct {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminRevokeSessionResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRevokeSessionResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -13839,6 +14338,8 @@ type IdentityAdminServiceListUsersResponse struct {
 	JSON200 *V1UserPage
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -13851,6 +14352,11 @@ func (r IdentityAdminServiceListUsersResponse) GetJSON200() *V1UserPage {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r IdentityAdminServiceListUsersResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceListUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -13892,6 +14398,8 @@ type IdentityAdminServiceCreateUserResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *V1User
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -13899,6 +14407,11 @@ type IdentityAdminServiceCreateUserResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r IdentityAdminServiceCreateUserResponse) GetJSON201() *V1User {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceCreateUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -13942,6 +14455,8 @@ type AdminBulkUsersResponse struct {
 	JSON200 *AdminBulkUsersAnswer
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -13956,6 +14471,11 @@ func (r AdminBulkUsersResponse) GetJSON200() *AdminBulkUsersAnswer {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminBulkUsersResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminBulkUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -14004,6 +14524,8 @@ type AdminExportUsersResponse struct {
 	JSON200 *AdminUserExport
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -14014,6 +14536,11 @@ func (r AdminExportUsersResponse) GetJSON200() *AdminUserExport {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminExportUsersResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminExportUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -14050,11 +14577,18 @@ type AdminImportUsersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminImportUsersAnswer
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminImportUsersResponse) GetJSON200() *AdminImportUsersAnswer {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminImportUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -14089,8 +14623,15 @@ func (r AdminImportUsersResponse) ContentType() string {
 type IdentityAdminServiceDeleteUserResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceDeleteUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14132,6 +14673,8 @@ type IdentityAdminServiceGetUserResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1User
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -14139,6 +14682,11 @@ type IdentityAdminServiceGetUserResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceGetUserResponse) GetJSON200() *V1User {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceGetUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14180,6 +14728,8 @@ type IdentityAdminServiceUpdateUserResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1User
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -14187,6 +14737,11 @@ type IdentityAdminServiceUpdateUserResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceUpdateUserResponse) GetJSON200() *V1User {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceUpdateUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14228,6 +14783,8 @@ type IdentityAdminServiceSendPasswordEmailResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1SendPasswordEmailResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -14235,6 +14792,11 @@ type IdentityAdminServiceSendPasswordEmailResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceSendPasswordEmailResponse) GetJSON200() *V1SendPasswordEmailResponse {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceSendPasswordEmailResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14276,11 +14838,18 @@ type AdminListUserPermissionsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminUserPermissionList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListUserPermissionsResponse) GetJSON200() *AdminUserPermissionList {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListUserPermissionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -14319,6 +14888,8 @@ type AdminGrantUserPermissionResponse struct {
 	JSON201 *AdminUserPermission
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -14333,6 +14904,11 @@ func (r AdminGrantUserPermissionResponse) GetJSON201() *AdminUserPermission {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminGrantUserPermissionResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGrantUserPermissionResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -14377,8 +14953,15 @@ func (r AdminGrantUserPermissionResponse) ContentType() string {
 type AdminRevokeUserPermissionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRevokeUserPermissionResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -14420,6 +15003,8 @@ type AdminListUserAssignmentsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRoleAssignmentList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -14427,6 +15012,11 @@ type AdminListUserAssignmentsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListUserAssignmentsResponse) GetJSON200() *AdminRoleAssignmentList {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListUserAssignmentsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -14470,6 +15060,8 @@ type AdminAssignUserRoleResponse struct {
 	JSON201 *AdminRoleAssignment
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
@@ -14484,6 +15076,11 @@ func (r AdminAssignUserRoleResponse) GetJSON201() *AdminRoleAssignment {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminAssignUserRoleResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAssignUserRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -14532,6 +15129,8 @@ type AdminListUserSessionsResponse struct {
 	JSON200 *AdminSessionPage
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -14544,6 +15143,11 @@ func (r AdminListUserSessionsResponse) GetJSON200() *AdminSessionPage {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminListUserSessionsResponse) GetJSON400() *RpcStatus {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListUserSessionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -14585,6 +15189,8 @@ type RbacAdminServiceListUserConsentsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1ListUserConsentsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -14592,6 +15198,11 @@ type RbacAdminServiceListUserConsentsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RbacAdminServiceListUserConsentsResponse) GetJSON200() *V1ListUserConsentsResponse {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RbacAdminServiceListUserConsentsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14631,8 +15242,15 @@ func (r RbacAdminServiceListUserConsentsResponse) ContentType() string {
 type RbacAdminServiceRevokeConsentResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RbacAdminServiceRevokeConsentResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14674,6 +15292,8 @@ type RbacAdminServiceResolveEffectivePermissionsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1ResolveEffectivePermissionsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -14681,6 +15301,11 @@ type RbacAdminServiceResolveEffectivePermissionsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RbacAdminServiceResolveEffectivePermissionsResponse) GetJSON200() *V1ResolveEffectivePermissionsResponse {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RbacAdminServiceResolveEffectivePermissionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -14724,6 +15349,8 @@ type AdminListWebhooksResponse struct {
 	JSON200 *struct {
 		Webhooks []AdminWebhook `json:"webhooks"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -14731,6 +15358,11 @@ func (r AdminListWebhooksResponse) GetJSON200() *struct {
 	Webhooks []AdminWebhook `json:"webhooks"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListWebhooksResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -14767,6 +15399,8 @@ type AdminCreateWebhookResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminWebhook
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON422 the response for an HTTP 422 `application/json` response
 	JSON422 *RpcStatus
 }
@@ -14774,6 +15408,11 @@ type AdminCreateWebhookResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateWebhookResponse) GetJSON201() *AdminWebhook {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON422 returns the response for an HTTP 422 `application/json` response
@@ -14813,8 +15452,15 @@ func (r AdminCreateWebhookResponse) ContentType() string {
 type AdminDeleteWebhookResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -14856,6 +15502,8 @@ type AdminGetWebhookResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminWebhook
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -14863,6 +15511,11 @@ type AdminGetWebhookResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetWebhookResponse) GetJSON200() *AdminWebhook {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -14904,6 +15557,8 @@ type AdminUpdateWebhookResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminWebhook
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 	// JSON422 the response for an HTTP 422 `application/json` response
@@ -14913,6 +15568,11 @@ type AdminUpdateWebhookResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminUpdateWebhookResponse) GetJSON200() *AdminWebhook {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -14961,6 +15621,8 @@ type AdminListWebhookDeliveriesResponse struct {
 	JSON200 *struct {
 		Deliveries []AdminWebhookDelivery `json:"deliveries"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -14968,6 +15630,11 @@ func (r AdminListWebhookDeliveriesResponse) GetJSON200() *struct {
 	Deliveries []AdminWebhookDelivery `json:"deliveries"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListWebhookDeliveriesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -16657,6 +17324,13 @@ func ParseApplicationAdminServiceListApplicationsResponse(rsp *http.Response) (*
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -16690,6 +17364,13 @@ func ParseApplicationAdminServiceCreateApplicationResponse(rsp *http.Response) (
 		}
 		response.JSON201 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -16718,6 +17399,13 @@ func ParseApplicationAdminServiceDeleteApplicationResponse(rsp *http.Response) (
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -16752,6 +17440,13 @@ func ParseApplicationAdminServiceGetApplicationResponse(rsp *http.Response) (*Ap
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -16784,6 +17479,13 @@ func ParseApplicationAdminServiceUpdateApplicationResponse(rsp *http.Response) (
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -16818,6 +17520,13 @@ func ParseApplicationAdminServiceRegenerateApplicationSecretResponse(rsp *http.R
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -16841,6 +17550,19 @@ func ParseAdminUnassignRoleResponse(rsp *http.Response) (*AdminUnassignRoleRespo
 	response := &AdminUnassignRoleResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -16874,6 +17596,13 @@ func ParseAdminListAuditEventsResponse(rsp *http.Response) (*AdminListAuditEvent
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -16903,6 +17632,13 @@ func ParseAdminVerifyAuditResponse(rsp *http.Response) (*AdminVerifyAuditRespons
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -16922,6 +17658,13 @@ func ParseAdminBackupCreateResponse(rsp *http.Response) (*AdminBackupCreateRespo
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -16982,6 +17725,13 @@ func ParseAdminBackupRestoreResponse(rsp *http.Response) (*AdminBackupRestoreRes
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -17064,6 +17814,10 @@ func ParseAdminBootstrapResponse(rsp *http.Response) (*AdminBootstrapResponse, e
 			// `/ui/admin/login`.
 			AdminPassword *string `json:"admin_password,omitempty"`
 
+			// AdminTotpSecret TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+			// Non-empty **only** on the **first** bootstrap call.
+			AdminTotpSecret *string `json:"admin_totp_secret,omitempty"`
+
 			// Quickstart Ready-to-copy shell commands with the actual realm ID and token
 			// interpolated for convenience. Only populated in --dev mode.
 			Quickstart *string `json:"quickstart,omitempty"`
@@ -17086,6 +17840,10 @@ func ParseAdminBootstrapResponse(rsp *http.Response) (*AdminBootstrapResponse, e
 			// `00000000-0000-0000-0000-000000000000`). Send as the `X-Realm-ID` header
 			// alongside `system_access_token` for cross-realm admin API calls.
 			SystemRealmId *string `json:"system_realm_id,omitempty"`
+
+			// TotpSecret TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+			// Non-empty **only** on the **first** bootstrap call.
+			TotpSecret *string `json:"totp_secret,omitempty"`
 
 			// UserId UUID of the admin user in the dev realm.
 			UserId *string `json:"user_id,omitempty"`
@@ -17132,6 +17890,20 @@ func ParseAdminClusterBootstrapResponse(rsp *http.Response) (*AdminClusterBootst
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -17171,6 +17943,13 @@ func ParseAdminClusterListMembersResponse(rsp *http.Response) (*AdminClusterList
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
@@ -17231,6 +18010,13 @@ func ParseAdminClusterAddMemberResponse(rsp *http.Response) (*AdminClusterAddMem
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
@@ -17306,6 +18092,13 @@ func ParseAdminClusterRemoveMemberResponse(rsp *http.Response) (*AdminClusterRem
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -17372,6 +18165,13 @@ func ParseAdminClusterPromoteMemberResponse(rsp *http.Response) (*AdminClusterPr
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
@@ -17440,6 +18240,13 @@ func ParseAdminClusterReplaceMemberResponse(rsp *http.Response) (*AdminClusterRe
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -17507,6 +18314,20 @@ func ParseAdminClusterStatusResponse(rsp *http.Response) (*AdminClusterStatusRes
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -17550,6 +18371,20 @@ func ParseAdminClusterTransferLeadershipResponse(rsp *http.Response) (*AdminClus
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest RpcStatus
@@ -17598,6 +18433,13 @@ func ParseAdminListGroupsResponse(rsp *http.Response) (*AdminListGroupsResponse,
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -17623,6 +18465,13 @@ func ParseAdminCreateGroupResponse(rsp *http.Response) (*AdminCreateGroupRespons
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest RpcStatus
@@ -17652,6 +18501,13 @@ func ParseAdminDeleteGroupResponse(rsp *http.Response) (*AdminDeleteGroupRespons
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -17686,6 +18542,13 @@ func ParseAdminGetGroupResponse(rsp *http.Response) (*AdminGetGroupResponse, err
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -17719,6 +18582,13 @@ func ParseAdminUpdateGroupResponse(rsp *http.Response) (*AdminUpdateGroupRespons
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -17751,6 +18621,13 @@ func ParseAdminListGroupMembersResponse(rsp *http.Response) (*AdminListGroupMemb
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -17791,6 +18668,13 @@ func ParseAdminAddGroupMemberResponse(rsp *http.Response) (*AdminAddGroupMemberR
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -17842,6 +18726,13 @@ func ParseAdminRemoveGroupMemberResponse(rsp *http.Response) (*AdminRemoveGroupM
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -17867,6 +18758,13 @@ func ParseAdminAssignGroupRoleResponse(rsp *http.Response) (*AdminAssignGroupRol
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -17908,6 +18806,13 @@ func ParseAdminListOrganizationsResponse(rsp *http.Response) (*AdminListOrganiza
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -17933,6 +18838,13 @@ func ParseAdminCreateOrganizationResponse(rsp *http.Response) (*AdminCreateOrgan
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -17962,6 +18874,13 @@ func ParseAdminDeleteOrganizationResponse(rsp *http.Response) (*AdminDeleteOrgan
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -17995,6 +18914,13 @@ func ParseAdminGetOrganizationResponse(rsp *http.Response) (*AdminGetOrganizatio
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -18036,6 +18962,13 @@ func ParseAdminUpdateOrganizationResponse(rsp *http.Response) (*AdminUpdateOrgan
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18069,6 +19002,13 @@ func ParseAdminListOrganizationInvitationsResponse(rsp *http.Response) (*AdminLi
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18101,6 +19041,13 @@ func ParseAdminCreateOrganizationInvitationResponse(rsp *http.Response) (*AdminC
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -18145,6 +19092,13 @@ func ParseAdminRevokeOrganizationInvitationResponse(rsp *http.Response) (*AdminR
 	case rsp.StatusCode == 204:
 		break // No content-type
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18178,6 +19132,13 @@ func ParseAdminListOrganizationMembersResponse(rsp *http.Response) (*AdminListOr
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18210,6 +19171,13 @@ func ParseAdminAddOrganizationMemberResponse(rsp *http.Response) (*AdminAddOrgan
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -18261,6 +19229,13 @@ func ParseAdminRemoveOrganizationMemberResponse(rsp *http.Response) (*AdminRemov
 	case rsp.StatusCode == 204:
 		break // No content-type
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18307,6 +19282,13 @@ func ParseAdminUpdateOrganizationMemberResponse(rsp *http.Response) (*AdminUpdat
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -18355,6 +19337,13 @@ func ParseAdminListAdditionalRolesResponse(rsp *http.Response) (*AdminListAdditi
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -18376,6 +19365,13 @@ func ParseAdminAddAdditionalRoleResponse(rsp *http.Response) (*AdminAddAdditiona
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -18416,6 +19412,19 @@ func ParseAdminRemoveAdditionalRoleResponse(rsp *http.Response) (*AdminRemoveAdd
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -18445,6 +19454,13 @@ func ParseAdminListPermissionsResponse(rsp *http.Response) (*AdminListPermission
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -18470,6 +19486,13 @@ func ParseIdentityAdminServiceListRealmsResponse(rsp *http.Response) (*IdentityA
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -18499,6 +19522,13 @@ func ParseIdentityAdminServiceDeleteRealmResponse(rsp *http.Response) (*Identity
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -18533,6 +19563,13 @@ func ParseIdentityAdminServiceGetRealmResponse(rsp *http.Response) (*IdentityAdm
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18566,6 +19603,13 @@ func ParseAdminGetRealmBrandingResponse(rsp *http.Response) (*AdminGetRealmBrand
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -18592,6 +19636,13 @@ func ParseAdminListRealmEmailTemplatesResponse(rsp *http.Response) (*AdminListRe
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -18617,6 +19668,13 @@ func ParseAdminGetRealmEmailTemplateResponse(rsp *http.Response) (*AdminGetRealm
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -18658,6 +19716,13 @@ func ParseAdminMoveRealmUsersResponse(rsp *http.Response) (*AdminMoveRealmUsersR
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -18719,6 +19784,13 @@ func ParseAdminReplaceSamlKeyResponse(rsp *http.Response) (*AdminReplaceSamlKeyR
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18769,6 +19841,13 @@ func ParseAdminRotateRealmSigningKeyResponse(rsp *http.Response) (*AdminRotateRe
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -18794,6 +19873,13 @@ func ParseIdentityAdminServiceSuspendRealmResponse(rsp *http.Response) (*Identit
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -18842,6 +19928,13 @@ func ParseIdentityAdminServiceUnsuspendRealmResponse(rsp *http.Response) (*Ident
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18889,6 +19982,13 @@ func ParseAdminListCrossRealmPoliciesResponse(rsp *http.Response) (*AdminListCro
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -18922,6 +20022,13 @@ func ParseAdminCreateCrossRealmPolicyResponse(rsp *http.Response) (*AdminCreateC
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -18950,6 +20057,13 @@ func ParseAdminDeleteCrossRealmPolicyResponse(rsp *http.Response) (*AdminDeleteC
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -18991,6 +20105,13 @@ func ParseAdminPatchUserRequiredActionsResponse(rsp *http.Response) (*AdminPatch
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -19016,6 +20137,13 @@ func ParseAdminListRolesResponse(rsp *http.Response) (*AdminListRolesResponse, e
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 
@@ -19049,6 +20177,13 @@ func ParseAdminCreateRoleResponse(rsp *http.Response) (*AdminCreateRoleResponse,
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
 		var dest RpcStatus
@@ -19085,6 +20220,13 @@ func ParseAdminDeleteRoleResponse(rsp *http.Response) (*AdminDeleteRoleResponse,
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -19126,6 +20268,13 @@ func ParseAdminGetRoleResponse(rsp *http.Response) (*AdminGetRoleResponse, error
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19165,6 +20314,13 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -19220,6 +20376,13 @@ func ParseAdminListRoleMembersResponse(rsp *http.Response) (*AdminListRoleMember
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -19248,6 +20411,13 @@ func ParseAdminRevokeSessionResponse(rsp *http.Response) (*AdminRevokeSessionRes
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -19289,6 +20459,13 @@ func ParseIdentityAdminServiceListUsersResponse(rsp *http.Response) (*IdentityAd
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19321,6 +20498,13 @@ func ParseIdentityAdminServiceCreateUserResponse(rsp *http.Response) (*IdentityA
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -19361,6 +20545,13 @@ func ParseAdminBulkUsersResponse(rsp *http.Response) (*AdminBulkUsersResponse, e
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -19409,6 +20600,13 @@ func ParseAdminExportUsersResponse(rsp *http.Response) (*AdminExportUsersRespons
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case rsp.StatusCode == 200:
 		// Content-type (application/x-ndjson) unsupported
 
@@ -19438,6 +20636,13 @@ func ParseAdminImportUsersResponse(rsp *http.Response) (*AdminImportUsersRespons
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -19459,6 +20664,13 @@ func ParseIdentityAdminServiceDeleteUserResponse(rsp *http.Response) (*IdentityA
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -19493,6 +20705,13 @@ func ParseIdentityAdminServiceGetUserResponse(rsp *http.Response) (*IdentityAdmi
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19525,6 +20744,13 @@ func ParseIdentityAdminServiceUpdateUserResponse(rsp *http.Response) (*IdentityA
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -19559,6 +20785,13 @@ func ParseIdentityAdminServiceSendPasswordEmailResponse(rsp *http.Response) (*Id
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19592,6 +20825,13 @@ func ParseAdminListUserPermissionsResponse(rsp *http.Response) (*AdminListUserPe
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -19624,6 +20864,13 @@ func ParseAdminGrantUserPermissionResponse(rsp *http.Response) (*AdminGrantUserP
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -19661,6 +20908,13 @@ func ParseAdminRevokeUserPermissionResponse(rsp *http.Response) (*AdminRevokeUse
 	case rsp.StatusCode == 204:
 		break // No content-type
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19693,6 +20947,13 @@ func ParseAdminListUserAssignmentsResponse(rsp *http.Response) (*AdminListUserAs
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -19733,6 +20994,13 @@ func ParseAdminAssignUserRoleResponse(rsp *http.Response) (*AdminAssignUserRoleR
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest RpcStatus
@@ -19781,6 +21049,13 @@ func ParseAdminListUserSessionsResponse(rsp *http.Response) (*AdminListUserSessi
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19814,6 +21089,13 @@ func ParseRbacAdminServiceListUserConsentsResponse(rsp *http.Response) (*RbacAdm
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -19842,6 +21124,13 @@ func ParseRbacAdminServiceRevokeConsentResponse(rsp *http.Response) (*RbacAdminS
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -19875,6 +21164,13 @@ func ParseRbacAdminServiceResolveEffectivePermissionsResponse(rsp *http.Response
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -19911,6 +21207,13 @@ func ParseAdminListWebhooksResponse(rsp *http.Response) (*AdminListWebhooksRespo
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -19936,6 +21239,13 @@ func ParseAdminCreateWebhookResponse(rsp *http.Response) (*AdminCreateWebhookRes
 			return nil, err
 		}
 		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest RpcStatus
@@ -19965,6 +21275,13 @@ func ParseAdminDeleteWebhookResponse(rsp *http.Response) (*AdminDeleteWebhookRes
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -19999,6 +21316,13 @@ func ParseAdminGetWebhookResponse(rsp *http.Response) (*AdminGetWebhookResponse,
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -20031,6 +21355,13 @@ func ParseAdminUpdateWebhookResponse(rsp *http.Response) (*AdminUpdateWebhookRes
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus
@@ -20073,6 +21404,13 @@ func ParseAdminListWebhookDeliveriesResponse(rsp *http.Response) (*AdminListWebh
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 

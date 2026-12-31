@@ -45,6 +45,7 @@ class AdminListWebhookDeliveries extends \Hearth\Generated\Admin\Runtime\Client\
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminListWebhookDeliveriesUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminWebhooksIdDeliveriesGetResponse200
      */
@@ -54,6 +55,9 @@ class AdminListWebhookDeliveries extends \Hearth\Generated\Admin\Runtime\Client\
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminWebhooksIdDeliveriesGetResponse200', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListWebhookDeliveriesUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

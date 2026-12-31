@@ -92,6 +92,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -378,6 +388,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -415,6 +435,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -468,6 +498,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -498,6 +538,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -559,6 +609,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -606,6 +666,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -636,6 +706,16 @@
         "responses": {
           "204": {
             "description": "Assignment removed"
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -718,6 +798,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -755,6 +845,16 @@
                       "format": "int64"
                     }
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -839,6 +939,16 @@
           },
           "503": {
             "description": "HEARTH_BACKUP_PASSPHRASE is not set on the server",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1007,6 +1117,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1025,7 +1145,12 @@
         "tags": [
           "Admin"
         ],
-        "security": [],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
         "responses": {
           "200": {
             "description": "Bootstrap result with dev-realm and system-realm admin tokens",
@@ -1065,6 +1190,14 @@
                     "system_realm_id": {
                       "type": "string",
                       "description": "The reserved system realm ID (the nil UUID,\n`00000000-0000-0000-0000-000000000000`). Send as the `X-Realm-ID` header\nalongside `system_access_token` for cross-realm admin API calls.\n"
+                    },
+                    "totp_secret": {
+                      "type": "string",
+                      "description": "TOTP secret (Base32) of the dev-realm admin, for an authenticator app.\nNon-empty **only** on the **first** bootstrap call.\n"
+                    },
+                    "admin_totp_secret": {
+                      "type": "string",
+                      "description": "TOTP secret (Base32) of the system-realm admin, for an authenticator app.\nNon-empty **only** on the **first** bootstrap call.\n"
                     }
                   }
                 }
@@ -1123,6 +1256,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not an administrator of the system realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "409": {
             "description": "This node may not start the cluster",
             "content": {
@@ -1135,6 +1278,16 @@
           },
           "503": {
             "description": "Not in cluster mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1195,6 +1348,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminClusterError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -1292,6 +1455,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1380,6 +1553,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1465,6 +1648,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminClusterError"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -1576,6 +1769,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1605,8 +1808,28 @@
               }
             }
           },
+          "403": {
+            "description": "Not an administrator of the system realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "503": {
             "description": "Not in cluster mode, or the node is not ready",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1686,6 +1909,16 @@
               }
             }
           },
+          "403": {
+            "description": "Not an administrator of the system realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "409": {
             "description": "This node is not the leader, or it is already stepping down",
             "content": {
@@ -1708,6 +1941,16 @@
           },
           "503": {
             "description": "Not in cluster mode",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1760,6 +2003,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1798,6 +2051,16 @@
           },
           "409": {
             "description": "A group with this slug exists",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1852,6 +2115,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1898,6 +2171,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -1919,6 +2202,16 @@
           },
           "404": {
             "description": "No such group in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -1983,6 +2276,16 @@
           },
           "404": {
             "description": "No such group in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2065,6 +2368,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2120,6 +2433,16 @@
           },
           "400": {
             "description": "Invalid member type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2195,6 +2518,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2238,6 +2571,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminOrganizationPage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -2287,6 +2630,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2327,6 +2680,16 @@
           },
           "404": {
             "description": "No such organization in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2390,6 +2753,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2412,6 +2785,16 @@
           },
           "403": {
             "description": "Admin privilege ceiling",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2485,6 +2868,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2551,6 +2944,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2593,6 +2996,16 @@
           },
           "404": {
             "description": "No such invitation in this organization",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2659,6 +3072,16 @@
           },
           "404": {
             "description": "No such organization in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2735,6 +3158,16 @@
           },
           "422": {
             "description": "The organization has reached its `member_limit`",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -2827,6 +3260,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2876,6 +3319,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -2918,6 +3371,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminRoleNameList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -2980,6 +3443,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3027,6 +3500,16 @@
         "responses": {
           "204": {
             "description": "Removed"
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3074,6 +3557,16 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -3133,6 +3626,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3179,6 +3682,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3209,6 +3722,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -3253,6 +3776,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3291,6 +3824,16 @@
                   "additionalProperties": {
                     "$ref": "#/components/schemas/AdminEmailTemplate"
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -3342,6 +3885,16 @@
           },
           "404": {
             "description": "The realm does not change this template",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -3498,6 +4051,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3591,6 +4154,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3657,6 +4230,16 @@
           },
           "400": {
             "description": "grace_period_secs was not a non-negative integer",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -3732,6 +4315,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3800,6 +4393,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3835,6 +4438,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CrossRealmPolicyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -3893,6 +4506,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -3934,6 +4557,16 @@
           },
           "404": {
             "description": "The policy does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4020,6 +4653,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4062,6 +4705,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminRolePage"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -4130,6 +4783,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4170,6 +4833,16 @@
           },
           "404": {
             "description": "No such role in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4263,6 +4936,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4305,6 +4988,16 @@
           },
           "409": {
             "description": "The role is in use and `cascade` is not set",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4363,6 +5056,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4406,6 +5109,16 @@
           },
           "404": {
             "description": "The session does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4525,6 +5238,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4562,6 +5285,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4630,6 +5363,16 @@
           },
           "409": {
             "description": "`own_account`: an administrator of the system realm cannot disable the own account",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4729,6 +5472,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4764,6 +5517,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminImportUsersAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -4813,6 +5576,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4843,6 +5616,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -4904,6 +5687,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4952,6 +5745,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -4986,6 +5789,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AdminUserPermissionList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -5069,6 +5882,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5125,6 +5948,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5165,6 +5998,16 @@
           },
           "404": {
             "description": "No such user in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5231,6 +6074,16 @@
           },
           "404": {
             "description": "No such user or role in the realm",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5312,6 +6165,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5360,6 +6223,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5416,6 +6289,16 @@
           },
           "default": {
             "description": "An unexpected error response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5495,6 +6378,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5543,6 +6436,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5581,6 +6484,16 @@
           },
           "422": {
             "description": "The URL, the secret or an event is refused",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5628,6 +6541,16 @@
           },
           "404": {
             "description": "The webhook does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5700,6 +6623,16 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
         },
         "security": [
@@ -5731,6 +6664,16 @@
           },
           "404": {
             "description": "The webhook does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -5792,6 +6735,16 @@
                       }
                     }
                   }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -5935,6 +6888,12 @@
         "tags": [
           "OAuthService"
         ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [
           {
             "name": "X-Realm-ID",
@@ -5968,6 +6927,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/v1AuthorizationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "JSON body: the token of the user is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -6215,8 +7184,23 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -6715,6 +7699,7 @@
           "OAuth"
         ],
         "security": [
+          {},
           {
             "bearerAuth": []
           }
@@ -6811,6 +7796,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -6865,6 +7860,16 @@
           },
           "404": {
             "description": "No such consent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -7347,6 +8352,12 @@
         "tags": [
           "OAuthService"
         ],
+        "security": [
+          {},
+          {
+            "bearerAuth": []
+          }
+        ],
         "parameters": [],
         "requestBody": {
           "required": true,
@@ -7370,6 +8381,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/v1AuthorizationResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "JSON body: the token of the user is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -7445,8 +8466,23 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/device_authorization": {
@@ -7805,6 +8841,7 @@
           "OAuth"
         ],
         "security": [
+          {},
           {
             "bearerAuth": []
           }
@@ -7900,6 +8937,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -7953,6 +9000,16 @@
           },
           "404": {
             "description": "No such consent",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -8304,6 +9361,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8314,7 +9381,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "post": {
         "summary": "SCIM create group (realm path)",
@@ -8358,6 +9430,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8368,7 +9450,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/scim/v2/Groups/{id}": {
@@ -8420,6 +9507,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8430,7 +9527,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "put": {
         "summary": "SCIM replace group (realm path)",
@@ -8502,6 +9604,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8512,7 +9624,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "patch": {
         "summary": "SCIM patch group (realm path)",
@@ -8584,6 +9701,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8594,7 +9721,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "summary": "SCIM delete group (realm path)",
@@ -8644,6 +9776,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8654,7 +9796,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/scim/v2/ResourceTypes": {
@@ -8690,6 +9837,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8700,7 +9857,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/scim/v2/Schemas": {
@@ -8736,6 +9898,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8746,7 +9918,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/scim/v2/ServiceProviderConfig": {
@@ -8779,6 +9956,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8789,7 +9976,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/scim/v2/Users": {
@@ -8859,6 +10051,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8869,7 +10071,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "post": {
         "summary": "SCIM create user (realm path)",
@@ -8913,6 +10120,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8923,7 +10140,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/scim/v2/Users/{id}": {
@@ -8975,6 +10197,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -8985,7 +10217,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "put": {
         "summary": "SCIM replace user (realm path)",
@@ -9057,6 +10294,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -9067,7 +10314,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "patch": {
         "summary": "SCIM patch user (realm path)",
@@ -9139,6 +10391,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -9149,7 +10411,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "summary": "SCIM delete user (realm path)",
@@ -9199,6 +10466,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -9209,7 +10486,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       }
     },
     "/realms/{realm_name}/token": {
@@ -9344,6 +10626,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -9375,6 +10667,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -9751,6 +11053,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -9880,6 +11192,16 @@
           },
           "503": {
             "description": "`temporarily_unavailable` \u2014 the KDF admission gate shed the password verification. Retry after the `Retry-After` hint.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -10028,6 +11350,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10125,6 +11457,16 @@
           },
           "403": {
             "description": "The token was issued to a third-party client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -10467,6 +11809,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10477,7 +11829,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "post": {
         "summary": "SCIM create group",
@@ -10521,6 +11878,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10531,7 +11898,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -10584,6 +11956,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10594,7 +11976,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "put": {
         "summary": "SCIM replace group",
@@ -10666,6 +12053,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10676,7 +12073,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "patch": {
         "summary": "SCIM patch group",
@@ -10748,6 +12150,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10758,7 +12170,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "summary": "SCIM delete group",
@@ -10808,6 +12225,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10818,7 +12245,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -10855,6 +12287,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10865,7 +12307,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -10902,6 +12349,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10912,7 +12369,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -10946,6 +12408,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -10956,7 +12428,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -11027,6 +12504,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11037,7 +12524,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "post": {
         "summary": "SCIM create user",
@@ -11081,6 +12573,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11091,7 +12593,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -11144,6 +12651,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11154,7 +12671,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "put": {
         "summary": "SCIM replace user",
@@ -11226,6 +12748,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11236,7 +12768,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "patch": {
         "summary": "SCIM patch user",
@@ -11308,6 +12845,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11318,7 +12865,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "summary": "SCIM delete user",
@@ -11368,6 +12920,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/scim+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScimError"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11378,7 +12940,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "parameters": [
         {
@@ -11515,6 +13082,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11546,6 +13123,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/UserInfo"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -11730,6 +13317,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -11816,6 +13413,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/AatAnswer"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -12015,6 +13622,16 @@
           "204": {
             "description": "Revoked, with every token that is derived from it"
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12130,6 +13747,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12221,6 +13848,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12282,8 +13919,23 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "delete": {
         "operationId": "IdentityAdminService_DeleteAgent",
@@ -12313,8 +13965,23 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          }
+        ]
       },
       "patch": {
         "summary": "Change an agent",
@@ -12420,6 +14087,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12499,6 +14176,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12562,6 +14249,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12621,6 +14318,16 @@
           },
           "403": {
             "description": "The agent is revoked, or its owner is not active",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -12696,6 +14403,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12763,6 +14480,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -12822,6 +14549,16 @@
           },
           "404": {
             "description": "The agent does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -12917,6 +14654,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -13000,6 +14747,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -13071,6 +14828,16 @@
           },
           "404": {
             "description": "The request does not exist, or the caller may not see it",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -13175,6 +14942,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -13266,6 +15043,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -13298,6 +15085,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CrossRealmPolicyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -13343,6 +15140,16 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/CrossRealmPolicy"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
                 }
               }
             }
@@ -13419,6 +15226,16 @@
             "description": "The policy does not exist; the answer has no body",
             "content": {}
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -13448,6 +15265,16 @@
           },
           "404": {
             "description": "The policy does not exist",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -13759,6 +15586,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -13865,6 +15702,16 @@
           },
           "409": {
             "description": "The token was used already",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -14242,6 +16089,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -14372,6 +16229,16 @@
           },
           "503": {
             "description": "`temporarily_unavailable` \u2014 the KDF admission gate shed the password verification. Retry after the `Retry-After` hint.\n",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {
@@ -14521,6 +16388,16 @@
               }
             }
           },
+          "401": {
+            "description": "The token is missing or not valid",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
           "default": {
             "description": "The request was refused",
             "content": {
@@ -14619,6 +16496,16 @@
           },
           "403": {
             "description": "The token was issued to a third-party client",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/rpcStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "The token is missing or not valid",
             "content": {
               "application/json": {
                 "schema": {

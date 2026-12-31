@@ -32,6 +32,7 @@ class IdentityAdminServiceSendPasswordEmail extends \Hearth\Generated\Admin\Runt
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSendPasswordEmailUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1SendPasswordEmailResponse|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -41,6 +42,9 @@ class IdentityAdminServiceSendPasswordEmail extends \Hearth\Generated\Admin\Runt
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\V1SendPasswordEmailResponse', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceSendPasswordEmailUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');

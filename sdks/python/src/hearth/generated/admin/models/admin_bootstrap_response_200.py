@@ -39,6 +39,10 @@ class AdminBootstrapResponse200:
         system_realm_id (str | Unset): The reserved system realm ID (the nil UUID,
             `00000000-0000-0000-0000-000000000000`). Send as the `X-Realm-ID` header
             alongside `system_access_token` for cross-realm admin API calls.
+        totp_secret (str | Unset): TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+            Non-empty **only** on the **first** bootstrap call.
+        admin_totp_secret (str | Unset): TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+            Non-empty **only** on the **first** bootstrap call.
     """
 
     realm_id: str | Unset = UNSET
@@ -49,6 +53,8 @@ class AdminBootstrapResponse200:
     quickstart: str | Unset = UNSET
     system_access_token: str | Unset = UNSET
     system_realm_id: str | Unset = UNSET
+    totp_secret: str | Unset = UNSET
+    admin_totp_secret: str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -67,6 +73,10 @@ class AdminBootstrapResponse200:
         system_access_token = self.system_access_token
 
         system_realm_id = self.system_realm_id
+
+        totp_secret = self.totp_secret
+
+        admin_totp_secret = self.admin_totp_secret
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -87,6 +97,10 @@ class AdminBootstrapResponse200:
             field_dict["system_access_token"] = system_access_token
         if system_realm_id is not UNSET:
             field_dict["system_realm_id"] = system_realm_id
+        if totp_secret is not UNSET:
+            field_dict["totp_secret"] = totp_secret
+        if admin_totp_secret is not UNSET:
+            field_dict["admin_totp_secret"] = admin_totp_secret
 
         return field_dict
 
@@ -109,6 +123,10 @@ class AdminBootstrapResponse200:
 
         system_realm_id = d.pop("system_realm_id", UNSET)
 
+        totp_secret = d.pop("totp_secret", UNSET)
+
+        admin_totp_secret = d.pop("admin_totp_secret", UNSET)
+
         admin_bootstrap_response_200 = cls(
             realm_id=realm_id,
             user_id=user_id,
@@ -118,6 +136,8 @@ class AdminBootstrapResponse200:
             quickstart=quickstart,
             system_access_token=system_access_token,
             system_realm_id=system_realm_id,
+            totp_secret=totp_secret,
+            admin_totp_secret=admin_totp_secret,
         )
 
         admin_bootstrap_response_200.additional_properties = d

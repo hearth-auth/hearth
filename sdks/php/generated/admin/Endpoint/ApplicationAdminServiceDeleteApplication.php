@@ -32,6 +32,7 @@ class ApplicationAdminServiceDeleteApplication extends \Hearth\Generated\Admin\R
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceDeleteApplicationUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -41,6 +42,9 @@ class ApplicationAdminServiceDeleteApplication extends \Hearth\Generated\Admin\R
         $body = (string) $response->getBody();
         if (204 === $status) {
             return null;
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\ApplicationAdminServiceDeleteApplicationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');

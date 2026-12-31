@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.cross_realm_policy_list import CrossRealmPolicyList
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -28,11 +29,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> CrossRealmPolicyList | None:
+) -> CrossRealmPolicyList | RpcStatus | None:
     if response.status_code == 200:
         response_200 = CrossRealmPolicyList.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -42,7 +48,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[CrossRealmPolicyList]:
+) -> Response[CrossRealmPolicyList | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -55,7 +61,7 @@ def sync_detailed(
     realm_id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[CrossRealmPolicyList]:
+) -> Response[CrossRealmPolicyList | RpcStatus]:
     """List the trust policies of a realm
 
      A policy says what an administrator of the system realm may do in this realm. A realm without a
@@ -69,7 +75,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[CrossRealmPolicyList]
+        Response[CrossRealmPolicyList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -87,7 +93,7 @@ def sync(
     realm_id: str,
     *,
     client: AuthenticatedClient,
-) -> CrossRealmPolicyList | None:
+) -> CrossRealmPolicyList | RpcStatus | None:
     """List the trust policies of a realm
 
      A policy says what an administrator of the system realm may do in this realm. A realm without a
@@ -101,7 +107,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        CrossRealmPolicyList
+        CrossRealmPolicyList | RpcStatus
     """
 
     return sync_detailed(
@@ -114,7 +120,7 @@ async def asyncio_detailed(
     realm_id: str,
     *,
     client: AuthenticatedClient,
-) -> Response[CrossRealmPolicyList]:
+) -> Response[CrossRealmPolicyList | RpcStatus]:
     """List the trust policies of a realm
 
      A policy says what an administrator of the system realm may do in this realm. A realm without a
@@ -128,7 +134,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[CrossRealmPolicyList]
+        Response[CrossRealmPolicyList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -144,7 +150,7 @@ async def asyncio(
     realm_id: str,
     *,
     client: AuthenticatedClient,
-) -> CrossRealmPolicyList | None:
+) -> CrossRealmPolicyList | RpcStatus | None:
     """List the trust policies of a realm
 
      A policy says what an administrator of the system realm may do in this realm. A realm without a
@@ -158,7 +164,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        CrossRealmPolicyList
+        CrossRealmPolicyList | RpcStatus
     """
 
     return (

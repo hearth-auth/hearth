@@ -41,6 +41,7 @@ class AdminAddGroupMember extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminGroupMembership
      */
@@ -62,6 +63,9 @@ class AdminAddGroupMember extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         }
         if (is_null($contentType) === false && (413 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

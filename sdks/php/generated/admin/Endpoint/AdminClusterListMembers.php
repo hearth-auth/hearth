@@ -26,6 +26,7 @@ class AdminClusterListMembers extends \Hearth\Generated\Admin\Runtime\Client\Bas
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminClusterMembers
      */
@@ -41,6 +42,9 @@ class AdminClusterListMembers extends \Hearth\Generated\Admin\Runtime\Client\Bas
         }
         if (is_null($contentType) === false && (503 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterListMembersServiceUnavailableException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminClusterError', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterListMembersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

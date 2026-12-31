@@ -24,7 +24,9 @@ class AdminClusterStatus extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterStatusForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterStatusServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterStatusUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminClusterStatus
      */
@@ -35,8 +37,14 @@ class AdminClusterStatus extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminClusterStatus', 'json');
         }
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterStatusForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
         if (is_null($contentType) === false && (503 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterStatusServiceUnavailableException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterStatusUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

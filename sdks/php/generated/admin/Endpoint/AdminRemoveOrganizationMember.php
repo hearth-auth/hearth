@@ -39,6 +39,7 @@ class AdminRemoveOrganizationMember extends \Hearth\Generated\Admin\Runtime\Clie
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberUnauthorizedException
      *
      * @return null
      */
@@ -57,6 +58,9 @@ class AdminRemoveOrganizationMember extends \Hearth\Generated\Admin\Runtime\Clie
         }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

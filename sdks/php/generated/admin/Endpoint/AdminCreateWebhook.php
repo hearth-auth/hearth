@@ -35,6 +35,7 @@ class AdminCreateWebhook extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateWebhookUnprocessableEntityException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateWebhookUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminWebhook
      */
@@ -47,6 +48,9 @@ class AdminCreateWebhook extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
         }
         if (is_null($contentType) === false && (422 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminCreateWebhookUnprocessableEntityException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateWebhookUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

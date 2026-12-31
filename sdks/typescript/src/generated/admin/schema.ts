@@ -2214,6 +2214,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1OAuthClientPage"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -2247,6 +2256,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1OAuthClient"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -2278,6 +2296,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1OAuthClient"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -2306,6 +2333,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description An unexpected error response. */
             default: {
@@ -2342,6 +2378,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1OAuthClient"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -2373,6 +2418,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1OAuthClient"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -2401,6 +2455,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2441,6 +2504,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminVerifyAudit: {
@@ -2463,6 +2535,15 @@ export interface operations {
                         /** Format: int64 */
                         event_count: number;
                     };
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
         };
@@ -2488,6 +2569,15 @@ export interface operations {
                 };
                 content: {
                     "application/octet-stream": string;
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The caller may not back up this realm */
@@ -2565,6 +2655,15 @@ export interface operations {
             };
             /** @description `file` or the signature is missing, the archive cannot be read, or `mode` is not known */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -2692,6 +2791,16 @@ export interface operations {
                          *     alongside `system_access_token` for cross-realm admin API calls.
                          */
                         system_realm_id?: string;
+                        /**
+                         * @description TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+                         *     Non-empty **only** on the **first** bootstrap call.
+                         */
+                        totp_secret?: string;
+                        /**
+                         * @description TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+                         *     Non-empty **only** on the **first** bootstrap call.
+                         */
+                        admin_totp_secret?: string;
                     };
                 };
             };
@@ -2731,6 +2840,24 @@ export interface operations {
                     };
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description Not an administrator of the system realm */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description This node may not start the cluster */
             409: {
                 headers: {
@@ -2767,6 +2894,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminClusterMembers"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description Not a `hearth.admin` of the system realm */
@@ -2820,6 +2956,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminClusterError"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description Not a `hearth.admin` of the system realm */
@@ -2891,6 +3036,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description Not a `hearth.admin` of the system realm */
             403: {
                 headers: {
@@ -2949,6 +3103,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminClusterError"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description Not a `hearth.admin` of the system realm */
@@ -3015,6 +3178,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterError"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description Not a `hearth.admin` of the system realm */
             403: {
                 headers: {
@@ -3073,6 +3245,24 @@ export interface operations {
                     "application/json": components["schemas"]["AdminClusterStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description Not an administrator of the system realm */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description Not in cluster mode, or the node is not ready */
             503: {
                 headers: {
@@ -3119,6 +3309,24 @@ export interface operations {
             };
             /** @description Body is not valid JSON or contains an unknown field */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description Not an administrator of the system realm */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3176,6 +3384,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminGroupPage"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminCreateGroup: {
@@ -3198,6 +3415,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminGroup"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description A group with this slug exists */
@@ -3231,6 +3457,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminGroup"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description No such group in the realm */
             404: {
                 headers: {
@@ -3259,6 +3494,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such group in the realm */
             404: {
@@ -3295,6 +3539,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminGroup"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description No such group in the realm */
             404: {
                 headers: {
@@ -3327,6 +3580,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminGroupMemberPage"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description No such group in the realm */
@@ -3366,6 +3628,15 @@ export interface operations {
             };
             /** @description Invalid member type or id, or `cycle_detected`: the group would contain itself */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -3433,6 +3704,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminAssignGroupRole: {
@@ -3457,6 +3737,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminRoleAssignment"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
@@ -3500,6 +3789,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminOrganizationPage"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminCreateOrganization: {
@@ -3522,6 +3820,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminOrganization"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description Missing `hearth.realm.admin`, or the system realm */
@@ -3555,6 +3862,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminOrganization"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description No such organization in the realm */
             404: {
                 headers: {
@@ -3583,6 +3899,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description Admin privilege ceiling */
             403: {
@@ -3628,6 +3953,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description A member holds admin authority the caller lacks */
             403: {
                 headers: {
@@ -3660,6 +3994,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminOrganizationInvitationPage"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description No such organization in the realm */
@@ -3695,6 +4038,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminOrganizationInvitation"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description No such organization in the realm */
@@ -3745,6 +4097,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description No such invitation in this organization */
             404: {
                 headers: {
@@ -3777,6 +4138,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminOrganizationMemberPage"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description No such organization in the realm */
@@ -3812,6 +4182,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminOrganizationMember"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The user holds admin permissions the caller lacks */
@@ -3871,6 +4250,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description The user holds admin permissions the caller lacks */
             403: {
                 headers: {
@@ -3925,6 +4313,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminOrganizationMember"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description The user holds admin permissions the caller lacks */
             403: {
                 headers: {
@@ -3975,6 +4372,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRoleNameList"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminAddAdditionalRole: {
@@ -3999,6 +4405,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
@@ -4049,6 +4464,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminListPermissions: {
@@ -4074,6 +4498,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     IdentityAdminService_ListRealms: {
@@ -4095,6 +4528,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["v1RealmPage"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description An unexpected error response. */
@@ -4128,6 +4570,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1Realm"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -4156,6 +4607,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description An unexpected error response. */
             default: {
@@ -4188,6 +4648,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRealmBranding"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminListRealmEmailTemplates: {
@@ -4212,6 +4681,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminGetRealmEmailTemplate: {
@@ -4233,6 +4711,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminEmailTemplate"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The realm does not change this template */
@@ -4301,6 +4788,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description Not a system-realm admin with `hearth.realm.admin` */
             403: {
                 headers: {
@@ -4366,6 +4862,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description The caller is not a system-realm admin */
             403: {
                 headers: {
@@ -4422,6 +4927,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     IdentityAdminService_SuspendRealm: {
@@ -4442,6 +4956,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["v1Realm"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description Not a system-realm hearth.realm.admin, the target is the system realm, or the target's trust policy refuses the crossing */
@@ -4493,6 +5016,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1Realm"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description Not a system-realm hearth.realm.admin, or the target's trust policy refuses the crossing */
             403: {
                 headers: {
@@ -4542,6 +5074,15 @@ export interface operations {
                     "application/json": components["schemas"]["CrossRealmPolicyList"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminCreateCrossRealmPolicy: {
@@ -4570,6 +5111,15 @@ export interface operations {
             };
             /** @description `source_realm_id` is not the system realm, or `expires_in_secs` is too large */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4606,6 +5156,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The policy does not exist */
             404: {
@@ -4655,6 +5214,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminListRoles: {
@@ -4676,6 +5244,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminRolePage"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
         };
@@ -4704,6 +5281,15 @@ export interface operations {
             };
             /** @description Invalid name, permission or parent role */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4751,6 +5337,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRole"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description No such role in the realm */
             404: {
                 headers: {
@@ -4782,6 +5377,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such role in the realm */
             404: {
@@ -4829,6 +5433,15 @@ export interface operations {
             };
             /** @description Invalid field, or `cycle_detected`: the role would inherit from itself */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4897,6 +5510,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminRoleMemberPage"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminRevokeSession: {
@@ -4919,6 +5541,15 @@ export interface operations {
             };
             /** @description The session ID is not valid */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -4978,6 +5609,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -5009,6 +5649,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["v1User"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description An unexpected error response. */
@@ -5046,6 +5695,15 @@ export interface operations {
             };
             /** @description The operation is not known, or a user ID is not valid. Nothing was changed */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5111,6 +5769,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminImportUsers: {
@@ -5135,6 +5802,15 @@ export interface operations {
                     "application/json": components["schemas"]["AdminImportUsersAnswer"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     IdentityAdminService_GetUser: {
@@ -5155,6 +5831,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["v1User"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description An unexpected error response. */
@@ -5185,6 +5870,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description An unexpected error response. */
             default: {
@@ -5221,6 +5915,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1User"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -5253,6 +5956,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1SendPasswordEmailResponse"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -5282,6 +5994,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminUserPermissionList"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
         };
@@ -5319,6 +6040,15 @@ export interface operations {
             };
             /** @description The user is not a member of the organization that `org_id` names */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5367,6 +6097,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description Admin privilege ceiling */
             403: {
                 headers: {
@@ -5396,6 +6135,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminRoleAssignmentList"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description No such user in the realm */
@@ -5435,6 +6183,15 @@ export interface operations {
             };
             /** @description The user is not a member of the organization that `org_id` names */
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -5496,6 +6253,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description The user does not exist */
             404: {
                 headers: {
@@ -5529,6 +6295,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1ListUserConsentsResponse"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -5560,6 +6335,15 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description An unexpected error response. */
             default: {
@@ -5598,6 +6382,15 @@ export interface operations {
                     "application/json": components["schemas"]["v1ResolveEffectivePermissionsResponse"];
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description An unexpected error response. */
             default: {
                 headers: {
@@ -5631,6 +6424,15 @@ export interface operations {
                     };
                 };
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminCreateWebhook: {
@@ -5653,6 +6455,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminWebhook"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The URL, the secret or an event is refused */
@@ -5684,6 +6495,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminWebhook"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The webhook does not exist */
@@ -5719,6 +6539,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["AdminWebhook"];
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description The webhook does not exist */
@@ -5759,6 +6588,15 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
             /** @description The webhook does not exist */
             404: {
                 headers: {
@@ -5792,6 +6630,15 @@ export interface operations {
                     "application/json": {
                         deliveries: components["schemas"]["AdminWebhookDelivery"][];
                     };
+                };
+            };
+            /** @description The token is missing or not valid */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
         };

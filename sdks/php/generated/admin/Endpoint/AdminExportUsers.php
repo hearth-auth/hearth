@@ -57,6 +57,7 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminUserExport
      */
@@ -69,6 +70,9 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         }
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

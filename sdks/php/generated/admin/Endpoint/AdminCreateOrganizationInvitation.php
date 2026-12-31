@@ -41,6 +41,7 @@ class AdminCreateOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitation
      */
@@ -59,6 +60,9 @@ class AdminCreateOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
         }
         if (is_null($contentType) === false && (429 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

@@ -1354,3 +1354,72 @@ async fn on_a_cluster_the_members_routes_match_the_spec() {
     f.assert_no_mismatch();
     cluster.shutdown();
 }
+
+fn body_without_a_token(path: &str) -> Value {
+    if path.ends_with("/v1/tools/invoke") {
+        json!({ "tool": "search" })
+    } else if path.ends_with("/webauthn/register/complete") {
+        json!({ "client_data_json": "x", "attestation_object": "x", "origin": "https://a.example" })
+    } else {
+        json!({})
+    }
+}
+
+#[tokio::test]
+async fn a_call_without_a_token_is_refused_where_the_spec_asks_for_one() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = CreateRealmRequest {
+        name: "no-token".to_string(),
+        config: None,
+    };
+    let realm = h.identity().create_realm(&realm).expect("create realm");
+    let app = full_router(&h);
+    let spec = Spec::merged();
+    let mut wrong = Vec::new();
+    let calls = documented_routes(&spec).into_iter().zip(0x7f00_0001_u32..);
+    for (((method, _), path), client) in calls {
+        let op = &spec.0["paths"][&path][method.to_ascii_lowercase()];
+        let ways = op["security"].as_array().map_or(&[][..], Vec::as_slice);
+        let names_a_token = ways.iter().any(|way| way.get("bearerAuth").is_some());
+        let without_one = ways.iter().any(|way| way.get("bearerAuth").is_none());
+        let uri = path
+            .replace("{realm_name}", realm.name())
+            .replace("{realm}", realm.name());
+        let uri = fill_params(&uri, &uuid::Uuid::from_u128(1).to_string());
+        let media = op["requestBody"]["content"]
+            .as_object()
+            .map_or(vec![JSON], |all| all.keys().map(String::as_str).collect());
+        for media in media {
+            let body = match media {
+                JSON => body_without_a_token(&path).to_string(),
+                _ => String::new(),
+            };
+            let req = Request::builder()
+                .method(method.as_str())
+                .uri(&uri)
+                .header("content-type", media)
+                .header("x-realm-id", realm.id().as_uuid().to_string())
+                .extension(ConnectInfo(SocketAddr::from((Ipv4Addr::from(client), 9))))
+                .body(Body::from(body))
+                .expect("request");
+            let resp = app.clone().oneshot(req).await.expect("oneshot");
+            let asks_for_the_client = resp
+                .headers()
+                .get("www-authenticate")
+                .is_some_and(|v| v.as_bytes().starts_with(b"Basic"));
+            let status = resp.status().as_u16();
+            let refused = status == 401 && !asks_for_the_client;
+            let must_be_refused = names_a_token && !without_one;
+            if (refused && !names_a_token) || (must_be_refused && !refused) {
+                wrong.push(format!(
+                    "{method} {path} ({media}): {status} without a token, `security`: {}",
+                    op["security"]
+                ));
+            }
+            if refused && op["responses"].get("401").is_none() {
+                wrong.push(format!("{method} {path}: 401 is not documented"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
+}

@@ -36,6 +36,7 @@ class AdminRevokeOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationUnauthorizedException
      *
      * @return null
      */
@@ -48,6 +49,9 @@ class AdminRevokeOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

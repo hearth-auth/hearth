@@ -36,9 +36,11 @@ class AdminClusterTransferLeadership extends \Hearth\Generated\Admin\Runtime\Cli
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipUnprocessableEntityException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminClusterTransferLeadershipPostResponse200
      */
@@ -52,6 +54,9 @@ class AdminClusterTransferLeadership extends \Hearth\Generated\Admin\Runtime\Cli
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
         if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
@@ -60,6 +65,9 @@ class AdminClusterTransferLeadership extends \Hearth\Generated\Admin\Runtime\Cli
         }
         if (is_null($contentType) === false && (503 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipServiceUnavailableException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

@@ -321,6 +321,32 @@ def add_realm_header(paths: dict, prefixes: list) -> dict:
     return paths
 
 
+def add_bearer_auth(paths: dict, prefixes: list) -> dict:
+    """Mark each operation that needs a bearer token, and document its 401.
+
+    `prefixes` name the paths that need one although their operations do not
+    say so. Fails when a prefix matches no path.
+    """
+    unused = set(prefixes)
+    for path, item in paths.items():
+        served = path.removeprefix("/realms/{realm_name}")
+        below = [p for p in prefixes if served == p or served.startswith(p + "/")]
+        unused.difference_update(below)
+        for op in item.values():
+            if not isinstance(op, dict):
+                continue
+            if below:
+                op.setdefault("security", [{"bearerAuth": []}])
+            ways = op.get("security")
+            if ways and all("bearerAuth" in way for way in ways):
+                op["responses"].setdefault(
+                    "401", {"description": "The token is missing or not valid"}
+                )
+    if unused:
+        sys.exit(f"x-hearth-bearer-paths: no path under {sorted(unused)}")
+    return paths
+
+
 def add_error_bodies(paths: dict, plain: list) -> dict:
     """Give every documented refusal without a body the common error schema.
 
@@ -400,6 +426,9 @@ def main() -> None:
     )
     merged_paths = add_realm_header(
         merged_paths, supplement.get("x-hearth-realm-header-paths") or []
+    )
+    merged_paths = add_bearer_auth(
+        merged_paths, supplement.get("x-hearth-bearer-paths") or []
     )
     merged_paths = add_error_bodies(
         merged_paths, supplement.get("x-hearth-no-error-body") or []

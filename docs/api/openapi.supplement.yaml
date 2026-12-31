@@ -118,6 +118,13 @@ x-hearth-realm-forms:
   /scim/v2/ResourceTypes: {get: scimRealmResourceTypes}
   /scim/v2/Schemas: {get: scimRealmSchemas}
 
+# Paths that need a bearer token, each with the paths below it and the realm
+# forms, where the operation does not say so itself.
+x-hearth-bearer-paths:
+  - /clients
+  - /scim/v2
+  - /v1/agents
+
 # Paths outside `/admin` that need the `X-Realm-ID` header, each with the paths
 # below it.
 x-hearth-realm-header-paths:
@@ -1307,8 +1314,7 @@ paths:
           that is missing or not valid gets `allowed: false`, not a 401.
       operationId: oauthDecide
       tags: [OAuth]
-      security:
-        - bearerAuth: []
+      security: [{}, {bearerAuth: []}]
       requestBody:
         required: true
         content:
@@ -1416,6 +1422,7 @@ paths:
         token of a user issues a code for that user at once.
       operationId: OAuthService_Authorize
       tags: [OAuthService]
+      security: [{}, {bearerAuth: []}]
       parameters:
         - {name: X-Realm-ID, in: header, schema: {type: string, format: uuid}, description: The ID of the realm; the JSON form needs it}
       requestBody:
@@ -1428,6 +1435,7 @@ paths:
           description: The code, for a JSON body
           content:
             application/json: {schema: {$ref: '#/components/schemas/v1AuthorizationResponse'}}
+        "401": {description: "JSON body: the token of the user is missing or not valid"}
         "303": *to_sign_in
 
   # ── Token endpoint (RFC 6749) ────────────────────────────────────────────
@@ -2020,7 +2028,7 @@ paths:
         from the first bootstrap call.
       operationId: adminBootstrap
       tags: [Admin]
-      security: []
+      security: [{}, {bearerAuth: []}]
       responses:
         "200":
           description: Bootstrap result with dev-realm and system-realm admin tokens
@@ -2071,6 +2079,16 @@ paths:
                       The reserved system realm ID (the nil UUID,
                       `00000000-0000-0000-0000-000000000000`). Send as the `X-Realm-ID` header
                       alongside `system_access_token` for cross-realm admin API calls.
+                  totp_secret:
+                    type: string
+                    description: |
+                      TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+                      Non-empty **only** on the **first** bootstrap call.
+                  admin_totp_secret:
+                    type: string
+                    description: |
+                      TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+                      Non-empty **only** on the **first** bootstrap call.
         "404":
           description: Endpoint not available in production mode.
 
@@ -2782,6 +2800,8 @@ paths:
           description: Cluster bootstrapped
           content:
             application/json: {schema: {type: object, required: [node_id, term, leader_id], properties: {node_id: {type: integer, format: int64}, term: {type: integer, format: int64}, leader_id: {type: integer, format: int64, nullable: true}}}}
+        "403":
+          description: Not an administrator of the system realm
         "409":
           description: This node may not start the cluster
         "503":
@@ -2808,6 +2828,8 @@ paths:
           description: Cluster status
           content:
             application/json: {schema: {$ref: '#/components/schemas/AdminClusterStatus'}}
+        "403":
+          description: Not an administrator of the system realm
         "503":
           description: Not in cluster mode, or the node is not ready
 
@@ -2835,6 +2857,8 @@ paths:
             application/json: {schema: {type: object, required: [new_leader_id, exact_target], properties: {new_leader_id: {type: integer, format: int64}, exact_target: {type: boolean, deprecated: true}}}}
         "400":
           description: Body is not valid JSON or contains an unknown field
+        "403":
+          description: Not an administrator of the system realm
         "409":
           description: This node is not the leader, or it is already stepping down
         "422":

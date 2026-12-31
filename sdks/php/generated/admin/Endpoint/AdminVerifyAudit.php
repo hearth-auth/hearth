@@ -24,6 +24,7 @@ class AdminVerifyAudit extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminVerifyAuditUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminAuditVerifyPostResponse200
      */
@@ -33,6 +34,9 @@ class AdminVerifyAudit extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminAuditVerifyPostResponse200', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminVerifyAuditUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

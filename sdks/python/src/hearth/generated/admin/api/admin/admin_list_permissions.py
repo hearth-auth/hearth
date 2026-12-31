@@ -11,6 +11,7 @@ from ... import errors
 from ...models.admin_list_permissions_response_200 import (
     AdminListPermissionsResponse200,
 )
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -26,11 +27,16 @@ def _get_kwargs() -> dict[str, Any]:
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminListPermissionsResponse200 | None:
+) -> AdminListPermissionsResponse200 | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminListPermissionsResponse200.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -40,7 +46,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminListPermissionsResponse200]:
+) -> Response[AdminListPermissionsResponse200 | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -52,7 +58,7 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient,
-) -> Response[AdminListPermissionsResponse200]:
+) -> Response[AdminListPermissionsResponse200 | RpcStatus]:
     """List the realm's permission registry
 
     Raises:
@@ -60,7 +66,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminListPermissionsResponse200]
+        Response[AdminListPermissionsResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs()
@@ -75,7 +81,7 @@ def sync_detailed(
 def sync(
     *,
     client: AuthenticatedClient,
-) -> AdminListPermissionsResponse200 | None:
+) -> AdminListPermissionsResponse200 | RpcStatus | None:
     """List the realm's permission registry
 
     Raises:
@@ -83,7 +89,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminListPermissionsResponse200
+        AdminListPermissionsResponse200 | RpcStatus
     """
 
     return sync_detailed(
@@ -94,7 +100,7 @@ def sync(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient,
-) -> Response[AdminListPermissionsResponse200]:
+) -> Response[AdminListPermissionsResponse200 | RpcStatus]:
     """List the realm's permission registry
 
     Raises:
@@ -102,7 +108,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminListPermissionsResponse200]
+        Response[AdminListPermissionsResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs()
@@ -115,7 +121,7 @@ async def asyncio_detailed(
 async def asyncio(
     *,
     client: AuthenticatedClient,
-) -> AdminListPermissionsResponse200 | None:
+) -> AdminListPermissionsResponse200 | RpcStatus | None:
     """List the realm's permission registry
 
     Raises:
@@ -123,7 +129,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminListPermissionsResponse200
+        AdminListPermissionsResponse200 | RpcStatus
     """
 
     return (

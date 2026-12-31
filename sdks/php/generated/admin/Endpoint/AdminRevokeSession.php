@@ -34,6 +34,7 @@ class AdminRevokeSession extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeSessionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeSessionNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeSessionUnauthorizedException
      *
      * @return null
      */
@@ -49,6 +50,9 @@ class AdminRevokeSession extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRevokeSessionNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRevokeSessionUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

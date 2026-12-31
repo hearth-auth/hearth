@@ -10,6 +10,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceListApplicationsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1OAuthClientPage|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -20,6 +21,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param null|\Hearth\Generated\Admin\Model\V1RegisterClientRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceCreateApplicationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1OAuthClient|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -30,6 +32,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $clientId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceDeleteApplicationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -40,6 +43,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $clientId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceGetApplicationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1OAuthClient|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -51,6 +55,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $clientId
      * @param null|\Hearth\Generated\Admin\Model\V1UpdateClientRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceUpdateApplicationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1OAuthClient|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -61,6 +66,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $clientId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\ApplicationAdminServiceRegenerateApplicationSecretUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1OAuthClient|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -71,6 +77,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminUnassignRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -89,6 +96,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListAuditEventsBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListAuditEventsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminAuditEventList : \Psr\Http\Message\ResponseInterface)
      */
@@ -98,6 +106,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminVerifyAuditUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminAuditVerifyPostResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -117,6 +126,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateTooManyRequestsException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupCreateUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -141,6 +151,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreTooManyRequestsException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreServiceUnavailableException
      * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreInsufficientStorageException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBackupRestoreUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRestoreAnswer : \Psr\Http\Message\ResponseInterface)
      */
@@ -160,8 +171,10 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterBootstrapForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterBootstrapConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterBootstrapServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterBootstrapUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterBootstrapPostResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -173,6 +186,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterListMembersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
      */
@@ -189,6 +203,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberRequestEntityTooLargeException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMember : \Psr\Http\Message\ResponseInterface)
      */
@@ -204,6 +219,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterRemoveMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
      */
@@ -219,6 +235,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterPromoteMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
      */
@@ -236,6 +253,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberRequestEntityTooLargeException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterReplaceMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterMembers : \Psr\Http\Message\ResponseInterface)
      */
@@ -245,7 +263,9 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterStatusForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterStatusServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterStatusUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -258,9 +278,11 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminClusterTransferLeadershipPostBody $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipUnprocessableEntityException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterTransferLeadershipUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminClusterTransferLeadershipPostResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -275,6 +297,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListGroupsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroupPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -286,6 +309,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminCreateGroupRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateGroupConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateGroupUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroup : \Psr\Http\Message\ResponseInterface)
      */
@@ -297,6 +321,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteGroupNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteGroupUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -308,6 +333,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminGetGroupNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetGroupUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroup : \Psr\Http\Message\ResponseInterface)
      */
@@ -321,6 +347,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminUpdateGroupRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateGroupNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateGroupUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroup : \Psr\Http\Message\ResponseInterface)
      */
@@ -336,6 +363,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListGroupMembersNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListGroupMembersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroupMemberPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -351,6 +379,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminGroupMembership : \Psr\Http\Message\ResponseInterface)
      */
@@ -366,6 +395,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -380,6 +410,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignGroupRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignGroupRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignGroupRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRoleAssignment : \Psr\Http\Message\ResponseInterface)
      */
@@ -394,6 +425,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -406,6 +438,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminCreateOrganizationRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganization : \Psr\Http\Message\ResponseInterface)
      */
@@ -418,6 +451,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -429,6 +463,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminGetOrganizationNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetOrganizationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganization : \Psr\Http\Message\ResponseInterface)
      */
@@ -443,6 +478,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganization : \Psr\Http\Message\ResponseInterface)
      */
@@ -459,6 +495,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationInvitationsNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationInvitationsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitationPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -474,6 +511,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitation : \Psr\Http\Message\ResponseInterface)
      */
@@ -486,6 +524,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $invitationId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -502,6 +541,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationMemberPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -518,6 +558,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnprocessableEntityException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationMember : \Psr\Http\Message\ResponseInterface)
      */
@@ -533,6 +574,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -548,6 +590,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationMember : \Psr\Http\Message\ResponseInterface)
      */
@@ -559,6 +602,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $userId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListAdditionalRolesUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRoleNameList : \Psr\Http\Message\ResponseInterface)
      */
@@ -575,6 +619,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -588,6 +633,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $userId
      * @param string $roleName
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveAdditionalRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -597,6 +643,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListPermissionsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminPermissionsGetResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -610,6 +657,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceListRealmsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1RealmPage|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -620,6 +668,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceDeleteRealmUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -630,6 +679,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceGetRealmUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1Realm|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -640,6 +690,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetRealmBrandingUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmBranding : \Psr\Http\Message\ResponseInterface)
      */
@@ -650,6 +701,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListRealmEmailTemplatesUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -662,6 +714,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $kind
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminGetRealmEmailTemplateNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetRealmEmailTemplateUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminEmailTemplate : \Psr\Http\Message\ResponseInterface)
      */
@@ -677,6 +730,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -694,6 +748,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmsIdReplaceSamlKeyPostResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -709,6 +764,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmsIdRotateSigningKeyPostResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -723,6 +779,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmConflictException
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSuspendRealmUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1Realm : \Psr\Http\Message\ResponseInterface)
      */
@@ -737,6 +794,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmConflictException
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1Realm : \Psr\Http\Message\ResponseInterface)
      */
@@ -748,6 +806,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
      * @param string $realmId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListCrossRealmPoliciesUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\CrossRealmPolicyList : \Psr\Http\Message\ResponseInterface)
      */
@@ -761,6 +820,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateCrossRealmPolicyUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\CrossRealmPolicy : \Psr\Http\Message\ResponseInterface)
      */
@@ -773,6 +833,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $policyId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -786,6 +847,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminRealmsRealmIdUsersUserIdRequiredActionsPatchBody $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminPatchUserRequiredActionsBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminPatchUserRequiredActionsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1User : \Psr\Http\Message\ResponseInterface)
      */
@@ -800,6 +862,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListRolesUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRolePage : \Psr\Http\Message\ResponseInterface)
      */
@@ -813,6 +876,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -828,6 +892,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRoleConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -839,6 +904,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminGetRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -856,6 +922,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)
      */
@@ -870,6 +937,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListRoleMembersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRoleMemberPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -882,6 +950,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeSessionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeSessionNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeSessionUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -902,6 +971,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceListUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceListUsersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1UserPage|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -912,6 +982,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param null|\Hearth\Generated\Admin\Model\V1CreateUserRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceCreateUserUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1User|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -926,6 +997,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminBulkUsersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminBulkUsersAnswer : \Psr\Http\Message\ResponseInterface)
      */
@@ -944,6 +1016,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param array $accept Accept content header application/json|application/x-ndjson
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminUserExport : \Psr\Http\Message\ResponseInterface)
      */
@@ -955,6 +1028,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * Creates one user for each entry. An entry that fails gets an error in `results`, and the other entries continue. A request takes at most 10,000 entries and a body of at most 16 MiB; the import checks the admin token before it reads the body.
      * @param null|\Hearth\Generated\Admin\Model\AdminImportUsersRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminImportUsersUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminImportUsersAnswer : \Psr\Http\Message\ResponseInterface)
      */
@@ -965,6 +1039,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceDeleteUserUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -975,6 +1050,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceGetUserUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1User|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -986,6 +1062,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param null|\Hearth\Generated\Admin\Model\V1UpdateUserRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceUpdateUserUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1User|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -996,6 +1073,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id The user's ID.
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceSendPasswordEmailUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1SendPasswordEmailResponse|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -1006,6 +1084,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     /**
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListUserPermissionsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminUserPermissionList : \Psr\Http\Message\ResponseInterface)
      */
@@ -1021,6 +1100,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGrantUserPermissionUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminUserPermission : \Psr\Http\Message\ResponseInterface)
      */
@@ -1037,6 +1117,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -1048,6 +1129,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRoleAssignmentList : \Psr\Http\Message\ResponseInterface)
      */
@@ -1063,6 +1145,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAssignUserRoleUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRoleAssignment : \Psr\Http\Message\ResponseInterface)
      */
@@ -1079,6 +1162,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListUserSessionsBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminListUserSessionsNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListUserSessionsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminSessionPage : \Psr\Http\Message\ResponseInterface)
      */
@@ -1092,6 +1176,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "realm_id"?: string,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\RbacAdminServiceListUserConsentsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1ListUserConsentsResponse|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -1106,6 +1191,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "realm_id"?: string,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\RbacAdminServiceRevokeConsentUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -1121,6 +1207,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "scope"?: string, //optional; empty means no narrowing
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\RbacAdminServiceResolveEffectivePermissionsUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\V1ResolveEffectivePermissionsResponse|\Hearth\Generated\Admin\Model\RpcStatus : \Psr\Http\Message\ResponseInterface)
      */
@@ -1133,6 +1220,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "enabled_only"?: bool,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListWebhooksUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminWebhooksGetResponse200 : \Psr\Http\Message\ResponseInterface)
      */
@@ -1144,6 +1232,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param null|\Hearth\Generated\Admin\Model\AdminCreateWebhookRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateWebhookUnprocessableEntityException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateWebhookUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminWebhook : \Psr\Http\Message\ResponseInterface)
      */
@@ -1155,6 +1244,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteWebhookNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteWebhookUnauthorizedException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -1166,6 +1256,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $id
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminGetWebhookNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetWebhookUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminWebhook : \Psr\Http\Message\ResponseInterface)
      */
@@ -1179,6 +1270,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateWebhookNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateWebhookUnprocessableEntityException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateWebhookUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminWebhook : \Psr\Http\Message\ResponseInterface)
      */
@@ -1192,6 +1284,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "limit"?: int,
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListWebhookDeliveriesUnauthorizedException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminWebhooksIdDeliveriesGetResponse200 : \Psr\Http\Message\ResponseInterface)
      */

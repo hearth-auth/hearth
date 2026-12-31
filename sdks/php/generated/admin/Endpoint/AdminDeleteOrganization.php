@@ -34,6 +34,7 @@ class AdminDeleteOrganization extends \Hearth\Generated\Admin\Runtime\Client\Bas
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationUnauthorizedException
      *
      * @return null
      */
@@ -46,6 +47,9 @@ class AdminDeleteOrganization extends \Hearth\Generated\Admin\Runtime\Client\Bas
         }
         if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

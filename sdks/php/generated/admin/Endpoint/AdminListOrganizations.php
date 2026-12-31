@@ -45,6 +45,7 @@ class AdminListOrganizations extends \Hearth\Generated\Admin\Runtime\Client\Base
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminOrganizationPage
      */
@@ -54,6 +55,9 @@ class AdminListOrganizations extends \Hearth\Generated\Admin\Runtime\Client\Base
         $body = (string) $response->getBody();
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminOrganizationPage', 'json');
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListOrganizationsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array

@@ -36,6 +36,7 @@ class AdminGetRealmEmailTemplate extends \Hearth\Generated\Admin\Runtime\Client\
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminGetRealmEmailTemplateNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminGetRealmEmailTemplateUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminEmailTemplate
      */
@@ -48,6 +49,9 @@ class AdminGetRealmEmailTemplate extends \Hearth\Generated\Admin\Runtime\Client\
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminGetRealmEmailTemplateNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminGetRealmEmailTemplateUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
