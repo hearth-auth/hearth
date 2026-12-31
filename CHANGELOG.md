@@ -20,6 +20,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 ### Fixed
 
 - The webhook routes of the admin API answer `503` with `Retry-After` and `HEARTH_CLUSTER_UNAVAILABLE`, `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` or `HEARTH_DISK_FULL` when the server cannot store a change for the moment. They answered `500`.
+- When a change was made but its audit event has to wait, the answer is `503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. It could be `HEARTH_CLUSTER_UNAVAILABLE` or `HEARTH_DISK_FULL`, which say that nothing was written.
 - **Cluster:** a write of up to 4 MiB reaches a follower over a slow link. It was sent again and again without end, and nothing after it was copied.
 - **Cluster:** a leader waits before it tries an unreachable node again, also with a snapshot. It tried about 260 times per second, which used most of a processor core and filled the log.
 - **Cluster:** the failed sign-ins that a node counts stay its own when it gets a snapshot. The counts of another node replaced them.

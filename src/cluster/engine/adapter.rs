@@ -56,7 +56,7 @@ impl ClusterStorageAdapter {
         self.max_writes_in_flight.saturating_mul(2)
     }
 
-    fn single_node_write<T>(
+    fn single_node_write<T: Answered>(
         &self,
         stores: bool,
         write: impl FnOnce(&EmbeddedStorageEngine) -> Result<T, crate::storage::StorageError>,
@@ -64,7 +64,7 @@ impl ClusterStorageAdapter {
         self.single_node_write_below(self.max_writes_in_flight, stores, write)
     }
 
-    fn single_node_write_below<T>(
+    fn single_node_write_below<T: Answered>(
         &self,
         ceiling: usize,
         stores: bool,
@@ -86,7 +86,7 @@ impl ClusterStorageAdapter {
             )));
         };
         let written = tokio::task::block_in_place(|| write(&self.engine.inner));
-        if written.is_ok() {
+        if written.as_ref().is_ok_and(Answered::has_written) {
             WriteTrace::note_write();
         }
         Some(written)
@@ -190,8 +190,44 @@ pub fn is_not_leader(err: &crate::storage::StorageError) -> bool {
     )
 }
 
-fn write_answer<T>(answer: Result<T, ClusterError>) -> Result<T, crate::storage::StorageError> {
-    if answer.is_ok() {
+pub(super) trait Answered {
+    fn has_written(&self) -> bool {
+        true
+    }
+}
+
+impl Answered for () {}
+impl Answered for u64 {}
+impl Answered for StorageDurabilityHandle {}
+
+impl Answered for bool {
+    fn has_written(&self) -> bool {
+        *self
+    }
+}
+
+impl Answered for Option<StorageDurabilityHandle> {
+    fn has_written(&self) -> bool {
+        self.is_some()
+    }
+}
+
+impl Answered for InTimeWrite {
+    fn has_written(&self) -> bool {
+        matches!(self, Self::Written)
+    }
+}
+
+impl Answered for LeaderChain {
+    fn has_written(&self) -> bool {
+        matches!(self, Self::Written(_))
+    }
+}
+
+pub(super) fn write_answer<T: Answered>(
+    answer: Result<T, ClusterError>,
+) -> Result<T, crate::storage::StorageError> {
+    if answer.as_ref().is_ok_and(Answered::has_written) {
         WriteTrace::note_write();
     }
     answer.map_err(cluster_to_storage_err)
@@ -518,9 +554,6 @@ impl StorageEngine for ClusterStorageAdapter {
                 .runtime()
                 .block_on(self.engine.chain_on_leader(&write))
         });
-        if matches!(chained, Ok(LeaderChain::NoCluster | LeaderChain::ThisNode)) {
-            return chained.map_err(cluster_to_storage_err);
-        }
         write_answer(chained)
     }
 

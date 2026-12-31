@@ -145,7 +145,12 @@ impl StorageError {
             Self::ClusterWriteOutcomeUnknown { .. } => Some(RetryClass::OutcomeUnknown),
             Self::DiskFull => Some(RetryClass::DiskFull),
             Self::RequestRepeated => Some(RetryClass::Repeated),
-            Self::AfterChange(e) => e.retry_class(),
+            Self::AfterChange(e) => match e.retry_class() {
+                Some(RetryClass::Unavailable | RetryClass::DiskFull) => {
+                    Some(RetryClass::OutcomeUnknown)
+                }
+                class => class,
+            },
             _ => None,
         }
     }

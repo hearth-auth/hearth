@@ -15,10 +15,10 @@ pub enum AuditError {
 
 impl AuditError {
     pub(super) fn chain_busy() -> Self {
-        Self::from(crate::storage::StorageError::ClusterUnavailable {
-            cause: crate::storage::ClusterUnavailableCause::LeaderBusy,
-            reason: "other nodes kept changing the audit chain; nothing was written".to_string(),
-        })
+        Self::from(crate::storage::WriteTrace::unavailable(
+            crate::storage::ClusterUnavailableCause::LeaderBusy,
+            "other nodes kept changing the audit chain".to_string(),
+        ))
     }
 
     pub(crate) fn into_storage(self) -> crate::storage::StorageError {
@@ -113,6 +113,17 @@ mod tests {
             reason: "test".to_string(),
         };
         let _: &dyn std::error::Error = &err;
+    }
+
+    #[test]
+    fn a_busy_chain_says_that_the_request_already_wrote() {
+        use crate::storage::{RetryClass, WriteTrace};
+        let class = || AuditError::chain_busy().into_storage().retry_class();
+        WriteTrace::default().during(|| {
+            assert_eq!(class(), Some(RetryClass::Unavailable));
+            WriteTrace::note_write();
+            assert_eq!(class(), Some(RetryClass::OutcomeUnknown));
+        });
     }
 
     #[test]
