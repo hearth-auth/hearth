@@ -657,6 +657,9 @@ const assignments = await admin.listUserRoles(userId); // direct ones, not throu
 await admin.unassignRole(assignment.id);
 ```
 
+Only a role that was made with `scope_kind: "organization"` or `"any"` (in `createRole`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 Organizations and a member's extra organization roles:
 
 ```typescript

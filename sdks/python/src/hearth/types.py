@@ -293,7 +293,7 @@ class Role(BaseModel):
     permissions: list[str] = []
     #: Names of the roles this role inherits from.
     parent_roles: list[str] = []
-    #: ``realm`` or ``org``.
+    #: ``realm``, ``organization`` or ``any``.
     scope_kind: str | None = None
     status: str | None = None
     #: Declared in ``hearth.yaml`` (read-only through the API).
@@ -311,6 +311,9 @@ class CreateRoleRequest(BaseModel):
     description: str | None = None
     permissions: list[str] | None = None
     parent_roles: list[str] | None = None
+    #: Where the role can be assigned: ``realm`` (the default), ``organization``
+    #: or ``any``.
+    scope_kind: str | None = None
 
 
 class UpdateRoleRequest(BaseModel):
@@ -320,6 +323,8 @@ class UpdateRoleRequest(BaseModel):
     description: str | None = None
     permissions: list[str] | None = None
     parent_roles: list[str] | None = None
+    #: ``realm``, ``organization`` or ``any``.
+    scope_kind: str | None = None
 
 
 class RoleSubject(BaseModel):

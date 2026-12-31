@@ -5,7 +5,13 @@ import json
 import httpx
 import pytest
 
-from hearth import AdminClient, AssignUserRoleRequest, HearthError
+from hearth import (
+    AdminClient,
+    AssignUserRoleRequest,
+    CreateRoleRequest,
+    HearthError,
+    UpdateRoleRequest,
+)
 
 BASE = "https://auth.example.com"
 REALM = "11111111-1111-1111-1111-111111111111"
@@ -69,3 +75,22 @@ def test_unassign_role(respx_mock):
 
     assert _admin().unassign_role(ASSIGNMENT["id"]) is None
     assert route.called
+
+
+def test_a_role_for_organizations(respx_mock):
+    role = {"id": ROLE, "name": "billing", "scope_kind": "organization"}
+    made = respx_mock.post(f"{BASE}/admin/roles").mock(
+        return_value=httpx.Response(201, json=role)
+    )
+    changed = respx_mock.patch(f"{BASE}/admin/roles/{ROLE}").mock(
+        return_value=httpx.Response(200, json={**role, "scope_kind": "any"})
+    )
+
+    request = CreateRoleRequest(name="billing", scope_kind="organization")
+    assert _admin().create_role(request).scope_kind == "organization"
+    assert json.loads(made.calls.last.request.content) == {
+        "name": "billing",
+        "scope_kind": "organization",
+    }
+    _admin().update_role(ROLE, UpdateRoleRequest(scope_kind="any"))
+    assert json.loads(changed.calls.last.request.content) == {"scope_kind": "any"}

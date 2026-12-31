@@ -234,6 +234,9 @@ with AdminClient("https://auth.example.com", admin_token, realm_uuid) as admin:
 | Organizations | `create_organization`, `list_organizations`, `get_organization`, `update_organization`, `delete_organization` |
 | Extra org member roles | `list_member_roles`, `add_member_role`, `remove_member_role` |
 
+`assign_user_role` gives a role in one organization when `AssignUserRoleRequest` has an `org_id`. The role must be
+made for that: `CreateRoleRequest(scope_kind="organization")` or `"any"`. The default is `realm`.
+
 A non-success status raises `HearthError` (`status_code`, `message`).
 
 ## Errors

@@ -553,6 +553,9 @@ with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
     admin.unassign_role(made.id)
 ```
 
+Only a role that was made with `scope_kind="organization"` or `"any"` (in `CreateRoleRequest`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 `list_organizations`, `get_organization`, `update_organization` and
 `delete_organization` complete the set; users, applications, roles, groups and
 realms keep their methods. Organization membership itself has no REST route.

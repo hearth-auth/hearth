@@ -92,3 +92,39 @@ func TestAdminUnassignRole(t *testing.T) {
 	}
 	assertCall(t, got, "DELETE", "/admin/assignments/"+testAssignmentID)
 }
+
+func TestAdminRoleForOrganizations(t *testing.T) {
+	role := `{"id":"` + testRoleID + `","realm_id":"11111111-1111-1111-1111-111111111111","name":"billing",
+"description":null,"permissions":[],"parent_roles":[],"scope_kind":"organization","status":"active",
+"yaml_managed":false,"created_at":1,"updated_at":1}`
+	var made, changed, plain orgCall
+	srv := orgServer(t, 201, role, &made)
+	defer srv.Close()
+	got, err := newTestAdminClient(srv).CreateRole(context.Background(),
+		CreateRoleRequest{Name: "billing", ScopeKind: "organization"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if made.body["scope_kind"] != "organization" || got.ScopeKind != "organization" {
+		t.Errorf("sent %v, got %+v", made.body, *got)
+	}
+
+	srv2 := orgServer(t, 200, role, &changed)
+	defer srv2.Close()
+	kind := "any"
+	if _, err := newTestAdminClient(srv2).UpdateRole(context.Background(), testRoleID, UpdateRoleRequest{ScopeKind: &kind}); err != nil {
+		t.Fatal(err)
+	}
+	if len(changed.body) != 1 || changed.body["scope_kind"] != "any" {
+		t.Errorf("sent %v", changed.body)
+	}
+
+	srv3 := orgServer(t, 201, role, &plain)
+	defer srv3.Close()
+	if _, err := newTestAdminClient(srv3).CreateRole(context.Background(), CreateRoleRequest{Name: "billing"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, sent := plain.body["scope_kind"]; sent {
+		t.Errorf("sent %v, want no scope_kind", plain.body)
+	}
+}

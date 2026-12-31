@@ -280,6 +280,7 @@ func (a *AdminClient) CreateRole(ctx context.Context, req CreateRoleRequest) (*R
 		Description: optString(req.Description),
 		Permissions: optSlice(req.Permissions),
 		ParentRoles: parents,
+		ScopeKind:   (*admin.AdminCreateRoleRequestScopeKind)(optString(req.ScopeKind)),
 	})
 	return decodeMapped(resp, err, roleFrom)
 }
@@ -301,6 +302,7 @@ func (a *AdminClient) UpdateRole(ctx context.Context, roleID string, req UpdateR
 		Description: req.Description,
 		Permissions: optSlice(req.Permissions),
 		ParentRoles: parents,
+		ScopeKind:   (*admin.AdminUpdateRoleRequestScopeKind)(req.ScopeKind),
 	})
 	return decodeMapped(resp, err, roleFrom)
 }

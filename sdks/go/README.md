@@ -292,6 +292,9 @@ assignments, err := admin.ListUserRoles(ctx, "<user-id>") // []hearth.RoleAssign
 err = admin.UnassignRole(ctx, made.Id.String())
 ```
 
+Only a role that was made with `ScopeKind: "organization"` or `"any"` (in `CreateRoleRequest`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 ### Organizations
 
 ```go
