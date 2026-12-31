@@ -114,16 +114,10 @@ const configuration = {
   // you don't list algorithms — listed here for documentation.
   idTokenSigningAlgValues: ["RS256"],
 
-  // Include all scope-granted claims (email, email_verified, name) in
-  // the ID token, not just in the userinfo response. Hearth's OIDC
-  // relying-party reads claims straight from the ID token and does
-  // not call userinfo in v1, so the spec-compliant default (claims
-  // only via /userinfo for response_type=code) would leave Hearth
-  // with just `sub` and no display name, and the JIT user-create
-  // would fail validation. This flag is documented at
+  // Put all scope-granted claims (email, email_verified, name) into the ID
+  // token, not only into the userinfo answer, so that Hearth can create the
+  // user from the ID token alone. See
   // https://github.com/panva/node-oidc-provider/blob/main/docs/README.md
-  // and is standard for code-flow relying parties that don't poll
-  // userinfo.
   conformIdTokenClaims: false,
 
   // oidc-provider 9 asks only public clients for PKCE. Hearth always sends it,

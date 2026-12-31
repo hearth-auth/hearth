@@ -19,11 +19,13 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.parse
 import urllib.request
 import uuid
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 try:
     import yaml
@@ -154,6 +156,53 @@ def dpop_bound_token(base_url: str) -> str:
     sys.exit("dpop_bound: refused after the nonce retry")
 
 
+def not_before_token(m2m: str) -> tuple[str, str]:
+    """An m2m token whose `nbf` is one hour in the future, and the base URL of
+    its issuer. The server never mints such a token and the driver holds no
+    realm key, so the driver itself serves an issuer (discovery and JWKS) with
+    its own key. The rest of the token is what the server minted."""
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
+
+    sk = Ed25519PrivateKey.generate()
+    pub = sk.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
+    kid = "conformance-stand-in"
+    jwk = {"kty": "OKP", "crv": "Ed25519", "x": b64url(pub), "kid": kid, "alg": "EdDSA", "use": "sig"}
+    docs = {}
+
+    class Issuer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            doc = docs.get(self.path)
+            body = json.dumps(doc).encode()
+            self.send_response(200 if doc else 404)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Issuer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    base_url = f"http://127.0.0.1:{server.server_port}"
+    path = f"/realms/{CONFORMANCE_REALM}/.well-known"
+    issuer = f"{base_url}/realms/{CONFORMANCE_REALM}"
+    docs[f"{path}/openid-configuration"] = {
+        "issuer": issuer,
+        "jwks_uri": f"{base_url}{path}/jwks.json",
+    }
+    docs[f"{path}/jwks.json"] = {"keys": [jwk]}
+
+    header, payload, _ = m2m.split(".")
+    now = int(time.time())
+    claims = {**b64url_json(payload), "iss": issuer, "nbf": now + 3600, "exp": now + 7200}
+    signing_input = ".".join(
+        b64url(json.dumps(part).encode()) for part in ({**b64url_json(header), "kid": kid}, claims)
+    )
+    return f"{signing_input}.{b64url(sk.sign(signing_input.encode()))}", base_url
+
+
 def config(base_url: str, realm: str, *, audience=AUDIENCE, with_client=False) -> dict:
     return {
         "base_url": base_url,
@@ -184,6 +233,7 @@ def mint(main_url: str, expiry_url: str, audience_url: str) -> dict:
 
     expired = m2m_token(expiry_url, "openid")
     m2m = m2m_token(main_url, "openid")
+    not_before, stand_in_url = not_before_token(m2m)
     return {
         "user_access": (user, user_realm, main_url),
         "m2m_access": (m2m, CONFORMANCE_REALM, main_url),
@@ -197,6 +247,7 @@ def mint(main_url: str, expiry_url: str, audience_url: str) -> dict:
         "alg_none": (alg_none, user_realm, main_url),
         "unknown_kid": (unknown_kid, user_realm, main_url),
         "expired": (expired, CONFORMANCE_REALM, expiry_url),
+        "not_before": (not_before, CONFORMANCE_REALM, stand_in_url),
         "dpop_bound": (dpop_bound_token(main_url), CONFORMANCE_REALM, main_url),
         "_expired_minted_at": time.monotonic(),
     }
@@ -224,6 +275,8 @@ def build_cases(scenarios: list, tokens: dict, main_url: str) -> list:
             else:
                 sys.exit(f"{s['id']}: unknown config variant {variant!r}")
             case.update(token=token, config=cfg)
+            if "permission" in s:
+                case["permission"] = s["permission"]
         elif s["kind"] == "client_credentials":
             case.update(config=config(main_url, CONFORMANCE_REALM, with_client=True), scope=s["scope"])
         else:
@@ -286,7 +339,10 @@ def verdict(result: dict | None, scenario: dict, want_claims: dict | None) -> st
     if expect["outcome"] == "error":
         if result.get("error") != expect["error"]:
             return f"expected {expect['error']}, got {result.get('error')}"
-        return None
+    if "has_permission" in expect:
+        answers = result.get("has_permission") or []
+        if not answers or any(a is not expect["has_permission"] for a in answers):
+            return f"has_permission: expected only {expect['has_permission']}, got {answers}"
     got = result.get("claims") or {}
     for name in expect.get("claims", []):
         if got.get(name) != want_claims.get(name):

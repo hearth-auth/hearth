@@ -167,7 +167,7 @@ func (j *JwksCache) fetch(ctx context.Context) error {
 		ttl = jwksMaxAge // spec §2 rule 5
 	}
 
-	body, err := readLimited(resp.Body)
+	body, err := readLimited(resp.Body, maxMetadataBody)
 	if err != nil {
 		return &JWKSFetchError{URL: j.url, Cause: err}
 	}

@@ -3,13 +3,14 @@
  *
  * A `Content-Length` header can lie or be absent, so the body is read as a
  * stream and the running total is checked after every chunk; the stream is
- * cancelled as soon as the cap is passed. Used for the OIDC discovery document
- * and the JWKS, so a malfunctioning or hostile metadata endpoint cannot
- * exhaust the client's memory.
+ * cancelled as soon as the cap is passed. Used for every answer the SDK reads,
+ * so a malfunctioning or hostile endpoint cannot exhaust the client's memory.
  */
 
-/** Hard cap (1 MiB) on a discovery or JWKS response body. */
-export const MAX_METADATA_BYTES = 1 << 20;
+import type { TokenResponse } from "./types.js";
+
+/** Hard cap (1 MiB) on a response body. */
+export const MAX_ANSWER_BYTES = 1 << 20;
 
 export class ResponseTooLargeError extends Error {
   constructor(maxBytes: number) {
@@ -20,12 +21,32 @@ export class ResponseTooLargeError extends Error {
 
 export async function readJsonCapped(
   resp: Response,
-  maxBytes: number = MAX_METADATA_BYTES,
+  maxBytes: number = MAX_ANSWER_BYTES,
 ): Promise<unknown> {
   return JSON.parse(await readTextCapped(resp, maxBytes)) as unknown;
 }
 
-async function readTextCapped(resp: Response, maxBytes: number): Promise<string> {
+/** Whether a token answer holds an access token: without one, nobody is signed in. */
+export function hasAccessToken(answer: unknown): answer is TokenResponse {
+  const token = (answer as Partial<TokenResponse> | null)?.access_token;
+  return typeof token === "string" && token !== "";
+}
+
+const RBAC_LISTS = ["roles", "groups", "permissions"] as const;
+
+/**
+ * The RBAC fields of `answer` that are not lists. `includes()` on a string
+ * matches a part of it, so such a field could read as a grant.
+ */
+export function brokenLists(answer: unknown): string[] {
+  const fields = (answer ?? {}) as Record<string, unknown>;
+  return RBAC_LISTS.filter((name) => !Array.isArray(fields[name]));
+}
+
+export async function readTextCapped(
+  resp: Response,
+  maxBytes: number = MAX_ANSWER_BYTES,
+): Promise<string> {
   const stream = resp.body;
   if (!stream) {
     // No readable stream on this runtime: the whole body is buffered before the
@@ -45,7 +66,8 @@ async function readTextCapped(resp: Response, maxBytes: number): Promise<string>
       if (!value) continue;
       total += value.byteLength;
       if (total > maxBytes) {
-        await reader.cancel();
+        // Not awaited: on a cloned response it settles only when both copies end.
+        reader.cancel().catch(() => {});
         throw new ResponseTooLargeError(maxBytes);
       }
       chunks.push(value);
