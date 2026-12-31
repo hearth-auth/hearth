@@ -345,6 +345,13 @@ mod work_factor {
     pub(super) const MAX_SCRYPT_P: u32 = 16;
 }
 
+mod import_limit {
+    pub(super) const ARGON2_KIB_PASSES: u64 = 8 * 19_456 * 2;
+    pub(super) const BCRYPT_COST: u32 = 13;
+    pub(super) const SCRYPT_N_R_P: u64 = (1 << 17) * 8;
+    pub(super) const PBKDF2_ROUNDS: u64 = 1_200_000;
+}
+
 fn phc_param_within(
     parsed: &PasswordHash<'_>,
     name: &str,
@@ -464,6 +471,10 @@ fn pbkdf2_iterations(params: &str) -> Result<u32, IdentityError> {
             reason: "pbkdf2 iterations must be non-zero".to_string(),
         });
     }
+    Ok(iterations)
+}
+
+fn pbkdf2_iterations_within_limit(iterations: u32) -> Result<(), IdentityError> {
     if iterations > PBKDF2_MAX_ITERATIONS {
         return Err(IdentityError::InvalidInput {
             reason: format!(
@@ -473,7 +484,7 @@ fn pbkdf2_iterations(params: &str) -> Result<u32, IdentityError> {
             ),
         });
     }
-    Ok(iterations)
+    Ok(())
 }
 
 struct Pbkdf2Sha256Hash {
@@ -484,6 +495,7 @@ struct Pbkdf2Sha256Hash {
 
 fn verify_pbkdf2_sha256(password: &[u8], hash_str: &str) -> Result<bool, IdentityError> {
     let parsed = parse_pbkdf2_sha256(hash_str)?;
+    pbkdf2_iterations_within_limit(parsed.iterations)?;
     let mut derived = vec![0u8; parsed.digest.len()];
     pbkdf2::<Hmac<Sha256>>(password, &parsed.salt, parsed.iterations, &mut derived).map_err(
         |e| IdentityError::InvalidInput {
@@ -548,18 +560,42 @@ fn parse_pbkdf2_sha256(hash_str: &str) -> Result<Pbkdf2Sha256Hash, IdentityError
 
 const PBKDF2_MIN_DIGEST_BYTES: usize = 16;
 
-pub(crate) fn check_importable_hash(hash_str: &str) -> Result<(), IdentityError> {
+pub(crate) fn check_importable_hash(
+    hash_str: &str,
+    config: &CredentialConfig,
+) -> Result<(), IdentityError> {
+    importable_hash(hash_str, config).map_err(|e| match e {
+        IdentityError::InvalidInput { reason } => IdentityError::InvalidInput {
+            reason: format!(
+                "{reason}; import the user without this hash and send the user a password email"
+            ),
+        },
+        other => other,
+    })
+}
+
+fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), IdentityError> {
     let invalid = |reason: String| IdentityError::InvalidInput { reason };
     if hash_str.starts_with("$2a$") || hash_str.starts_with("$2b$") || hash_str.starts_with("$2y$")
     {
-        hash_str
+        let cost = hash_str
             .parse::<bcrypt::HashParts>()
-            .map_err(|_| invalid("malformed bcrypt hash".to_string()))?;
-        return bcrypt_cost_within_limit(hash_str);
+            .map_err(|_| invalid("malformed bcrypt hash".to_string()))?
+            .get_cost();
+        return within_import_limit(cost, import_limit::BCRYPT_COST, || {
+            format!("bcrypt cost {cost}")
+        });
     }
     if hash_str.starts_with("$pbkdf2-sha256$") {
-        parse_pbkdf2_sha256(hash_str)?;
-        return Ok(());
+        let parsed = parse_pbkdf2_sha256(hash_str)?;
+        let (iterations, bytes) = (parsed.iterations, parsed.digest.len());
+        let rounds = u64::from(iterations).saturating_mul(bytes.div_ceil(32) as u64);
+        return within_import_limit(rounds, import_limit::PBKDF2_ROUNDS, || {
+            format!(
+                "pbkdf2-sha256 with {iterations} iterations for a {bytes}-byte digest \
+                 ({rounds} rounds)"
+            )
+        });
     }
     if hash_str.starts_with("$argon2id$") || hash_str.starts_with("$scrypt$") {
         let parsed = PasswordHash::new(hash_str)
@@ -570,21 +606,59 @@ pub(crate) fn check_importable_hash(hash_str: &str) -> Result<(), IdentityError>
             ));
         }
         if parsed.algorithm == argon2::ARGON2ID_IDENT {
-            argon2_params_within(&parsed)?;
-            argon2::Params::try_from(&parsed)
+            let params = argon2::Params::try_from(&parsed)
                 .map_err(|e| invalid(format!("invalid argon2 parameters: {e}")))?;
-        } else {
-            scrypt_params_within(&parsed)?;
-            scrypt::Params::try_from(&parsed)
-                .map_err(|e| invalid(format!("invalid scrypt parameters: {e}")))?;
+            argon2_within_import_limit(&params, config)?;
+            return argon2_params_within(&parsed);
         }
-        return Ok(());
+        let params = scrypt::Params::try_from(&parsed)
+            .map_err(|e| invalid(format!("invalid scrypt parameters: {e}")))?;
+        let (log_n, r, p) = (params.log_n(), params.r(), params.p());
+        let work = (1_u64 << log_n)
+            .saturating_mul(r.into())
+            .saturating_mul(p.into());
+        within_import_limit(work, import_limit::SCRYPT_N_R_P, || {
+            format!("scrypt cost ln={log_n}, r={r}, p={p} (N x r x p = {work})")
+        })?;
+        return scrypt_params_within(&parsed);
     }
     Err(invalid(
         "unsupported password hash format: Hearth verifies bcrypt ($2a$, $2b$, $2y$), \
          $argon2id$, $scrypt$ and $pbkdf2-sha256$"
             .to_string(),
     ))
+}
+
+fn argon2_within_import_limit(
+    params: &argon2::Params,
+    config: &CredentialConfig,
+) -> Result<(), IdentityError> {
+    let (memory, time) = (params.m_cost(), params.t_cost());
+    let configured = u64::from(config.memory_cost_kib) * u64::from(config.time_cost);
+    let work = u64::from(memory) * u64::from(time);
+    within_import_limit(
+        work,
+        configured.max(import_limit::ARGON2_KIB_PASSES),
+        || format!("argon2id cost m={memory}, t={time} (m x t = {work})"),
+    )?;
+    within_import_limit(
+        memory.into(),
+        import_limit::ARGON2_KIB_PASSES.max(config.memory_cost_kib.into()),
+        || format!("argon2id memory m={memory} KiB"),
+    )
+}
+
+fn within_import_limit<T: Copy + PartialOrd + fmt::Display>(
+    cost: T,
+    limit: T,
+    what: impl FnOnce() -> String,
+) -> Result<(), IdentityError> {
+    if cost <= limit {
+        return Ok(());
+    }
+    Err(IdentityError::InvalidInput {
+        reason: format!("{} is above the import limit of {limit}", what()),
+    })
 }
 
 pub(crate) fn hash_raw_secret(

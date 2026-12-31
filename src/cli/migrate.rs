@@ -5,13 +5,13 @@ use hearth::identity::migration::{
     Auth0Bundle, Auth0Importer, KeycloakImporter, KeycloakRealmExport, MigrationError,
 };
 use hearth::identity::{
-    credential_history_prefix, credential_prefix, IdentityEngine, MigrationReport, PepperConfig,
-    StoredCredential,
+    credential_history_prefix, credential_prefix, CredentialConfig, IdentityConfig, IdentityEngine,
+    MigrationReport, PepperConfig, StoredCredential,
 };
 use hearth::rbac::RbacEngine;
 use hearth::storage::{StorageConfig, StorageEngine};
 
-use crate::cli::engines::{build_all_engines, cli_storage_config, refuse_cluster_node_store};
+use crate::cli::engines::{build_all_engines_with, cli_storage_config, refuse_cluster_node_store};
 use crate::cli::keys::resolve_cli_kek;
 use crate::cli::store::open_store;
 
@@ -81,7 +81,23 @@ fn run_import(
     } else {
         resolve_cli_kek(config)?
     };
-    let (identity, _, rbac) = build_all_engines(&storage, kek)?;
+    let credential = config
+        .map(|path| {
+            hearth::config::Config::from_file_unchecked(path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))
+        })
+        .transpose()?
+        .map_or_else(CredentialConfig::default, |config| {
+            config.base_credential_config(None)
+        });
+    let (identity, _, rbac) = build_all_engines_with(
+        &storage,
+        IdentityConfig {
+            key_encryption_key: kek,
+            credential,
+            ..IdentityConfig::default()
+        },
+    )?;
 
     let report = import(identity, rbac, requested_realm)?;
     print_migration_report(&report, dry_run);

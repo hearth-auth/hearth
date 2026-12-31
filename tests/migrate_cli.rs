@@ -142,3 +142,60 @@ fn an_import_uses_the_key_encryption_key_of_the_data_directory() {
         assert!(ok, "{source}: {text}");
     }
 }
+
+#[test]
+fn an_import_leaves_out_a_password_hash_above_the_import_limit() {
+    let digest = "A".repeat(43);
+    let argon2 = format!("$argon2id$v=19$m=131072,t=4,p=1$c2FsdHNhbHQ${digest}");
+    let keycloak = serde_json::json!({
+        "realm": "acme",
+        "users": [{"email": "alice@acme.test", "credentials": [{
+            "type": "password",
+            "credentialData": r#"{"hashIterations": 1200001, "algorithm": "pbkdf2-sha256"}"#,
+            "secretData": serde_json::json!({"value": digest, "salt": "c2FsdHNhbHQ"}).to_string(),
+        }]}],
+    });
+    let auth0 = serde_json::json!({
+        "tenant": {"name": "acme"},
+        "users": [{"user_id": "auth0|1", "email": "alice@acme.test", "email_verified": true,
+            "custom_password_hash": {"algorithm": "argon2", "hash": {"value": argon2}}}],
+    });
+    let temp = tempfile::tempdir().expect("tempdir");
+    let config = temp.path().join("hearth.yaml");
+    std::fs::write(
+        &config,
+        "auth:\n  password_memory_cost: 131072\n  password_time_cost: 4\n",
+    )
+    .expect("write config");
+
+    for (source, export, with_config, left_out) in [
+        ("keycloak", &keycloak, false, true),
+        ("auth0", &auth0, false, true),
+        ("auth0", &auth0, true, false),
+    ] {
+        let file = temp.path().join("export.json");
+        std::fs::write(&file, export.to_string()).expect("write export");
+        let mut run = command(source, &file, &temp.path().join("data"));
+        run.arg("--dry-run");
+        if with_config {
+            run.arg("--config").arg(&config);
+        }
+        let output = run.output().expect("run hearth");
+        let text = String::from_utf8_lossy(&output.stdout).into_owned()
+            + &String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{source}: {text}");
+        let line = text
+            .lines()
+            .find(|line| line.contains("credential skipped"));
+        assert_eq!(line.is_some(), left_out, "{source}, {with_config}: {text}");
+        if let Some(line) = line {
+            for part in [
+                "alice@acme.test",
+                "above the import limit",
+                "password email",
+            ] {
+                assert!(line.contains(part), "{source}: no '{part}' in: {line}");
+            }
+        }
+    }
+}

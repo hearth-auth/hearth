@@ -133,16 +133,24 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
     ) -> Result<CredentialConfig, IdentityError> {
+        Ok(self.get_realm(realm_id)?.map_or_else(
+            || self.config.credential.clone(),
+            |realm| self.credential_config_with(realm.config()),
+        ))
+    }
+
+    pub(super) fn credential_config_with(
+        &self,
+        realm: &crate::identity::RealmConfig,
+    ) -> CredentialConfig {
         let mut cfg = self.config.credential.clone();
-        if let Some(realm) = self.get_realm(realm_id)? {
-            if let Some(memory_cost) = realm.config().password_memory_cost {
-                cfg.memory_cost_kib = memory_cost;
-            }
-            if let Some(time_cost) = realm.config().password_time_cost {
-                cfg.time_cost = time_cost;
-            }
+        if let Some(memory_cost) = realm.password_memory_cost {
+            cfg.memory_cost_kib = memory_cost;
         }
-        Ok(cfg)
+        if let Some(time_cost) = realm.password_time_cost {
+            cfg.time_cost = time_cost;
+        }
+        cfg
     }
 
     pub(crate) fn dummy_hash_for_realm(&self, realm_id: &RealmId) -> String {

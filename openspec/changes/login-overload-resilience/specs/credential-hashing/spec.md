@@ -95,3 +95,43 @@ On Linux, the threads that run Argon2id work SHALL run at a nice value `nice` hi
 #### Scenario: The priority change is turned off
 - **WHEN** the server runs with `security.password.kdf.nice: 0`
 - **THEN** the threads that run Argon2id work have the same nice value as the request-handling threads
+
+## MODIFIED Requirements
+
+### Requirement: The admin user import refuses a hash that sign-in cannot verify
+The import SHALL fail an entry whose hash is in another format, is malformed, has a work factor above the ceilings that sign-in applies or above the import limit, or has a PBKDF2 digest shorter than 16 bytes. The entry's error SHALL name `password_hash`, and no user SHALL be created for it. For a work factor above the import limit, the error SHALL name the parameter and the limit. The check SHALL run no key derivation.
+
+The import limit SHALL be:
+
+| Format | Import limit |
+|--------|--------------|
+| Argon2id | `m` (KiB) × `t` of 311 296, 8 times the default parameters; or the Argon2id cost of the realm when that is higher |
+| bcrypt | cost 13 |
+| scrypt | N × r × p of `ln=17,r=8,p=1` |
+| PBKDF2-SHA256 | 1 200 000 iterations × started 32-byte blocks of the digest |
+
+`hearth migrate keycloak` and `hearth migrate auth0` SHALL apply the same check. They SHALL import a user whose hash fails it without a password, and SHALL name the user in the report.
+
+The import limit SHALL NOT apply to a stored hash: sign-in verifies it up to the ceilings of sign-in. A restore of a Hearth backup SHALL keep every hash.
+
+#### Scenario: A hash in another format
+- **WHEN** an import entry carries an unsalted MD5 digest
+- **THEN** the entry fails with an error that names `password_hash`
+- **AND** no user is created, and the other entries are imported
+
+#### Scenario: A work factor above the ceiling
+- **WHEN** an import entry carries a bcrypt hash with cost 14
+- **THEN** the entry fails with an error that names the import limit
+- **AND** no user is created
+
+#### Scenario: A realm with a higher Argon2id cost
+- **WHEN** a realm hashes with `m=131072,t=4` and an import entry carries an Argon2id hash with that cost
+- **THEN** the user is created with that hash
+
+#### Scenario: A stored hash above the import limit
+- **WHEN** a user's stored hash is above the import limit and below the ceilings of sign-in
+- **THEN** the user signs in with the right password
+
+#### Scenario: A migrated hash above the import limit
+- **WHEN** `hearth migrate auth0` reads a user whose bcrypt hash has cost 14
+- **THEN** the user is imported without a password, and the report names the user

@@ -349,7 +349,7 @@ pub(crate) enum MigrateSource {
         #[arg(
             long,
             short,
-            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`. `HEARTH_KEK` takes precedence"
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key` and the `auth` password costs. `HEARTH_KEK` takes precedence for the key"
         )]
         config: Option<PathBuf>,
 
@@ -382,7 +382,7 @@ pub(crate) enum MigrateSource {
         #[arg(
             long,
             short,
-            help = "Path to `hearth.yaml`, read for `security.key_encryption_key`. `HEARTH_KEK` takes precedence"
+            help = "Path to `hearth.yaml`, read for `security.key_encryption_key` and the `auth` password costs. `HEARTH_KEK` takes precedence for the key"
         )]
         config: Option<PathBuf>,
 

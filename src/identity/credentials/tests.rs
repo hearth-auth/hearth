@@ -281,24 +281,21 @@ fn sibling_verifiers_still_accept_recommended_parameters() {
 
 #[test]
 fn pbkdf2_iterations_are_bounded() {
-    let err = pbkdf2_iterations(&format!("i={}", u32::MAX))
+    let err = pbkdf2_iterations_within_limit(u32::MAX)
         .expect_err("an absurd work factor must be refused");
     assert!(
         err.to_string().contains("exceeds the maximum"),
         "the refusal must say what is wrong; got: {err}"
     );
 
-    let err = pbkdf2_iterations(&format!("i={}", PBKDF2_MAX_ITERATIONS + 1))
+    let err = pbkdf2_iterations_within_limit(PBKDF2_MAX_ITERATIONS + 1)
         .expect_err("one over the ceiling must be refused");
     assert!(err.to_string().contains("exceeds the maximum"));
 }
 
 #[test]
 fn pbkdf2_iterations_still_accepts_real_world_counts() {
-    assert_eq!(
-        pbkdf2_iterations(&format!("i={PBKDF2_MAX_ITERATIONS}")).expect("ceiling is inclusive"),
-        PBKDF2_MAX_ITERATIONS
-    );
+    pbkdf2_iterations_within_limit(PBKDF2_MAX_ITERATIONS).expect("ceiling is inclusive");
     for n in [27_500u32, 210_000, 600_000] {
         assert_eq!(
             pbkdf2_iterations(&format!("i={n}")).unwrap_or_else(|e| panic!("{n} must verify: {e}")),
@@ -1047,7 +1044,8 @@ fn importable_hash_accepts_each_format_that_sign_in_verifies() {
     ];
     for hash in &hashes {
         let prefix = &hash[..10];
-        check_importable_hash(hash).unwrap_or_else(|e| panic!("{prefix}: {e}"));
+        check_importable_hash(hash, &CredentialConfig::default())
+            .unwrap_or_else(|e| panic!("{prefix}: {e}"));
         assert!(
             verify_hash(&pw, hash).expect("verify"),
             "{prefix}: the password must verify"
@@ -1073,7 +1071,7 @@ fn importable_hash_refuses_what_sign_in_cannot_verify() {
             "unsupported password hash format",
         ),
         ("$2b$10$tooshort".to_string(), "malformed bcrypt hash"),
-        (bcrypt_cost_18, "exceeds the maximum"),
+        (bcrypt_cost_18, "above the import limit of 13"),
         (
             format!("$argon2id$v=19$m=65536,t=2,p=1${salt}"),
             "no salt or no digest",
@@ -1088,15 +1086,15 @@ fn importable_hash_refuses_what_sign_in_cannot_verify() {
         ),
         (
             format!("$argon2id$v=19$m=2097152,t=2,p=1${salt}${digest}"),
-            "exceeds the maximum",
+            "above the import limit",
         ),
         (
             format!("$scrypt$ln=21,r=8,p=1${salt}${digest}"),
-            "exceeds the maximum",
+            "above the import limit",
         ),
         (
             format!("$pbkdf2-sha256$i=2000001${salt}${digest}"),
-            "exceeds the maximum",
+            "above the import limit",
         ),
         (format!("$pbkdf2-sha256$i=1000${salt}"), "missing hash"),
         (format!("$pbkdf2-sha256$i=1000${salt}$"), "shorter than 16"),
@@ -1106,7 +1104,7 @@ fn importable_hash_refuses_what_sign_in_cannot_verify() {
         ),
     ];
     for (hash, expected) in &cases {
-        let err = check_importable_hash(hash)
+        let err = check_importable_hash(hash, &CredentialConfig::default())
             .expect_err("the import check must refuse this hash")
             .to_string();
         assert!(err.contains(expected), "{expected}: got {err}");
@@ -1116,5 +1114,129 @@ fn importable_hash_refuses_what_sign_in_cannot_verify() {
                 "the reason echoed the hash: {err}"
             );
         }
+    }
+}
+
+const SALT: &str = "c29tZXNhbHQ";
+
+fn argon2_hash_of_cost(memory_kib: u32, time: u32, lanes: u32) -> String {
+    let digest = STANDARD_NO_PAD.encode([7u8; 32]);
+    format!("$argon2id$v=19$m={memory_kib},t={time},p={lanes}${SALT}${digest}")
+}
+
+fn scrypt_hash_of_cost(log_n: u32, r: u32, p: u32) -> String {
+    let digest = STANDARD_NO_PAD.encode([7u8; 32]);
+    format!("$scrypt$ln={log_n},r={r},p={p}${SALT}${digest}")
+}
+
+fn pbkdf2_hash_of_cost(rounds: u32, digest_bytes: usize) -> String {
+    let digest = STANDARD_NO_PAD.encode(vec![7u8; digest_bytes]);
+    format!("$pbkdf2-sha256$i={rounds}${SALT}${digest}")
+}
+
+fn bcrypt_hash_of_cost(cost: u32) -> String {
+    bcrypt::hash("import-pw", 4)
+        .expect("bcrypt hash")
+        .replacen("$04$", &format!("${cost:02}$"), 1)
+}
+
+#[test]
+fn importable_hash_accepts_each_algorithm_at_the_import_limit() {
+    for hash in [
+        argon2_hash_of_cost(19_456, 16, 1),
+        argon2_hash_of_cost(65_536, 4, 4),
+        argon2_hash_of_cost(311_296, 1, 1),
+        argon2_hash_of_cost(4_864, 64, 16),
+        bcrypt_hash_of_cost(13),
+        scrypt_hash_of_cost(17, 8, 1),
+        scrypt_hash_of_cost(14, 8, 8),
+        pbkdf2_hash_of_cost(1_200_000, 32),
+        pbkdf2_hash_of_cost(600_000, 64),
+    ] {
+        check_importable_hash(&hash, &CredentialConfig::default())
+            .unwrap_or_else(|e| panic!("{hash}: {e}"));
+    }
+}
+
+#[test]
+fn importable_hash_refuses_each_algorithm_just_above_the_import_limit() {
+    for (hash, parts) in [
+        (
+            argon2_hash_of_cost(19_456, 17, 1),
+            ["m=19456, t=17", "limit of 311296"],
+        ),
+        (
+            argon2_hash_of_cost(311_297, 1, 1),
+            ["m=311297, t=1", "limit of 311296"],
+        ),
+        (
+            argon2_hash_of_cost(1_048_576, 64, 16),
+            ["m=1048576, t=64", "limit of 311296"],
+        ),
+        (
+            argon2_hash_of_cost(19_456, 2, 17),
+            ["argon2 parameter p=17", "(16)"],
+        ),
+        (
+            bcrypt_hash_of_cost(14),
+            ["bcrypt cost 14", "import limit of 13"],
+        ),
+        (
+            scrypt_hash_of_cost(18, 8, 1),
+            ["ln=18, r=8, p=1", "limit of 1048576"],
+        ),
+        (
+            scrypt_hash_of_cost(17, 8, 2),
+            ["ln=17, r=8, p=2", "limit of 1048576"],
+        ),
+        (
+            pbkdf2_hash_of_cost(1_200_001, 32),
+            ["1200001 iterations", "limit of 1200000"],
+        ),
+        (
+            pbkdf2_hash_of_cost(600_001, 64),
+            ["600001 iterations", "limit of 1200000"],
+        ),
+        (
+            pbkdf2_hash_of_cost(1_000, 48_000),
+            ["48000-byte digest", "limit of 1200000"],
+        ),
+    ] {
+        let short = &hash[..40];
+        let Err(err) = check_importable_hash(&hash, &CredentialConfig::default()) else {
+            panic!("{short}: the import must refuse this work factor");
+        };
+        let err = err.to_string();
+        for part in parts {
+            assert!(err.contains(part), "{short}: no '{part}' in: {err}");
+        }
+        assert!(
+            err.contains("password email"),
+            "{short}: the error must name the way out: {err}"
+        );
+    }
+}
+
+#[test]
+fn importable_hash_accepts_argon2_up_to_a_higher_configured_cost() {
+    let configured = CredentialConfig {
+        memory_cost_kib: 131_072,
+        time_cost: 4,
+        ..CredentialConfig::default()
+    };
+    for (memory_kib, time, accepted) in [
+        (131_072, 4, true),
+        (131_072, 5, false),
+        (131_073, 4, false),
+        (311_296, 1, true),
+        (311_297, 1, false),
+    ] {
+        let hash = argon2_hash_of_cost(memory_kib, time, 1);
+        let answer = check_importable_hash(&hash, &configured);
+        assert_eq!(
+            answer.is_ok(),
+            accepted,
+            "m={memory_kib} t={time}: {answer:?}"
+        );
     }
 }

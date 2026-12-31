@@ -457,3 +457,36 @@ fn an_imported_password_with_an_impossible_date_still_gets_too_old() {
     clock.advance(2 * 86_400_000_000);
     assert!(expired(&future));
 }
+
+#[test]
+fn a_restore_keeps_a_password_hash_above_the_import_limit() {
+    let (_dir, engine, _storage, _audit) = durable_engine();
+    let realm = create_test_realm(&engine);
+    let mut request = import_request("costly@example.com");
+    let hash = format!(
+        "$argon2id$v=19$m=1048576,t=64,p=16$c2FsdHNhbHQ${}",
+        "A".repeat(43)
+    );
+    request.credential = Some(crate::identity::RawCredential {
+        phc_string: hash,
+        created_at_micros: None,
+        pepper_version: None,
+    });
+
+    let live = engine.import_users(&realm, std::slice::from_ref(&request), &import_context());
+    let refused = live[0].as_ref().map(|_| ()).map_err(ToString::to_string);
+    let refused = refused.expect_err("a live import has a limit");
+    assert!(refused.contains("above the import limit"), "{refused}");
+    let single = engine.import_user(&realm, &request).map(|_| ());
+    let single = single.expect_err("one imported user has the same limit");
+    assert!(
+        single.to_string().contains("above the import limit"),
+        "{single}"
+    );
+
+    let restored = engine.restore_users(&realm, std::slice::from_ref(&request));
+    let user = restored[0].as_ref().expect("a restore loses no user");
+    assert!(engine
+        .has_password_credential(&realm, user.id())
+        .expect("credential lookup"));
+}

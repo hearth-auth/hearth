@@ -604,7 +604,7 @@ type AdminImportUserEntry struct {
 	FirstName   *string            `json:"first_name,omitempty"`
 	LastName    *string            `json:"last_name,omitempty"`
 
-	// PasswordHash A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the server's ceilings fails the entry. Without it, the user gets no password.
+	// PasswordHash A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the import limit fails the entry. The limit is `m` x `t` of 311296 for Argon2id (or the realm's own cost, when that is higher), cost 13 for bcrypt, the work of `ln=17,r=8,p=1` for scrypt, and 1200000 iterations for PBKDF2 (600000 when the digest is longer than 32 bytes). Import such a user without a hash and send a password email. Without a hash, the user gets no password.
 	PasswordHash *string `json:"password_hash,omitempty"`
 
 	// Status `active` (the default), `disabled` or `pending_verification`. Another value fails the entry.
