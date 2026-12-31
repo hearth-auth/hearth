@@ -126,6 +126,14 @@ impl Resolver for Without<'_> {
         self.engine.permission_archived(realm_id, permission)
     }
 
+    fn permission_known(
+        &self,
+        realm_id: &RealmId,
+        permission: &Permission,
+    ) -> Result<bool, RbacError> {
+        self.engine.permission_known(realm_id, permission)
+    }
+
     fn additional_roles(
         &self,
         realm_id: &RealmId,

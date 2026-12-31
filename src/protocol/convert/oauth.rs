@@ -81,6 +81,7 @@ impl From<pb::RegisterClientRequest> for domain::RegisterClientRequest {
             dpop_bound_access_tokens: false,
             mfa_required: None,
             require_pkce: true,
+            ..domain::RegisterClientRequest::default()
         }
     }
 }

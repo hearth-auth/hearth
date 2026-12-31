@@ -747,6 +747,7 @@ export class HearthClient {
       token,
     };
     if (this.clientId) params.client_id = this.clientId;
+    if (this.clientSecret) params.client_secret = this.clientSecret;
     return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
   }
 

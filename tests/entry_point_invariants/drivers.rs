@@ -1290,8 +1290,13 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                 .request_magic_link(&fx.realm, fx.user.email())
                 .expect("mint magic link");
             (
-                None,
-                serde_json::json!({ "grant_type": grant, "token": minted.token() }),
+                Some(fx.app_id()),
+                serde_json::json!({
+                    "grant_type": grant,
+                    "token": minted.token(),
+                    "client_id": app,
+                    "client_secret": CLIENT_SECRET,
+                }),
             )
         }
         other => panic!("no token driver for grant {other}"),

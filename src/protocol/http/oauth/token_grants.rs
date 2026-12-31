@@ -7,7 +7,7 @@ use axum::Json;
 
 use crate::core::{ClientId, RealmId};
 use crate::identity::client_metadata::parse_client_id;
-use crate::identity::JwtBearerRequest;
+use crate::identity::{ClientTrustLevel, JwtBearerRequest};
 use crate::protocol::client_info::{extract_client_ip, readable_client_ip, PeerAddr};
 use crate::protocol::convert::oauth::{
     proto_client_creds_to_domain, proto_token_exchange_to_domain,
@@ -15,13 +15,14 @@ use crate::protocol::convert::oauth::{
 use crate::protocol::proto::identity::v1 as pb;
 
 use super::{
-    apply_cors_to_response, backfill_client_id, enforce_confidential_client_auth,
-    exchange_magic_link, extract_realm_id, identity_error_response, invalid_client_response,
-    parse_basic_auth, refresh_error_to_response, resolve_client_credentials,
-    screen_presented_assertion, token_error_to_response, verify_assertion_client,
-    verify_endpoint_client_or_assertion, AppState, AssertionCheck, ClientAssertion,
-    HttpTokenRequest, JsonOrForm, RequestBudget, GRANTS_AUTHENTICATING_CLIENT,
-    GRANTS_CHECKING_DPOP_BINDING, MAGIC_LINK_GRANT_TYPE,
+    apply_cors_to_response, backfill_client_id, client_auth::client_auth_refusal,
+    enforce_confidential_client_auth, exchange_magic_link, extract_realm_id,
+    identity_error_response, invalid_client_response, invalid_request, parse_basic_auth,
+    refresh_error_to_response, resolve_client_credentials, screen_presented_assertion,
+    token_error_response, verify_assertion_client, verify_endpoint_client_or_assertion, AppState,
+    AssertionCheck, ClientAssertion, HttpTokenRequest, JsonOrForm, MagicLinkRedemption,
+    RequestBudget, GRANTS_AUTHENTICATING_CLIENT, GRANTS_CHECKING_DPOP_BINDING,
+    MAGIC_LINK_GRANT_TYPE,
 };
 
 type GrantOutcome = Result<Response, Response>;
@@ -57,27 +58,25 @@ pub(super) async fn token_exchange(
     let client_id = parse_client_id(&body.client_id);
 
     let source = extract_client_ip(&headers, peer_addr, &state.trusted_proxies);
-    let claimed = client_id
-        .clone()
-        .filter(|_| body.grant_type.as_deref() != Some(MAGIC_LINK_GRANT_TYPE));
     let limiter = &state.token_rate_limiter;
-    let mut resp = match RequestBudget::open(&state, limiter, &realm_id, claimed, &source).await {
-        Ok(budget) => {
-            let address = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
-            let (Ok(resp) | Err(resp)) = run_grant(
-                &state,
-                &realm_id,
-                uri.path(),
-                &headers,
-                body,
-                address.as_deref(),
-            )
-            .await;
-            budget.settle(resp.status());
-            resp
-        }
-        Err(resp) => resp,
-    };
+    let mut resp =
+        match RequestBudget::open(&state, limiter, &realm_id, client_id.clone(), &source).await {
+            Ok(budget) => {
+                let address = readable_client_ip(&headers, peer_addr, &state.trusted_proxies);
+                let (Ok(resp) | Err(resp)) = run_grant(
+                    &state,
+                    &realm_id,
+                    uri.path(),
+                    &headers,
+                    body,
+                    address.as_deref(),
+                )
+                .await;
+                budget.settle(resp.status());
+                resp
+            }
+            Err(resp) => resp,
+        };
 
     if let Some(client_id) = client_id {
         apply_cors_to_response(&mut resp, &state, &realm_id, &client_id, &headers).await;
@@ -170,7 +169,7 @@ pub(super) async fn proven_dpop_key(
     headers: &HeaderMap,
     now_secs: i64,
 ) -> Result<Option<crate::identity::dpop::ValidatedDPopProof>, Response> {
-    let refuse = |e| token_error_to_response(&e).into_response();
+    let refuse = |e| token_error_response(&e);
     let Some(proof) = super::super::auth::dpop_proof(headers).map_err(refuse)? else {
         return Ok(None);
     };
@@ -237,7 +236,7 @@ async fn dpop_engine_jti(
         .check_and_record_dpop_jti(realm_id, &jti, now_secs)
         .await
     {
-        return Err(token_error_to_response(&e).into_response());
+        return Err(token_error_response(&e));
     }
     Ok(None)
 }
@@ -256,17 +255,6 @@ pub(super) async fn current_token_dpop_nonce(
             || state.dpop.current_nonce(now_secs),
             |s| crate::identity::dpop::current_dpop_nonce(&s, now_secs),
         )
-}
-
-fn missing_parameter(description: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({
-            "error": "invalid_request",
-            "error_description": description,
-        })),
-    )
-        .into_response()
 }
 
 fn unsupported_grant_type_response() -> Response {
@@ -303,7 +291,7 @@ async fn authorization_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
     .await?;
 
     let (Some(code), Some(redirect_uri)) = (body.code, body.redirect_uri) else {
-        return Err(missing_parameter(
+        return Err(invalid_request(
             "code and redirect_uri required for authorization_code grant",
         ));
     };
@@ -343,7 +331,7 @@ async fn authorization_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
                     response.refresh_token(),
                 )
             }
-            Err(e) => token_error_to_response(&e).into_response(),
+            Err(e) => token_error_response(&e),
         },
     )
 }
@@ -359,7 +347,7 @@ async fn refresh_token_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> G
         ..
     } = ctx;
     let Some(refresh_token) = body.refresh_token else {
-        return Err(missing_parameter(
+        return Err(invalid_request(
             "refresh_token required for refresh_token grant",
         ));
     };
@@ -411,7 +399,7 @@ async fn refresh_token_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> G
                     .inc();
                 TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token())
             }
-            Err(e) => refresh_error_to_response(&e).into_response(),
+            Err(e) => refresh_error_to_response(&e),
         },
     )
 }
@@ -500,7 +488,7 @@ async fn client_credentials_grant(ctx: GrantContext<'_>, body: HttpTokenRequest)
             }
             Err(e) => {
                 crate::metrics::metrics().count_sign_in(realm_id, "failure");
-                identity_error_response(&e)
+                token_error_response(&e)
             }
         },
     )
@@ -529,7 +517,7 @@ async fn device_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gra
     .await?;
 
     let Some(device_code) = body.device_code else {
-        return Err(missing_parameter(
+        return Err(invalid_request(
             "device_code required for device_code grant",
         ));
     };
@@ -565,7 +553,7 @@ async fn device_code_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gra
                     response.refresh_token(),
                 )
             }
-            Err(e) => token_error_to_response(&e).into_response(),
+            Err(e) => token_error_response(&e),
         },
     )
 }
@@ -574,16 +562,32 @@ async fn jwt_bearer_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
     let GrantContext {
         state,
         realm_id,
+        headers,
         dpop_jkt,
         ..
     } = ctx;
     let Some(assertion) = body.assertion else {
-        return Err(missing_parameter("assertion required for jwt-bearer grant"));
+        return Err(invalid_request("assertion required for jwt-bearer grant"));
     };
     let oauth_client_id = match body.client_id.parse::<uuid::Uuid>() {
         Ok(u) => ClientId::new(u),
         Err(_) => return Err(invalid_client_response()),
     };
+    let (_, presented) = resolve_client_credentials(
+        headers,
+        Some(body.client_id.as_str()),
+        body.client_secret.as_deref(),
+    )?;
+    if presented.is_some() {
+        crate::identity::client_auth::authenticate_client(
+            &state.identity,
+            realm_id,
+            &oauth_client_id,
+            presented.as_deref(),
+        )
+        .await
+        .map_err(|e| client_auth_refusal(&e))?;
+    }
     let request = JwtBearerRequest {
         client_id: oauth_client_id,
         assertion: assertion.expose().to_string(),
@@ -600,7 +604,7 @@ async fn jwt_bearer_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
                     .inc();
                 TokenResponse::answer(response.access_token(), "", "")
             }
-            Err(e) => token_error_to_response(&e).into_response(),
+            Err(e) => token_error_response(&e),
         },
     )
 }
@@ -630,16 +634,19 @@ async fn token_exchange_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> 
     };
 
     let Some(subject_token) = body.subject_token else {
-        return Err(missing_parameter(
+        return Err(invalid_request(
             "subject_token is required for token-exchange grant",
+        ));
+    };
+    let Some(subject_token_type) = body.subject_token_type else {
+        return Err(invalid_request(
+            "subject_token_type is required for token-exchange grant",
         ));
     };
     let request = crate::identity::Rfc8693Request {
         client_id: authenticated_client_id,
         subject_token: subject_token.expose().to_string(),
-        subject_token_type: body
-            .subject_token_type
-            .unwrap_or_else(|| "urn:ietf:params:oauth:token-type:access_token".to_string()),
+        subject_token_type,
         actor_token: body.actor_token.as_deref().map(str::to_string),
         actor_token_type: body.actor_token_type,
         requested_token_type: body.requested_token_type,
@@ -672,34 +679,61 @@ async fn token_exchange_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> 
                 )
                     .into_response()
             }
-            Err(e @ crate::identity::IdentityError::AgentNotReady { .. }) => {
-                identity_error_response(&e)
-            }
-            Err(e) => token_error_to_response(&e).into_response(),
+            Err(e) => token_error_response(&e),
         },
     )
 }
 
 async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> GrantOutcome {
+    use crate::identity::IdentityError;
     let GrantContext {
         state,
         realm_id,
         headers,
         sign_in_address,
+        dpop_jkt,
         ..
     } = ctx;
-    let Some(link_token) = body.token.clone() else {
-        return Err(missing_parameter(
+    let client_id = verify_endpoint_client_or_assertion(
+        state,
+        realm_id,
+        headers,
+        Some(body.client_id.as_str()),
+        body.client_secret.as_deref(),
+        body.client_assertion_type.as_deref(),
+        body.client_assertion.as_deref(),
+    )
+    .await?;
+    let client = state
+        .identity
+        .get_client(realm_id, &client_id)
+        .await
+        .map_err(|e| token_error_response(&e))?
+        .ok_or_else(invalid_client_response)?;
+    if client.trust_level() == ClientTrustLevel::ThirdParty || client.is_agent() {
+        return Err(token_error_response(&IdentityError::UnsupportedGrantType));
+    }
+    if client.dpop_bound_access_tokens() && dpop_jkt.is_none() {
+        return Err(token_error_response(&IdentityError::InvalidDPopProof {
+            reason: "this client requires DPoP-bound tokens; send a DPoP proof".to_string(),
+        }));
+    }
+    let Some(link_token) = body.token.as_deref() else {
+        return Err(invalid_request(
             "token is required for the magic-link grant",
         ));
     };
     let user_agent = headers
         .get(axum::http::header::USER_AGENT)
         .and_then(|v| v.to_str().ok());
-    Ok(
-        match exchange_magic_link(state, realm_id, &link_token, sign_in_address, user_agent).await {
-            Ok(tokens) => TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token()),
-            Err(e) => token_error_to_response(&e).into_response(),
-        },
-    )
+    let link = MagicLinkRedemption {
+        token: link_token,
+        client_id,
+        scope: body.scope.as_deref().unwrap_or_default(),
+        dpop_jkt,
+    };
+    exchange_magic_link(state, realm_id, link, sign_in_address, user_agent)
+        .await
+        .map(|tokens| TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token()))
+        .map_err(|e| token_error_response(&e))
 }

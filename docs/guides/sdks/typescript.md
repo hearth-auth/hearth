@@ -275,7 +275,8 @@ post-issuance accuracy — e.g., after an admin grants a new role — call:
 const { roles, groups, permissions } = await hearth.client.permissions();
 ```
 
-This hits `GET /v1/me/permissions` and returns the freshly-resolved RBAC set.
+This hits `GET /v1/me/permissions` and returns the freshly-resolved RBAC set. The page needs its
+origin in the `cors_origins` of the client, like for `/token` and `/userinfo`.
 
 ## Verify tokens
 

@@ -429,8 +429,10 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /device_authorization device_authorization",
             "OPTIONS /device_authorization preflight",
             "GET /userinfo userinfo",
+            "OPTIONS /userinfo preflight",
             "POST /userinfo userinfo",
             "GET /v1/me/permissions me_permissions",
+            "OPTIONS /v1/me/permissions preflight",
             "POST /oauth/authorize oauth_decide_permission",
             "GET /oauth/consents self_list_consents",
             "DELETE /oauth/consents/{client_id} self_revoke_consent",
@@ -1513,10 +1515,7 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::UserStatus if machine => Na(NO_USER),
         Invariant::UserStatus => Applies,
         Invariant::ClientStatus
-            if SESSION_ONLY.contains(&e)
-                || e == "admin-api-token"
-                || AGENT_TOKENS.contains(&e)
-                || grant == Some("urn:hearth:grant-type:magic-link") =>
+            if SESSION_ONLY.contains(&e) || e == "admin-api-token" || AGENT_TOKENS.contains(&e) =>
         {
             Na(NO_CLIENT)
         }

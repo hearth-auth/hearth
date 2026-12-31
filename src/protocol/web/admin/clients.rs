@@ -375,6 +375,7 @@ fn parse_app_create_form(form: &AppCreateForm) -> RegisterClientRequest {
         dpop_bound_access_tokens: false,
         mfa_required: None,
         require_pkce: true,
+        ..Default::default()
     }
 }
 

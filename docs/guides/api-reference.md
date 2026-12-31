@@ -370,6 +370,11 @@ The six `/webauthn/*` routes answer under the realm's address too, `/realms/{rea
 
 `POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
 
+An app redeems the token of the link at `/token` with
+`grant_type=urn:hearth:grant-type:magic-link` and `token`. It sends its `client_id`, and its secret
+if it has one, as for a code. The tokens belong to that app: `scope` and `mfa_required` count, and a
+DPoP proof binds them. Only a first-party app can use this grant, because no consent page is shown.
+
 ---
 
 ## Files at a glance
@@ -524,7 +529,9 @@ curl -s -X POST http://127.0.0.1:8420/register \
 `POST /realms/<realm-name>/register` does the same without `X-Realm-ID`. The answer holds a
 `client_secret`, shown once: without `token_endpoint_auth_method` a client is registered as
 `client_secret_basic`. An app that cannot keep a secret, such as a browser or native app, sends
-`"token_endpoint_auth_method": "none"`. Metadata that Hearth does not know is ignored.
+`"token_endpoint_auth_method": "none"`. The logout addresses `post_logout_redirect_uris`,
+`backchannel_logout_uri` and `frontchannel_logout_uri` are kept and returned. Metadata that Hearth
+does not know is ignored.
 The settings of an administrator (`require_pkce`, `trust_level`, `require_consent`,
 `access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required`,
 `cors_origins`) are refused with `400 invalid_client_metadata`.
@@ -674,10 +681,10 @@ confidential client authenticates with its secret, or — for a `private_key_jwt
 client presenting only its `client_id` receives `401 invalid_client`. `/revoke` revokes
 only a token **issued to the calling client**: for a token-exchange token, the client that
 performed the exchange (its `act.sub`); otherwise the client in the token's `azp`, the client
-that owns its grant family (access and refresh tokens from the `authorization_code` and `device_code`
-grants), or — for a `client_credentials` or `jwt-bearer` token — the client itself. Any
+that owns its grant family (access and refresh tokens from the `authorization_code`, `device_code` and
+magic-link grants), or — for a `client_credentials` or `jwt-bearer` token — the client itself. Any
 other token, including a Hearth first-party session token issued to no OAuth client
-(magic-link grants, console logins), is left untouched and the
+(console logins), is left untouched and the
 endpoint still answers `200` (RFC 7009 §2.2), so the response reveals nothing about the
 token. Revoking a token-exchange token blocklists that token alone; the subject's
 session stays live. Being named in a token's `aud` does not make a resource server its owner. To end

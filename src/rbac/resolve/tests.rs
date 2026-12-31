@@ -142,6 +142,14 @@ impl Resolver for Fake {
         Ok(self.archived.contains(permission))
     }
 
+    fn permission_known(&self, _r: &RealmId, permission: &Permission) -> Result<bool, RbacError> {
+        Ok(self.archived.contains(permission)
+            || self
+                .roles
+                .values()
+                .any(|role| role.permissions.contains(permission)))
+    }
+
     fn resource_scope_permissions(
         &self,
         _r: &RealmId,

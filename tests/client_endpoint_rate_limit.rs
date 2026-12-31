@@ -226,11 +226,11 @@ async fn a_public_client_is_limited_per_address() {
 }
 
 #[tokio::test]
-async fn a_magic_link_never_counts_against_the_client_it_names() {
+async fn a_magic_link_counts_against_the_client_that_redeems_it() {
     let env = env().await;
-    let client = env.client(Some(SECRET));
+    let client = env.client(None);
     let id = env.h.identity();
-    for n in 0..LIMIT {
+    for n in 0..=LIMIT {
         let email = format!("link-{n}@example.com");
         id.create_user(
             &env.realm,
@@ -250,15 +250,13 @@ async fn a_magic_link_never_counts_against_the_client_it_names() {
             ("client_id", client.as_uuid().to_string()),
         ];
         let status = env.post(1, "/token", &form, None).await;
-        assert_eq!(status, StatusCode::OK, "link {n}");
+        let expected = if n < LIMIT {
+            StatusCode::OK
+        } else {
+            StatusCode::TOO_MANY_REQUESTS
+        };
+        assert_eq!(status, expected, "link {n}");
     }
-    let (path, form) = endpoints().into_iter().next().expect("an endpoint");
-    let status = env.post(2, path, &form, Some((&client, SECRET))).await;
-    assert_eq!(
-        status,
-        StatusCode::OK,
-        "the client's own limit is untouched"
-    );
 }
 
 #[tokio::test]

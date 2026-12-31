@@ -81,16 +81,7 @@ fn resource_metadata(resource: &OidcDiscoveryDocument, authorization_server: &st
         "resource": resource.issuer,
         "authorization_servers": [authorization_server],
         "jwks_uri": resource.jwks_uri,
-        "scopes_supported": [
-            "openid",
-            "profile",
-            "email",
-            "mcp:tools:invoke",
-            "mcp:tools:list",
-            "mcp:resources:read",
-            "mcp:resources:write",
-            "mcp:prompts:read",
-        ],
+        "scopes_supported": resource.scopes_supported,
         "bearer_methods_supported": ["header"],
         "resource_signing_alg_values_supported": ["EdDSA"],
     });

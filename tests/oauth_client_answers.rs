@@ -314,6 +314,10 @@ impl Rig {
 
     async fn redeem(&self, client: &OAuthClient, callback: &str) -> Value {
         assert!(callback.starts_with(CALLBACK), "a code: {callback}");
+        self.redeem_at(client, callback, CALLBACK).await
+    }
+
+    async fn redeem_at(&self, client: &OAuthClient, callback: &str, address: &str) -> Value {
         let code = query_param(callback, "code").expect("code");
         let (status, body) = self
             .token(
@@ -321,7 +325,7 @@ impl Rig {
                 &[
                     ("grant_type", "authorization_code"),
                     ("code", &code),
-                    ("redirect_uri", CALLBACK),
+                    ("redirect_uri", address),
                     ("code_verifier", VERIFIER),
                 ],
             )
@@ -1203,8 +1207,11 @@ async fn native_app_redirect_addresses_are_accepted() {
             &query(&[("redirect_uri", address)]),
         );
         let resp = browser.get(&uri).await;
-        let sent = location(&resp).is_some_and(|to| to.starts_with(&format!("{address}?code=")));
-        assert_eq!(sent, accepted, "{address}: {}", resp.status());
+        let callback = location(&resp).filter(|to| to.starts_with(&format!("{address}?code=")));
+        assert_eq!(callback.is_some(), accepted, "{address}: {}", resp.status());
+        if let Some(callback) = callback {
+            rig.redeem_at(&client, &callback, address).await;
+        }
     }
 }
 

@@ -7,11 +7,13 @@ use crate::identity::client_metadata::parse_client_id;
 use crate::protocol::admin_auth::TokenRateLimiter;
 
 use super::super::{
-    credential_unavailable_response, identity_error_to_response, kdf_shed_json_response,
-    token_rate_limit_outcome, AppState,
+    credential_unavailable_response, identity_error_response, identity_error_to_response,
+    kdf_shed_json_response, token_rate_limit_outcome, AppState,
 };
 
-use super::{AssertionCheck, ClientAssertion, HttpIntrospectionBody, HttpRevocationBody};
+use super::{
+    invalid_request, AssertionCheck, ClientAssertion, HttpIntrospectionBody, HttpRevocationBody,
+};
 
 pub(super) fn parse_basic_auth(headers: &HeaderMap) -> Option<(String, String)> {
     let value = headers
@@ -70,15 +72,7 @@ pub(super) fn body_secret_agrees(body_secret: Option<&str>, basic_secret: &str) 
 }
 
 fn basic_body_mismatch_response() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({
-            "error": "invalid_request",
-            "error_description":
-                "client credentials in Authorization header and request body disagree"
-        })),
-    )
-        .into_response()
+    invalid_request("client credentials in Authorization header and request body disagree")
 }
 
 pub(super) fn resolve_client_credentials(
@@ -119,13 +113,7 @@ async fn verify_endpoint_client(
         return Err(invalid_client_response());
     };
 
-    let client_id = parse_client_id(&raw_id).ok_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_client"})),
-        )
-            .into_response()
-    })?;
+    let client_id = parse_client_id(&raw_id).ok_or_else(invalid_client_response)?;
 
     crate::identity::client_auth::authenticate_client(
         &state.identity,
@@ -239,11 +227,16 @@ pub(super) async fn verify_endpoint_client_or_assertion(
     verify_endpoint_client(state, realm_id, headers, body_client_id, body_client_secret).await
 }
 
+const BASIC_CHALLENGE: (&str, &str) = ("www-authenticate", "Basic realm=\"hearth\"");
+
 pub(super) fn invalid_client_response() -> Response {
     (
         StatusCode::UNAUTHORIZED,
-        [("www-authenticate", "Basic realm=\"hearth\"")],
-        Json(serde_json::json!({"error": "invalid_client"})),
+        [BASIC_CHALLENGE],
+        Json(serde_json::json!({
+            "error": "invalid_client",
+            "error_code": crate::protocol::error_codes::INVALID_CLIENT,
+        })),
     )
         .into_response()
 }
@@ -341,14 +334,7 @@ pub(super) async fn verify_revocation_client(
 }
 
 fn multiple_auth_methods_response() -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({
-            "error": "invalid_request",
-            "error_description": "more than one client authentication method was used"
-        })),
-    )
-        .into_response()
+    invalid_request("more than one client authentication method was used")
 }
 
 pub(in crate::protocol::http) async fn response_not_cached(
@@ -368,11 +354,42 @@ pub(in crate::protocol::http) async fn response_not_cached(
     resp
 }
 
-pub(super) fn token_error_to_response(
+fn basic_challenge(err: &crate::identity::IdentityError, mut resp: Response) -> Response {
+    use crate::identity::IdentityError;
+    if matches!(
+        err,
+        IdentityError::InvalidClient
+            | IdentityError::InvalidClientSecret
+            | IdentityError::InvalidClientAssertion { .. }
+    ) {
+        let (name, value) = BASIC_CHALLENGE;
+        resp.headers_mut()
+            .insert(name, axum::http::HeaderValue::from_static(value));
+    }
+    resp
+}
+
+pub(super) fn token_error_response(err: &crate::identity::IdentityError) -> Response {
+    use crate::identity::IdentityError;
+    let resp = match err {
+        IdentityError::KdfOverloaded { .. } | IdentityError::AgentNotReady { .. } => {
+            identity_error_response(err)
+        }
+        _ => token_error_to_response(err).into_response(),
+    };
+    basic_challenge(err, resp)
+}
+
+fn token_error_to_response(
     err: &crate::identity::IdentityError,
 ) -> (StatusCode, Json<serde_json::Value>) {
     use crate::identity::IdentityError;
-    let (status, body) = identity_error_to_response(err);
+    let (status, Json(mut body)) = identity_error_to_response(err);
+    if matches!(err, IdentityError::InvalidRedirectUri) {
+        body["error_description"] = body["error"].take();
+        body["error"] = "invalid_request".into();
+    }
+    let body = Json(body);
     match err {
         IdentityError::InvalidDPopProof { .. }
         | IdentityError::DPopProofReplay
@@ -381,17 +398,15 @@ pub(super) fn token_error_to_response(
     }
 }
 
-pub(super) fn refresh_error_to_response(
-    err: &crate::identity::IdentityError,
-) -> (StatusCode, Json<serde_json::Value>) {
+pub(super) fn refresh_error_to_response(err: &crate::identity::IdentityError) -> Response {
     use crate::identity::IdentityError;
-    let (status, Json(mut body)) = token_error_to_response(err);
     match err {
         IdentityError::InvalidToken | IdentityError::TokenExpired | IdentityError::TokenRevoked => {
+            let (_, Json(mut body)) = token_error_to_response(err);
             body["error"] = serde_json::Value::from("invalid_grant");
-            (StatusCode::BAD_REQUEST, Json(body))
+            (StatusCode::BAD_REQUEST, Json(body)).into_response()
         }
-        _ => (status, Json(body)),
+        _ => token_error_response(err),
     }
 }
 
@@ -400,12 +415,13 @@ pub(super) const GRANTS_CHECKING_DPOP_BINDING: [&str; 2] = [
     "urn:ietf:params:oauth:grant-type:token-exchange",
 ];
 
-pub(super) const GRANTS_AUTHENTICATING_CLIENT: [&str; 5] = [
+pub(super) const GRANTS_AUTHENTICATING_CLIENT: [&str; 6] = [
     "authorization_code",
     "refresh_token",
     "client_credentials",
     "urn:ietf:params:oauth:grant-type:device_code",
     "urn:ietf:params:oauth:grant-type:token-exchange",
+    super::MAGIC_LINK_GRANT_TYPE,
 ];
 
 pub(super) fn screen_presented_assertion<'a>(
@@ -564,10 +580,11 @@ pub(crate) async fn enforce_confidential_client_auth(
         None if client.is_public() => Ok(()),
         _ => Err((
             StatusCode::UNAUTHORIZED,
-            [("www-authenticate", "Basic realm=\"hearth\"")],
+            [BASIC_CHALLENGE],
             Json(serde_json::json!({
                 "error": "invalid_client",
-                "error_description": "client authentication failed"
+                "error_description": "client authentication failed",
+                "error_code": crate::protocol::error_codes::INVALID_CLIENT,
             })),
         )
             .into_response()),

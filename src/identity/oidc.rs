@@ -85,6 +85,9 @@ pub struct RegisterClientRequest {
     pub mfa_required: Option<bool>,
     pub cors_origins: Vec<String>,
     pub require_pkce: bool,
+    pub post_logout_redirect_uris: Vec<String>,
+    pub backchannel_logout_uri: Option<String>,
+    pub frontchannel_logout_uri: Option<String>,
 }
 
 impl Default for RegisterClientRequest {
@@ -109,6 +112,9 @@ impl Default for RegisterClientRequest {
             dpop_bound_access_tokens: false,
             mfa_required: None,
             require_pkce: true,
+            post_logout_redirect_uris: Vec::new(),
+            backchannel_logout_uri: None,
+            frontchannel_logout_uri: None,
         }
     }
 }
@@ -983,8 +989,6 @@ pub struct OidcDiscoveryDocument {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub introspection_endpoint_auth_signing_alg_values_supported: Vec<String>,
     #[serde(default)]
-    pub resource_indicators_supported: bool,
-    #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_session_endpoint: Option<String>,
@@ -992,6 +996,10 @@ pub struct OidcDiscoveryDocument {
     pub backchannel_logout_supported: bool,
     #[serde(default)]
     pub backchannel_logout_session_supported: bool,
+    #[serde(default)]
+    pub frontchannel_logout_supported: bool,
+    #[serde(default)]
+    pub frontchannel_logout_session_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed_authorization_request_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1361,6 +1369,8 @@ pub struct IntrospectionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cnf: Option<crate::identity::tokens::CnfClaim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<crate::identity::tokens::ActClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<AccessTokenAuthorization>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
@@ -1384,6 +1394,7 @@ impl IntrospectionResponse {
             iss: None,
             aud: None,
             cnf: None,
+            act: None,
             mode: None,
             permissions: Vec::new(),
             roles: Vec::new(),

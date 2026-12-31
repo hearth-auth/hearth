@@ -102,6 +102,12 @@ pub(crate) trait Resolver {
         permission: &Permission,
     ) -> Result<bool, RbacError>;
 
+    fn permission_known(
+        &self,
+        realm_id: &RealmId,
+        permission: &Permission,
+    ) -> Result<bool, RbacError>;
+
     fn additional_roles(
         &self,
         realm_id: &RealmId,
@@ -235,6 +241,7 @@ fn classify_requested_scope<R: Resolver + ?Sized>(
     realm_id: &RealmId,
     scope: &str,
     request: &ScopeRequest<'_>,
+    held: &BTreeSet<&Permission>,
 ) -> Result<ScopeEntry, RbacError> {
     let unknown = || invalid_scope(format!("unknown scope '{scope}'"));
     match classify_scope_string(scope) {
@@ -251,6 +258,13 @@ fn classify_requested_scope<R: Resolver + ?Sized>(
                 )));
             }
             let permission = Permission::new(scope).map_err(|_| unknown())?;
+            if request.mode == ScopeMode::Request
+                && request.user_id.is_some()
+                && !held.contains(&permission)
+                && !resolver.permission_known(realm_id, &permission)?
+            {
+                return Err(unknown());
+            }
             Ok(ScopeEntry::Bearing(vec![permission]))
         }
         kind => {
@@ -324,7 +338,7 @@ pub(crate) fn resolve_with_scopes<R: Resolver + ?Sized>(
     let mut admitted: BTreeSet<Permission> = BTreeSet::new();
     let mut named_bearing = request.narrowed;
     for scope in request.requested {
-        let entry = classify_requested_scope(resolver, realm_id, scope, request)?;
+        let entry = classify_requested_scope(resolver, realm_id, scope, request, &effective)?;
         let ScopeEntry::Bearing(perms) = entry else {
             granted_scopes.push(scope.clone());
             continue;

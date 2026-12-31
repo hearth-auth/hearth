@@ -908,6 +908,8 @@ class HearthClient:
         }
         if self._client_id:
             body["client_id"] = self._client_id
+        if self._client_secret:
+            body["client_secret"] = self._client_secret
 
         resp = self._http.post(
             f"{self._base}/realms/{self._realm}/token",

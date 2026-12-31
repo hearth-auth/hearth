@@ -111,6 +111,31 @@ impl Resolver for EmbeddedRbacEngine {
         }
     }
 
+    fn permission_known(
+        &self,
+        realm_id: &RealmId,
+        permission: &Permission,
+    ) -> Result<bool, RbacError> {
+        let key = keys::encode_permission(realm_id, permission.as_str());
+        if permission.is_reserved() || self.store.get(realm_id, &key)?.is_some() {
+            return Ok(true);
+        }
+        let prefix = keys::role_scan_prefix();
+        for row in self
+            .store
+            .scan(realm_id, prefix, &keys::prefix_end(prefix))?
+        {
+            if !keys::is_role_name(&row.key)
+                && Self::de::<Role>(&row.value)?
+                    .permissions
+                    .contains(permission)
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     fn additional_roles(
         &self,
         realm_id: &RealmId,

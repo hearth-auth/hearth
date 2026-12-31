@@ -1460,7 +1460,7 @@ warning per realm at startup with the names of these organizations and applicati
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `access_token_ttl` | duration | inherits `token.access_token_ttl` | Per-realm access token lifetime. |
+| `access_token_ttl` | duration | inherits `token.access_token_ttl` | Per-realm access token lifetime, for the tokens of users and of machines (`client_credentials`, `jwt-bearer`). |
 | `refresh_token_ttl` | duration | inherits `token.refresh_token_ttl` | Per-realm refresh token lifetime. |
 | `password_reset_token_ttl` | duration | `"30m"` | Per-realm password reset token lifetime. Hard-capped at `1h` unless `allow_unsafe_ttl: true`. |
 | `magic_link_ttl` | duration | `"15m"` | Per-realm magic link token lifetime. Hard-capped at `30m` unless `allow_unsafe_ttl: true`. |
