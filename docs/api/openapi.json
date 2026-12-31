@@ -4834,7 +4834,7 @@
       ],
       "get": {
         "summary": "Read an agent's login",
-        "description": "`POST /v1/agents` creates the login with the agent. Its body also takes `scopes` and `jwks`, and its answer carries `login`, with `client_secret` unless the body has `jwks`.",
+        "description": "`POST /v1/agents` creates the login with the agent. Its body also takes `scopes`, `jwks` and `dpop_bound_access_tokens`, and its answer carries `login`, with `client_secret` unless the body has `jwks`.",
         "operationId": "getAgentLogin",
         "tags": [
           "Agents"
@@ -4862,7 +4862,7 @@
       },
       "patch": {
         "summary": "Change the scopes or the public keys of an agent's login",
-        "description": "`scopes` lists what the agent may ask for on its own; an empty list means none. `token_exchange_clients` lists the clients that may exchange a delegated token of this agent. `jwks` switches the login to `private_key_jwt` and ends its client secret.",
+        "description": "`scopes` lists what the agent may ask for on its own; an empty list means none. `token_exchange_clients` lists the clients that may exchange a delegated token of this agent. `jwks` switches the login to `private_key_jwt` and ends its client secret. With `dpop_bound_access_tokens` the agent gets a token only with a DPoP proof.",
         "operationId": "updateAgentLogin",
         "tags": [
           "Agents"
@@ -4894,6 +4894,9 @@
                   },
                   "jwks": {
                     "type": "object"
+                  },
+                  "dpop_bound_access_tokens": {
+                    "type": "boolean"
                   }
                 }
               }
@@ -7347,7 +7350,8 @@
           "client_id",
           "authentication",
           "scopes",
-          "token_exchange_clients"
+          "token_exchange_clients",
+          "dpop_bound_access_tokens"
         ],
         "properties": {
           "client_id": {
@@ -7372,6 +7376,9 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "dpop_bound_access_tokens": {
+            "type": "boolean"
           },
           "client_secret": {
             "type": "string",

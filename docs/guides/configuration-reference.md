@@ -1214,6 +1214,7 @@ Staged capability gate for agent authentication. Features are enabled per-capabi
 | `capabilities.identity` | bool | `false` | **Phase A.** Agent identity surface: `POST/GET/PATCH/DELETE /v1/agents`, the login of an agent (`/v1/agents/{id}/login`, `/v1/agents/{id}/login/secret`), and `GET /.well-known/agent.json`. Adds the pages **Realm → Agents** to the console. While it is `false`, no agent can sign in: the token endpoint answers `invalid_client`, the refusal is in the audit log, and a start with agents in the store logs one warning with their number. Tokens already issued to agents run until they expire. |
 | `capabilities.approval` | bool | `false` | **Phase B+C.** Approval request lifecycle and tool-level permissions. Adds `POST/GET /v1/approval-requests`, `POST /v1/approval-requests/{id}/approve`, `POST /v1/approval-requests/{id}/deny`, `POST /v1/tools/invoke`, the page **Account → Approvals** where a user decides, and **Realm → Approvals** in the console. Requires `identity: true`. |
 | `capabilities.advanced` | bool | `false` | **Phase D.** Attenuating Authorization Tokens (AATs), transaction tokens, and cross-realm trust policies. Adds `/v1/aats`, `/v1/transaction-tokens`, `/v1/cross-realm-policies`. Requires `identity: true`. |
+| `requests_per_minute` | integer | `1000` | How many requests one agent may send in 60 seconds, on one node. The request above the limit answers `429 agent_rate_limit_exceeded` and **suspends the agent**: its tokens end, and it stays suspended until an administrator reactivates it. The limit holds for every agent of every realm. `0` is refused at the start. See [The request limit of an agent](api-reference.md#the-request-limit-of-an-agent). |
 
 All three capabilities default to `false` and all routes and pages in each group return 404 (not 401) when the capability is disabled, preventing route fingerprinting (HEA-1138). The page **Account → Manage delegations** is always served, because an ordinary application can exchange tokens too.
 
@@ -1225,6 +1226,7 @@ agent_auth:
     identity: true    # Phase A — /v1/agents, /.well-known/agent.json
     # approval: true  # Phase B+C — /v1/approval-requests, /v1/tools/invoke
     # advanced: true  # Phase D — /v1/aats, /v1/transaction-tokens, cross-realm
+  # requests_per_minute: 1000  # above it, the agent is suspended
 ```
 
 > **See also:** `openspec/specs/agent-identity/spec.md` for the full milestone map, normative phase definitions, and current implementation status.
@@ -2028,7 +2030,7 @@ realms:
 
 Declares named tool groups for the realm. Used by the Phase C agent tool-permission grammar (`toolgroup.*` permissions).
 
-A **tool group** is a named collection of tool identifiers. Agents granted `toolgroup.<name>.invoke` (or `.deny` / `.invoke_with_approval`) receive that permission applied to every tool in the group. Membership is a static deployment configuration, not per-principal RBAC state.
+A **tool group** is a named collection of tool identifiers. A user or a role that holds `toolgroup.<name>.invoke` (or `.deny` / `.invoke_with_approval`) has that permission for every tool in the group. An agent gets it from a user, through the token that the user's application or the agent [exchanges](api-reference.md#token-exchange-acting-for-a-user). A role that you give to the agent itself has no effect. Membership is a static deployment configuration, not per-principal RBAC state.
 
 When `tool_registry` is absent (the default), no tool groups are defined and `toolgroup.*` permissions have no effect.
 
@@ -2051,7 +2053,7 @@ realms:
           - delete_event
 ```
 
-With this config, an agent granted `toolgroup.email_suite.invoke` can call any of `search_emails`, `send_email`, or `get_email_thread`. An agent granted `toolgroup.email_suite.deny` is blocked from all three regardless of other `tool.*` grants (deny-wins evaluation).
+With this config, an agent that acts for a user with `toolgroup.email_suite.invoke`, with a scope that names this permission, can call any of `search_emails`, `send_email`, or `get_email_thread`. If the user holds `toolgroup.email_suite.deny`, all three are blocked regardless of other `tool.*` grants (deny-wins evaluation).
 
 A new deny or a removed role counts at once in Hearth's own answers: the next call to `POST /v1/tools/invoke`, the decision endpoint and introspection. An API that reads the `permissions` claim itself sees the change only in the next token.
 
@@ -2243,8 +2245,9 @@ Every field's default value at a glance.
 | `realms.<name>.auth.token` | `allow_unsafe_ttl` | `false` |
 | `realms.<name>.federation.providers.<idp>` | `leeway_seconds` | `60` |
 | `agent_auth.capabilities` | `identity` | `false` |
-| `agent_auth.capabilities` | `delegation` | `false` |
-| `agent_auth.capabilities` | `mcp` | `false` |
+| `agent_auth.capabilities` | `approval` | `false` |
+| `agent_auth.capabilities` | `advanced` | `false` |
+| `agent_auth` | `requests_per_minute` | `1000` |
 | `realms.<name>.seed_users[*]` | `email_verified` | `true` |
 | `realms.<name>.seed_users[*]` | `roles` | `[]` |
 | `demo` | `enabled` | `false` |

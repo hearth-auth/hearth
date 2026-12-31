@@ -2544,12 +2544,13 @@ components:
   schemas:
     AgentLogin:
       type: object
-      required: [client_id, authentication, scopes, token_exchange_clients]
+      required: [client_id, authentication, scopes, token_exchange_clients, dpop_bound_access_tokens]
       properties:
         client_id: {type: string}
         authentication: {type: string, enum: [client_secret, private_key_jwt]}
         scopes: {type: array, items: {type: string}}
         token_exchange_clients: {type: array, items: {type: string, format: uuid}}
+        dpop_bound_access_tokens: {type: boolean}
         client_secret:
           type: string
           description: Only in the answer that creates the secret

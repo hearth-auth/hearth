@@ -680,6 +680,16 @@ These changes concern you if you use `agent_auth.capabilities.approval`.
   the agent asks again.
 - The internal approval webhook is gone. No setting could switch it on. To be told about a new
   request, subscribe a webhook to the event `approval_requested`.
+- With a mail server configured, the user gets a mail when a request waits, at most one in five minutes.
+
+### Trust policies
+
+This concerns you if a realm has a policy at `/v1/cross-realm-policies`.
+
+- The console now obeys the policy as the admin API does. An operator that the policy does not permit
+  gets `403` on the pages of the realm.
+- An operator can no longer add or delete a policy of a realm that has one. The administrators of the
+  realm can, or a token made on the server with `hearth admin token`.
 
 ### Realm names
 

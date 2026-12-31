@@ -204,7 +204,9 @@ before importing the spec into a client that requires them.
 A user or a role that holds `tool.<name>.invoke_with_approval` (or the `toolgroup.` form) may use the
 tool only after a person approves each call.
 
-1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it:
+1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it.
+   A third-party application that a user signed in to can ask in the same way, with the access token of
+   that user. The token may be issued for Hearth or for a registered resource, such as an MCP server:
 
    ```json
    {"tool": "delete_email", "action": "invoke", "parameters": {"id": 42}, "context": "Clean-up you asked for"}
@@ -212,19 +214,48 @@ tool only after a person approves each call.
 
    `action` is `invoke` unless given. `expires_in_secs` is at most 3600, the default. Hearth takes the
    agent and the user from the token; a body that names them is refused.
+   Hearth sends the user a mail that a request waits, at most one in five minutes. The mail does not
+   name the agent, the application or the tool. The page **Account** shows how many requests wait.
 2. The user decides under **Account → Approvals**, or with `POST /v1/approval-requests/{id}/approve` or
    `/deny` and an own token. A holder of `hearth.agents.admin` can decide every request. A delegated
    token and an agent's own token cannot decide.
-3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). After the
+3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). An
+   application reads it with the access token of the user that it asked with. After the
    approval the answer carries `capability_token`, valid for `capability_ttl_secs` after the decision
    (300 by default, at most 3600).
-4. The agent sends `POST /v1/tools/invoke` with the delegated token, the capability token in
+4. The caller sends `POST /v1/tools/invoke` with the same kind of token as in step 1, the capability token in
    `X-Capability-Token`, and the same `tool`, `action` and `parameters`.
 
 One approval covers one call with exactly these parameters. Hearth compares them by value: the order of
 keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
-than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
-when the agent was suspended after the approval.
+than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool,
+when the agent was suspended after the approval, or when the user withdrew the consent for the
+application.
+
+### Short-lived tokens for agents
+
+With `capabilities.advanced`, an agent makes two kinds of short-lived tokens with its own login. It
+needs no administrator. A holder of `hearth.agents.admin` can make them for an agent too, and then
+names the agent (`agent_id`, `requesting_agent_id`).
+
+**AATs** let an agent give a smaller part of its rights to another program.
+
+- `POST /v1/aats` with the agent's own token gives an AAT for scopes of that token. With a delegated
+  token, it gives an AAT for scopes and tools that the user delegated. A scope or a tool that the token
+  does not hold is refused, and so is a tool that needs an approval. An AAT made from a token for one
+  resource is only for that resource.
+- `POST /v1/aats/derive` narrows an AAT further. Whoever holds the AAT can do this with the own token of
+  an agent; an AAT bound to a DPoP key needs a token with the same key.
+- `POST /v1/aats/validate` checks an AAT. An agent or a service calls it with its own token.
+- `DELETE /v1/aats/{jti}` ends an AAT and everything derived from it. An agent can end only its own.
+
+An AAT that an agent made ends with the token it came from: when the user revokes the delegation, loses
+the tool, or signs out, or when the agent is suspended.
+
+**Transaction tokens** are valid for one call from one agent to another, within 60 seconds. The agent
+that calls sends `POST /v1/transaction-tokens` with its own token, or with a delegated token to act for
+the user. Only the agent named in `target_agent_id` can use it, with its own token at
+`POST /v1/transaction-tokens/consume`.
 
 ### Agents in the console
 
@@ -256,6 +287,25 @@ until it expires. Use introspection, or a short token lifetime, where that matte
 To give an agent a new owner, send `owner_type` and `owner_id` together to `PATCH /v1/agents/{id}`.
 The new owner must be active, and the agent must not be revoked (`403` if not). Deleting an owner still deletes its agents, so change
 the owner first.
+
+### Make an agent prove its key
+
+Send `dpop_bound_access_tokens: true` to `POST /v1/agents`, or to `PATCH /v1/agents/{id}/login`. The
+agent then gets a token only with a DPoP proof (RFC 9449), at its sign-in and at a token exchange, and
+each of its tokens works only with its key. The default is `false`: an agent may use DPoP, and need not.
+Tokens that the agent already has do not change.
+
+### The request limit of an agent
+
+Hearth counts the requests of each agent: sign-ins, token exchanges, tool calls, approval requests, and
+AATs and transaction tokens that it gets, checks or uses. One agent may send 1,000 in 60 seconds on one
+node. The setting `agent_auth.requests_per_minute` changes this number for all agents.
+
+The request above the limit answers `429` with `agent_rate_limit_exceeded`, and Hearth **suspends the
+agent**. It does not start again by itself. Its tokens and the tokens that users delegated to it end,
+and the audit log has an `agent_suspended` event. An administrator reactivates it in the console, under
+**Realm → Agents**, or with `POST /v1/agents/{id}/reactivate`. The count then starts at zero. A request
+with a wrong secret does not count, so a stranger cannot get an agent suspended.
 
 ### Let an outside agent use tools
 
@@ -292,10 +342,29 @@ there answers `403 tool_access_denied`, and `error_description` names the missin
 
 ### Trust policies
 
-A policy at `/v1/cross-realm-policies` limits what administrators of the system realm may do in your
-realm, so `source_realm_id` must be the system realm; another source answers `400`. After
-`expires_in_secs` the policy permits nothing. Delete it to return to the default, which permits
-the system realm.
+By default, the operators of the server (administrators of the system realm) can administer every
+realm. A trust policy limits that for one realm, in the API and in the console. A holder of
+`hearth.agents.admin` in the realm makes it:
+
+```bash
+curl -s -X POST https://auth.example.com/v1/cross-realm-policies \
+  -H "Authorization: Bearer $REALM_ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"source_realm_id": "00000000-0000-0000-0000-000000000000", "allowed_capabilities": []}'
+```
+
+- `source_realm_id` must be the system realm; another source answers `400`.
+- With `hearth.admin` in `allowed_capabilities`, the operators may administer the realm. Without it, the
+  admin API and the console answer `403` to them.
+- `expires_in_secs` ends what the policy permits. It does not end the limit: an expired policy permits
+  nothing.
+- As soon as the realm has a policy, only the realm's own administrators can add or delete one. An
+  operator gets `403 realm_limits_operators`. When the realm has locked itself out, an operator with
+  access to the server makes a token there with `hearth admin token` and deletes the policy with it.
+- Delete the last policy to return to the default.
+
+A policy limits the administration of the realm. It does not limit what a person does with the server
+itself: the configuration file, backups, the cluster and the files on the disk.
 
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.
@@ -702,8 +771,9 @@ A service or an agent exchanges a user's access token (`subject_token`) for a de
   `PATCH /v1/agents/{id}/login`.
 - `permissions` holds only the tool permissions (`tool.*`, `toolgroup.*`) that the scopes of the
   delegated token name and that the user has now. A tool deny of the user stays.
-  Ask for a scope that names a tool: with `openid` alone, the list is empty. By default a token of a
-  third-party application carries no permissions, and neither does a token delegated from it.
+  Ask for a scope that names a tool: with `openid` alone, the list is empty. The token of a third-party
+  application carries only tool permissions, so a token delegated from it carries only these too (see
+  [Let an outside agent use tools](#let-an-outside-agent-use-tools)).
 - With `resource` or `audience` for another target, each scope is resolved again there. A scope that
   the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
   third-party application, the user must have agreed to the scopes for that target, or the answer is
