@@ -1,5 +1,6 @@
 use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
+use hearth::audit::{AuditAction, AuditQuery};
 use hearth::backup::{new_backup_token, BackupTokens};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
@@ -163,6 +164,10 @@ struct Caller {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with(|state, _| state).await
+    }
+
+    async fn with(more: impl FnOnce(AppState, &TestHarness) -> AppState) -> Self {
         let h = TestHarness::in_process().await.expect("harness");
         let shaper = hearth::abuse::shaper::RequestShaper::disabled();
         let state = AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
@@ -171,6 +176,7 @@ impl Rig {
             .with_agent_advanced(true)
             .with_request_shaper(Arc::new(shaper))
             .with_rate_limiters_disabled(true);
+        let state = more(state, &h);
         let backup_tokens = Arc::clone(&state.backup_tokens);
         let app = hearth::protocol::http::router(Arc::new(state));
         Self {
@@ -563,7 +569,7 @@ async fn a_realm_admin_is_refused_at_the_backup_before_the_body_is_read() {
 #[tokio::test]
 async fn a_backup_token_opens_the_backup_and_nothing_else() {
     std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
-    let rig = Rig::new().await;
+    let rig = Rig::with(|state, h| state.with_webhook(h.webhooks_arc())).await;
     let tenant = rig.h.create_realm();
     let system = RealmId::new(uuid::Uuid::nil());
     let (token, sha256) = new_backup_token();
@@ -595,7 +601,19 @@ async fn a_backup_token_opens_the_backup_and_nothing_else() {
             }
         }
     }
-    assert_eq!(opened, [("POST /admin/backup".to_string(), system)]);
+    assert_eq!(opened, [("POST /admin/backup".to_string(), system.clone())]);
+    for action in [
+        AuditAction::RealmExportWatermarked,
+        AuditAction::BackupCreated,
+    ] {
+        let query = AuditQuery {
+            action: Some(action),
+            ..AuditQuery::for_realm(system.clone())
+        };
+        let events = rig.h.audit().query(&query).expect("audit log");
+        let actors: Vec<_> = events.iter().map(|event| event.actor.as_str()).collect();
+        assert_eq!(actors, ["backup_token:nightly"]);
+    }
 }
 
 #[tokio::test]

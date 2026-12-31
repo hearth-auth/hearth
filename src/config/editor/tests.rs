@@ -197,3 +197,24 @@ fn a_placeholder_inside_a_list_is_never_taken_as_a_value() {
     assert_eq!(field, "realms.acme.seed_users.0.password");
     Config::from_yaml_str_unchecked(&yaml("long enough 1")).expect("a real password");
 }
+
+#[test]
+fn a_backup_token_in_the_wrong_place_is_not_shown() {
+    let (token, sha256) = crate::backup::new_backup_token();
+    let token = token.as_str();
+    for block in [
+        format!("tokens: {token}"),
+        format!("tokens: {{{token}: {sha256}}}"),
+        format!("{token}: x"),
+        format!("verify_key: x # {token}"),
+    ] {
+        let on_disk = format!("security:\n  backup:\n    {block}\n");
+        let shown = hide_secrets(&on_disk);
+        assert!(shown.contains("backup"), "{shown}");
+        assert!(!shown.contains(token), "{shown}");
+        for issue in check_edited(&shown, &on_disk) {
+            let said = format!("{issue:?}");
+            assert!(!said.contains(token), "{said}");
+        }
+    }
+}

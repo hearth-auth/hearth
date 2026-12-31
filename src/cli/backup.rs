@@ -838,19 +838,22 @@ pub(crate) fn run_backup_token(
     name: &str,
     output: &std::path::Path,
 ) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+
     let (token, sha256) = hearth::backup::new_backup_token();
     hearth::config::BackupSecurityYaml::token_hash(name, &sha256)
         .map_err(|e| format!("--name: {e}"))?;
     write_new_private_file(output, token.as_bytes())?;
-    tracing::info!("Backup token written to: {}", output.display());
-    tracing::info!(
-        "Add its SHA-256 to hearth.yaml, on every node of a cluster, then run `hearth config \
-         reload`:\n\nsecurity:\n  backup:\n    tokens:\n      {name}: \"{sha256}\"\n"
-    );
-    tracing::info!(
-        "The token can only make backups, through `POST /admin/backup`. It works until you \
-         remove that line and reload."
-    );
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "Backup token written to: {}\n\nAdd its SHA-256 to hearth.yaml on every node, then run \
+         `hearth config reload` on every node:\n\nsecurity:\n  backup:\n    tokens:\n      \
+         {name}: \"{sha256}\"\n\nThe token can only make backups, through `POST /admin/backup`. It \
+         has no end date. To revoke it, remove that line on every node and reload every node. A \
+         node takes the token until its reload answers that hearth.yaml is applied.",
+        output.display()
+    )?;
     Ok(())
 }
 

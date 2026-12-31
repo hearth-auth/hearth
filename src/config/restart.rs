@@ -5,6 +5,7 @@ use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
 use super::{env, Config, ConfigError};
+use crate::backup::hide_backup_tokens;
 use crate::cluster::NodeSettings;
 use crate::identity::PepperKey;
 
@@ -28,7 +29,7 @@ impl RestartSettings {
         let keys: BTreeSet<&String> = self.0.keys().chain(running.0.keys()).collect();
         keys.into_iter()
             .filter(|key| self.0.get(*key) != running.0.get(*key))
-            .cloned()
+            .map(|key| hide_backup_tokens(key))
             .collect()
     }
 

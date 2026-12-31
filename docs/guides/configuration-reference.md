@@ -898,7 +898,7 @@ Generate a key pair with `hearth backup keygen`; sign archives with `hearth back
 |-------|------|---------|-------------|
 | `verify_key` | string | — | Base64url-encoded Ed25519 public key (32 bytes, URL-safe no-padding). When set, every restore must carry a matching `detached_signature_b64` in its manifest or it is rejected. **When unset, restore is refused outside dev mode** (the CLI accepts `--allow-unsigned`). `hearth backup restore` reads it from `--config`, or takes `--verify-key`. A value that does not decode to exactly 32 bytes is a startup error — a key that cannot verify is refused rather than silently ignored. |
 | `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user, or per backup token, per hour. Set to `0` to disable per-export rate limiting. |
-| `tokens` | map | `{}` | Tokens that can only make backups: a name of your choice, and the SHA-256 of the token (64 hex characters). Create one with `hearth backup token`; never put the token itself in the file. `hearth config reload` applies a change, and removing the line revokes the token. Every node of a cluster needs the same tokens. See [Scheduled backups](./backup.md#scheduled-backups). |
+| `tokens` | map | `{}` | Tokens that can only make backups: a name of your choice, and the SHA-256 of the token (64 hex characters). Create one with `hearth backup token`; never put the token itself in the file. `hearth config reload` applies a change. To revoke a token, remove its line on every node and reload every node; a node takes the token until its reload answers `hearth.yaml is applied`. Every node of a cluster needs the same tokens. See [Scheduled backups](./backup.md#scheduled-backups). |
 
 ```yaml
 security:

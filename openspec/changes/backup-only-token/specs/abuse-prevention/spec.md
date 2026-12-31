@@ -4,9 +4,9 @@
 Besides the tokens that A-30 allows, `POST /admin/backup` SHALL accept a backup token whose SHA-256 `security.backup.tokens.<name>` holds.
 
 - **Reach.** A backup token SHALL open `POST /admin/backup` only. Every other route SHALL refuse it as an invalid credential. It covers every realm, or the realm that `?realm=` names. A request whose `X-Realm-ID` names a realm other than the system realm SHALL answer `403`.
-- **Lifetime.** A backup token SHALL have no end date. It SHALL end when a start or a reload applies a `hearth.yaml` without its hash. A new one SHALL need no restart.
+- **Lifetime.** A backup token SHALL have no end date. It SHALL end when a start or a reload applies a `hearth.yaml` without its hash. In a cluster this holds for each node by itself: a node SHALL take the token until that node applies the file. A file that is not loaded SHALL change nothing. A new token SHALL need no restart.
 - **Storage.** Hearth SHALL keep only the SHA-256, SHALL compare it in constant time, and SHALL NOT write the token or its hash to the store, to an archive or to the log.
-- **Creation.** `hearth backup token` SHALL make the token from 128 random bits or more and write it to a new file with mode `0600`. The configuration check SHALL refuse a value that is not a SHA-256 and SHALL NOT print it.
+- **Creation.** `hearth backup token` SHALL make the token from 128 random bits or more and write it to a new file with mode `0600`. The configuration check SHALL refuse a value that is not a SHA-256. A backup token that stands anywhere in `hearth.yaml` SHALL NOT appear in an error, in the log, in the answer to a reload or in the console.
 - **Limits and records.** Each backup token SHALL have its own export quota (`security.backup.export_rate_limit`). Each call SHALL emit the watermark of A-30 with the actor `backup_token:<name>`.
 
 #### Scenario: A scheduled backup

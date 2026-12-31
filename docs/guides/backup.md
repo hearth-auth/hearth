@@ -985,7 +985,7 @@ security:
       nightly: "0000000000000000000000000000000000000000000000000000000000000000"
 ```
 
-Add them on every node, run `hearth config reload`, and let a job call a script like this.
+Add them on every node, run `hearth config reload` on every node, and let a job call a script like this.
 It runs as `root`, who owns the file. `printf` hands the token to `curl` outside the command
 line, where other users of the host could read it:
 
@@ -1002,8 +1002,10 @@ The token has no end date, so the job does not need a new one. It opens this one
 endpoint: it cannot restore a backup, read a user or change a setting. The archive that
 it makes holds every realm and is encrypted with the server's
 `HEARTH_BACKUP_PASSPHRASE`, so whoever steals the token still needs the passphrase
-to read a backup. Keep the two in different places. To revoke the token, remove its line and
-run `hearth config reload`. The audit log names it as `backup_token:nightly`.
+to read a backup. Keep the two in different places. To revoke the token, remove its line from
+`hearth.yaml` on every node and run `hearth config reload` on every node. The token is revoked
+on a node only when its reload answers `hearth.yaml is applied`. A file with an error is not
+loaded: the old settings stay, and the token keeps working. The audit log names it as `backup_token:nightly`.
 
 An administrator's token works too. It needs the `hearth.export` permission in addition to
 an admin permission: `hearth.admin` itself for a system-realm caller, whose export covers

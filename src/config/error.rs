@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::backup::hide_backup_tokens;
+
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum ConfigError {
@@ -74,6 +76,12 @@ impl std::error::Error for ConfigError {
             | Self::RemovedKey { .. }
             | Self::RemovedKeys(_) => None,
         }
+    }
+}
+
+impl From<serde_norway::Error> for ConfigError {
+    fn from(err: serde_norway::Error) -> Self {
+        Self::ParseError(hide_backup_tokens(&err.to_string()))
     }
 }
 

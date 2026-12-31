@@ -1117,8 +1117,9 @@ fn persist_orphan_records(
                 org_count = record.org_count,
                 "orphaned realm detected: hearth.yaml does not name this realm, so it is \
                  archived and its users cannot sign in. To use it, add `realms.{slug}` to \
-                 hearth.yaml and reload. Else move its users with `hearth realm move-users {slug} --to <realm>`, \
-                 or delete the realm for good with `hearth realm delete {slug}`.",
+                 hearth.yaml and reload. Else move its users with `hearth realm move-users {slug} --to <realm> --url <url> \
+                 --token-env <variable>`, or delete the realm for good with `hearth realm \
+                 delete {slug} --url <url> --token-env <variable>`.",
             );
         }
         match serde_json::to_vec(record) {

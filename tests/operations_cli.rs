@@ -185,29 +185,112 @@ fn a_job_backs_up_a_running_server_until_its_token_is_taken_out_of_the_file() {
 }
 
 #[test]
-fn a_file_with_the_token_itself_or_a_bad_name_is_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let (token, lines) = new_token(dir.path(), "nightly");
+fn a_token_that_stands_in_the_wrong_place_is_refused_and_never_printed() {
+    let mut server = Server::start(|dir| new_token(dir, "nightly").1);
+    let lines = new_token(server.dir.path(), "weekly").1;
+    let token_file = server.dir.path().join("weekly.token");
+    let token = std::fs::read_to_string(token_file).expect("read the token");
     let sha256 = lines.split('"').nth(1).expect("the hash").to_string();
+    let block = |inner: &str| format!("  backup:\n    {inner}\n");
     for (wrong, field) in [
         (
             lines.replace(&sha256, &token),
-            "security.backup.tokens.nightly",
+            "security.backup.tokens.weekly",
         ),
         (
-            lines.replace("nightly", "\"two words\""),
+            lines.replace("weekly", "\"two words\""),
             "security.backup.tokens.two words",
         ),
+        (
+            block(&format!("tokens: \"{token}\"")),
+            "security.backup.tokens",
+        ),
+        (
+            block(&format!("tokens: {{\"{token}\": \"{sha256}\"}}")),
+            "security.backup.tokens",
+        ),
+        (block(&format!("{token}: \"x\"")), "security.backup"),
+        (block(&format!("- \"{token}\"")), "security.backup"),
+        (format!("{token}: \"x\"\n"), "unknown field"),
     ] {
-        std::fs::write(dir.path().join("hearth.yaml"), yaml(1, &wrong)).expect("write");
-        let out = hearth(dir.path(), &["config", "validate"])
-            .output()
-            .expect("run");
-        let said = text(&out);
-        assert_eq!(out.status.code(), Some(1), "{said}");
-        assert!(said.contains(field), "{said}");
-        assert!(!said.contains(&token), "{said}");
+        let path = server.dir.path().join("hearth.yaml");
+        std::fs::write(path, yaml(server.port, &wrong)).expect("write");
+        for args in [["config", "validate"], ["config", "reload"]] {
+            let out = hearth(server.dir.path(), &args).output().expect("run");
+            let said = text(&out);
+            assert_eq!(out.status.code(), Some(1), "{args:?}: {said}");
+            assert!(said.contains(field), "{args:?}: {said}");
+            assert!(!said.contains(&token), "{args:?}: {said}");
+        }
+        let refusals = |log: &str| log.matches("hearth.yaml was not loaded").count();
+        let before = refusals(&server.log());
+        let pid = server.child.id().to_string();
+        let sent = Command::new("kill").args(["-HUP", &pid]).status();
+        assert!(sent.expect("run kill").success());
+        poll::blocking::eventually(Duration::from_secs(20), || {
+            let after = refusals(&server.log());
+            (after > before)
+                .then_some(())
+                .ok_or("the server has not answered")
+        });
     }
+    let _ = server.child.kill();
+    let _ = server.child.wait();
+    let holds_it = files_in(server.dir.path())
+        .into_iter()
+        .filter(|path| !path.ends_with("weekly.token") && !path.ends_with("hearth.yaml"))
+        .filter(|path| {
+            let bytes = std::fs::read(path).expect("read");
+            bytes
+                .windows(token.len())
+                .any(|part| part == token.as_bytes())
+        });
+    assert_eq!(holds_it.collect::<Vec<_>>(), Vec::<PathBuf>::new());
+}
+
+fn files_in(dir: &Path) -> Vec<PathBuf> {
+    let entries = std::fs::read_dir(dir).expect("list");
+    entries
+        .flat_map(|entry| {
+            let path = entry.expect("entry").path();
+            if path.is_dir() {
+                files_in(&path)
+            } else {
+                vec![path]
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn each_backup_token_has_its_own_hourly_limit() {
+    let made = std::cell::OnceCell::new();
+    let server = Server::start(|dir| {
+        let ((nightly, first), (weekly, second)) =
+            (new_token(dir, "nightly"), new_token(dir, "weekly"));
+        made.set([nightly, weekly]).expect("once");
+        let second = second.lines().last().expect("the entry");
+        let limit = "  backup:\n    export_rate_limit: 1\n";
+        format!("{}{second}\n", first.replacen("  backup:\n", limit, 1))
+    });
+    let [nightly, weekly] = made.get().expect("the tokens");
+    let calls = [nightly, nightly, weekly, weekly];
+    let answers = calls.map(|token| server.post("/admin/backup", token, None).0);
+    assert_eq!(answers, [200, 429, 200, 429]);
+}
+
+#[test]
+fn the_hash_is_printed_at_every_log_level() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let args = ["backup", "token", "--name", "quiet", "--output", "t"];
+    let out = hearth(dir.path(), &args)
+        .env("RUST_LOG", "error")
+        .output()
+        .expect("run");
+    let said = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert_eq!(out.status.code(), Some(0), "{}", text(&out));
+    assert!(said.contains("      quiet: \""), "{said}");
+    assert!(said.contains("every node"), "{said}");
 }
 
 #[test]
@@ -267,6 +350,8 @@ fn an_imported_realm_that_the_file_does_not_name_is_reported_with_the_line_to_ad
         warning.find("hearth realm delete kcrealm"),
     );
     assert!(add.is_some() && add < delete, "{warning}");
+    assert_eq!(warning.matches("--url").count(), 2, "{warning}");
+    assert_eq!(warning.matches("--token-env").count(), 2, "{warning}");
 }
 
 fn failure(dir: &Path, args: &[&str], names: &str) {

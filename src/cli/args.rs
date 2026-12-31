@@ -318,7 +318,7 @@ pub(crate) enum BackupAction {
     },
     #[command(
         about = "Create a token for scheduled backups of a running server",
-        long_about = "Create a token for scheduled backups of a running server.\n\nWrites a random token (mode 0600) to `--output` and prints its SHA-256 as the lines to add to `security.backup.tokens` in `hearth.yaml`. After `hearth config reload` the server accepts the token on `POST /admin/backup` and on no other route: it cannot restore, read or change anything else. It has no end date. To revoke it, remove its line and reload. The command talks to no server and opens no data directory."
+        long_about = "Create a token for scheduled backups of a running server.\n\nWrites a random token (mode 0600) to `--output` and prints its SHA-256 as the lines to add to `security.backup.tokens` in `hearth.yaml`. After `hearth config reload` the server accepts the token on `POST /admin/backup` and on no other route: it cannot restore, read or change anything else. It has no end date. To revoke it, remove its line from `hearth.yaml` on every node and reload every node. It is revoked only when each reload answers that the file is applied. The command talks to no server and opens no data directory."
     )]
     Token {
         #[arg(

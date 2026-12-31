@@ -221,7 +221,6 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
     }
 }
 
-#[derive(Debug)]
 pub(crate) struct AdminOrBackupToken {
     pub(crate) realm_id: RealmId,
     pub(crate) actor: String,
