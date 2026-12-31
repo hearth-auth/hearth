@@ -335,14 +335,37 @@ async fn a53_refusals_look_the_same_with_and_without_the_cookie() {
     assert!(answers.iter().all(|answer| *answer == answers[0]));
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a53_one_trusted_attempt_per_account_waits_at_a_time() {
+fn one_permit_that_only_a_known_device_waits_for() {
     assert!(hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
         trusted_max_queue_wait: Duration::from_secs(60),
         ..KdfGateConfig::default()
     }));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a53_a_known_device_outlasts_the_strangers_at_a_full_login_form() {
+    one_permit_that_only_a_known_device_waits_for();
+    let (rig, _) = a_rig("{}").await;
+    let (known, stranger) = (rig.create_user(), rig.create_user());
+    let browser = rig.known_browser(&known).await;
+    let permit = hearth::identity::gate().admit().await.expect("the permit");
+
+    let strangers = async {
+        for _ in 0..4 {
+            let (status, _, _) = rig.ui_login_from("", &stranger, &password(), None).await;
+            assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        }
+        drop(permit);
+    };
+    let (signed_in, ()) = tokio::join!(signs_in(&rig, &browser, &known), strangers);
+    assert!(signed_in, "the known device kept its place in the queue");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a53_one_trusted_attempt_per_account_waits_at_a_time() {
+    one_permit_that_only_a_known_device_waits_for();
     let (rig, _) = a_rig("{}").await;
     let email = rig.create_user();
     let browsers = [

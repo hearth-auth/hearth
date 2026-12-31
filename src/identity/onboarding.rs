@@ -7,6 +7,7 @@ use subtle::ConstantTimeEq;
 
 use crate::core::RealmId;
 use crate::identity::email::{EmailError, EmailService};
+use crate::identity::facade::off_thread;
 use crate::identity::kdf_gate::{admin_gate, with_a_permit};
 use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UserId, UserStatus,
@@ -423,6 +424,24 @@ impl OnboardingService {
             admin_user_id: user_id,
             verification_url,
         })
+    }
+
+    pub async fn complete_setup_off_thread(
+        self: &Arc<Self>,
+        (admin_email, admin_display_name): (String, String),
+        admin_password: CleartextPassword,
+        verification_base_url: String,
+    ) -> Result<SetupOutcome, OnboardingError> {
+        let service = Arc::clone(self);
+        off_thread("complete_setup", None, move || {
+            Ok(service.complete_setup(
+                &admin_email,
+                &admin_display_name,
+                &admin_password,
+                &verification_base_url,
+            ))
+        })
+        .await?
     }
 
     fn waiting_admin(

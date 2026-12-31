@@ -40,7 +40,7 @@ mod carried;
 mod construct;
 mod off_thread;
 use carried::Carried;
-use off_thread::off_thread;
+pub(super) use off_thread::off_thread;
 pub use off_thread::MAX_IDENTITY_CALLS;
 
 #[derive(Clone)]

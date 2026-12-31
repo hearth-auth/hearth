@@ -860,7 +860,7 @@ pub async fn totp_regenerate_codes(
     }
 
     let (realm_id, user_id) = (&session.realm_id, &session.user_id);
-    let replaced = gate_for_realm(realm_id).admitted(async {
+    let replaced = gate_for_realm(realm_id).admitted_as_one(async {
         let proof = check_confirming_code(&state, &session, &form.current_totp_code).await?;
         let codes = state.identity.regenerate_recovery_codes(realm_id, user_id);
         Ok((proof, codes.await))

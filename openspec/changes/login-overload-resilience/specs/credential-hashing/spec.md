@@ -55,7 +55,9 @@ The shared gate SHALL classify each waiter as trusted or untrusted. A login-form
 ### Requirement: A permit covers the Argon2id work only
 A request SHALL release its KDF permit when its Argon2id work ends. Between the admission and that work it MAY read the records that the work needs and claim the one attempt that the work decides. For a password sign-in, the permit SHALL cover the credential verify and, when the credential needs one, the computation of its re-hash. The request SHALL release the permit before it stores a new hash, runs the second-factor check or the required-action check, issues a session or writes the audit event of the sign-in. The `hearth_kdf_compute_seconds` histogram SHALL measure only the Argon2id work.
 
-There is one exception. When an administrator saves the user form with a new password, the request SHALL hold its permit from the start of the save until the hash is done, and that includes the write of the other fields. Thus a save that the gate sheds changes nothing.
+There are two exceptions. When an administrator saves the user form with a new password, the request SHALL hold its permit from the start of the save until the hash is done, and that includes the write of the other fields. When a user asks for new recovery codes, the request SHALL hold its permit from the check of the confirming code until the new codes are stored. Thus a request that the gate sheds changes nothing.
+
+Argon2id work that runs without a request, or in a request that did not ask for a permit, SHALL take a permit of the shared gate for each hash.
 
 #### Scenario: Session issuance runs after the permit is released
 - **WHEN** a password sign-in verifies and then creates a session
@@ -64,6 +66,16 @@ There is one exception. When an administrator saves the user form with a new pas
 #### Scenario: A new password is stored without a permit
 - **WHEN** a user changes a password, resets it with an emailed link, or registers with one
 - **THEN** the shared gate counts the permit as free before the credential is written
+
+#### Scenario: A recovery code is not spent on a request that is shed
+- **WHEN** a user confirms with a recovery code that they want new recovery codes
+- **THEN** the request still holds its permit when the used code is marked as spent
+- **AND** the hashes of the new codes run under the same permit
+
+#### Scenario: A link in a mail survives a shed
+- **WHEN** a user opens the verification link in another browser and sets a new password, and the gate sheds the hash of that password
+- **THEN** the answer is `503 Service Unavailable` with `Retry-After`
+- **AND** the same link activates the account later
 
 #### Scenario: The compute metric measures the hash
 - **WHEN** a password sign-in completes

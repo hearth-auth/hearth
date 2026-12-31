@@ -352,6 +352,9 @@ async fn verify_email_impl(
             password_page(state, headers, &realm, form_action, &token, Some(reason))
         }
         Err(Refusal::Page(response)) => response,
+        Err(Refusal::Link(IdentityError::KdfOverloaded { retry_after })) => {
+            super::kdf_shed_html_response(state, retry_after, None)
+        }
         Err(Refusal::Link(IdentityError::VerificationTokenInvalid)) => {
             let page = link_refused(
                 state,

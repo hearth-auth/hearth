@@ -171,12 +171,14 @@ pub async fn setup_submit(
     let password = CleartextPassword::new(form.admin_password.as_bytes().to_vec());
 
     let base_url = state.public_base_url();
-    match state.onboarding.complete_setup(
-        form.admin_email.trim(),
-        form.admin_display_name.trim(),
-        &password,
-        &base_url,
-    ) {
+    let admin = (
+        form.admin_email.trim().to_string(),
+        form.admin_display_name.trim().to_string(),
+    );
+    let set_up = state
+        .onboarding
+        .complete_setup_off_thread(admin, password, base_url);
+    match set_up.await {
         Ok(outcome) => {
             state.set_current_realm(outcome.realm_id.clone());
             link_token::mark_spent(Redirect::to("/ui/setup/sent").into_response())
@@ -201,6 +203,9 @@ pub async fn setup_submit(
             crate::protocol::web::handlers_common::PASSWORD_LEAKED.to_string(),
             StatusCode::BAD_REQUEST,
         ),
+        Err(OnboardingError::Identity(IdentityError::KdfOverloaded { retry_after })) => {
+            super::kdf_shed_html_response(&state, retry_after, None)
+        }
         Err(OnboardingError::Email(e)) => {
             tracing::error!(
                 error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),

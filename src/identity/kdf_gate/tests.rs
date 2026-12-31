@@ -700,6 +700,34 @@ mod permit_of_a_call {
     }
 
     #[test]
+    fn a_hash_that_nobody_asked_a_permit_for_takes_one() {
+        assert!(super::super::init_gate(KdfGateConfig {
+            max_in_flight: 1,
+            ..KdfGateConfig::default()
+        }));
+        let free = || super::super::gate().available_permits();
+        assert_eq!((compute(free).expect("hashed"), free()), (0, 1));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn work_admitted_as_one_keeps_its_permit_between_two_calls() {
+        let gate = gate_with_one();
+        let hash = async || {
+            let permit = shared_permit();
+            let call = move || with_shared_permit(permit, || compute(|| 7).expect("hashed"));
+            tokio::task::spawn_blocking(call).await.expect("join")
+        };
+        let between = gate.admitted_as_one(async {
+            hash().await;
+            let between = gate.available_permits();
+            hash().await;
+            between
+        });
+        assert_eq!(between.await.expect("admitted"), 0);
+        assert_eq!(gate.available_permits(), 1);
+    }
+
+    #[test]
     fn a_call_without_a_request_waits_for_its_own_permit() {
         let gate = gate_with_one();
         let during = with_a_permit(&gate, || {

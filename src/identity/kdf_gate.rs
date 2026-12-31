@@ -175,7 +175,16 @@ impl KdfGate {
     ) -> Result<T, KdfGateError> {
         let class = KdfClass::Untrusted;
         let slot = self.acquire(class).await?;
-        Ok(self.scoped(class, slot, None, work).await)
+        Ok(self.scoped(class, (slot, None), 0, work).await)
+    }
+
+    pub async fn admitted_as_one<T>(
+        &self,
+        work: impl std::future::Future<Output = T>,
+    ) -> Result<T, KdfGateError> {
+        let class = KdfClass::Untrusted;
+        let slot = self.acquire(class).await?;
+        Ok(self.scoped(class, (slot, None), 1, work).await)
     }
 
     pub async fn admitted_to_sign_in<T>(
@@ -188,7 +197,7 @@ impl KdfGate {
                 self.pressure.starts(Instant::now());
             }
         })?;
-        Ok(self.scoped(class, slot, None, work).await)
+        Ok(self.scoped(class, (slot, None), 0, work).await)
     }
 
     pub async fn admitted_to_create<T>(
@@ -198,14 +207,14 @@ impl KdfGate {
         let class = KdfClass::Untrusted;
         let slot = self.acquire(class).await?;
         let create = user_create_gate().try_admit()?;
-        Ok(self.scoped(class, slot, Some(create), work).await)
+        Ok(self.scoped(class, (slot, Some(create)), 0, work).await)
     }
 
     async fn scoped<T>(
         &self,
         class: KdfClass,
-        slot: Slot,
-        create: Option<UserCreatePermit>,
+        (slot, create): (Slot, Option<UserCreatePermit>),
+        groups: usize,
         work: impl std::future::Future<Output = T>,
     ) -> T {
         let shared = Arc::new(SharedPermit {
@@ -214,7 +223,7 @@ impl KdfGate {
             held: Mutex::new(Held {
                 slot: Some(slot),
                 create,
-                groups: 0,
+                groups,
             }),
             gate: self.clone(),
         });
@@ -397,6 +406,15 @@ struct Held {
 }
 
 impl SharedPermit {
+    fn of_a_call(gate: &KdfGate) -> Self {
+        Self {
+            class: KdfClass::Untrusted,
+            creates: false,
+            held: Mutex::new(Held::default()),
+            gate: gate.clone(),
+        }
+    }
+
     fn compute<T: Send + 'static>(
         &self,
         work: impl FnOnce() -> T + Send + 'static,
@@ -454,9 +472,10 @@ pub(crate) async fn admitted_for_hashing<T>(
 pub(super) fn compute<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, KdfGateError> {
-    match permit_of_this_call() {
-        Some(permit) => permit.compute(work),
-        None => Ok(work()),
+    match (permit_of_this_call(), GATE.get()) {
+        (Some(permit), _) => permit.compute(work),
+        (None, Some(gate)) if !workers::on_worker() => SharedPermit::of_a_call(gate).compute(work),
+        (None, _) => Ok(work()),
     }
 }
 
@@ -484,13 +503,7 @@ pub(super) fn with_a_permit<T>(gate: &KdfGate, call: impl FnOnce() -> T) -> T {
     if permit_of_this_call().is_some() || workers::on_worker() {
         return call();
     }
-    let permit = SharedPermit {
-        class: KdfClass::Untrusted,
-        creates: false,
-        held: Mutex::new(Held::default()),
-        gate: gate.clone(),
-    };
-    with_shared_permit(Some(Arc::new(permit)), call)
+    with_shared_permit(Some(Arc::new(SharedPermit::of_a_call(gate))), call)
 }
 
 pub(super) fn without_permit<T>(
