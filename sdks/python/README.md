@@ -311,7 +311,7 @@ resp = httpx.post(token_url, data={"grant_type": "client_credentials"}, auth=(cl
 access_token = resp.json()["access_token"]
 # Decoded JWT claims will contain: cnf.jkt == thumbprint
 
-# ── AAT (admin token required for /v1/aats) ────────────────────────────────
+# ── AAT (an agent's own token works too, then without agent_id) ────────────────────────────────
 admin = {"Authorization": f"Bearer {admin_token}", "X-Realm-ID": realm_id}
 root_aat = httpx.post(f"{base_url}/v1/aats", json={
     "agent_id": agent_id,
