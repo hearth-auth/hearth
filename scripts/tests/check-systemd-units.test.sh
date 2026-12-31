@@ -121,6 +121,17 @@ OnFailure=hearth-alert.service
 EOF
 run_case "OnFailure in [Service]" 1 "${TMP}/onfailure.service" "'OnFailure' is in [Service]"
 
+echo "== a unit that hides the memory size is refused =="
+cat > "${TMP}/procsubset.service" <<'EOF'
+[Unit]
+Description=Hearth
+
+[Service]
+ExecStart=/usr/local/bin/hearth serve
+ProcSubset=pid
+EOF
+run_case "ProcSubset=pid" 1 "${TMP}/procsubset.service" "hides /proc/meminfo"
+
 echo "== a unit with no restart policy needs no limiter =="
 cat > "${TMP}/oneshot.service" <<'EOF'
 [Unit]

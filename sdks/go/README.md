@@ -7,8 +7,13 @@ Go client for the [Hearth](https://github.com/hearth-auth/hearth) identity API.
 ## Installation
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6@latest
+go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
 ```
+
+The SDK needs Go 1.26.3 or later. SDK 6.x is for Hearth server 6.x: the SDK and the server have the same major version.
+
+Name the package (`/hearth`), not only the module: `go get` on the module path alone
+leaves out the dependencies, and the build then fails with `missing go.sum entry`.
 
 The module path carries the major version:
 `.../sdks/go/v6` for 6.x (`.../sdks/go/v5` for 5.x). Go resolves a v2 or later tag only for a module path that ends in
@@ -60,7 +65,8 @@ An empty `WithAudience` value is ignored and keeps the default. The client ID is
 PKCE is the secure default for every OAuth authorization code flow — required for public clients, recommended for confidential clients.
 
 ```go
-client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>",
+var client = hearth.NewClient(
+    "https://hearth.example.com/realms/<your-realm>", "<your-realm>",
     hearth.WithClientCredentials("<client-id>", "<client-secret>"), // "" for a public client
 )
 
@@ -76,11 +82,15 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
     http.Redirect(w, r, login.AuthorizationURL, http.StatusFound)
 }
 
-// GET /callback: check state, then exchange the code.
+// GET /callback: check state, then the error, then exchange the code.
 func callbackHandler(w http.ResponseWriter, r *http.Request) {
     state := getSession(r, "state")
     if state == "" || r.URL.Query().Get("state") != state {
         http.Error(w, "state mismatch", http.StatusBadRequest)
+        return
+    }
+    if r.URL.Query().Get("error") != "" { // for example access_denied: the user pressed Deny
+        http.Error(w, "the sign-in was refused", http.StatusForbidden)
         return
     }
     tokens, err := client.CompleteLogin(r.Context(), r.URL.Query().Get("code"),
@@ -89,15 +99,37 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
         http.Error(w, "login failed", http.StatusBadGateway)
         return
     }
-    // tokens.AccessToken, tokens.ExpiresIn, tokens.RefreshToken
-
-    // Before the access token expires:
-    refreshed, err := client.RefreshTokens(r.Context(), "<client-id>", tokens.RefreshToken)
-    _, _ = refreshed, err
+    // tokens.AccessToken, tokens.ExpiresIn (seconds), tokens.RefreshToken
+    setSession(r, "refresh_token", tokens.RefreshToken)
+    http.Redirect(w, r, "/", http.StatusFound)
 }
 ```
 
 `setSession` and `getSession` stand for your own server-side session.
+
+Before the access token expires, get new tokens:
+
+```go
+tokens, err := client.RefreshTokens(ctx, "<client-id>", refreshToken)
+```
+
+### Sign in to an organization
+
+`BeginLoginWith` takes further options. `Organization` is the organization's ID or its slug:
+
+```go
+login, err := client.BeginLoginWith(ctx, "https://app.example.com/callback", hearth.LoginOptions{
+    Scopes:       []string{"openid", "profile", "email"},
+    Organization: "acme",
+})
+```
+
+The access token then carries the organization's ID as `oid`, and `InOrg` checks it. Without
+`Organization` the token has no `oid`. A user who is not a member of the organization comes back to the callback
+with `error=access_denied`.
+
+`Prompt` sets the OpenID Connect `prompt` parameter (`login`, `none`, `consent`), and `Resource` is the URI of the API
+that the access token is for.
 
 ---
 
@@ -150,7 +182,8 @@ if client.InGroup(r.Context(), accessToken, "engineering") {
 Returns `true` iff the token verifies and its `oid` claim equals the given org ID.
 
 ```go
-if client.InOrg(r.Context(), accessToken, "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f") // the org's id {
+// The value is the organization's ID, not its slug.
+if client.InOrg(r.Context(), accessToken, "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f") {
     renderAcmeContent()
 }
 ```
@@ -215,7 +248,7 @@ user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 })
 
 // Get a user by ID
-user, err := admin.GetUser(ctx, "<user-id>")
+user, err = admin.GetUser(ctx, "<user-id>")
 
 // Update a user
 name := "Alice Smith"
@@ -247,6 +280,21 @@ realm, err := admin.GetRealm(ctx, "<realm-id>")
 err = admin.DeleteRealm(ctx, "<realm-id>")
 ```
 
+### Roles of a user
+
+```go
+// Give a user a role. OrgID limits it to one organization.
+made, err := admin.AssignUserRole(ctx, "<user-id>", hearth.AssignUserRoleRequest{RoleID: "<role-id>"})
+
+// The roles assigned directly, not through a group
+assignments, err := admin.ListUserRoles(ctx, "<user-id>") // []hearth.RoleAssignment
+
+err = admin.UnassignRole(ctx, made.Id.String())
+```
+
+Only a role that was made with `ScopeKind: "organization"` or `"any"` (in `CreateRoleRequest`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 ### Organizations
 
 ```go
@@ -266,6 +314,17 @@ org, err = admin.UpdateOrganization(ctx, org.Id.String(), hearth.UpdateOrganizat
     Status: &suspended,
 })
 
+// Members: add at once, or invite by email (Hearth sends the link and never returns it)
+member, err := admin.AddMember(ctx, "<org-id>", hearth.AddMemberRequest{UserId: "<user-id>", Role: "member"})
+member, err = admin.UpdateMember(ctx, "<org-id>", "<user-id>", hearth.UpdateMemberRequest{Role: "admin"})
+members, err := admin.ListMembers(ctx, "<org-id>", hearth.ListOptions{Limit: 50})
+invitation, err := admin.CreateInvitation(ctx, "<org-id>", hearth.CreateInvitationRequest{
+    Email: "bob@example.com",
+    Role:  "member",
+})
+err = admin.RevokeInvitation(ctx, "<org-id>", invitation.Id.String())
+err = admin.RemoveMember(ctx, "<org-id>", "<user-id>") // 409 for the last owner
+
 // Extra org roles of a member (the user must already be a member; 409 otherwise)
 err = admin.AddMemberRole(ctx, "<org-id>", "<user-id>", "billing")
 roles, err := admin.ListMemberRoles(ctx, "<org-id>", "<user-id>") // []string
@@ -279,7 +338,8 @@ err = admin.DeleteOrganization(ctx, "<org-id>")
 
 ## Error handling
 
-Non-2xx responses return `*APIError`.
+Non-2xx responses return `*APIError`, with one exception: when Hearth issues no tokens because the user has
+pending actions, the call returns `*RequiredActionError`, with their names in `RequiredActions`.
 
 ```go
 import (
@@ -293,14 +353,17 @@ tokens, err := client.ExchangeCode(ctx, req)
 if err != nil {
     var apiErr *hearth.APIError
     if errors.As(err, &apiErr) {
-        fmt.Printf("HTTP %d: %s\n", apiErr.StatusCode, apiErr.Message)
+        fmt.Println(apiErr.Message) // starts with "HTTP <status>: "
     } else {
         return fmt.Errorf("exchange code: %w", err)
     }
 }
 ```
 
-`APIError.StatusCode` is the HTTP status code. `APIError.Message` is the raw response body.
+`APIError.StatusCode` is the HTTP status code. `APIError.Message` is the response body after the prefix
+`HTTP <status>: `, for example `HTTP 404: {"error":"not found"}`.
+
+The SDK reads at most 16 MiB of an answer (1 MiB for discovery and the keys). A larger answer is an error, not a cut-off result.
 
 ---
 
@@ -404,7 +467,7 @@ type User struct {
     Email       string `json:"email"`
     DisplayName string `json:"display_name"`
     Status      string `json:"status"`
-    CreatedAt   int64  `json:"created_at,omitempty"` // Unix epoch seconds
+    CreatedAt   int64  `json:"created_at,omitempty"` // Unix time in microseconds: time.UnixMicro(user.CreatedAt)
     UpdatedAt   int64  `json:"updated_at,omitempty"`
 }
 
@@ -421,7 +484,7 @@ type Realm struct {
     Name      string `json:"name"`
     Status    string `json:"status"`
     Config    any    `json:"config"`
-    CreatedAt int64  `json:"created_at,omitempty"`
+    CreatedAt int64  `json:"created_at,omitempty"` // Unix time in microseconds
     UpdatedAt int64  `json:"updated_at,omitempty"`
 }
 
@@ -448,7 +511,7 @@ type OAuthClient struct {
 // APIError — returned for non-2xx responses
 type APIError struct {
     StatusCode int
-    Message    string // raw response body
+    Message    string // "HTTP <status>: " and the response body
 }
 ```
 
@@ -585,7 +648,7 @@ agent_auth:
     advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
-The SDK has no methods for these routes yet. The samples below call them with this helper:
+The SDK has no methods for these routes. The samples below call them with this helper:
 
 ```go
 // post sends body as JSON with an admin bearer token, and returns the decoded answer.
@@ -650,7 +713,7 @@ issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 
-> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `VerifyToken` returns `*TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+> The SDK does not check DPoP proofs. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `VerifyToken` returns `*TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
 >
 > A direct `Introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
 
@@ -679,7 +742,8 @@ sum := sha256.Sum256(canonical)
 thumbprint := base64.RawURLEncoding.EncodeToString(sum[:])
 
 // Build and sign DPoP proof JWT — r||s raw signature (not DER)
-func makeDPopProof(priv *ecdsa.PrivateKey, htm, htu, nonce string) string { ... }
+// with a function of your own:
+//   func makeDPopProof(priv *ecdsa.PrivateKey, htm, htu, nonce string) string
 
 // Use as:  req.Header.Set("DPoP", makeDPopProof(...))
 // Issued AT will contain: cnf: { jkt: "<thumbprint>" }
@@ -738,4 +802,4 @@ _, _ = post(ctx, "/v1/transaction-tokens/consume", map[string]interface{}{
 
 ### Draft-standard tracking
 
-See the TypeScript SDK README for the full draft tracking table. Draft owner: **@therecluse26** (CTO). Open a follow-up on [HEA-1409](/HEA/issues/HEA-1409) when any draft advances.
+See the TypeScript SDK README for the full draft tracking table. Draft owner: **@therecluse26** (CTO).

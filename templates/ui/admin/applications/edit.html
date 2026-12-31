@@ -55,9 +55,9 @@
     </div>
 
     <div>
-      <label for="redirect_uris" class="block text-sm font-medium text-ht-content-secondary">Redirect URIs <span class="text-danger-fg">*</span></label>
-      <p class="mb-1.5 text-xs text-ht-content-muted">One URI per line.</p>
-      <textarea id="redirect_uris" name="redirect_uris" rows="4" required
+      <label for="redirect_uris" class="block text-sm font-medium text-ht-content-secondary">Redirect URIs</label>
+      <p class="mb-1.5 text-xs text-ht-content-muted">One URI per line. Needed for sign-in; leave it empty for an application that only uses client_credentials or the device flow.</p>
+      <textarea id="redirect_uris" name="redirect_uris" rows="4"
                 class="input font-mono">{{ form_redirect_uris }}</textarea>
     </div>
 

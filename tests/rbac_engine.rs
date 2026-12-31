@@ -29,7 +29,7 @@ async fn role_composition_transitive() {
                 description: None,
                 permissions: perms(&["a.x"]),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create a");
@@ -42,7 +42,7 @@ async fn role_composition_transitive() {
                 description: None,
                 permissions: perms(&["b.x"]),
                 parent_roles: vec![a.id.clone()],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create b");
@@ -55,7 +55,7 @@ async fn role_composition_transitive() {
                 description: None,
                 permissions: perms(&["c.x"]),
                 parent_roles: vec![b.id.clone()],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create c");
@@ -100,7 +100,7 @@ async fn role_cycle_rejected() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create a");
@@ -113,7 +113,7 @@ async fn role_cycle_rejected() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![a.id.clone()],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create b");
@@ -153,7 +153,7 @@ async fn role_depth_cap() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create r0")
@@ -168,7 +168,7 @@ async fn role_depth_cap() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![last_id.clone()],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         );
         match res {
@@ -248,7 +248,7 @@ async fn group_nesting_transitive() {
                 description: None,
                 permissions: perms(&["top.view"]),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("role");
@@ -360,7 +360,7 @@ async fn scope_filtering_org_requires_matching_oid() {
                 description: None,
                 permissions: perms(&["docs.view"]),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("role");
@@ -409,13 +409,16 @@ async fn scope_intersection_narrows_permissions() {
         .get_role_by_name(&realm, "org.admin")
         .expect("lookup")
         .expect("seeded");
+    let org = OrganizationId::generate();
     h.rbac()
         .assign_role(
             &realm,
             &AssignRoleRequest {
                 subject: Subject::User(user.clone()),
                 role_id: role.id,
-                scope: Scope::Realm,
+                scope: Scope::Org {
+                    org_id: org.clone(),
+                },
                 assigned_by: None,
             },
         )
@@ -423,7 +426,7 @@ async fn scope_intersection_narrows_permissions() {
 
     let wide = h
         .rbac()
-        .resolve_permissions(&user, &realm, None, None)
+        .resolve_permissions(&user, &realm, Some(&org), None)
         .expect("resolve");
     let wide_names: Vec<&str> = wide.permissions.iter().map(Permission::as_str).collect();
     assert!(wide_names.contains(&"org.read"));
@@ -431,7 +434,7 @@ async fn scope_intersection_narrows_permissions() {
 
     let narrowed = h
         .rbac()
-        .resolve_permissions(&user, &realm, None, Some("org"))
+        .resolve_permissions(&user, &realm, Some(&org), Some("org"))
         .expect("resolve");
     let nn: Vec<&str> = narrowed
         .permissions
@@ -462,7 +465,7 @@ async fn archived_role_blocks_and_restore_allows_assignment() {
                 description: None,
                 permissions: perms(&["docs.read"]),
                 parent_roles: vec![],
-                scope_kind: RoleScopeKind::default(),
+                scope_kind: RoleScopeKind::Any,
             },
         )
         .expect("create role");
@@ -556,7 +559,7 @@ async fn delete_user_cascades_rbac_state() {
                 description: None,
                 permissions: perms(&["docs.write"]),
                 parent_roles: vec![],
-                scope_kind: RoleScopeKind::default(),
+                scope_kind: RoleScopeKind::Any,
             },
         )
         .expect("role_a");
@@ -569,7 +572,7 @@ async fn delete_user_cascades_rbac_state() {
                 description: None,
                 permissions: perms(&["docs.read"]),
                 parent_roles: vec![],
-                scope_kind: RoleScopeKind::default(),
+                scope_kind: RoleScopeKind::Any,
             },
         )
         .expect("role_b");

@@ -200,12 +200,15 @@ def test_introspection_mode_reads_the_live_permissions(run, hearth):
     route = introspection_answers(hearth, permissions=["docs.edit"], roles=["editor"])
     client = HearthClient(BASE, "acme", **CREDS)
     opts = {"mode": "introspection", **({} if run is run_fastapi else CREDS)}
-    tok = token(permissions=["docs.delete"], roles=["admin"])
+    tok = token(
+        permissions=["docs.delete"], roles=["admin"], org_groups=["/acme/leads"]
+    )
 
     status, _, seen = run(client, tok, **opts)
     assert (status, route.call_count) == (200, 1)
     assert seen[0].get("permissions") == ["docs.edit"]
     assert seen[0].get("roles") == ["editor"]
+    assert not seen[0].get("org_groups")
     assert run(client, tok, permission="docs.delete", **opts)[0] == 403
 
 

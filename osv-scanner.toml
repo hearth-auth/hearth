@@ -506,3 +506,11 @@ reason = "tar 7.5.22 bundled inside the npm CLI 11.21.3 (release tooling, dev sc
 id = "GHSA-ph72-6qx5-m2gq"
 ignoreUntil = 2027-02-01T00:00:00Z
 reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope) and 13.0.7 pinned by the reflex-search 2.8.4 shrinkwrap (rimraf 6.1.3; dev scope), the only affected copies in a scanned lockfile. The fix exists only in glob 15.0.5, a major release outside their ranges, and a lockfile cannot change a bundled copy. The flaw: with includeChildMatches:false, a directory name with glob characters is read as a pattern, so a listing can hide or show the wrong files. Not reached: neither npm 11.21.3 nor rimraf 6.1.3 sets that option (read in the tarballs, 2026-12-30). Neither is in the server or an SDK. Revisit when npm bundles glob >= 15.0.5 and reflex-search updates its shrinkwrap."
+
+# Advisory published on 2026-12-31.
+
+# guard: package=glob lockfile=package-lock.json
+[[IgnoredVulns]]
+id = "GHSA-w4g8-mp59-hhc3"
+ignoreUntil = 2027-02-01T00:00:00Z
+reason = "glob 13.0.6 bundled inside the npm CLI 11.21.3 (release tooling, dev scope) and 13.0.7 pinned by the reflex-search 2.8.4 shrinkwrap (rimraf 6.1.3; dev scope), the only affected copies in a scanned lockfile. The fix exists only in glob 15.0.14, a major release outside their ranges, and a lockfile cannot change a bundled copy; npm 12.2.3, the newest release, still bundles glob 13.0.6. The flaw: a custom ignore object's childrenIgnored() is not asked about a directory that the pattern names literally, so files under it are listed; with plain ignore strings the result stays right. Not reached: neither npm 11.21.3 nor rimraf 6.1.3 passes a childrenIgnored() (read in the tarballs, 2026-12-31). Neither is in the server or an SDK. Revisit when npm bundles glob >= 15.0.14 and reflex-search updates its shrinkwrap."

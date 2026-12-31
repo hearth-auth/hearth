@@ -1,7 +1,8 @@
 import createClient, { type Client } from "openapi-fetch";
-import { DEFAULT_HTTP_TIMEOUT_MS, HearthError } from "./client.js";
+import { DEFAULT_HTTP_TIMEOUT_MS, fetchOrExplain, HearthError } from "./client.js";
 import { ConfigurationError } from "./errors.js";
 import { isUuid } from "./hearth-client.js";
+import { readTextCapped } from "./read-capped.js";
 import { requireSecureUrl } from "./secure-url.js";
 import type { components, paths } from "./generated/admin/schema.js";
 import type {
@@ -15,10 +16,16 @@ import type {
 
 type Schemas = components["schemas"];
 
+/** 16 MiB: a page of a list can be large. */
+const MAX_ADMIN_ANSWER_BYTES = 16 << 20;
+
 /** An organization, as `GET /admin/organizations/{id}` returns it. */
 export type Organization = Schemas["AdminOrganization"];
-/** Body of `POST /admin/organizations`. */
-export type CreateOrganizationParams = Schemas["AdminCreateOrganizationRequest"];
+/** Body of `POST /admin/organizations`. `mfa_required` defaults to `false`. */
+export type CreateOrganizationParams = Omit<
+  Schemas["AdminCreateOrganizationRequest"],
+  "mfa_required"
+> & { mfa_required?: boolean };
 /** Body of `PATCH /admin/organizations/{id}`; absent fields are unchanged. */
 export type UpdateOrganizationParams = Schemas["AdminUpdateOrganizationRequest"];
 
@@ -70,6 +77,10 @@ export type AdminRole = Schemas["AdminRole"];
 export type CreateRoleParams = Schemas["AdminCreateRoleRequest"];
 /** Body of `PATCH /admin/roles/{id}`; absent fields are unchanged. */
 export type UpdateRoleParams = Schemas["AdminUpdateRoleRequest"];
+/** One role that a user holds, for the whole realm or inside one organization. */
+export type RoleAssignment = Schemas["AdminRoleAssignment"];
+/** Body of `POST /admin/users/{id}/roles`; without `org_id` the role holds in the whole realm. */
+export type AssignUserRoleParams = Schemas["AdminAssignRoleRequest"];
 
 /** A group, as the `/admin/groups` routes return it. */
 export type AdminGroup = Schemas["AdminGroup"];
@@ -77,6 +88,17 @@ export type AdminGroup = Schemas["AdminGroup"];
 export type CreateGroupParams = Schemas["AdminCreateGroupRequest"];
 /** Body of `PATCH /admin/groups/{id}`; absent fields are unchanged. */
 export type UpdateGroupParams = Schemas["AdminUpdateGroupRequest"];
+
+/** A member of an organization; `role` is `owner`, `admin` or `member`. */
+export type OrganizationMember = Schemas["AdminOrganizationMember"];
+/** Body of `POST /admin/organizations/{id}/members`. */
+export type AddMemberParams = Schemas["AdminAddOrganizationMemberRequest"];
+/** Body of `PATCH /admin/organizations/{id}/members/{user_id}`. */
+export type UpdateMemberParams = Schemas["AdminUpdateOrganizationMemberRequest"];
+/** An invitation to an organization. */
+export type OrganizationInvitation = Schemas["AdminOrganizationInvitation"];
+/** Body of `POST /admin/organizations/{id}/invitations`. */
+export type CreateInvitationParams = Schemas["AdminCreateOrganizationInvitationRequest"];
 
 /**
  * Admin API client for Hearth.
@@ -314,6 +336,31 @@ export class AdminClient {
     return { items: result.items, next_cursor: result.next_cursor ?? null };
   }
 
+  /** GET /admin/users/:id/roles — the roles assigned to the user directly, not through a group. */
+  async listUserRoles(userId: string): Promise<RoleAssignment[]> {
+    const result = await unwrap(
+      this.api.GET("/admin/users/{id}/roles", { params: { path: { id: userId } } }),
+    );
+    return result.items;
+  }
+
+  /**
+   * POST /admin/users/:id/roles — give a user a role. The server refuses a
+   * role with permissions that the caller does not hold (403).
+   */
+  async assignUserRole(userId: string, params: AssignUserRoleParams): Promise<RoleAssignment> {
+    return unwrap(
+      this.api.POST("/admin/users/{id}/roles", { params: { path: { id: userId } }, body: params }),
+    );
+  }
+
+  /** DELETE /admin/assignments/:id — take a role away, by the `id` of its assignment. */
+  async unassignRole(assignmentId: string): Promise<void> {
+    await unwrap(
+      this.api.DELETE("/admin/assignments/{id}", { params: { path: { id: assignmentId } } }),
+    );
+  }
+
   // === Groups ===
 
   /** POST /admin/groups — create a group. */
@@ -358,7 +405,12 @@ export class AdminClient {
 
   /** POST /admin/organizations — create an organization. */
   async createOrganization(params: CreateOrganizationParams): Promise<Organization> {
-    return unwrap(this.api.POST("/admin/organizations", { body: params }));
+    return unwrap(
+      this.api.POST("/admin/organizations", {
+        // The generated type wants every field that has a default.
+        body: params as Schemas["AdminCreateOrganizationRequest"],
+      }),
+    );
   }
 
   /** GET /admin/organizations/:id — get an organization by ID. */
@@ -382,6 +434,96 @@ export class AdminClient {
   /** DELETE /admin/organizations/:id — delete an organization. */
   async deleteOrganization(orgId: string): Promise<void> {
     await unwrap(this.api.DELETE("/admin/organizations/{id}", { params: { path: { id: orgId } } }));
+  }
+
+  /** GET /admin/organizations/:id/members — list the members with optional pagination. */
+  async listMembers(
+    orgId: string,
+    options?: PageOptions,
+  ): Promise<PageResponse<OrganizationMember>> {
+    const result = await unwrap(
+      this.api.GET("/admin/organizations/{id}/members", {
+        params: { path: { id: orgId }, query: page(options) },
+      }),
+    );
+    return { items: result.items, next_cursor: result.next_cursor ?? null };
+  }
+
+  /**
+   * POST /admin/organizations/:id/members — make a user of the realm a member
+   * at once, without an email. `createInvitation` asks the person first.
+   */
+  async addMember(orgId: string, params: AddMemberParams): Promise<OrganizationMember> {
+    return unwrap(
+      this.api.POST("/admin/organizations/{id}/members", {
+        params: { path: { id: orgId } },
+        body: params,
+      }),
+    );
+  }
+
+  /** PATCH /admin/organizations/:id/members/:userId — change a member's organization role. */
+  async updateMember(
+    orgId: string,
+    userId: string,
+    params: UpdateMemberParams,
+  ): Promise<OrganizationMember> {
+    return unwrap(
+      this.api.PATCH("/admin/organizations/{id}/members/{user_id}", {
+        params: { path: { id: orgId, user_id: userId } },
+        body: params,
+      }),
+    );
+  }
+
+  /**
+   * DELETE /admin/organizations/:id/members/:userId — remove a member, and the
+   * roles that the user held in the organization. The last owner stays (409).
+   */
+  async removeMember(orgId: string, userId: string): Promise<void> {
+    await unwrap(
+      this.api.DELETE("/admin/organizations/{id}/members/{user_id}", {
+        params: { path: { id: orgId, user_id: userId } },
+      }),
+    );
+  }
+
+  /** GET /admin/organizations/:id/invitations — list the invitations with optional pagination. */
+  async listInvitations(
+    orgId: string,
+    options?: PageOptions,
+  ): Promise<PageResponse<OrganizationInvitation>> {
+    const result = await unwrap(
+      this.api.GET("/admin/organizations/{id}/invitations", {
+        params: { path: { id: orgId }, query: page(options) },
+      }),
+    );
+    return { items: result.items, next_cursor: result.next_cursor ?? null };
+  }
+
+  /**
+   * POST /admin/organizations/:id/invitations — invite a person by email. The
+   * link is only in the email; `email_sent` says whether the email went out.
+   */
+  async createInvitation(
+    orgId: string,
+    params: CreateInvitationParams,
+  ): Promise<OrganizationInvitation> {
+    return unwrap(
+      this.api.POST("/admin/organizations/{id}/invitations", {
+        params: { path: { id: orgId } },
+        body: params,
+      }),
+    );
+  }
+
+  /** DELETE /admin/organizations/:id/invitations/:invitationId — revoke an invitation. */
+  async revokeInvitation(orgId: string, invitationId: string): Promise<void> {
+    await unwrap(
+      this.api.DELETE("/admin/organizations/{id}/invitations/{invitation_id}", {
+        params: { path: { id: orgId, invitation_id: invitationId } },
+      }),
+    );
   }
 
   /**
@@ -468,15 +610,13 @@ async function unwrap<T>(
 /**
  * openapi-fetch calls `fetch(request)`. Forward to the global `fetch` as
  * `(url, init)`, read at call time, so the SDK keeps one transport shape and a
- * stubbed global `fetch` sees every admin call.
+ * stubbed global `fetch` sees every admin call. The body is read here, because
+ * openapi-fetch reads one of any size.
  */
 async function forwardToGlobalFetch(request: Request, httpTimeout: number): Promise<Response> {
   const body = request.body === null ? undefined : await request.text();
-  return globalThis.fetch(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body,
-    redirect: "error",
-    signal: AbortSignal.timeout(httpTimeout),
-  });
+  const init = { method: request.method, headers: request.headers, body };
+  const resp = await fetchOrExplain(request.url, init, httpTimeout);
+  const text = await readTextCapped(resp, MAX_ADMIN_ANSWER_BYTES);
+  return new Response(text || null, resp);
 }

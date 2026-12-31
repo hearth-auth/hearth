@@ -191,11 +191,23 @@ pub(crate) fn is_seed_role(name: &str) -> bool {
     SEED_ROLES.iter().any(|spec| spec.name == name)
 }
 
+pub(crate) fn seed_role_scope_kind(name: &str) -> Option<RoleScopeKind> {
+    let spec = SEED_ROLES.iter().find(|spec| spec.name == name);
+    spec.map(|spec| spec.scope_kind)
+}
+
 pub(crate) fn seed_role_parents(name: &str) -> &'static [&'static str] {
     SEED_ROLES
         .iter()
         .find(|spec| spec.name == name)
         .map_or(&[], |spec| spec.parent_names)
+}
+
+pub(crate) fn seed_role_permissions(name: &str) -> &'static [&'static str] {
+    SEED_ROLES
+        .iter()
+        .find(|spec| spec.name == name)
+        .map_or(&[], |spec| spec.permissions)
 }
 
 fn seed_scope_map() -> Vec<(&'static str, Option<Vec<&'static str>>)> {

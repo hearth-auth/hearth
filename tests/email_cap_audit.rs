@@ -345,6 +345,43 @@ async fn admin_password_emails_over_the_cross_realm_cap_are_audited_once() {
     assert_eq!(rig.sent.load(Ordering::SeqCst), 0);
 }
 
+#[tokio::test]
+async fn an_invitation_over_the_cap_is_audited_and_not_made() {
+    let rig = Rig::new(A4_HARD).await;
+    let token = rig.admin_token();
+    let request = hearth::identity::CreateOrganizationRequest {
+        name: "Acme".to_string(),
+        slug: "acme".to_string(),
+        ..Default::default()
+    };
+    let org = rig.h.identity().create_organization(&rig.realm, &request);
+    let org = org.expect("organization").id().clone();
+
+    let path = format!("/admin/organizations/{}/invitations", org.as_uuid());
+    let request = Request::post(path)
+        .header("x-realm-id", rig.realm.as_uuid().to_string())
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(r#"{"email":"new@capped.test","role":"member"}"#))
+        .expect("build POST");
+    let response = rig.api.clone().oneshot(request).await.expect("oneshot");
+    assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+
+    let events = rig.abuse_events();
+    assert_eq!(events.len(), 1);
+    assert_eq!(
+        meta(&events[0], "flow").and_then(serde_json::Value::as_str),
+        Some("invitation")
+    );
+    assert_eq!(rig.sent.load(Ordering::SeqCst), 0);
+    let open = rig
+        .h
+        .identity()
+        .list_invitations(&rig.realm, &org, None, 10)
+        .expect("invitations");
+    assert!(open.items.is_empty(), "no invitation without its mail");
+}
+
 #[test]
 fn every_outbound_email_check_is_the_audited_one() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));

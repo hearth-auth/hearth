@@ -11,6 +11,7 @@ export {
 export type {
   BuildAuthorizationUrlOptions,
   AuthorizationUrlResult,
+  LoginOptions,
   StartLoginOptions,
   StartLoginResult,
 } from "./pkce.js";
@@ -75,11 +76,18 @@ export type {
   AdminRole,
   CreateApplicationParams,
   CreateGroupParams,
+  AddMemberParams,
+  AssignUserRoleParams,
+  CreateInvitationParams,
   CreateOrganizationParams,
   CreateRoleParams,
   Organization,
+  OrganizationInvitation,
+  OrganizationMember,
+  RoleAssignment,
   UpdateApplicationParams,
   UpdateGroupParams,
+  UpdateMemberParams,
   UpdateOrganizationParams,
   UpdateRoleParams,
 } from "./admin.js";

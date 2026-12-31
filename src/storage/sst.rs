@@ -850,7 +850,13 @@ impl BlockedBody {
             })?;
         let nonce = block_nonce(sst_number, handle.ordinal);
         let plaintext =
-            encryption::decrypt_section(&self.backing[start..end], &self.dek, &nonce, &nonce)?;
+            encryption::decrypt_section(&self.backing[start..end], &self.dek, &nonce, &nonce)
+                .map_err(|_| StorageError::Crypto {
+                    reason: format!(
+                        "SST file {sst_number:06}.sst cannot be read: a block is damaged, or was \
+                         written with another key"
+                    ),
+                })?;
         let block = Arc::new(CachedBlock::new(Block::decode(kind, plaintext)?));
         #[cfg(test)]
         BLOCK_DECRYPTS.with(|counts| {

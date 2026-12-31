@@ -2,16 +2,14 @@
 
 ## Purpose
 Every live abuse guard, by its A-N or P-N identifier: limits, defaults, configuration and failure behaviour. `scripts/check-abuse-coverage.sh` requires a `tests/abuse_*.rs` test for every A-N id in this spec.
-
 ## Requirements
-
 ### Requirement: Abuse guards are opt-in and run before password hashing
-The guards listed below, except A-12, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. One exception applies: when a CAPTCHA provider is configured, a caller that A-3 or A-16 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
+The guards listed below, except A-12, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. A-9 is no login-form guard: it SHALL answer `403` before any account is looked up, the same for every address with or without an account. One exception applies: when a CAPTCHA provider is configured, a caller that A-3 or A-16 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
 
 | Guard | Where it is consulted |
 |-------|-----------------------|
 | A-3 distributed-attack detector | login form, before the admission gate; `POST /v1/{realm}/auth/magic-link` |
-| A-9 tenant CIDR policy | login form, before the admission gate |
+| A-9 tenant CIDR policy | every public authentication request, before anything else (see A-9) |
 | A-16 CAPTCHA challenge state | login form, before the admission gate; `POST /v1/{realm}/auth/magic-link`; passkey sign-in completion (`POST /webauthn/auth/complete` and the login page's `POST .../login/passkey-complete`) |
 | A-4 outbound volume shield | self-service verification and password-reset sends |
 | A-50 cross-realm aggregation cap | self-service verification and password-reset sends |
@@ -174,7 +172,9 @@ Operators SHALL be able to subscribe a webhook to the `security.*` event family,
 - **THEN** the page answers `200` with zero counters
 
 ### Requirement: A-9 Tenant CIDR allow and deny lists
-Each realm SHALL be able to declare IPv4 and IPv6 CIDR `allow` and `deny` lists under `realms.<name>.security.cidr_policy`, and every public authentication request SHALL be checked against them. Evaluation SHALL be deny first, then allow: a source IP that matches any `deny` entry SHALL be refused, even when it is also inside the `allow` list; otherwise a non-empty `allow` list SHALL refuse every IP it does not contain; otherwise the request SHALL be allowed. When both lists are empty the realm SHALL have no network restriction (fail-open), so a missing policy never locks operators out.
+Each realm SHALL be able to declare IPv4 and IPv6 CIDR `allow` and `deny` lists under `realms.<name>.security.cidr_policy`, and every public authentication request SHALL be checked against them. The check SHALL run before the request changes anything, on every sign-in, sign-up, e-mail verification, invitation, magic-link and password-recovery page, on every pending second-factor and required-action page, on every page of a sign-in through an outside provider before a user, a link or a ticket is touched, and on the passkey and magic-link sign-in API. A refused request SHALL get `403` and SHALL leave a `login_failed` audit event with the reason `network_policy` and the address. These events SHALL have a limit of their own, so that they never displace the record of a failed sign-in. The check SHALL use the address of the browser that signs in; the server of an app (code exchange, refresh, client credentials, token exchange), the admin API and SCIM SHALL NOT be checked by their own address.
+
+Every use of a web session SHALL be checked: from a refused address the session SHALL end and the answer SHALL be `403`, or `login_required` for a silent authorization request, also a signed or a pushed one. The audit event SHALL name the session that ended, and a session that has already ended SHALL write no further event. An app or device session SHALL keep the address of the browser that approved it, and each refresh SHALL check that address against the current list; when the list refuses it, or a realm has a list and the session holds no address, the session SHALL end and the refresh SHALL fail with `invalid_grant`. Evaluation SHALL be deny first, then allow: a source IP that matches any `deny` entry SHALL be refused, even when it is also inside the `allow` list; otherwise a non-empty `allow` list SHALL refuse every IP it does not contain; otherwise the request SHALL be allowed. When both lists are empty the realm SHALL have no network restriction (fail-open), so a missing policy never locks operators out. In a realm with a list, a request whose client address cannot be read SHALL be refused; this includes a request from a trusted proxy that forwards no client address. The limit on sign-in attempts per address SHALL count such a request under the address of the connection, in every realm.
 
 #### Scenario: A deny exception inside an allowed range
 - **WHEN** a realm allows `10.0.0.0/8` and denies `10.1.2.3/32`, and a login arrives from `10.1.2.3`
@@ -187,6 +187,30 @@ Each realm SHALL be able to declare IPv4 and IPv6 CIDR `allow` and `deny` lists 
 #### Scenario: No policy
 - **WHEN** a realm declares no `cidr_policy`
 - **THEN** logins from every address proceed to authentication
+
+#### Scenario: A mailed link is opened from a refused address
+- **WHEN** a password-reset link is submitted from an address the realm refuses
+- **THEN** the answer is `403`, the password is unchanged, and the link still works from an allowed address
+
+#### Scenario: The address cannot be read
+- **WHEN** a trusted proxy forwards an `X-Forwarded-For` value that is not an address, to a realm with a list
+- **THEN** the request is refused, even when the list allows the proxy's own address
+
+#### Scenario: The address cannot be read in a realm without a list
+- **WHEN** a trusted proxy forwards an `X-Forwarded-For` value that is not an address, and wrong sign-ins follow each other
+- **THEN** the limit per address stops them, counted for the proxy's address
+
+#### Scenario: A signed-in user moves to a refused address
+- **WHEN** a browser with a live session opens a page from an address the realm refuses
+- **THEN** the answer is `403` and the session has ended
+
+#### Scenario: The list becomes stricter
+- **WHEN** an app refreshes its tokens after the list stopped allowing the browser that approved the sign-in
+- **THEN** the refresh fails with `invalid_grant` and the session has ended, whatever the address of the app's server
+
+#### Scenario: An outside sign-in comes back at a refused address
+- **WHEN** an identity provider sends the browser back from an address the realm refuses
+- **THEN** no user is created, no account is linked, and the answer is `403`
 
 ### Requirement: A-10 JWKS and discovery rate cap
 The server SHALL cap requests per source IP to the key-discovery endpoints `GET /jwks`, `GET /certs`, `GET /.well-known/jwks.json`, `GET /.well-known/openid-configuration`, `GET /realms/{realm_name}/.well-known/jwks.json` and `GET /realms/{realm_name}/.well-known/openid-configuration`, and SHALL answer requests over the cap with `429 Too Many Requests` and `Retry-After: 1`. The cap SHALL be `security.jwks_rps_limit` requests per IP in a fixed one-second window, default `60`; `0` SHALL mean unlimited. A `--dev` server SHALL NOT apply the cap. The JWKS response SHALL carry `Cache-Control: max-age=3600, must-revalidate`.
@@ -311,22 +335,24 @@ When `challenge_threshold` is absent the store SHALL be disabled and every check
 - **THEN** its next passkey sign-in completion is challenged before the assertion is checked
 
 ### Requirement: A-18 Session lifecycle policy
-A realm SHALL be able to set an idle timeout and an absolute timeout for sessions, and a session past either deadline SHALL be rejected on the read path. The keys SHALL be `auth.session_idle_timeout_secs` and `auth.session_absolute_timeout_secs` globally, with per-realm overrides `realms.<name>.session_idle_timeout_secs` and `realms.<name>.session_absolute_timeout_secs`; `null` (the default) SHALL disable each timeout. Concurrent sessions per user SHALL be capped by `auth.session_max_concurrent`, overridden per realm by `realms.<name>.session_max_concurrent`; absent at both levels means unlimited. `session_over_limit_policy` (global, per-realm override) SHALL decide what happens at the cap: `reject_new` (the default) refuses the new session, and `evict_oldest` evicts the user's oldest session. Any other value SHALL fail configuration parsing.
+A realm SHALL be able to set an idle timeout and an absolute timeout for sessions, and a session past either deadline SHALL be rejected on the read path. The keys SHALL be `auth.session_idle_timeout_secs` and `auth.session_absolute_timeout_secs` globally, with per-realm overrides `realms.<name>.session_idle_timeout_secs` and `realms.<name>.session_absolute_timeout_secs`; `null` (the default) SHALL disable each timeout. Concurrent sessions per user SHALL be capped by `auth.session_max_concurrent`, overridden per realm by `realms.<name>.session_max_concurrent`; absent at both levels means unlimited. `session_over_limit_policy` (global, per-realm override) SHALL decide what happens at the cap: `reject_new` (the default) refuses the new session, and `evict_oldest` ends the user's oldest sign-in together with the sessions of the apps opened from it. The cap SHALL count sign-ins only: the session of an app and an operator token take no place. Any other value SHALL fail configuration parsing.
 
-- Idle timeout: a session SHALL be rejected when `now ≥ last_refreshed_at + idle_timeout_secs`. Each `refresh_session()` SHALL reset it.
-- Absolute timeout: a session SHALL be rejected when `now ≥ created_at + absolute_timeout_secs`. Refreshes SHALL NOT reset it.
-- Both deadlines SHALL be embedded in the session record at creation, so the read path needs no realm-config lookup.
+- Idle timeout: a session SHALL be rejected when `now ≥ last_used_at + idle_timeout_secs`. A token refresh and the use of a page with the session cookie SHALL count as use. The server MAY record the use of a page only once a minute, or once in a tenth of the idle timeout when that is shorter.
+- Absolute timeout: a session SHALL be rejected when `now ≥ signed_in_at + absolute_timeout_secs`. Use and refreshes SHALL NOT reset it. For the session of an app, `signed_in_at` SHALL be the time at which the user signed in to the browser session that approved the app.
+- Lifetime: a refresh SHALL extend a session by the realm's `session_ttl`. The use of a page SHALL NOT extend it.
+- The deadlines SHALL be embedded in the session record. A lower limit SHALL also apply to sessions that exist already, at their next use. The read path SHALL take the realm's limits from memory. An operator token SHALL keep the lifetime it was issued with.
+- The session of an app SHALL NOT be stored when the browser session that approved it ends at that moment.
 
 | Mechanism | Effect | Audit |
 |-----------|--------|-------|
 | Read-path rejection | The lookup returns no session (fail-closed) and drops it from the in-process cache; the caller answers `401` | None on the read path |
-| Background eviction sweep | Marks the session revoked in storage and bumps the session version | `session_evicted` |
-| `refresh_session()` on an expired session | Returns an error and writes nothing | None |
+| Background eviction sweep | Marks the session revoked in storage | `session_evicted` |
+| Refresh of an expired session | Returns an error and extends nothing | None |
 
 The `session_evicted` audit event SHALL be emitted only by the background sweep, with `reason` (`"idle_timeout"` or `"absolute_timeout"`), `session_id`, `user_id` and failure policy `LogOnly`. When neither timeout is configured, the existing TTL SHALL govern (fail-open). Removing a timeout from config SHALL NOT retroactively release existing sessions: a session keeps the deadlines embedded at its creation.
 
 #### Scenario: An idle session
-- **WHEN** a session is not refreshed for longer than `idle_timeout_secs`
+- **WHEN** a session is not used for longer than `idle_timeout_secs`
 - **THEN** token validation for it answers `401`
 - **AND** the next background sweep writes a `session_evicted` event with `reason` `idle_timeout`
 
@@ -339,12 +365,34 @@ The `session_evicted` audit event SHALL be emitted only by the background sweep,
 - **THEN** the server starts
 - **AND** a session left idle for more than an hour is rejected
 
+#### Scenario: A user works in the browser
+- **WHEN** the idle timeout is 30 minutes and a signed-in user opens a page every 20 minutes
+- **THEN** the user stays signed in until the session's lifetime ends
+
+#### Scenario: A limit is lowered
+- **WHEN** an administrator lowers the idle timeout, the absolute timeout or `session_ttl`, and a session that exists already is past the new limit
+- **THEN** its next use is rejected
+
+#### Scenario: One sign-in and several apps
+- **WHEN** the cap is `1` and a signed-in user opens three apps
+- **THEN** each app gets its tokens and the browser stays signed in
+
+#### Scenario: An app opened late
+- **WHEN** the absolute timeout is 60 minutes and a user opens an app 50 minutes after signing in
+- **THEN** the app's refresh is refused 60 minutes after the sign-in
+
 ### Requirement: A-19 Email-change re-verification
-The user email-change flow SHALL take effect only after the new address is verified with a separate token. An email change made by an operator or over SCIM SHALL take effect at once and SHALL set `email_verified = false`. Initiating a change SHALL validate and normalise the new address, check uniqueness and the A-20 reservation, generate a 32-byte cryptographically random token, store only `SHA-256(token)`, and emit an `EmailChangeInitiated` audit event; the caller delivers the token to the new address. Confirming SHALL enforce a 24-hour expiry and single use, swap the email indexes atomically, set `email_verified = true`, revoke all of the user's sessions, and emit an `EmailChangeConfirmed` audit event. `EmailChangeConfirmed` SHALL use failure policy `FailOperation`; the other audit writes SHALL use `LogOnly`.
+The user email-change flow SHALL take effect only after the new address is verified with a separate token. An email change made by an operator or over SCIM SHALL take effect at once and SHALL set `email_verified = false`. A signed-in user SHALL be able to ask for a change on the account page, after proving their strongest sign-in method again. An account that has a SCIM `externalId` SHALL NOT change its address itself.
+
+Initiating a change SHALL validate and normalise the new address, check uniqueness and the A-20 reservation, generate a 32-byte cryptographically random token, store only `SHA-256(token)`, and emit an `EmailChangeInitiated` audit event; the caller delivers the token to the new address. Confirming SHALL enforce a 24-hour expiry and single use, swap the email indexes atomically, set `email_verified = true`, revoke all of the user's sessions, and emit an `EmailChangeConfirmed` audit event. `EmailChangeConfirmed` SHALL use failure policy `FailOperation`; the other audit writes SHALL use `LogOnly`. A token SHALL be invalid after the access of the user was ended (A-42), also when that happens while the sign-in method is proved again or during the confirmation. In a realm with the registration policy `domain_restricted`, a user SHALL only change to an address of an allowed domain, checked when the change is asked for and when it is confirmed; a change by an operator or over SCIM is not checked.
+
+The page of the link SHALL change the address only in a browser that is signed in to the account that asked. In any other browser it SHALL ask for a sign-in to that account, and SHALL NOT say which account it is. After the sign-in it SHALL name the account and the new address.
+
+The link SHALL go to the normalised address. The account page SHALL answer the same text, do the same writes, and SHALL send the same message to the current address, whether or not the new address is available. The current address SHALL get a message when a change is asked for and when it has taken effect. A user SHALL be able to ask at most 3 times per hour, and a new address SHALL get at most 3 links per hour.
 
 | Error | Condition |
 |-------|-----------|
-| `EmailChangeTokenInvalid` (`HEARTH_EMAIL_CHANGE_TOKEN_INVALID`) | Token not found, expired, or already consumed |
+| `EmailChangeTokenInvalid` (`HEARTH_EMAIL_CHANGE_TOKEN_INVALID`) | Token not found, expired, already consumed, or older than the last end of the user's access |
 | `DuplicateEmail` | New address already registered |
 | `EmailReserved` | New address is under the A-20 cooldown |
 
@@ -356,20 +404,75 @@ The user email-change flow SHALL take effect only after the new address is verif
 - **WHEN** the same confirmation token is used a second time
 - **THEN** the request fails with `HEARTH_EMAIL_CHANGE_TOKEN_INVALID`
 
+#### Scenario: The sessions are ended before the link is opened
+- **WHEN** a change was asked for, all sessions of the user are ended, and the link is opened afterwards
+- **THEN** the address stays as it was
+
+#### Scenario: The sessions are ended while the user proves the sign-in method
+- **WHEN** a user asks for a change, and all sessions of the user are ended while the password is checked
+- **THEN** no link of this request changes the address
+
+#### Scenario: The realm allows only some domains
+- **WHEN** the policy is `domain_restricted` and the new address has another domain, or its domain is removed from the list before the link is confirmed
+- **THEN** the address stays as it was
+
+#### Scenario: Somebody else opens the link
+- **WHEN** the link is opened in a browser without a session of the account that asked
+- **THEN** the page asks for a sign-in, does not name the account, and the address stays as it was
+
+#### Scenario: The new address belongs to another account
+- **WHEN** a user asks to change to an address that another account uses
+- **THEN** the page shows the same text as for a free address, the current address gets the same message, and the other account's address gets none
+
+#### Scenario: A user asks again and again
+- **WHEN** a user asks for a fourth change within an hour
+- **THEN** the page answers `429` and no message is sent
+
+#### Scenario: A directory manages the account
+- **WHEN** the account has a SCIM `externalId`
+- **THEN** the page offers no change, and an open link does not change the address
+
 ### Requirement: A-20 Deleted-account email reservation
-Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Creating a user and initiating an email change SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". An expired reservation SHALL be removed and the operation SHALL proceed. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
+Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Changing the address of a user, by the user, an operator or SCIM, SHALL reserve the old address for 90 days with the ID of that user. Deleting the user SHALL start the 90 days again for the former addresses that are still reserved for the user.
+
+Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". There are three exceptions. The user whose ID the reservation holds SHALL be able to take the address back. A create with the SCIM provisioning token of the realm SHALL NOT be refused because of a reservation, because the directory decides who has the address. A self-registration without an invitation for a reserved address, and a change that a user asks for on the account page, SHALL change nothing and SHALL answer as for a free address.
+
+An expired reservation SHALL be removed when the address is taken, and the operation SHALL proceed. The background cleanup SHALL delete an expired reservation without the ID of a user; one with an ID SHALL stay while that user exists. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
+
+A start SHALL NOT create a user of `seed_users` while an existing user holds the reservation of that address, also when the 90 days are over. It SHALL log this once per start.
 
 #### Scenario: Re-registration inside the cooldown
-- **WHEN** an account is deleted and the same address registers 10 days later
-- **THEN** the registration fails with `HEARTH_DUPLICATE_EMAIL`
+- **WHEN** an account is deleted and the same address registers itself 10 days later
+- **THEN** the answer is the one for a free address, and no account is created
+
+#### Scenario: An administrator creates the user inside the cooldown
+- **WHEN** an account is deleted and an administrator creates a user with the same address 10 days later
+- **THEN** the request fails with `HEARTH_DUPLICATE_EMAIL`
+
+#### Scenario: A directory creates a user again
+- **WHEN** a client with the realm's SCIM provisioning token deletes a user and then creates a user with the same address
+- **THEN** the create succeeds with a new `UserId`
+- **AND** nothing of the deleted account is inherited
 
 #### Scenario: Re-registration after the cooldown
 - **WHEN** the same address registers 91 days later
 - **THEN** a new user with a new `UserId` and no inherited memberships is created
 
+#### Scenario: The cleanup runs after the cooldown
+- **WHEN** the cleanup runs 91 days after an account was deleted, also on an almost full disk
+- **THEN** no row holds the address of that account
+
 #### Scenario: Reserved and in-use emails answer the same body
 - **WHEN** one user create hits a reserved address and another hits an address in use
 - **THEN** both responses have the same status and a byte-identical body
+
+#### Scenario: The old address after a change
+- **WHEN** a user changed the address, and another account asks for the old address within 90 days
+- **THEN** it is refused, and the user who had it can change back to it
+
+#### Scenario: A user of the file changed the address
+- **WHEN** a user that `seed_users` created has changed the address, and the server starts again
+- **THEN** no second account is created
 
 ### Requirement: A-21 JSON parse-bomb guard
 Every `POST`, `PUT` and `PATCH` request with a `Content-Type` starting with `application/json` SHALL have its body scanned before any handler logic runs, and SHALL be rejected with HTTP `400 Bad Request` when its nesting depth exceeds `MAX_JSON_DEPTH` (128) or any array holds `MAX_JSON_ARRAY_LEN` (65 536) or more items. JSON bodies SHALL already be capped at 1 MiB (`DefaultBodyLimit`) before the scan. The scan SHALL be linear in the body size and SHALL NOT deserialize the body. Other content types and the `GET`, `HEAD`, `DELETE` and `OPTIONS` methods SHALL bypass the guard. The guard SHALL fail closed.
@@ -431,14 +534,14 @@ Count-based quotas SHALL be checked on every create by scanning the relevant sto
 - **THEN** the create is rejected
 
 ### Requirement: A-25 Audit auto-retention and row backstop
-The daily audit pruner SHALL delete events older than the realm's `retention_days`, and SHALL then, when `count > max_rows`, delete the oldest `count - max_rows` events. The pruner SHALL log at `info` the realm, the number deleted and `max_rows` when it trims rows. Both settings SHALL be set through `PUT /ui/admin/api/realms/{realm}/audit/config` with the body fields `retention_days` and `max_rows`. `retention_days = 0` SHALL disable time-based pruning and `max_rows = null` SHALL disable the row backstop; both MAY be active together. Pruning breaks the hash chain for the removed window, so integrity verification SHOULD be run only against the retained window after a prune.
+The daily audit pruner SHALL delete events older than the realm's `retention_days`, and SHALL then, when the realm holds more events than its row limit, delete the oldest events over the limit. The pruner SHALL log at `info` the realm, the number deleted and the limit when it trims rows. The settings SHALL come from `hearth.yaml`: `realms.<name>.audit.retention_days`, `security.system_realm_audit_retention_days` for the system realm, and `realms.<name>.quotas.max_audit_rows` as the row limit. `retention_days = 0` SHALL disable time-based pruning, and a realm without `max_audit_rows` SHALL have no row backstop; both MAY be active together. Pruning breaks the hash chain for the removed window, so integrity verification SHOULD be run only against the retained window after a prune.
 
 #### Scenario: An event storm overruns the backstop
-- **WHEN** a realm with `max_rows: 500000` holds 600 000 audit events at the daily prune
+- **WHEN** a realm with `max_audit_rows: 500000` holds 600 000 audit events at the daily prune
 - **THEN** the oldest 100 000 events are deleted
 
 #### Scenario: The backstop is off
-- **WHEN** `max_rows` is `null`
+- **WHEN** the realm sets no `max_audit_rows`
 - **THEN** no row-count pruning happens
 
 ### Requirement: A-26 Metrics authentication and Server header suppression
@@ -489,29 +592,36 @@ Reserving an organization slug and accepting an invitation SHALL be atomic check
 ### Requirement: A-29 Federation hardening
 Federated login SHALL defend against IdP mix-up, unverified-email account takeover and SAML signature wrapping.
 
-- **Issuer parameter (RFC 9207 §2).** When the authorization server includes an `iss` query parameter on the callback, the server SHALL compare it with the connector's configured `issuer` before exchanging the code. A mismatch SHALL fail with `HEARTH_FEDERATION_IDP_MIXUP` (HTTP `400`). An absent `iss` SHALL be allowed.
+- **Issuer parameter (RFC 9207 §2).** When the authorization server includes an `iss` parameter on the callback, in the query or in a posted form, the server SHALL compare it with the connector's configured `issuer` before exchanging the code. A mismatch SHALL end the sign-in: the browser SHALL return to the login page with the error `federation_failed`, and the audit log SHALL hold a `login_failed` with the reason `rejected`. An absent `iss` SHALL be allowed.
+- **One callback address per connector (RFC 9700 §4.4.2).** The `redirect_uri` sent upstream SHALL be `/ui/realms/{realm}/federation/callback/{provider key}`. The callback SHALL compare the provider key in its path with the connector that the stored state names, before exchanging the code. A mismatch SHALL end the sign-in in the same way. There SHALL be no callback address without a provider key.
 - **Audience pinning.** An upstream ID token SHALL be accepted only when its `aud` contains the connector's client ID.
-- **Unverified email.** Email-based account linking, in both `LinkMode::Auto` and `LinkMode::Confirm`, SHALL happen only when the upstream asserts `email_verified = true` and a non-empty email. Otherwise the flow SHALL fall through to just-in-time provisioning of a new account, never to a link with an existing local account.
+- **Unverified email.** Email-based account linking, in both `LinkMode::Auto` and `LinkMode::Confirm`, SHALL happen only when the upstream asserts `email_verified = true` and a non-empty email. Otherwise the flow SHALL never link to an existing account. It SHALL create a new account only when the address is free, or the provider sent none (the account then gets one of its own), and the registration rules admit the person (see "The registration policy covers external sign-in").
 - **SAML signature wrapping.** The `<ds:Reference URI>` inside `<ds:SignedInfo>` SHALL equal `#<ID>` of the located element, and the SHA-256 digest of the exc-C14N canonicalized element SHALL equal `<ds:DigestValue>`. Any discrepancy SHALL fail with one signature error that does not reveal which check failed.
 - **SAML parse cap on the signature path.** Locating the signed element SHALL enforce the same `MAX_SAML_XML_EVENTS` (10 000) cap as response parsing.
 
-| `LinkMode` | `email_verified = true` | `email_verified = false` |
-|------------|------------------------|--------------------------|
-| `Disabled` | JIT only, no linking | JIT only, no linking |
-| `Confirm` | Prompt the user to confirm | JIT only |
-| `Auto` | Silent link | JIT only |
+| `LinkMode` | Address verified by the provider | Not verified |
+|------------|----------------------------------|--------------|
+| `Disabled` | New account, with an address of its own when the address is taken; no link | New account when the address is free; no link |
+| `Confirm` | The user confirms. An account that was never active and never verified is linked without a question, and its address is proved by mail | The same |
+| `Auto` | Linked without a question. For an account with administrative rights the user confirms, except one that was never active and never verified: it is linked as under `Confirm` | The same |
+
+The verified address of a disabled account SHALL be refused in every mode.
 
 #### Scenario: IdP mix-up
 - **WHEN** a callback carries an `iss` that differs from the connector's issuer
-- **THEN** the login fails with `HEARTH_FEDERATION_IDP_MIXUP` and the code is not exchanged
+- **THEN** the browser returns to the login page with the error `federation_failed`, and the code is not exchanged
 
 #### Scenario: Unverified email matches a local account
 - **WHEN** an upstream IdP asserts `email_verified: false` with the email of an existing local user, under `LinkMode::Auto`
-- **THEN** a new account is provisioned and the existing account is not linked
+- **THEN** no account is created or linked, and the answer is the page that a free address gets
 
 #### Scenario: Wrong reference URI
 - **WHEN** a SAML signature's reference URI names a different element than the one located
 - **THEN** the response is rejected with a generic signature error
+
+#### Scenario: An answer at another connector's address
+- **WHEN** a callback arrives at the address of one connector with a `state` that was issued for another
+- **THEN** the login fails, and the code is sent to no token endpoint
 
 ### Requirement: A-30 Backup and export hardening
 Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GET /admin/realms/{r}/audit/export`) and `POST /admin/backup/restore` SHALL require the caller's token to carry `hearth.export` in addition to an admin permission (`hearth.admin`, or the sub-admin permission the endpoint accepts). A missing permission SHALL answer `403 Forbidden`.
@@ -691,15 +801,45 @@ On a successful primary authentication, MFA step-up, federation link, password c
 - **AND** the browser receives a session with a new ID
 
 ### Requirement: A-42 Mass revocation on sensitive mutations
-`change_password`, `set_password`, an email change and MFA disablement SHALL revoke all of the user's sessions and refresh-token families. The caller MAY keep the active session with a `keep_current = true` opt-in. The revocation SHALL emit a `security.sessions_revoked` audit event and webhook.
+`change_password`, `set_password`, a password reset, an email change, MFA disablement, the removal of a passkey, and a user status other than active SHALL revoke all of the user's sessions and refresh-token families. A revocation that ends at least one session SHALL emit a `sessions_revoked` audit event and webhook.
+
+The change and the end of the sessions SHALL be one write. Sign-ins that go on during the revocation SHALL NOT hold it off: after a few attempts, Hearth stores the change with the end of the sessions it knows of, and ends the sessions opened meanwhile in a second write. When that second write fails, the change stays stored, the request SHALL answer with an error, and a retry SHALL end the sessions that are left: the same change of the status again, ending all sessions, or the next successful change of the password. A session that is being created at that moment from an earlier proof SHALL NOT be stored. The revocation SHALL also end what was started before it and is not used yet: authorization codes, approved device codes, sign-in links, links that set a password, and sign-ins that wait for a second factor or a required action. Suspending a realm ends sign-in links, but SHALL NOT end a link that sets a password. Suspending a realm SHALL end all of its sessions; when a session cannot be ended, the request SHALL answer with an error.
 
 #### Scenario: Password rotation after a phish
 - **WHEN** a user changes their password while an attacker holds another session
 - **THEN** the attacker's session and refresh tokens stop working
 
+#### Scenario: A user is disabled again after an error
+- **WHEN** disabling a user answered with an error and left a session open, and the administrator disables the user again
+- **THEN** the user has no live session afterwards
+
 #### Scenario: A non-sensitive profile edit
 - **WHEN** a user changes only their display name
 - **THEN** no session is revoked
+
+#### Scenario: A sign-in is half finished when the password changes
+- **WHEN** a sign-in has passed the password and waits for the second factor, and the password is changed
+- **THEN** the second factor does not complete that sign-in
+
+#### Scenario: All sessions end during a required action
+- **WHEN** a user submits the last required action of a sign-in, and an administrator ends all sessions of the user at that moment
+- **THEN** the user has no live session afterwards, and signs in again
+
+#### Scenario: A password link from before the user was disabled
+- **WHEN** a password reset link was sent to a user, and an administrator disables the user and enables the user again
+- **THEN** the link does not set a password
+
+#### Scenario: A user is disabled and enabled again
+- **WHEN** a sign-in link was sent to a user, and an administrator disables the user and enables the user again
+- **THEN** the link does not sign the user in
+
+#### Scenario: A realm is suspended and resumed
+- **WHEN** a sign-in link was sent to a user, and an administrator suspends the realm and resumes it
+- **THEN** the link does not sign the user in
+
+#### Scenario: A grant is redeemed while the user is disabled
+- **WHEN** a device redeems its approval at the moment an administrator disables the user
+- **THEN** the user has no live session afterwards
 
 ### Requirement: A-44 TLS 0-RTT off and mTLS CRL revocation
 TLS 1.3 0-RTT early data SHALL be disabled. The server SHALL assert `max_early_data_size = 0` at startup and SHALL panic at boot if a library upgrade changes that default. There SHALL be no configuration knob to enable 0-RTT. `security.tls.crl_paths` SHALL accept a list of PEM-encoded CRL files. When it is set, every client certificate SHALL be checked against the union of the CRLs, a revoked certificate SHALL be rejected with a TLS handshake alert before any application data is exchanged, and the CRLs SHALL be reloaded on `SIGHUP` with the server certificate. A missing, unreadable or malformed CRL file SHALL make startup fail. A certificate absent from every CRL SHALL be treated as not revoked. An empty `crl_paths` (the default) SHALL perform no revocation check.
@@ -752,7 +892,7 @@ Each peppered credential SHALL record the `pepper_version` it was hashed with. T
 - **THEN** verification fails
 
 ### Requirement: A-47 Unknown fields refused on request bodies
-Every request-body shape of the admin and authentication APIs SHALL refuse unknown fields, unless a documented forward-compatibility exception is recorded for that shape. The OAuth 2.0 and OIDC protocol endpoints (token, pushed authorization, revocation, introspection, the browser authorization endpoint `GET /authorize` and its form `POST`, and device authorization) are the recorded exceptions: RFC 6749 §3.1 and §3.2 require the server to ignore an unrecognized parameter. The bearer-authenticated JSON `POST /authorize` is a Hearth API, not the RFC 6749 authorization endpoint, so it refuses unknown fields like the other authentication APIs.
+Every request-body shape of the admin and authentication APIs SHALL refuse unknown fields, unless a documented forward-compatibility exception is recorded for that shape. The OAuth 2.0 and OIDC protocol endpoints (token, pushed authorization, revocation, introspection, the browser authorization endpoint `GET /authorize` and its form `POST`, and device authorization) are the recorded exceptions: RFC 6749 §3.1 and §3.2 require the server to ignore an unrecognized parameter. Dynamic client registration is one too: it ignores client metadata that it does not know (RFC 7591 §2). The bearer-authenticated JSON `POST /authorize` is a Hearth API, not the RFC 6749 authorization endpoint, so it refuses unknown fields like the other authentication APIs.
 
 #### Scenario: An extension field slips into an admin body
 - **WHEN** an admin request body carries a field its shape does not declare
@@ -771,11 +911,11 @@ Every request-body shape of the admin and authentication APIs SHALL refuse unkno
 - **THEN** the parameter is ignored and a device code is issued
 
 ### Requirement: A-48 Federation state bound to the browser
-Starting a federated login SHALL bind the opaque `state` to the starting browser, and the callback SHALL refuse a `state` presented without that binding (fail-closed, no fallback). At start the server SHALL draw a random 256-bit `state` token, compute `HMAC-SHA256(cookie_secret, "fed-state-bind|" || state_token)`, and set it in a `hearth_fed_bind` cookie with `HttpOnly; Path=/; Max-Age=600` and a `SameSite` value chosen by how the IdP returns. A connector whose callback arrives as a cross-site `form_post` SHALL get `SameSite=None; Secure`, because a `Lax` cookie is not sent on a cross-site POST. Any other connector SHALL get `SameSite=Lax; Secure` on a secure request and `SameSite=Lax` otherwise, because its callback is a top-level cross-origin navigation. The cookie SHALL carry only the MAC tag, never the `state` value. The HMAC key SHALL be the server-wide 32-byte `cookie_secret`, and the `"fed-state-bind|"` prefix SHALL separate this MAC from every other cookie MAC. The callback SHALL compare the MAC in constant time, and a missing or wrong cookie SHALL redirect with `303` to `/ui/login?error=federation_failed`. The upstream redirect SHALL complete within the 10-minute cookie lifetime.
+Starting a federated login SHALL bind the opaque `state` to the starting browser, and the callback SHALL refuse a `state` presented without that binding (fail-closed, no fallback). At start the server SHALL draw a random `state` token (256 bits; 128 bits for a SAML `RelayState`), compute `HMAC-SHA256(cookie_secret, "fed-state-bind|" || state_token)`, and set it in a `hearth_fed_bind` cookie (on a secure request `__Host-hearth_fed_bind`) with `HttpOnly; Path=/; Max-Age=600` and a `SameSite` value chosen by how the IdP returns. A connector whose answer arrives as a cross-site POST, that is Apple and every SAML connector, SHALL get `SameSite=None; Secure`, because a `Lax` cookie is not sent on a cross-site POST. Any other connector SHALL get `SameSite=Lax; Secure` on a secure request and `SameSite=Lax` otherwise, because its callback is a top-level cross-origin navigation. The cookie SHALL carry only the MAC tag, never the `state` value. The HMAC key SHALL be the server-wide 32-byte `cookie_secret`, and the `"fed-state-bind|"` prefix SHALL separate this MAC from every other cookie MAC. The callback SHALL compare the MAC in constant time, and a missing or wrong cookie SHALL redirect with `303` to the realm's login page with `error=federation_failed`. For SAML the `state` is the `RelayState`, and the ACS SHALL answer a missing or wrong cookie with `400` and `HEARTH_SAML_INVALID`. A refused request SHALL NOT use up the stored login state. The upstream redirect SHALL complete within the 10-minute cookie lifetime.
 
 #### Scenario: The callback arrives without the cookie
 - **WHEN** a browser that did not start the flow calls the callback with a valid `state` and code
-- **THEN** it is redirected to `/ui/login?error=federation_failed` and no session is created
+- **THEN** it is redirected to `/ui/realms/{realm}/login?error=federation_failed` and no session is created
 
 #### Scenario: A cookie from another flow
 - **WHEN** the callback carries a `hearth_fed_bind` cookie computed for a different `state`
@@ -784,6 +924,11 @@ Starting a federated login SHALL bind the opaque `state` to the starting browser
 #### Scenario: A forged MAC
 - **WHEN** the cookie carries a MAC computed with a different secret
 - **THEN** the callback is refused
+
+#### Scenario: A SAML response arrives from another browser
+- **WHEN** a browser that did not start the flow posts a valid SAML response with its `RelayState` to the ACS
+- **THEN** the ACS answers `400`, sets no cookie and creates no session
+- **AND** the browser that started the flow can still complete it
 
 ### Requirement: A-50 Cross-realm email aggregation cap
 The server SHALL count, across the whole cluster and in a rolling window, the distinct realms that send to each recipient, so an attacker who splits sends across many realms to stay under the A-4 per-realm budget is caught. The check SHALL run in addition to the A-4 check and after it; both SHALL pass before a send proceeds. Recipient addresses and realm IDs SHALL be held only as `SipHash-1-3` hashes. Callers MUST NOT surface `realm_count` to the sending realm or to any external client.
@@ -828,7 +973,7 @@ In the federation and SAML flows, every `return_to` value, every URL embedded in
 - **THEN** the value is discarded and the user lands on the default UI page
 
 ### Requirement: P-1 CAPTCHA provider with a Turnstile adapter
-Public authentication forms SHALL support a pluggable CAPTCHA provider, with Cloudflare Turnstile as the reference adapter. When a provider is configured, the widget SHALL be injected at the `<!-- captcha-widget-slot -->` marker of the registration form and the forgot-password form, and the server SHALL verify the response token against the provider's siteverify API before it processes the form. The provider SHALL be consulted off the hot path.
+Public authentication forms SHALL support a pluggable CAPTCHA provider, with Cloudflare Turnstile as the reference adapter. When a provider is configured, the widget SHALL be injected at the `<!-- captcha-widget-slot -->` marker of the registration form and the forgot-password form, and the server SHALL verify the response token against the provider's siteverify API before it processes the form. The provider SHALL be consulted off the hot path. The Content-Security-Policy of a page that shows the widget SHALL allow the provider's origins as script and frame sources, and no other page SHALL allow them.
 
 | Condition | Outcome |
 |-----------|---------|
@@ -846,8 +991,12 @@ The provider SHALL be configured under `security.captcha` with `provider: turnst
 - **WHEN** the siteverify call fails at the transport level
 - **THEN** the form proceeds and a warning is logged
 
+#### Scenario: The browser may load the widget
+- **WHEN** Turnstile is configured and a user opens the registration page or the forgot-password page
+- **THEN** the page's Content-Security-Policy allows the provider's origin
+
 ### Requirement: Baseline login, token and admin rate limits
-The server SHALL limit failed logins per source IP in a sliding window, SHALL lock an account after consecutive failed logins, SHALL limit token-endpoint requests per `(realm, client)` pair with `429` and `Retry-After`, and SHALL limit admin-API requests per admin user. The limits SHALL be configured under `security.rate_limiting`: `login_per_ip.max_attempts` (default 10) in `login_per_ip.window_seconds` (default 60); `login_per_account.max_failures` (default 5) with `login_per_account.lockout_seconds` (default 300); `token_per_minute` (default 200); `admin_per_minute` (default 100). Magic-link requests SHALL be limited per IP and per account, and SHALL answer `202` whether or not the address exists. TOTP verification SHALL lock after 5 failed attempts in 5 minutes. Every `429` from these limiters SHALL carry a `limiter` field naming its source.
+The server SHALL limit failed logins per source IP in a sliding window, SHALL lock an account after consecutive failed logins, SHALL limit token-endpoint requests with `429` and `Retry-After`, and SHALL limit admin-API requests per admin user. The limits SHALL be configured under `security.rate_limiting`: `login_per_ip.max_attempts` (default 10) in `login_per_ip.window_seconds` (default 60); `login_per_account.max_failures` (default 5) with `login_per_account.lockout_seconds` (default 300); `token_per_minute` (default 200); `admin_per_minute` (default 100). Magic-link requests SHALL be limited per IP and per account, and SHALL answer `202` whether or not the address exists, also over the limit per account, and `429` over the limit per IP. Five wrong second-factor codes in a row SHALL lock the second factor for 5 minutes from the last guess. A JSON `429` of the per-IP login, token and admin limits SHALL carry a `limiter` field that names it (`login_ip`, `token`, `admin`); SCIM answers in its own error form.
 
 #### Scenario: Sustained credential guessing
 - **WHEN** one IP keeps submitting wrong passwords past `login_per_ip.max_attempts`
@@ -871,3 +1020,371 @@ CI SHALL extract every `A-<number>` identifier from this capability and SHALL fa
 #### Scenario: The escape hatch
 - **WHEN** `SKIP_ABUSE_COVERAGE_CHECK=1` is set
 - **THEN** the gate passes and prints a visible warning
+
+### Requirement: Realm and organization changes at the same moment keep both effects
+A change of a realm or an organization SHALL apply to the record as it is at the moment of the write, on every node of a cluster. A change that started before a suspension or a deletion SHALL NOT undo it.
+
+#### Scenario: A realm is suspended during a settings change
+- **WHEN** a realm is suspended after a settings change has read the realm and before the change is stored
+- **THEN** the realm has the new settings and stays suspended
+
+#### Scenario: An organization is deleted during a change
+- **WHEN** an organization is deleted while a change to it is under way
+- **THEN** the change answers "not found" and the organization stays deleted
+
+### Requirement: Nodes that apply the file at once apply the whole configuration
+When several nodes apply `hearth.yaml` at the same moment, a node that finds a declared object already created by another node SHALL treat it as existing and continue. This covers realms, roles, groups, protected resources, seed users, applications and sign-in providers, and each of them SHALL exist once afterwards. Restoring an archived realm at the start SHALL NOT undo a suspension made in the meantime.
+
+#### Scenario: Two nodes apply the same file
+- **WHEN** two nodes apply the same file at the same moment, for example while the leader changes, with a realm that does not exist yet
+- **THEN** the whole file is applied, and every declared object exists once
+
+### Requirement: A realm name has one owner
+Creating, importing or renaming a realm SHALL be refused as a duplicate when another realm has the name, also when both requests arrive at the same moment on different nodes. Deleting a realm SHALL free its name only if the name belongs to that realm.
+
+#### Scenario: A rename to a name in use
+- **WHEN** a realm is renamed to the name of another realm
+- **THEN** the request is refused as a duplicate and both realms keep their names
+
+### Requirement: The session limit holds for simultaneous sign-ins
+When a realm caps concurrent sessions per user, Hearth SHALL decide the limit in the same write that stores the new session, on every node of a cluster.
+
+#### Scenario: Two sign-ins for the last session
+- **WHEN** a user has one session, the limit is two, and two sign-ins arrive at the same moment
+- **THEN** under `reject_new` one is refused, and under `evict_oldest` two sessions remain
+
+### Requirement: A user record and its email address change together
+Hearth SHALL check a whole user update before it stores any part of it, and SHALL store the user record and its email address in one step. An update SHALL apply to the record as it is at the moment of the write, so that it never undoes another change to the same user. An email address SHALL belong to at most one user of a realm, for any number of requests at once and on every cluster node.
+
+#### Scenario: One field of an email change is refused
+- **WHEN** an update carries a new email address and a display name that is not valid
+- **THEN** the update is refused
+- **AND** the user is still found under the old address, and the corrected update succeeds
+
+#### Scenario: A user is disabled during another update
+- **WHEN** an administrator disables a user while another request changes the same user's name
+- **THEN** the user is disabled and has the new name
+
+#### Scenario: One address is registered twice at once
+- **WHEN** two requests create a user with the same email address at the same moment
+- **THEN** one user is created
+- **AND** the other request answers `HEARTH_DUPLICATE_EMAIL`
+
+#### Scenario: Two required actions are added at once
+- **WHEN** two requests each add one required action to the same user at the same moment
+- **THEN** the user has both actions
+
+#### Scenario: An address in its hold period
+- **WHEN** an administrator creates a user with, or moves a user to, the address of a user who was deleted less than 90 days ago
+- **THEN** the request answers `HEARTH_DUPLICATE_EMAIL`
+
+#### Scenario: An address change is repeated after its answer was lost
+- **WHEN** an address change was stored but its answer was lost, and the same request is sent again
+- **THEN** the user's sessions from before the change have ended
+
+### Requirement: The registration policy covers external sign-in
+A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL create an account only when the realm's `auth.registration` policy admits the person, or when the provider sets `realms.<name>.federation.providers.<idp>.allow_new_users: true`. `allow_new_users` SHALL default to `false`.
+
+- `open` SHALL admit everybody. `domain_restricted` SHALL admit only an account whose address is in `allowed_domains`. `invite_only` and `disabled` SHALL admit nobody.
+- An account under a synthetic `…@fed.<idp>.local` address SHALL NOT match a domain in `allowed_domains`.
+- A refused sign-in SHALL answer `403` and SHALL create no account, no link and no session. Its page SHALL be the same whether an account has the asserted address or not. The server's log SHALL name the reason and the setting that would change it.
+- For an address that the provider did not mark as verified, the answer SHALL be the same whether an account has that address, had it until a recent deletion, or never had it, and SHALL create no second account for an address that is taken. That SHALL also hold when the same person signs in again.
+- A linked account that still waits for verification SHALL get a new verification mail and no session.
+- Each server SHALL send at most three mails an hour to one address for provider sign-ins. Addresses that the provider did not verify SHALL be counted together with registration, addresses that it verified on their own. The page SHALL be the same when no mail is sent.
+- When the mail of a provider sign-in activates an account whose address was never verified, every password, passkey, second factor, session and provider link set before SHALL be removed in the same write. Only the external identity of that sign-in SHALL stay linked, and only when the mail was opened in the browser of the sign-in. A password, one-time code or provider link stored during the activation SHALL go too, and an account that is disabled meanwhile SHALL stay disabled. The audit log SHALL name what was removed.
+- When a provider that verified the address sends a waiting account a mail, every verification, magic and password link mailed to that account before SHALL stop working.
+- `link_existing_accounts: confirm` SHALL treat an account that was never active and whose address was never verified like `auto`: Hearth asks for no password and sends a mail to the address.
+- An account SHALL be linked to at most one external identity of a provider. While the account waits and its address was never verified, a new link to the same provider SHALL remove the earlier one in the same write. For any other account, a second identity of the provider SHALL be refused.
+- A user whose account is already linked to the provider SHALL sign in whatever the policy and `allow_new_users` say.
+- `allow_new_users` SHALL NOT lift the realm's user quota, network policy or MFA rules.
+
+- At start and at a reload, the server SHALL log a warning that names each provider without `allow_new_users` in a realm whose policy is `invite_only` or `disabled`.
+
+#### Scenario: Registration is closed
+- **WHEN** somebody without an account signs in through a provider without `allow_new_users`, in a realm without an `auth.registration` block
+- **THEN** the answer is `403`, and the realm has no new user
+
+#### Scenario: An unverified address that is taken
+- **WHEN** the policy admits the address, the provider does not mark it as verified, and an account already has it
+- **THEN** the answer is the "check your email" page that a free address gets, and the realm has no new user
+
+#### Scenario: Somebody else registered the address first
+- **WHEN** a stranger registered an address with a password and never verified it, and the owner then signs in through a provider that verified the address, with `link_existing_accounts` at `confirm` or `auto`, and opens the mailed link
+- **THEN** the account belongs to the owner, and the stranger's password, sessions and provider links no longer work
+
+#### Scenario: A company provider brings in its staff
+- **WHEN** somebody without an account signs in through a provider with `allow_new_users: true`, while registration is closed
+- **THEN** the account is created and the sign-in completes
+
+#### Scenario: An address outside the allowed domains
+- **WHEN** the policy is `domain_restricted`, and the provider asserts an address in another domain or no address
+- **THEN** the answer is `403`, and the realm has no new user
+
+### Requirement: An account without a sign-in method is linked through its address
+With `link_existing_accounts: confirm`, an active account that has no password, no TOTP and no passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address, or signs in to the account another way in the same browser.
+
+- The link SHALL count only in the browser that made the external sign-in, for at most 10 minutes, and once.
+- Opening the link SHALL link nothing by itself: the person confirms on a page.
+- A stored passkey SHALL count whatever `mfa_methods` says.
+- The link SHALL stop working when the account gets a password or passkey, or its address changes, or it is no longer active.
+- Neither the mailed link alone nor the browser alone SHALL link the account.
+
+#### Scenario: An invited person uses the company provider
+- **WHEN** an invited person without a password signs in through a provider that verified the invited address, opens the mailed link in the same browser and confirms
+- **THEN** the external identity is linked to the invited account, and the sign-in completes
+
+#### Scenario: The link is opened somewhere else
+- **WHEN** the mailed link is opened in a browser that did not make the external sign-in
+- **THEN** the answer is `400`, and nothing is linked
+
+### Requirement: A waiting account keeps no sign-in method when somebody else activates it
+When a user update over SCIM, the admin API or the console changes the status of a `PendingVerification` account whose address is not verified and that never left that status before, Hearth SHALL remove the account's password, password history, TOTP secret, recovery codes, passkeys and external provider links in the same write as the new status. This SHALL hold for a change to `Active` and to `Disabled`. Hearth SHALL end the account's sessions before that write, and a verification, magic or password link issued before it SHALL no longer work. This SHALL hold on every node, whatever its clock says, and for a link that is opened at the same moment. An account that is not `PendingVerification`, whose address is verified, or that an administrator set back to `PendingVerification` SHALL keep its sign-in methods. Self-registration SHALL store the account and its password in one write.
+
+Hearth SHALL record which kinds of methods were removed in the audit log, never a value. The admin API SHALL name them in the response header `Hearth-Removed-Sign-In-Methods`. The console SHALL say it on the edit page before the change and on the user's page after it, and SHALL let an administrator set a password only for a user who has no sign-in method, or whose methods the same save removes. A password that the realm's rules refuse SHALL leave the user as it was.
+
+A verification or magic link SHALL prove only the address that it was sent to: after a change of the account's address it SHALL no longer work.
+
+#### Scenario: The directory activates a self-registered account
+- **WHEN** somebody registers an address, does not verify it, and a SCIM client then sends `active: true` for that account
+- **THEN** the account is `Active`, and the password chosen at registration no longer signs in
+
+#### Scenario: Off and on again
+- **WHEN** a SCIM client sends `active: false` and then `active: true` for a waiting account
+- **THEN** the password chosen at registration no longer signs in
+
+#### Scenario: An account that never waited
+- **WHEN** an active user is disabled and enabled again
+- **THEN** the user's password still signs in
+
+#### Scenario: Set back to waiting by an administrator
+- **WHEN** an administrator sets an active user to `PendingVerification` and then to `Active`
+- **THEN** the user's password still signs in, and links mailed before no longer work
+
+#### Scenario: An imported account
+- **WHEN** a user is imported as `PendingVerification` with a password hash, and an administrator then activates it
+- **THEN** the imported password no longer signs in, because its source never verified the address
+
+#### Scenario: A realm without email
+- **WHEN** an administrator activates a waiting account on the console's edit page and enters a new password there
+- **THEN** the new password signs in, and the one chosen at registration does not
+
+#### Scenario: The address changes after the mail
+- **WHEN** a verification link is sent to an address and the account then gets another address
+- **THEN** the link answers as an invalid link does, and the new address stays unverified
+
+### Requirement: The token-endpoint limit cannot be spent for someone else
+The `token_per_minute` limit SHALL count a request that a confidential client completes against that client, from every address. It SHALL count every other request against its source address: a public client, failed client authentication, an unknown client and a failed grant. A request SHALL be refused before client authentication when either its address or the confidential client it names has reached the limit. A request that names a confidential client SHALL hold a place in the limit of that client until it is answered or its connection ends, so that simultaneous requests cannot exceed the limit. Pushed authorization requests SHALL have a separate limit of the same size.
+
+#### Scenario: A stranger names a client
+- **WHEN** one address sends more than `token_per_minute` requests that name a confidential client without its credentials
+- **THEN** further requests from that address receive `429`
+- **AND** the client itself is still served from another address
+
+#### Scenario: Made-up clients
+- **WHEN** one address sends more than `token_per_minute` requests, each naming another unknown client
+- **THEN** the excess requests receive `429`
+
+### Requirement: The end of a lockout
+When a password lockout ends, its failure count SHALL start again from zero, and a new password SHALL end it. When a second-factor lockout ends, the count SHALL stay: the next wrong code SHALL lock again, and only a right code or an administrator SHALL clear the count. An administrator SHALL be able to end both lockouts by setting the user's status to active through the admin API. The per-IP login limit SHALL count only failures inside its window.
+
+#### Scenario: One wrong password after the lockout
+- **WHEN** a lockout has ended and one wrong password follows
+- **THEN** the right password is accepted next
+
+#### Scenario: One wrong code after the lockout
+- **WHEN** a second-factor lockout has ended and one wrong code follows
+- **THEN** the second factor is locked again
+
+#### Scenario: Password reset while locked
+- **WHEN** a locked user completes a password reset
+- **THEN** the new password is accepted at once
+
+#### Scenario: Slow failures from one address
+- **WHEN** one address fails to sign in once every 10 seconds, with a limit of 10 failures in 60 seconds
+- **THEN** the address is not blocked
+
+### Requirement: The binding cookie cannot be set by another host
+On a secure request the cookie that binds a login state to the browser SHALL be named `__Host-hearth_fed_bind`, and only that name SHALL be read. On a request without TLS it SHALL be named `hearth_fed_bind`.
+
+#### Scenario: A cookie from a sibling host
+- **WHEN** a secure callback carries a matching MAC only in a cookie named `hearth_fed_bind`
+- **THEN** the callback is refused
+
+### Requirement: A registration mail opened in another browser
+The mail of a self-registration SHALL activate the account with one click only in the browser that registered. In any other browser, the page SHALL ask for the password chosen at registration, or let the person choose a new one, while the account waits for verification, its address was never verified and it has a password.
+
+- Every answer to an accepted registration SHALL mark the browser with a cookie that is bound to the mailed link. The answer SHALL be the same for a free, a waiting, a taken and a recently deleted address, in status, body, headers and cookie names and attributes. It SHALL hash the password at the same cost.
+- The right password SHALL activate the account and keep everything that was set before.
+- A wrong password SHALL count like a failed sign-in, for the account and for the source address. It SHALL NOT use up the link.
+- A new password SHALL follow the realm's password policy. In one write it SHALL replace the password, remove second factors, passkeys and provider links, and activate the account. It SHALL end all sessions and every link mailed to the account before. The audit log SHALL name what was removed.
+- The link SHALL be used up in the write that activates the account, so it works once, also when two browsers use it at the same moment. A password that changes during the confirmation SHALL activate nothing.
+- The page SHALL NOT say who registered or when.
+- The mail of the first administrator and the mail of a provider sign-in SHALL NOT ask for a password.
+
+#### Scenario: The mail is opened in the browser that registered
+- **WHEN** a person registers and opens the mailed link in the same browser
+- **THEN** one click activates the account
+
+#### Scenario: The mail is opened on a phone
+- **WHEN** a person registers on a computer, opens the link on a phone and enters the password of the registration
+- **THEN** the account is active and the password works
+
+#### Scenario: Somebody else registered the address
+- **WHEN** the owner of the address opens the link and chooses a new password
+- **THEN** the account is active, the new password works, and the password of the registration does not
+
+#### Scenario: Nothing is entered
+- **WHEN** the link is confirmed in another browser without a password
+- **THEN** the account still waits, and the link still works
+
+### Requirement: A refused sign-in does not show whether the account exists
+The sign-in page SHALL answer a refused email and password at a multiple of 500 ms after the request arrived, for a known address and for an unknown one. For an unknown address the server SHALL verify the password against a comparison hash that has the realm's current Argon2id cost. The wait SHALL NOT hold a place in the password-hashing gate.
+
+#### Scenario: An imported account and an unknown address
+- **WHEN** a wrong password is sent for an account with an imported bcrypt hash and for an address without an account
+- **THEN** both answers are `401` and neither comes before 500 ms
+
+#### Scenario: The realm's cost changes
+- **WHEN** an operator raises `password_memory_cost`
+- **THEN** the next sign-in with an unknown address costs as much as one with a password that was hashed after the change
+
+### Requirement: Who can accept an organization invitation
+An invitation SHALL be accepted only by the owner of the invited address. When an account with that address exists, the server SHALL require a session of that account and SHALL refuse any other caller with `HEARTH_INVITATION_REQUIRES_SIGN_IN`. When no account exists, the server SHALL require a password that meets the realm's rules, and SHALL create the account as active with a verified address. An account that waits for verification and was never verified SHALL be treated as new, and its earlier sign-in methods SHALL be removed. The account, the membership and the spent invitation SHALL be stored in one conditional write. The mailed link SHALL name the realm of the organization.
+
+#### Scenario: An existing user opens the link without a session
+- **WHEN** the invited address has an account and nobody is signed in
+- **THEN** the page asks the person to sign in, and no membership is created
+
+#### Scenario: Another user is signed in
+- **WHEN** a user with a different address accepts the invitation
+- **THEN** the server refuses, and the invitation stays open
+
+#### Scenario: A new person accepts
+- **WHEN** the invited address has no account and the person sets a valid password
+- **THEN** the account is active, its address is verified, it is a member, and the link does not work again
+
+#### Scenario: The password is refused
+- **WHEN** the password does not meet the realm's rules
+- **THEN** no account is created and the invitation stays open
+
+### Requirement: Registration with an invitation
+In a realm with `mode: invite_only`, registration SHALL succeed only with the token of an open invitation for the same address, and SHALL accept that invitation in the same step. A token that is missing, unknown, expired, spent or for another address SHALL be refused.
+
+#### Scenario: The invited address registers
+- **WHEN** a person registers with the token of an open invitation for their address
+- **THEN** the account is active and is a member of the organization
+
+#### Scenario: The token belongs to another address
+- **WHEN** a person registers with a token that was sent to another address
+- **THEN** registration is refused
+
+### Requirement: The user quota counts for every way to create a user
+`max_users` SHALL be checked for a user created through the admin API, the console, SCIM, an outside provider, registration or an invitation. Registration SHALL check it before it looks up the address, so that its answer does not depend on whether the address has an account. The count and the write are separate steps: simultaneous creations MAY pass the limit by as many as run at the same moment, and the next creation SHALL be refused.
+
+#### Scenario: The realm is full
+- **WHEN** a realm holds `max_users` users and any of these ways would create another
+- **THEN** no user is created and the error is `HEARTH_QUOTA_EXCEEDED`
+
+#### Scenario: Two users are created at the same moment
+- **WHEN** one place is left and two creations run at the same moment
+- **THEN** both can succeed, and the next one is refused
+
+### Requirement: A refused password creates nobody
+Where an administrator sets the first password of a new account, and in the first setup, the server SHALL check the password before it stores the account, and SHALL store both in one write. The first setup SHALL be repeatable with the same address until its mail was accepted for delivery. Outside dev mode it SHALL be closed once an administrator is active.
+
+#### Scenario: The next try works
+- **WHEN** the password is refused and the form is submitted again with the same address and a valid password
+- **THEN** the account is created
+
+#### Scenario: The setup mail fails
+- **WHEN** the verification mail of the first setup cannot be sent
+- **THEN** the setup link still works, and submitting the same address again sends a new mail
+
+#### Scenario: An administrator is active
+- **WHEN** an administrator is active and the setup link is opened
+- **THEN** the page is not available, and no new setup token is made at the next start
+
+### Requirement: A waiting user can get a new verification link
+The server SHALL send a new working verification link when somebody registers the address of an account that waits for verification, and when a waiting user signs in with the right password. Earlier links SHALL keep working. A sign-in SHALL send at most one such mail an hour. Registering the address of any other account SHALL send its owner a mail without a token that points to the sign-in page. The registration page SHALL show the same text in every case.
+
+#### Scenario: The first mail was lost
+- **WHEN** a waiting user registers again
+- **THEN** a mail with a working link is sent
+
+#### Scenario: The address has an active account
+- **WHEN** somebody registers the address of an active account
+- **THEN** the page is the same as for a new address, and the owner gets a mail that says that the account exists
+
+### Requirement: The verification page of a sign-in limits its mails
+The page SHALL send at most one mail an hour when it is opened, and further mails only on a form submission that carries the page's token, at most three mails an hour in total. The mails SHALL pass the outbound email limits.
+
+#### Scenario: The page is reloaded
+- **WHEN** the page is opened again within the hour
+- **THEN** no mail is sent
+
+#### Scenario: The button is used too often
+- **WHEN** three mails were sent within the hour and the button is used again
+- **THEN** no mail is sent and the page says so
+
+### Requirement: A used link from a mail proves the address of a waiting account
+A password reset link, a link to set a first password, or a magic link that is used SHALL activate an account that waits for verification and SHALL mark its address as verified.
+
+- If the address was never verified, the same write SHALL remove the password, the password history, second factors, passkeys and provider links that were set before. A password that the link sets SHALL be stored in that write. The accounts of the system realm SHALL keep their sign-in methods. An account that was active before and that an administrator set back to waiting SHALL be treated the same. Consents given to apps SHALL stay.
+- The write SHALL end all sessions and every link mailed before. The audit log SHALL name what was removed.
+- If the account, its sign-in methods or its access changes at the same moment, the server SHALL check the link again before it activates the account.
+- An account that is active or disabled SHALL keep its status, its sign-in methods and the state of its address.
+- An account that a magic link creates SHALL be active with a verified address.
+
+#### Scenario: The verification mail was lost
+- **WHEN** a waiting user asks for a password reset and sets a new password with the mailed link
+- **THEN** the account is active, and the new password signs in
+
+#### Scenario: Somebody else registered the address
+- **WHEN** the owner of the address signs in with a magic link
+- **THEN** the account is active, and the password of the registration does not work
+
+#### Scenario: The account is disabled
+- **WHEN** a password reset link is used for a disabled account
+- **THEN** the account stays disabled
+
+### Requirement: The account page says when no password is set
+If a realm allows passwords and the signed-in user has none, the account page SHALL say that no password is set and SHALL link to the page that mails a link to set one, in place of the form that asks for the current password.
+
+#### Scenario: The magic link removed a password that nobody proved
+- **WHEN** the owner of the address signs in with a magic link and opens the account page
+- **THEN** the page says that no password is set and links to the page that mails a link to set one
+
+#### Scenario: The realm does not allow passwords
+- **WHEN** a user without a password opens the account page of a realm that does not allow passwords
+- **THEN** the page does not offer to set one
+
+### Requirement: Deleting a user withdraws invitations to the address
+Deleting a user SHALL withdraw every open invitation to the user's address in that realm, and the audit log SHALL record each one. Invitations that the user sent to other addresses SHALL stay valid.
+
+#### Scenario: An invited user is deleted
+- **WHEN** a user with an open invitation is deleted
+- **THEN** the invitation link does not work, and an administrator can invite the address again
+
+### Requirement: One address holds a limited number of connections
+The server SHALL limit the connections of one client address, an IPv4 address or an IPv6 `/64`, to `operational.max_connections_per_ip` (default 64, `0` for no limit). Peers in `server.trusted_proxies` SHALL be exempt.
+
+At the limit, the server SHALL accept a new connection and close the connection of the same address that has been idle longest, also before the 75 seconds for a connection without a request are over. It SHALL NOT choose a connection that is in its TLS handshake, has a request in progress or has begun to send one, or a connection of another address. Over HTTP/2 it SHALL send `GOAWAY` first and SHALL close the connection at the latest after 5 seconds. At most a quarter of the limit, rounded up, SHALL be closing in this way at a time, and these connections SHALL still count against `operational.max_connections`.
+
+When no connection can make room, the server SHALL close the new connection, count it in `hearth_connections_refused_per_ip_total`, and log a warning at most once a minute for each address.
+
+#### Scenario: Most connections are idle
+- **WHEN** an address holds 64 idle connections and opens one more
+- **THEN** the new connection is served, and the one that has been idle longest is closed
+
+#### Scenario: Every connection is busy
+- **WHEN** an address holds 64 connections with a request in progress and opens one more
+- **THEN** the new connection is closed and the 64 requests are answered
+
+#### Scenario: A request arrives together with a new connection
+- **WHEN** a request reaches the server on an idle connection before that connection is asked to close
+- **THEN** the request is answered
+
+#### Scenario: Many new connections from one address
+- **WHEN** one address keeps opening connections
+- **THEN** no connection of another address is closed for them
+

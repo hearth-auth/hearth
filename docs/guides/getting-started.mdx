@@ -141,8 +141,13 @@ await auth.startLogin();
 
 ```ts
 const p = new URLSearchParams(window.location.search);
-await auth.handleCallback(p.get('code')!, p.get('state')!);
-// Tokens are now stored and auto-refreshed.
+try {
+  await auth.handleCallback(p.get('code') ?? '', p.get('state') ?? '');
+  // Tokens are now stored and auto-refreshed.
+} catch (err) {
+  // For example `access_denied`, when the user pressed Deny.
+  console.error('sign-in failed', err);
+}
 ```
 
 </TabItem>
@@ -186,6 +191,10 @@ router.get('/login', async (req, res) => {
 router.get('/callback', async (req, res) => {
   if (!req.session.oauthState || req.query.state !== req.session.oauthState) {
     return res.status(400).send('state mismatch');
+  }
+  if (req.query.error) {
+    // For example `access_denied`, when the user pressed Deny.
+    return res.status(400).json({ error: req.query.error });
   }
   const tokens = await client.completeLogin(
     req.query.code as string,
@@ -247,8 +256,13 @@ export async function GET(request: NextRequest) {
   if (!state || !verifier || params.get('state') !== state) {
     return NextResponse.json({ error: 'state mismatch' }, { status: 400 });
   }
+  const code = params.get('code');
+  if (!code) {
+    // For example `access_denied`, when the user pressed Deny.
+    return NextResponse.json({ error: params.get('error') ?? 'no code' }, { status: 400 });
+  }
   const tokens = await client.completeLogin(
-    params.get('code')!,
+    code,
     verifier,
     `${process.env.NEXT_PUBLIC_APP_URL}/auth/callback`,
   );
@@ -308,12 +322,21 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
         http.Error(w, "state mismatch", http.StatusBadRequest)
         return
     }
-    tokens, _ := client.CompleteLogin(r.Context(),
+    if reason := r.URL.Query().Get("error"); reason != "" {
+        // For example "access_denied", when the user pressed Deny.
+        http.Error(w, "sign-in failed: "+reason, http.StatusBadRequest)
+        return
+    }
+    tokens, err := client.CompleteLogin(r.Context(),
         r.URL.Query().Get("code"),
         getSession(r, "code_verifier"),
         "http://localhost:3000/callback",
     )
-    // use tokens.AccessToken
+    if err != nil {
+        http.Error(w, "sign-in failed", http.StatusBadGateway)
+        return
+    }
+    setSession(r, "access_token", tokens.AccessToken)
 }
 ```
 
@@ -347,10 +370,19 @@ r.GET("/callback", func(c *gin.Context) {
         c.String(http.StatusBadRequest, "state mismatch")
         return
     }
+    if reason := c.Query("error"); reason != "" {
+        // For example "access_denied", when the user pressed Deny.
+        c.String(http.StatusBadRequest, "sign-in failed: %s", reason)
+        return
+    }
     cv, _ := c.Cookie("code_verifier")
-    tokens, _ := client.CompleteLogin(c.Request.Context(),
+    tokens, err := client.CompleteLogin(c.Request.Context(),
         c.Query("code"), cv, "http://localhost:3000/callback",
     )
+    if err != nil {
+        c.String(http.StatusBadGateway, "sign-in failed")
+        return
+    }
     c.JSON(200, gin.H{"access_token": tokens.AccessToken})
 })
 ```
@@ -386,13 +418,20 @@ e.GET("/callback", func(c *echo.Context) error {
     if err != nil || c.QueryParam("state") != state.Value {
         return c.String(http.StatusBadRequest, "state mismatch")
     }
+    if reason := c.QueryParam("error"); reason != "" {
+        // For example "access_denied", when the user pressed Deny.
+        return c.String(http.StatusBadRequest, "sign-in failed: "+reason)
+    }
     cv, err := c.Cookie("code_verifier")
     if err != nil {
         return c.String(http.StatusBadRequest, "no login in progress")
     }
-    tokens, _ := client.CompleteLogin(c.Request().Context(),
+    tokens, err := client.CompleteLogin(c.Request().Context(),
         c.QueryParam("code"), cv.Value, "http://localhost:3000/callback",
     )
+    if err != nil {
+        return c.String(http.StatusBadGateway, "sign-in failed")
+    }
     return c.JSON(200, map[string]any{"access_token": tokens.AccessToken})
 })
 ```
@@ -446,6 +485,9 @@ def callback():
     state = session.pop("oauth_state", None)
     if not state or request.args.get("state") != state:
         return "state mismatch", 400
+    if "error" in request.args:
+        # For example "access_denied", when the user pressed Deny.
+        return {"error": request.args["error"]}, 400
     tokens = client.complete_login(
         code=request.args["code"],
         code_verifier=session["code_verifier"],
@@ -479,9 +521,12 @@ def login(request: Request):
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-def callback(request: Request, code: str, state: str):
+def callback(request: Request, state: str = "", code: str = "", error: str = ""):
     if not state or state != request.session.pop("oauth_state", None):
         return JSONResponse({"error": "state mismatch"}, status_code=400)
+    if error:
+        # For example "access_denied", when the user pressed Deny.
+        return JSONResponse({"error": error}, status_code=400)
     tokens = client.complete_login(
         code=code,
         code_verifier=request.session["code_verifier"],
@@ -517,6 +562,9 @@ def callback(request):
     state = request.session.pop("oauth_state", None)
     if not state or request.GET.get("state") != state:
         return JsonResponse({"error": "state mismatch"}, status=400)
+    if "error" in request.GET:
+        # For example "access_denied", when the user pressed Deny.
+        return JsonResponse({"error": request.GET["error"]}, status=400)
     tokens = client.complete_login(
         code=request.GET["code"],
         code_verifier=request.session["code_verifier"],
