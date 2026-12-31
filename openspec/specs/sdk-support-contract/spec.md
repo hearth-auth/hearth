@@ -641,7 +641,7 @@ When the user opens the link in a browser, Hearth validates it and sets a sessio
 - **THEN** the server answers as it does for the realm name
 
 ### Requirement: Magic-link exchange
-Every SDK SHALL expose `exchangeMagicLink(token: string) → TokenResponse`, which redeems the opaque token from a magic link. It posts `grant_type=urn:hearth:grant-type:magic-link&token={magicToken}&client_id={clientId}`, form-encoded, to the discovered `token_endpoint`. The grant-type wire value is `urn:hearth:grant-type:magic-link`, and the token parameter is `token`.
+Every SDK SHALL expose `exchangeMagicLink(token: string) → TokenResponse`, which redeems the opaque token from a magic link. It posts `grant_type=urn:hearth:grant-type:magic-link&token={magicToken}&client_id={clientId}[&client_secret={clientSecret}]`, form-encoded, to the discovered `token_endpoint`. The server answers `401 invalid_client` when `client_id` is missing. The grant-type wire value is `urn:hearth:grant-type:magic-link`, and the token parameter is `token`.
 
 #### Scenario: Redeem a link
 - **WHEN** the application calls `exchangeMagicLink` with the token from a fresh magic link
@@ -656,7 +656,7 @@ An SDK that exposes client registration SHALL send the credential that each rout
 | `registration_endpoint` from discovery (RFC 7591, for example `/realms/{name}/register`) | Set by the realm's `dcr_policy`: `disabled` (default) answers `403`; `open` needs none; `authenticated` needs an RFC 7591 §3.1 initial access token (a realm token carrying `hearth.clients.admin`) as `Authorization: Bearer` | `201` with `client_id` and a generated `client_secret` |
 
 - The admin route answers `401 missing authorization header` without a token. SDKs MUST send the caller's token: the client's configured access token, or an explicit token argument. Adding that argument MUST NOT break existing callers where the language allows it (optional or variadic parameter).
-- The admin route's body is the proto `RegisterClientRequest`. The name key is `client_name`; the server rejects an unknown `name` key with `422`. The enum fields take their proto names: `trust_level` is `CLIENT_TRUST_LEVEL_FIRST_PARTY` or `CLIENT_TRUST_LEVEL_THIRD_PARTY`, and `access_token_authorization` is `EMBEDDED`, `INTROSPECTION` or `DECISION`. The snake_case spellings (`first_party`, `embedded`) are a `422`.
+- The admin route's body is the proto `RegisterClientRequest`. The name key is `client_name`; the server rejects an unknown `name` key with `422`. `trust_level` is `CLIENT_TRUST_LEVEL_FIRST_PARTY` or `CLIENT_TRUST_LEVEL_THIRD_PARTY`, and `access_token_authorization` is `EMBEDDED`, `INTROSPECTION` or `DECISION`. The server takes the spellings `first_party`, `third_party`, `embedded`, `introspection` and `decision` too.
 - SDKs MUST treat `201 Created` as success.
 - SDKs SHOULD let the caller pass `token_endpoint_auth_method` (`client_secret_basic`, `client_secret_post`, `private_key_jwt`, `none`). They MUST surface the `client_secret` of the create response: it is the only time the server returns the generated secret. The server refuses a caller-chosen `client_secret` on these routes with `422`.
 - `POST /admin/applications/{id}/regenerate-secret` returns the client record with a new `client_secret`, once; the old secret stops working at once. SDKs MUST offer it on their admin client: `regenerateClientSecret` (TypeScript, PHP), `RegenerateClientSecret` (Go), `regenerate_client_secret` (Python).

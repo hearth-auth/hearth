@@ -25,6 +25,36 @@ fn update_client_trust_level_sets_require_consent() {
 }
 
 #[test]
+fn a_third_party_client_stored_without_a_consent_page_asks_all_the_same() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm_id = create_test_realm(&engine);
+    for (trust_level, asks) in [
+        (crate::identity::ClientTrustLevel::ThirdParty, true),
+        (crate::identity::ClientTrustLevel::FirstParty, false),
+    ] {
+        let imported = engine
+            .import_client(
+                &realm_id,
+                &crate::identity::ImportClientRequest {
+                    client_name: format!("{trust_level:?}"),
+                    redirect_uris: vec!["https://app.acme.test/cb".to_string()],
+                    grant_types: vec!["authorization_code".to_string()],
+                    trust_level,
+                    require_consent: Some(false),
+                    ..Default::default()
+                },
+            )
+            .expect("import");
+        let stored = engine
+            .get_client(&realm_id, imported.client_id())
+            .expect("read")
+            .expect("client");
+        assert_eq!(stored.has_consent_step(), asks, "{trust_level:?}");
+        assert_eq!(stored.require_consent(), asks, "{trust_level:?}");
+    }
+}
+
+#[test]
 fn refreshed_access_token_carries_the_permissions_of_an_embedded_client() {
     let (_dir, engine, _clock) = setup_engine();
     let realm_id = create_test_realm(&engine);

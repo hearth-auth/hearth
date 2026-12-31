@@ -10,4 +10,4 @@
 - [x] 2.1 One function answers whether a list of methods can meet a requirement; sign-in, the file, the admin API and the console use it
 - [x] 2.2 The startup warning
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

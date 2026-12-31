@@ -8,12 +8,17 @@ Dynamic registration SHALL accept `post_logout_redirect_uris`, `backchannel_logo
 - **THEN** the answer repeats them
 - **AND** a sign-out may return to one of the `post_logout_redirect_uris`
 
-### Requirement: A change cannot turn off the consent of a third-party application
-Hearth SHALL refuse a change that sets `require_consent: false` on an application that is third party after the change. An application that the Keycloak import brought in with `consentRequired: false` keeps no consent page, and the import report names it.
+### Requirement: A third-party application always asks for consent
+A third-party application SHALL ask the user for consent, wherever it came from: `hearth.yaml`, the admin API, the console, dynamic registration, an import or a backup. Hearth SHALL refuse a change that sets `require_consent: false` on an application that is third party after the change. The Keycloak import SHALL take no notice of `consentRequired: false`, and its report SHALL name the applications that say so.
 
 #### Scenario: An operator turns the consent off
 - **WHEN** an operator updates a third-party application with `require_consent: false`
 - **THEN** the change is refused with `400`, and the application still asks
+
+#### Scenario: An application that had no consent page in Keycloak
+- **WHEN** an application with `consentRequired: false` is imported from Keycloak, and a user signs in to it for the first time
+- **THEN** the user sees the consent page
+- **AND** the application can use no tool in the user's name before the user agrees
 
 ## MODIFIED Requirements
 

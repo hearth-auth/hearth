@@ -9,4 +9,4 @@
 
 - [x] 2.1 Test first: the probes answer while other requests from the same address get `429`.
 
-- [ ] Compare the requirements with the code again before the archive: the text says that the request shaper counts in a sliding window, and the code counts in a fixed one-second window
+- [x] Compare the requirements with the code again before the archive: the text says that the request shaper counts in a sliding window, and the code counts in a fixed one-second window

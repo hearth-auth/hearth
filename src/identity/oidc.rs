@@ -474,11 +474,11 @@ impl OAuthClient {
     }
 
     pub fn require_consent(&self) -> bool {
-        self.require_consent
+        self.require_consent || self.has_consent_step()
     }
 
     pub fn has_consent_step(&self) -> bool {
-        self.require_consent && self.trust_level == ClientTrustLevel::ThirdParty
+        self.trust_level == ClientTrustLevel::ThirdParty
     }
 
     pub(crate) fn set_require_consent(&mut self, require: bool) {
