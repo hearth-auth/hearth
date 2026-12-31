@@ -51,7 +51,7 @@ HEARTH_PID=$!
 wait_for "$HEARTH_URL/health" "$WORK/hearth.log"
 
 BOOT=$(curl -sS --fail-with-body -X POST "$HEARTH_URL/admin/bootstrap")
-ADMIN=$(jq -r .access_token <<<"$BOOT")
+ADMIN=$(jq -er .access_token <<<"$BOOT")
 # A valid token of this realm without the hearth.admin permission.
 CLIENT=$(curl -sS --fail-with-body -X POST "$HEARTH_URL/admin/applications" \
     -H "Authorization: Bearer $ADMIN" -H "X-Realm-ID: $(jq -r .realm_id <<<"$BOOT")" \
@@ -59,15 +59,16 @@ CLIENT=$(curl -sS --fail-with-body -X POST "$HEARTH_URL/admin/applications" \
     -d '{"client_name":"smoke","redirect_uris":["https://smoke.example.com/cb"],"grant_types":["client_credentials"],
          "trust_level":"CLIENT_TRUST_LEVEL_FIRST_PARTY","token_endpoint_auth_method":"client_secret_basic"}')
 PLAIN=$(curl -sS --fail-with-body -X POST "$HEARTH_URL/realms/$HEARTH_REALM/token" -d grant_type=client_credentials \
-    -u "$(jq -r '"\(.client_id):\(.client_secret)"' <<<"$CLIENT")" | jq -r .access_token)
+    -u "$(jq -r '"\(.client_id):\(.client_secret)"' <<<"$CLIENT")" | jq -er .access_token)
 # A valid token of another realm.
-FOREIGN=$(jq -r .system_access_token <<<"$BOOT")
+FOREIGN=$(jq -er .system_access_token <<<"$BOOT")
 
 [ $# -gt 0 ] || set -- go-echo typescript-express typescript-fastify python-fastapi python-django
 for example in "$@"; do
     cd "$ROOT/examples/$example"
     export PORT
     PORT=$(free_port)
+    # `--no-cache`: uv would run its first build of the SDK again, without later changes.
     case "$example" in
         go-*)
             go vet ./...
@@ -80,10 +81,10 @@ for example in "$@"; do
             run=(npm start)
             ;;
         python-fastapi)
-            run=(uv run --no-project --with-requirements requirements.txt uvicorn main:app --port "$PORT")
+            run=(uv run --no-cache --no-project --with-requirements requirements.txt uvicorn main:app --port "$PORT")
             ;;
         python-django)
-            run=(uv run --no-project --with-requirements requirements.txt python manage.py runserver --noreload "$PORT")
+            run=(uv run --no-cache --no-project --with-requirements requirements.txt python manage.py runserver --noreload "$PORT")
             ;;
     esac
     setsid "${run[@]}" >"$WORK/app.log" 2>&1 &
@@ -94,7 +95,7 @@ for example in "$@"; do
     expect 401 /api/me
     expect 401 /api/me "$FOREIGN"
     expect 200 /api/me "$ADMIN"
-    [ "$(jq -r .sub "$WORK/body")" != null ] || { echo "FAIL: $example /api/me names no user"; exit 1; }
+    jq -e '.sub | length > 0' "$WORK/body" >/dev/null || { echo "FAIL: $example /api/me names no user"; exit 1; }
     expect 200 /api/me "$PLAIN"
     expect 401 /api/admin-only
     expect 403 /api/admin-only "$PLAIN"
