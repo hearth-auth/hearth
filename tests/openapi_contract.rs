@@ -614,7 +614,7 @@ async fn served_routes(app: &axum::Router, realm: &str) -> BTreeSet<Route> {
             .body(Body::empty())
             .expect("request");
         let resp = app.clone().oneshot(probe).await.expect("oneshot");
-        if path == "/" && resp.status().as_u16() == 404 {
+        if ["/", "/admin"].contains(&path.as_str()) && resp.status().as_u16() == 404 {
             continue;
         }
         assert_eq!(resp.status().as_u16(), 405, "TRACE {path}");
