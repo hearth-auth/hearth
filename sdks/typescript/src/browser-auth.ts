@@ -1,5 +1,4 @@
 import { HearthApiClient, HearthError } from "./client.js";
-import { RequiredActionError } from "./errors.js";
 import {
   generateCodeChallenge as sha256,
   generateCodeVerifier as randomId,
@@ -53,12 +52,8 @@ interface TabMessage {
   tokens: TokenResponse | null;
 }
 
-/**
- * Whether Hearth ended the session, so that no retry can help: it refused the
- * refresh token, or the user has actions to complete, which takes a new login.
- */
-function endsSession(err: unknown): boolean {
-  if (err instanceof RequiredActionError) return true;
+/** Whether Hearth refused the refresh token itself, so that no retry can help. */
+function isInvalidGrant(err: unknown): boolean {
   return (
     err instanceof HearthError &&
     (err.body as { error?: unknown } | null)?.error === "invalid_grant"
@@ -201,6 +196,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
     verifier: `${prefix}pkce_verifier`,
     state: `${prefix}oauth_state`,
     session: `${prefix}session`,
+    owner: `${prefix}owner`,
   };
 
   // Login and logout are browser navigations, so they need the realm's own
@@ -224,12 +220,17 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
   let expiresAt: number | null = null;
   let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
+  // Two apps on one origin can use the same store and prefix. Each leaves the
+  // other's session alone; a session of an older SDK has no owner.
+  const owner = `${realmUrl} ${config.clientId}`;
+  const isMine = () => [null, owner].includes(store.getItem(key.owner));
+
   function getRefreshToken(): string | null {
-    return store.getItem(key.refresh);
+    return isMine() ? store.getItem(key.refresh) : null;
   }
 
   function getIdToken(): string | null {
-    return store.getItem(key.id);
+    return isMine() ? store.getItem(key.id) : null;
   }
 
   const listeners = new Set<() => void>();
@@ -256,12 +257,18 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
 
   function clearTokens(): void {
     if (accessToken !== null || getRefreshToken() !== null) tokensChanged();
+    clearMemory();
+    if (isMine()) clearStore();
+  }
+
+  function clearStore(): void {
+    for (const name of [key.refresh, key.id, key.session, key.owner]) store.removeItem(name);
+  }
+
+  function clearMemory(): void {
     accessToken = null;
     expiresAt = null;
     heldRefresh = null;
-    store.removeItem(key.refresh);
-    store.removeItem(key.id);
-    store.removeItem(key.session);
     if (refreshTimer !== null) {
       clearTimeout(refreshTimer);
       refreshTimer = null;
@@ -273,6 +280,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
     const expiresIn = tokens.expires_in ?? 3600;
     expiresAt = Date.now() / 1000 + expiresIn;
     const rt = tokens.refresh_token ?? fallbackRefresh;
+    store.setItem(key.owner, owner);
     if (rt) store.setItem(key.refresh, rt);
     heldRefresh = rt ?? null;
     if (tokens.id_token) store.setItem(key.id, tokens.id_token);
@@ -317,7 +325,12 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
   if (tabs) {
     tabs.onmessage = ({ data }: MessageEvent<TabMessage>) => {
       if (data.previous !== heldRefresh && data.previous !== getRefreshToken()) return;
-      if (!data.tokens) return clearTokens();
+      if (!data.tokens) {
+        if (data.previous === getRefreshToken()) return clearTokens();
+        // With `localStorage`, a newer login of another tab can be in the store.
+        clearMemory();
+        return tokensChanged();
+      }
       storeTokens(data.tokens, data.previous);
     };
   }
@@ -395,7 +408,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
         if (digest) rememberNewest(digest);
         tellTabs(rt, tokens);
       } catch (err) {
-        if (endsSession(err)) {
+        if (isInvalidGrant(err)) {
           // A login that finished meanwhile has a token of its own.
           if (getRefreshToken() === rt) clearTokens();
           tellTabs(rt, null);
@@ -462,6 +475,7 @@ export function createHearthAuth(client: HearthApiClient, config: AuthConfig): H
           redirectUri: config.redirectUri,
           codeVerifier,
         });
+        clearStore(); // it can hold another user's session, or another app's
         // A copied tab that signs in again starts a session of its own.
         store.setItem(key.session, randomId());
         storeTokens(tokens);

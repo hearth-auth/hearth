@@ -56,6 +56,20 @@ export function redactTokens(value: string): string {
   return out;
 }
 
+/** Without quoted text: Node.js quotes a refused header value or a JSON body, which can hold a token. */
+function maskQuotes(message: string): string {
+  return message.replace(/"[^"]*"/g, '"…"');
+}
+
+/** `err`, or a copy without the text that its message quotes. */
+function maskedCause(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  const message = maskQuotes(err.message);
+  if (message === err.message) return err;
+  const Kind = [SyntaxError, TypeError].find((kind) => err instanceof kind) ?? Error;
+  return new Kind(message);
+}
+
 /**
  * Why a `fetch` failed, for an error message. Node.js says only "fetch failed"
  * and keeps the reason (a refused connection, a bad certificate) in `cause`; a
@@ -63,8 +77,7 @@ export function redactTokens(value: string): string {
  */
 export function failureReason(err: unknown): string {
   if (!(err instanceof Error)) return String(err);
-  // Node quotes a header value that it refuses, and that value can be a token.
-  const message = err.message.replace(/"[^"]*"/g, '"…"');
+  const message = maskQuotes(err.message);
   const cause = (err as { cause?: { message?: unknown; code?: unknown } | null }).cause;
   const detail = cause?.message ? String(cause.message) : "";
   const code = cause?.code && !detail.includes(String(cause.code)) ? String(cause.code) : "";
@@ -78,9 +91,13 @@ export function failureReason(err: unknown): string {
  * JWT-shaped substrings in the message are replaced with `[redacted]`.
  */
 export class HearthSdkError extends Error {
-  constructor(message: string) {
+  /** The network or parse error behind it, when there is one. Text that its message quotes is left out. */
+  public readonly cause?: unknown;
+
+  constructor(message: string, cause?: unknown) {
     super(redactTokens(message));
     this.name = this.constructor.name;
+    if (cause !== undefined) this.cause = maskedCause(cause);
   }
 }
 
@@ -90,8 +107,8 @@ export class HearthSdkError extends Error {
  * handle all of them at once.
  */
 export class TokenVerificationError extends HearthSdkError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -109,21 +126,15 @@ export class ConfigurationError extends HearthSdkError {
  * Discovery 4.3) — surfaces here, before the token's own `iss` is read.
  */
 export class DiscoveryError extends HearthSdkError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
 /** Thrown when fetching or parsing the JWKS document fails. */
 export class JWKSFetchError extends HearthSdkError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -149,11 +160,8 @@ export class TokenNotYetValidError extends TokenVerificationError {
 
 /** Thrown when a token fails signature or structural validation. */
 export class TokenInvalidError extends TokenVerificationError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -185,10 +193,10 @@ export class TokenAudienceError extends TokenVerificationError {
 }
 
 /**
- * Thrown when a token call is refused because the user must first complete
- * actions, such as verifying the email address. An administrator can add one
- * while a session runs, so a refresh can throw it too. Signing in again leads
- * the user through them: Hearth shows their pages during `/authorize`.
+ * Thrown when Hearth issues no tokens because the user must first complete
+ * actions, such as verifying the email address; today that is a magic-link
+ * exchange. A login leads the user through them: Hearth shows their pages
+ * during `/authorize`. A refresh fails with `invalid_grant` instead.
  */
 export class RequiredActionError extends HearthSdkError {
   constructor(
@@ -209,11 +217,8 @@ export function requiredActionError(body: unknown): RequiredActionError | undefi
 
 /** Thrown when a token introspection request fails or returns inactive. */
 export class IntrospectionError extends HearthSdkError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -229,10 +234,9 @@ export class OAuthFlowError extends HearthSdkError {
     /** OAuth error code from the response body, or a summary message. */
     public readonly errorCode: string,
     message = `OAuth flow error ${statusCode}: ${errorCode}`,
-    /** The network or parse error behind it, when there is one. */
-    public readonly cause?: unknown,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, cause);
   }
 }
 

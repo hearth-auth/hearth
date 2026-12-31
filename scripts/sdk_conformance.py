@@ -339,7 +339,6 @@ def verdict(result: dict | None, scenario: dict, want_claims: dict | None) -> st
     if expect["outcome"] == "error":
         if result.get("error") != expect["error"]:
             return f"expected {expect['error']}, got {result.get('error')}"
-        return None
     if "has_permission" in expect:
         answers = result.get("has_permission") or []
         if not answers or any(a is not expect["has_permission"] for a in answers):

@@ -52,7 +52,7 @@ _MAX_ANSWER_BYTES = 1 << 20
 
 
 class _CappedHttp(httpx.Client):
-    """An HTTP client that refuses an answer over ``_MAX_ANSWER_BYTES``."""
+    """An HTTP client that refuses an answer over ``_MAX_ANSWER_BYTES``, and cuts an error answer."""
 
     def send(
         self, request: httpx.Request, *, stream: bool = False, **kwargs: Any
@@ -65,6 +65,9 @@ class _CappedHttp(httpx.Client):
             for chunk in resp.iter_bytes():
                 body += chunk
                 if len(body) > _MAX_ANSWER_BYTES:
+                    if resp.is_error:  # the status says enough
+                        del body[_MAX_ANSWER_BYTES:]
+                        break
                     raise httpx.RequestError(
                         f"the answer exceeds {_MAX_ANSWER_BYTES} bytes", request=request
                     )

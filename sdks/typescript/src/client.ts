@@ -89,9 +89,9 @@ export async function fetchOrExplain(
       signal: AbortSignal.timeout(httpTimeout),
     });
   } catch (err) {
-    const cause = (err as { cause?: unknown } | null)?.cause;
-    if (!(err instanceof TypeError) || cause === undefined) throw err;
-    throw Object.assign(new TypeError(failureReason(err)), { cause });
+    const reason = failureReason(err);
+    if (!(err instanceof TypeError) || reason === err.message) throw err;
+    throw Object.assign(new TypeError(reason), { cause: (err as { cause?: unknown }).cause });
   }
 }
 

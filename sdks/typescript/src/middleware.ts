@@ -96,6 +96,7 @@ export function requirePermission(
 /**
  * The claims with the roles, permissions and groups of the live answer. A list
  * that the answer lacks is empty: the one in the token can be out of date.
+ * Hearth's answer has no `org_groups`.
  */
 function withLiveRbac(claims: Claims, live: IntrospectionResult): Claims {
   const list = (value: unknown): string[] => (Array.isArray(value) ? value : []);
@@ -104,6 +105,7 @@ function withLiveRbac(claims: Claims, live: IntrospectionResult): Claims {
     roles: list(live.roles),
     permissions: list(live.permissions),
     groups: list(live.groups),
+    org_groups: list(live.org_groups),
   });
 }
 

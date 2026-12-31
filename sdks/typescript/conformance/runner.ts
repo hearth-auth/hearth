@@ -85,7 +85,7 @@ function verifier(config: CaseConfig): HearthClient {
 /** The answer of each permission check that the SDK has. */
 async function permissionAnswers(
   c: Case,
-  claims: Claims,
+  claims: Claims | null, // null: the token does not verify
   token: string,
 ): Promise<Record<string, unknown>> {
   if (c.permission === undefined) return {};
@@ -96,9 +96,9 @@ async function permissionAnswers(
     audience: c.config.audience ?? undefined,
     getToken: () => token,
   });
-  return {
-    has_permission: [claims.hasPermission(c.permission), await facade.hasPermission(c.permission)],
-  };
+  const answers = [await facade.hasPermission(c.permission)];
+  if (claims) answers.unshift(claims.hasPermission(c.permission));
+  return { has_permission: answers };
 }
 
 async function runCase(c: Case): Promise<Record<string, unknown>> {
@@ -120,7 +120,8 @@ async function runCase(c: Case): Promise<Record<string, unknown>> {
       ...(await permissionAnswers(c, claims, token)),
     };
   } catch (err) {
-    return { id: c.id, outcome: "error", error: errorName(err) };
+    const answers = await permissionAnswers(c, null, c.token ?? "");
+    return { id: c.id, outcome: "error", error: errorName(err), ...answers };
   }
 }
 

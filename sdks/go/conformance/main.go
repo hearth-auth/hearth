@@ -103,7 +103,11 @@ func run(c testCase) result {
 	}
 	claims, err := client.VerifyToken(ctx, token, audience...)
 	if err != nil {
-		return failure(c.ID, err)
+		out := failure(c.ID, err)
+		if c.Permission != "" {
+			out.HasPermission = []bool{client.HasPermission(ctx, token, c.Permission)}
+		}
+		return out
 	}
 	out := result{ID: c.ID, Outcome: "ok", Claims: pick(claims, c.Claims)}
 	if c.Permission != "" {

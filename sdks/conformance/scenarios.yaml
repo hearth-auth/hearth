@@ -19,6 +19,7 @@
 #
 # A `verify_token` scenario with `permission` also asks every permission check of
 # the SDK for that permission; each answer must equal `expect.has_permission`.
+# When the token does not verify, only the check that takes a token is asked.
 #
 # Error names are the openspec/specs/sdk-support-contract/spec.md names (`TokenInvalidError`, ...); PHP's
 # `...Exception` classes report the `...Error` name. The driver fails when a
@@ -81,6 +82,15 @@ scenarios:
     token: tampered
     config: default
     expect: {outcome: error, error: TokenInvalidError}
+
+  # The permission check that takes a token must verify it first.
+  - id: tampered-token-holds-no-permission
+    kind: verify_token
+    token: tampered
+    config: default
+    permission: hearth.admin
+    sdks: [go, python, typescript]
+    expect: {outcome: error, error: TokenInvalidError, has_permission: false}
 
   - id: alg-none-fails
     kind: verify_token

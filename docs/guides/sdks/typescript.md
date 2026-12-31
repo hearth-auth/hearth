@@ -274,7 +274,7 @@ the object `createHearthAuth` returns: `auth.getAccessToken()`,
 | `AuthConfig` option | Meaning |
 |---|---|
 | `storage` | `"sessionStorage"` (default), `"localStorage"` (survives the tab closing), `"memory"` (lost on reload; does not survive the login redirect), or your own `{ getItem, setItem, removeItem }` object |
-| `storageKeyPrefix` | Prefix of every key the SDK writes. Default `"hearth_"`. |
+| `storageKeyPrefix` | Prefix of every key the SDK writes. Default `"hearth_"`. Two apps on one origin need different prefixes. |
 | `scope` | Scopes that `startLogin()` asks for. Default `"openid profile email"`. |
 
 At creation, `createHearthAuth` removes the `hearth_refresh_token` and
@@ -684,7 +684,7 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
 | `OAuthFlowError` | A token, userinfo, or permissions request failed, or its answer cannot be used (`statusCode`, `errorCode`) |
-| `RequiredActionError` | A token call was refused until the user completes the actions in `requiredActions`, for example `["VERIFY_EMAIL"]`. A new login leads the user through them. |
+| `RequiredActionError` | Hearth issues no tokens until the user completes the actions in `requiredActions`, for example `["VERIFY_EMAIL"]`. A magic-link exchange can throw it. A new login leads the user through them. |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
 
 `AdminClient` and `HearthApiClient` throw `HearthError` on a non-2xx response, with `status`

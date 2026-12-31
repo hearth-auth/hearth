@@ -31,11 +31,17 @@ The access token lives in memory, so a page load starts without one. `createHear
 - It SHALL resolve to `false` when no session is stored, or when Hearth refused the refresh token.
 - It SHALL reject on a network or server failure, and SHALL keep the stored session.
 
+A stored session belongs to one realm and one client ID: `createHearthAuth` for another SHALL NOT send, show or remove its tokens.
+
 `createHearthAuth` SHALL offer `onTokenChange(listener)`, which calls the listener after each login, refresh and end of the session, also when another tab caused it. The React hooks SHALL check again when the token changes.
 
 #### Scenario: Reload
 - **WHEN** a signed-in user reloads the page, and the app calls `restoreSession()`
 - **THEN** it resolves to `true`, `isAuthenticated()` returns `true`, and a mounted `useHasPermission()` shows the permission without another render by the app
+
+#### Scenario: Two applications on one origin
+- **WHEN** an application with the same storage and prefix but another client ID calls `restoreSession()`
+- **THEN** it resolves to `false`, no request is sent, and the stored session stays
 
 #### Scenario: Hearth cannot be reached
 - **WHEN** the app calls `restoreSession()` while Hearth cannot be reached

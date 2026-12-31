@@ -83,7 +83,8 @@ case, in case order, on stdout, and nothing else on stdout:
   (`[]` when absent).
 - `has_permission` is present when the case names a `permission`: one answer for
   each permission check of the SDK (the check on verified claims, and the check
-  that takes a token).
+  that takes a token). When the token does not verify, only the second one, next
+  to `error`.
 - `error` is the openspec/specs/sdk-support-contract/spec.md name of the error the SDK raised. PHP reports
   `TokenInvalidException` as `TokenInvalidError`. Anything that is not an SDK
   error is `{"outcome": "error", "error": "Unexpected:<type>"}`; it never

@@ -30,12 +30,16 @@ SPEC_ERRORS = {
 }
 
 
+def _verifier(config: dict[str, Any]) -> HearthClient:
+    return HearthClient(base_url=config["issuer"], realm_id=config["realm"])
+
+
 def _verify(
     config: dict[str, Any], token: str, names: list[str], permission: str | None = None
 ) -> dict[str, Any]:
     # The SDK reads JWKS from `{base_url}/.well-known/jwks.json` and checks
     # `iss` against it, so a verifying client is rooted at the realm issuer.
-    client = HearthClient(base_url=config["issuer"], realm_id=config["realm"])
+    client = _verifier(config)
     claims = client.verify_token(
         token, audience=config.get("audience"), issuer_url=config["issuer"]
     )
@@ -89,6 +93,11 @@ def main() -> int:
             name = type(exc).__name__
             error = name if name in SPEC_ERRORS else f"Unexpected:{name}"
             line.update(outcome="error", error=error)
+            if case.get("permission"):
+                held = _verifier(case["config"]).has_permission(
+                    case["token"], case["permission"]
+                )
+                line["has_permission"] = [held]
         except Exception as exc:  # noqa: BLE001 — every case must report a line
             line.update(outcome="error", error=f"Unexpected:{type(exc).__name__}")
         print(json.dumps(line), flush=True)

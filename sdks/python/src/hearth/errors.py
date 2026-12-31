@@ -92,7 +92,7 @@ class TokenInvalidError(HearthSdkError):
     """Raised when a token fails structural or signature validation."""
 
     def __init__(self, reason: str):
-        self.reason = reason
+        self.reason = _redact_tokens(reason)
         super().__init__("Token invalid: " + reason)
 
 

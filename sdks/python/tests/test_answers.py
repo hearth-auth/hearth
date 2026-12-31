@@ -83,6 +83,15 @@ class TestAnswerSize:
         # The decision check stays a deny.
         assert client.check_permission(JWT, "docs.write").allowed is False
 
+    def test_a_large_error_answer_keeps_its_status(self, respx_mock):
+        respx_mock.route().mock(
+            return_value=httpx.Response(502, content=b"x" * (2 << 20))
+        )
+        with pytest.raises(HearthError) as raised:
+            _client().jwks()
+        assert raised.value.status_code == 502
+        assert len(raised.value.message) == 1 << 20
+
     def test_a_compressed_answer_is_read(self, respx_mock):
         respx_mock.get(JWKS_URL).mock(
             return_value=httpx.Response(

@@ -3,6 +3,7 @@
  * `cause` (openspec/specs/sdk-support-contract/spec.md, "Error messages and
  * causes"). An answer that the SDK cannot use is an error too.
  */
+import { inspect } from "node:util";
 import { createServer, type AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AdminClient } from "../src/admin.js";
@@ -122,7 +123,21 @@ describe("the reason in the message", () => {
     failWith(await rejection(fetch(server, { headers: { Authorization: `Bearer ${token}` } })));
     const err = await rejection(client.refreshTokens(token));
     expect(err.message).toContain("invalid header value");
-    expect(err.message).not.toContain("OiJFZERTQSJ9");
+    expect(inspect(err)).not.toContain("OiJFZERTQSJ9");
+    vi.unstubAllGlobals();
+    const lower = await rejection(new HearthApiClient({ baseUrl: server }).userinfo(token));
+    expect(lower.message).toContain("invalid header value");
+    expect(inspect(lower)).not.toContain("OiJFZERTQSJ9");
+  });
+
+  it("does not repeat a body that is not JSON", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(`eyJhbGci.${"secret"}.x`)),
+    );
+    const err = await rejection(introspectionClient("https://auth.example.com/i").introspect("t"));
+    expect(err.cause).toBeInstanceOf(SyntaxError);
+    expect(inspect(err)).not.toContain("secret");
   });
 
   it("DiscoveryError keeps the parse error itself", async () => {

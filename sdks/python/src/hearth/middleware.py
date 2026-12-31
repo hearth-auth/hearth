@@ -259,6 +259,7 @@ class _Guard:
                     "permissions": live.permissions or [],
                     "roles": live.roles or [],
                     "groups": live.groups or [],
+                    "org_groups": [],  # the answer has none
                 }
             )
 

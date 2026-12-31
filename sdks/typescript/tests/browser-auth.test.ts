@@ -7,7 +7,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { HearthApiClient } from "../src/client.js";
 import { HearthError } from "../src/client.js";
-import { RequiredActionError } from "../src/errors.js";
 import { createHearthAuth, type AuthConfig, type TokenStorage } from "../src/browser-auth.js";
 import type { TokenResponse } from "../src/types.js";
 
@@ -634,12 +633,19 @@ describe("createHearthAuth — restoreSession", () => {
     expect(auth.getRefreshToken()).toBeNull();
   });
 
-  it("is false when the user has actions to complete, and the refresh says which", async () => {
-    const pending = new RequiredActionError(["VERIFY_EMAIL"]);
-    const auth = reloaded(vi.fn().mockRejectedValue(pending));
-    await expect(auth.refreshAccessToken()).rejects.toBe(pending);
-    expect(auth.getRefreshToken()).toBeNull();
-    expect(await reloaded(vi.fn().mockRejectedValue(pending)).restoreSession()).toBe(false);
+  it.each([
+    { clientId: "other-app", realmSlug: CONFIG.realmSlug },
+    { clientId: CONFIG.clientId, realmSlug: "other-realm" },
+  ])("leaves the session of another app alone: %o", async (other) => {
+    const auth = createHearthAuth(stubClient(), CONFIG);
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    const client = stubClient();
+    const stranger = createHearthAuth(client, { ...CONFIG, ...other });
+    expect(await stranger.restoreSession()).toBe(false);
+    expect(stranger.getIdToken()).toBeNull();
+    stranger.clearTokens();
+    expect(client.refreshTokens).not.toHaveBeenCalled();
+    expect(auth.getRefreshToken()).toBe("refresh-1");
   });
 
   it("is false when another tab continued the session", async () => {
@@ -682,6 +688,20 @@ describe("createHearthAuth — restoreSession", () => {
   });
 });
 
+describe("createHearthAuth — a new login replaces the old session", () => {
+  it("also when its answer has no refresh token and no ID token", async () => {
+    const answer = vi.fn(async () => TOKENS);
+    const client = { ...stubClient(), handleCallback: answer } as unknown as HearthApiClient;
+    const auth = createHearthAuth(client, CONFIG);
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    answer.mockResolvedValue({ access_token: "bob", token_type: "Bearer", expires_in: 900 });
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    expect(auth.getAccessToken()).toBe("bob");
+    expect(auth.getRefreshToken()).toBeNull();
+    expect(auth.getIdToken()).toBeNull();
+  });
+});
+
 describe("createHearthAuth — onTokenChange", () => {
   it("tells of a login, a refresh, a dropped session, and of nothing after that", async () => {
     const auth = createHearthAuth(stubClient(), CONFIG);
@@ -714,6 +734,20 @@ describe("createHearthAuth — onTokenChange", () => {
     auth.onTokenChange(() => auth.clearTokens());
     await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
     expect(auth.getAccessToken()).toBeNull();
+  });
+
+  it("the end of an old session in another tab leaves a newer login in the store", async () => {
+    const config = { ...CONFIG, clientId: "newer-login", storage: "localStorage" as const };
+    const tab = createHearthAuth(stubClient(), config);
+    await signIn(tab, () => localStorage.getItem("hearth_oauth_state"));
+    localStorage.setItem("hearth_refresh_token", "refresh-of-the-new-login");
+    vi.useRealTimers();
+    const name = `hearth:${CONFIG.hearthUrl}/realms/${CONFIG.realmSlug}:newer-login:hearth_`;
+    const other = new BroadcastChannel(name);
+    other.postMessage({ previous: "refresh-1", tokens: null });
+    await vi.waitFor(() => expect(tab.getAccessToken()).toBeNull());
+    other.close();
+    expect(tab.getRefreshToken()).toBe("refresh-of-the-new-login");
   });
 
   it("tells of a refresh and a logout in another tab", async () => {

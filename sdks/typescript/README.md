@@ -151,7 +151,7 @@ const auth = createHearthAuth(
     hearthUrl: "https://hearth.example.com",
     realmSlug: "<realm-slug>",
     // storage: "sessionStorage" (default) | "localStorage" | "memory" | { getItem, setItem, removeItem }
-    // storageKeyPrefix: "hearth_" (default)
+    // storageKeyPrefix: "hearth_" (default). Two apps on one origin need different ones
     // scope: "openid profile email" (default)
   },
 );
@@ -440,7 +440,7 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
 | `OAuthFlowError` | A token, userinfo, or permissions request failed, or its answer cannot be used (`statusCode`, `errorCode`) |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
-| `RequiredActionError` | A token call was refused until the user completes the actions in `requiredActions`, for example `["VERIFY_EMAIL"]` |
+| `RequiredActionError` | Hearth issues no tokens until the user completes the actions in `requiredActions`, for example `["VERIFY_EMAIL"]`. A magic-link exchange can throw it |
 
 Any JWT-shaped string in an error message is replaced with `[redacted]`, so logging an error does not log a token.
 

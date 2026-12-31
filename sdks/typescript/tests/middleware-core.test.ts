@@ -228,13 +228,19 @@ describe("getHearthClaims follows the client's mode", () => {
   };
 
   it.each(Object.keys(adapters))("%s: the route gets the live roles", async (name) => {
-    verifiesAs({ roles: ["admin"], groups: ["eng"], permissions: ["docs.write"] });
+    verifiesAs({
+      roles: ["admin"],
+      groups: ["eng"],
+      permissions: ["docs.write"],
+      org_groups: ["/acme/eng"],
+    });
     introspectsAs({ active: true, mode: "introspection", roles: ["viewer"], groups: [] });
     const claims = await adapters[name]();
     expect(claims.subject()).toBe("user1");
     expect([claims.hasRole("admin"), claims.hasRole("viewer")]).toEqual([false, true]);
     // A list that the answer lacks is empty, not the one of the token.
     expect([claims.hasPermission("docs.write"), claims.inGroup("eng")]).toEqual([false, false]);
+    expect(claims.orgGroups()).toEqual([]);
   });
 
   it("decision: asks the server for the permission it is given", async () => {
