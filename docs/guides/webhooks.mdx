@@ -19,10 +19,10 @@ Hearth delivers real-time audit events to HTTP endpoints you control. Each event
 
 All webhook admin endpoints require:
 
-- `Authorization: Bearer <token>` — a valid JWT with the `hearth.admin` permission.
+- `Authorization: Bearer <token>` — a valid access token with the `hearth.realm.admin` or `hearth.admin` permission. See [Get an admin token for a realm](api-reference.md#get-an-admin-token-for-a-realm).
 - `X-Realm-ID: <realm-id>` — the realm whose webhooks you are managing.
 
-Bootstrap the admin token with `POST /admin/bootstrap` (dev-only: `serve --dev` on a binary built with the opt-in `dev-endpoints` cargo feature) or issue one via the OIDC token endpoint. Rate limit: 100 requests/minute per admin user.
+Rate limit: 100 requests/minute per admin user (`security.rate_limiting.admin_per_minute`).
 
 ---
 
@@ -61,7 +61,7 @@ Content-Type: application/json
 
 | Field | Constraint |
 |---|---|
-| `url` | Must be a valid HTTPS or HTTP URL. |
+| `url` | Must be an `https://` URL. An `http://` URL, or a host that has a loopback, private or link-local address or no address at all, is refused with `422`. The certificate must come from a public CA: Hearth does not trust a private CA here, so each delivery to such a receiver fails. |
 | `secret` | Minimum 16 bytes. Stored in plaintext; treat as a credential. |
 | `enabled` | Defaults to `true` if omitted. |
 | `event_filters` | Array of event type strings, as `user_created` or as `UserCreated`. Answers show the second form. Empty array (or omitted) subscribes to all events except the six that are written for each token (see [Event types](#event-types)). |
@@ -92,6 +92,8 @@ Pass any subset of these strings in `event_filters`. An empty array delivers eve
 | Agents | `agent_created` · `agent_updated` · `agent_suspended` · `agent_reactivated` · `agent_revoked` · `agent_deleted` · `agent_credential_created` · `agent_credential_revoked` · `agent_token_revoked` · `agent_tool_invocation` · `aat_revoked` · `approval_requested` · `approval_granted` · `approval_denied` · `spiffe_id_mapped` · `spiffe_auth_success` |
 | Resource servers and trust | `protected_resource_registered` · `protected_resource_updated` · `protected_resource_deleted` · `cross_realm_trust_created` · `cross_realm_trust_revoked` |
 | Cluster | `cluster_member_added` · `cluster_member_promoted` · `cluster_member_removed` · `cluster_member_replaced` |
+
+Hearth accepts these names in a filter, but writes no such event today: `cross_realm_token_issued`, `tuple_written`, `tuple_deleted`, `agent_credential_created`, `agent_credential_revoked`, `spiffe_id_mapped` and `spiffe_auth_success`.
 
 ---
 
@@ -495,5 +497,5 @@ Hearth keeps a delivery record for 30 days. Deleting the webhook deletes its rec
 - Use a secret with at least 32 random bytes (minimum enforced: 16).
 - Rotate the secret by updating the subscription with a new `secret` value.
 - Always verify the signature before acting on an event.
-- Use HTTPS endpoints in production; HTTP endpoints are accepted but deliver events in plaintext.
+- Hearth sends events over HTTPS only, to public addresses only. See [Webhook Egress Security](security-hardening.md#webhook-egress-security).
 - Disable a subscription (`"enabled": false`) rather than deleting it when you need to pause delivery without losing the configuration.
