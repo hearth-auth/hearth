@@ -3,9 +3,9 @@ use crate::config::types::{
 };
 
 use super::{
-    check_mfa_methods, validate_webauthn_preference, ACCESS_TOKEN_TTL_MAX_MICROS,
-    ACCESS_TOKEN_TTL_WARN_MICROS, REFRESH_TOKEN_TTL_MAX_MICROS, REFRESH_TOKEN_TTL_WARN_MICROS,
-    VALID_AUTH_METHODS,
+    check_mfa_methods, validate_passkey_prompt_interval, validate_webauthn_preference,
+    ACCESS_TOKEN_TTL_MAX_MICROS, ACCESS_TOKEN_TTL_WARN_MICROS, REFRESH_TOKEN_TTL_MAX_MICROS,
+    REFRESH_TOKEN_TTL_WARN_MICROS, VALID_AUTH_METHODS,
 };
 
 pub(super) fn validate_realm_auth_configs_all(
@@ -46,6 +46,11 @@ fn validate_realm_auth_methods(
     validate_webauthn_preference(
         &format!("realms.{name}.auth.webauthn_user_verification"),
         auth.webauthn_user_verification.as_deref(),
+        issues,
+    );
+    validate_passkey_prompt_interval(
+        &format!("realms.{name}.auth.passkey_prompt_interval_days"),
+        auth.passkey_prompt_interval_days,
         issues,
     );
     if let Some(methods) = &auth.mfa_methods {

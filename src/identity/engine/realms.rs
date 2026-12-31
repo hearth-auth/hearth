@@ -11,8 +11,8 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{
-    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, SessionLimits,
-    UpdateRealmRequest,
+    CreateRealmRequest, PasskeyPrompt, Realm, RealmRestoreStart, RealmStatus, RestoreRunId,
+    SessionLimits, UpdateRealmRequest,
 };
 
 use super::access_cut::Made;
@@ -437,6 +437,24 @@ impl RealmEngine for EmbeddedIdentityEngine {
             self.record_mfa_requirement_changed(&sys_realm, None, previous, required)?;
         }
         Ok(true)
+    }
+
+    fn apply_system_realm_passkey_prompt(
+        &self,
+        prompt: PasskeyPrompt,
+    ) -> Result<(), IdentityError> {
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
+        let now = self.clock.now();
+        self.modify_realm(&keys::system_realm_id(), |realm| {
+            if realm.config().passkey_prompt != Some(prompt) {
+                let mut config = realm.config().clone();
+                config.passkey_prompt = Some(prompt);
+                realm.set_config(config);
+                realm.set_updated_at(now);
+            }
+            Ok(())
+        })?;
+        Ok(())
     }
 
     fn set_realm_suspended(

@@ -23,7 +23,7 @@ use super::{
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
     RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
+    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
@@ -575,6 +575,15 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
+        fn passkey_prompt_due(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            signed_in: SignedIn,
+        ) -> Result<bool, IdentityError>;
+        fn dismiss_passkey_prompt(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<(), IdentityError>;
         fn revoke_webauthn_credential(
             realm_id: &RealmId,
             user_id: &UserId,

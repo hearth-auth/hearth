@@ -380,6 +380,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 |--------|------|--------|-------------|
 | `hearth_http_request_duration_seconds` | histogram | `method`, `route`, `status` | HTTP request latency |
 | `hearth_auth_attempts_total` | counter | `realm`, `outcome` | Sign-ins and `client_credentials` requests by outcome (`success`/`failure`). A wrong password, second factor or SAML answer is a failure; a sign-in succeeds when its session starts |
+| `hearth_passkey_prompt_total` | counter | `outcome` | Pages that offer a passkey after a sign-in: `shown`, and what the user chose: `enrolled`, `dismissed` ("Not now") or `unsupported` (the browser cannot create a passkey) |
 | `hearth_tokens_issued_total` | counter | `realm`, `grant_type` | Tokens issued by OAuth 2.0 grant type |
 | `hearth_active_sessions` | gauge | — | Stored sessions of all realms that have not ended, counted at each scrape. In a cluster every node reports the same total |
 | `hearth_storage_operation_duration_seconds` | histogram | `operation` | Storage write/scan latency |
@@ -663,6 +664,8 @@ Global authentication defaults. These apply to all realms unless overridden per-
 | `mfa_required` | bool | `true` when unset | Whether MFA is required for all users. MFA is required by default; set `false` to opt out. Per-realm `auth.mfa_required` overrides. When a realm's MFA is off, startup logs one `WARN` that names every such realm. Only a passkey (WebAuthn, user-verified), a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. |
 | `mfa_methods` | list | — | Allowed MFA methods for every realm: `"totp"`, `"webauthn"`, `"email_otp"`. `"sms"` was removed in 3.0.0 and is refused as an unknown method. A realm's `realms.<name>.auth.mfa_methods` replaces this list wholesale rather than merging with it. Absent at both levels = all methods allowed. A realm that requires MFA must offer `totp` or `webauthn` in its effective list. A list with only `email_otp` is a validation error that stops startup. The same holds for `webauthn_required` without `webauthn` in the list, and for `mfa_required_roles` or an application with `mfa_required: true` where the list has neither `totp` nor `webauthn`. See the per-realm key for what restriction means. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey login requires an additional TOTP challenge. Per-realm `auth.passkey_requires_mfa` overrides. |
+| `passkey_prompt` | string | `"every_login"` | Global default for the page that offers a passkey after a sign-in: `"every_login"`, `"interval"` or `"off"`. See [Passkey prompt after a sign-in](#passkey-prompt-after-a-sign-in). The admin console follows this global value. Per-realm `realms.<name>.auth.passkey_prompt` overrides. |
+| `passkey_prompt_interval_days` | integer | `7` | Used only with `passkey_prompt: "interval"`: days without the page after a user chose "Not now". `0` is refused at startup. Per-realm `realms.<name>.auth.passkey_prompt_interval_days` overrides. |
 | `webauthn_required` | bool | — | Global default for "every user must hold a passkey". When `true`, a user with no registered passkey is intercepted by the `ENROLL_MFA` required action, which registers one during login (user verification required; see the required-actions guide), **and** every session must be opened by a WebAuthn assertion that proved user verification — a TOTP code, a recovery code or an OTP is refused with `mfa_required` even when the account holds a passkey. The effective `mfa_methods` of each realm, when set, must include `webauthn`; otherwise startup stops with a validation error. Per-realm `realms.<name>.auth.webauthn_required` overrides. |
 | `webauthn_resident_key` | string | — | Global default `residentKey` preference for registration ceremonies: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. Per-realm `realms.<name>.auth.webauthn_resident_key` overrides. |
 | `webauthn_user_verification` | string | — | Global default `userVerification` preference: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. `"required"` is what makes a passkey a genuine second factor, and it is **enforced server-side**: an assertion whose authenticator-data UV bit is clear is rejected at completion regardless of what the challenge advertised (`realm_requires_user_verification`, `src/identity/engine/passkeys.rs`). Per-realm `realms.<name>.auth.webauthn_user_verification` overrides. See the note below on which challenge endpoints echo the preference. |
@@ -1423,12 +1426,54 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
 | `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. See [Requirements that nobody can meet](#requirements-that-nobody-can-meet). |
 | `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`, `"federation"` (every provider of the realm, SAML included). This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. A realm with providers must have `"federation"` in its list, or the configuration is refused. Absent = all methods allowed. |
+| `passkey_prompt` | string | inherits `auth.passkey_prompt` | When the realm's hosted sign-in offers a passkey: `"every_login"`, `"interval"` or `"off"`. See [Passkey prompt after a sign-in](#passkey-prompt-after-a-sign-in). |
+| `passkey_prompt_interval_days` | integer | inherits `auth.passkey_prompt_interval_days` | Used only with `passkey_prompt: "interval"`: days without the page after a user chose "Not now". `0` is refused at startup. |
 | `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`; otherwise startup stops with a validation error), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
 | `webauthn_resident_key` | string | inherits `auth.webauthn_resident_key` | `residentKey` preference sent in `authenticatorSelection` during registration: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup — the browser would silently ignore it and fall back to `"preferred"`. |
 | `webauthn_user_verification` | string | inherits `auth.webauthn_user_verification` | `userVerification` preference sent during registration and authentication: `"required"`, `"preferred"` or `"discouraged"`. Set `"required"` to make a passkey a genuine second factor; a ceremony that proves user *presence* only is possession alone. |
 | `password_policy` | object | — | Password complexity requirements (see below). |
 | `token` | object | — | Per-realm token TTL overrides. |
 | `rate_limit` | object | — | Per-realm rate limit overrides. |
+
+#### Passkey prompt after a sign-in
+
+After a sign-in on Hearth's pages without a passkey, and after every required action, Hearth offers
+to create one. The user chooses "Create a passkey" or "Not now", and the sign-in goes on to the
+application. `passkey_prompt` says how often:
+
+| Value | When a user without a passkey sees the page |
+|-------|---------------------------------------------|
+| `"every_login"` (default) | After every sign-in |
+| `"interval"` | After a sign-in, but not for `passkey_prompt_interval_days` days after "Not now", on any device |
+| `"off"` | Never |
+
+```yaml
+realms:
+  my-realm:
+    auth:
+      passkey_prompt: "interval"
+      passkey_prompt_interval_days: 14
+```
+
+Write `"off"` in quotes: some YAML tools read a bare `off` as `false`.
+
+The page does not appear when:
+
+- the user signed in with a passkey, or the account has one;
+- `allowed_auth_methods` is set and has no `passkey`, or `mfa_methods` is set and has no `webauthn`;
+- the realm sets `webauthn_required: true`, because its users must create a passkey anyway;
+- the account has an authenticator app and the sign-in did not use it;
+- the application asks for a second factor that the sign-in did not prove. The user sets that up
+  first, and sees the page after a later sign-in.
+
+A request with `prompt=none` never shows it, because it never shows a sign-in.
+
+Creating a passkey from this page needs no second password entry. The page carries a ticket for one
+passkey, for this session only, that ends 300 seconds after the sign-in. The ticket allows nothing
+else: removing a passkey still needs the usual proof. A browser that cannot create a passkey shows
+"Continue" in place of "Not now", and that does not start the interval.
+
+The counter `hearth_passkey_prompt_total` shows how users answer.
 
 #### Requirements that nobody can meet
 
@@ -2223,6 +2268,8 @@ Every field's default value at a glance.
 | `auth` | `passkey_requires_mfa` | `false` |
 | `auth` | `password_memory_cost` | `19456` (19 MiB) |
 | `auth` | `password_time_cost` | `2` |
+| `auth` | `passkey_prompt` | `"every_login"` |
+| `auth` | `passkey_prompt_interval_days` | `7` |
 | `auth` | `webauthn_required` | *(unset)* — no passkey requirement |
 | `auth` | `webauthn_resident_key` | *(unset)* — the WebAuthn default, `"preferred"` |
 | `auth` | `webauthn_user_verification` | *(unset)* — the WebAuthn default, `"preferred"` |
@@ -2289,6 +2336,8 @@ Every field's default value at a glance.
 | `security.adaptive_backoff` | `durations` | `["1m", "5m", "30m", "24h"]` |
 | `security.adaptive_backoff` | `offense_cooldown` | `"7d"` |
 | `realms.<name>.security.cidr_policy` | `allow` / `deny` | `[]` / `[]` (no network restriction) |
+| `realms.<name>.auth` | `passkey_prompt` | inherits `auth.passkey_prompt` |
+| `realms.<name>.auth` | `passkey_prompt_interval_days` | inherits `auth.passkey_prompt_interval_days` |
 | `realms.<name>.auth` | `webauthn_required` | inherits `auth.webauthn_required` |
 | `realms.<name>.auth` | `webauthn_resident_key` | inherits `auth.webauthn_resident_key` |
 | `realms.<name>.auth` | `webauthn_user_verification` | inherits `auth.webauthn_user_verification` |

@@ -1145,8 +1145,10 @@ pub async fn passkey_register_begin(
         Ok(generation) => generation,
         Err(resp) => return resp,
     };
-    if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
-        return step_up_error_response(&e);
+    if !super::passkey_prompt::takes_ticket(&state, &session, &headers).await {
+        if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
+            return step_up_error_response(&e);
+        }
     }
 
     let (resident_key, user_verification) = state

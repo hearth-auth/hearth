@@ -65,6 +65,7 @@ mod import_client_rs256_key;
 mod legacy_prefixed_ids;
 mod migration_user_walk;
 mod par_consume_race;
+mod passkey_prompt;
 mod password_email;
 mod refresh_durable_write;
 mod replaced_secrets;

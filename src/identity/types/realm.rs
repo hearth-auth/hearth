@@ -42,6 +42,14 @@ pub enum DcrPolicy {
     Authenticated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasskeyPrompt {
+    EveryLogin,
+    Interval { days: u32 },
+    Off,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordPolicy {
     pub min_length: Option<usize>,
@@ -146,6 +154,8 @@ pub struct RealmConfig {
     pub lockout_duration_micros: Option<i64>,
     pub passkey_requires_mfa: Option<bool>,
     pub webauthn_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_prompt: Option<PasskeyPrompt>,
     pub webauthn_resident_key: Option<String>,
     pub webauthn_user_verification: Option<String>,
     pub registration_policy: Option<RegistrationPolicy>,

@@ -1,7 +1,7 @@
 use crate::audit::AuditContext;
 use crate::core::{ClientId, PageRequest, PagedResult, RealmId, SessionId, UserId};
 use crate::identity::{
-    types, CreateRealmRequest, IdentityError, Realm, RealmStatus, UpdateRealmRequest,
+    types, CreateRealmRequest, IdentityError, PasskeyPrompt, Realm, RealmStatus, UpdateRealmRequest,
 };
 
 pub trait RealmEngine: Send + Sync {
@@ -25,6 +25,9 @@ pub trait RealmEngine: Send + Sync {
     ) -> Result<bool, IdentityError>;
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError>;
+
+    fn apply_system_realm_passkey_prompt(&self, prompt: PasskeyPrompt)
+        -> Result<(), IdentityError>;
 
     fn set_realm_suspended(
         &self,

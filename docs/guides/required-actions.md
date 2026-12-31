@@ -143,6 +143,8 @@ In a realm with `webauthn_required: true`, a user who has no passkey is not lock
 - On success the action is recorded as completed and the login continues. A browser login's session records the passkey as the second factor proved (`ProvedWebAuthn`), which is what `webauthn_required` demands.
 - The realm must offer passkeys: if its `mfa_methods` list is set and does not include `webauthn`, the page answers `409` explaining that passkeys must be enabled.
 
+In every other realm a passkey is an offer, not a required action. After the last required action, a user without a passkey sees a page with "Create a passkey" and "Not now". See [Passkey prompt after a sign-in](configuration-reference.md#passkey-prompt-after-a-sign-in).
+
 
 ---
 

@@ -1,0 +1,159 @@
+use crate::core::Timestamp;
+use crate::identity::{PasskeyPrompt, RealmConfig, SecondFactors, SignInMethod, SignedIn};
+
+const DAY_MICROS: i64 = 86_400 * 1_000_000;
+
+pub(crate) fn prompt_due(
+    config: &RealmConfig,
+    factors: SecondFactors,
+    signed_in: SignedIn,
+    dismissed: Option<Timestamp>,
+    now: Timestamp,
+) -> bool {
+    let can_enrol = config.allows_auth_method("passkey") && factors.passkey_offered();
+    let proved_all_it_holds = !factors.holds_totp() || signed_in.proof.satisfies_mfa_required();
+    can_enrol
+        && proved_all_it_holds
+        && !factors.passkey_is_required()
+        && !factors.holds_passkey()
+        && !matches!(
+            signed_in.sign_in,
+            SignInMethod::Passkey | SignInMethod::Unknown
+        )
+        && signed_in.is_recent(now)
+        && match config.passkey_prompt {
+            Some(PasskeyPrompt::EveryLogin) => true,
+            Some(PasskeyPrompt::Interval { days }) => dismissed.is_none_or(|at| {
+                let age = now.as_micros().saturating_sub(at.as_micros());
+                age >= i64::from(days).saturating_mul(DAY_MICROS)
+            }),
+            Some(PasskeyPrompt::Off) | None => false,
+        }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::identity::{MfaProof, OfferedMethods};
+
+    const NOW: i64 = 1_000 * DAY_MICROS;
+
+    struct Case {
+        config: RealmConfig,
+        factors: SecondFactors,
+        signed_in: SignedIn,
+        dismissed: Option<Timestamp>,
+    }
+
+    impl Case {
+        fn password_user() -> Self {
+            Self {
+                config: RealmConfig {
+                    passkey_prompt: Some(PasskeyPrompt::EveryLogin),
+                    ..RealmConfig::default()
+                },
+                factors: SecondFactors {
+                    offered: OfferedMethods::from_list(None),
+                    ..SecondFactors::default()
+                },
+                signed_in: SignedIn {
+                    at: Timestamp::from_micros(NOW),
+                    proof: MfaProof::None,
+                    sign_in: SignInMethod::Password,
+                },
+                dismissed: None,
+            }
+        }
+
+        fn with(change: impl FnOnce(&mut Self)) -> bool {
+            let mut case = Self::password_user();
+            change(&mut case);
+            prompt_due(
+                &case.config,
+                case.factors,
+                case.signed_in,
+                case.dismissed,
+                Timestamp::from_micros(NOW),
+            )
+        }
+    }
+
+    fn days_ago(days: i64) -> Timestamp {
+        Timestamp::from_micros(NOW - days * DAY_MICROS)
+    }
+
+    #[test]
+    fn a_password_user_without_a_passkey_sees_the_prompt() {
+        assert!(Case::with(|_| {}));
+    }
+
+    #[test]
+    fn a_realm_with_the_prompt_off_or_not_set_shows_none() {
+        assert!(!Case::with(
+            |c| c.config.passkey_prompt = Some(PasskeyPrompt::Off)
+        ));
+        assert!(!Case::with(|c| c.config.passkey_prompt = None));
+    }
+
+    #[test]
+    fn a_realm_that_does_not_take_passkeys_shows_none() {
+        let password_only = Some(vec!["password".to_string()]);
+        let both = Some(vec!["password".to_string(), "passkey".to_string()]);
+        assert!(!Case::with(
+            |c| c.config.allowed_auth_methods = password_only
+        ));
+        assert!(Case::with(|c| c.config.allowed_auth_methods = both));
+        assert!(!Case::with(|c| {
+            c.factors.offered = OfferedMethods::from_list(Some(&["totp".to_string()]));
+        }));
+    }
+
+    #[test]
+    fn a_realm_that_forces_passkeys_shows_none() {
+        assert!(!Case::with(|c| c.factors.passkey_required = true));
+    }
+
+    #[test]
+    fn a_passkey_sign_in_and_an_account_with_a_passkey_see_none() {
+        assert!(!Case::with(|c| c.signed_in.sign_in = SignInMethod::Passkey));
+        assert!(!Case::with(|c| c.factors.passkey_enrolled = true));
+    }
+
+    #[test]
+    fn a_totp_account_sees_it_only_when_the_sign_in_proved_the_code() {
+        assert!(!Case::with(|c| c.factors.totp_enrolled = true));
+        assert!(!Case::with(|c| {
+            c.factors.totp_enrolled = true;
+            c.signed_in.proof = MfaProof::EmailOtp;
+        }));
+        assert!(Case::with(|c| {
+            c.factors.totp_enrolled = true;
+            c.signed_in.proof = MfaProof::Proved;
+        }));
+    }
+
+    #[test]
+    fn an_old_sign_in_sees_none() {
+        let seconds_ago = |s: i64| Timestamp::from_micros(NOW - s * 1_000_000);
+        assert!(Case::with(|c| c.signed_in.at = seconds_ago(300)));
+        assert!(!Case::with(|c| c.signed_in.at = seconds_ago(301)));
+    }
+
+    #[test]
+    fn an_interval_waits_its_days_after_a_dismissal() {
+        let after = |dismissed| {
+            Case::with(|c| {
+                c.config.passkey_prompt = Some(PasskeyPrompt::Interval { days: 7 });
+                c.dismissed = dismissed;
+            })
+        };
+        assert!(after(None));
+        assert!(!after(Some(days_ago(6))));
+        assert!(after(Some(days_ago(7))));
+    }
+
+    #[test]
+    fn every_login_asks_again_after_a_dismissal() {
+        assert!(Case::with(|c| c.dismissed = Some(days_ago(0))));
+    }
+}

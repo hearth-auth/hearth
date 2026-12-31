@@ -485,6 +485,8 @@ oidc:
 #   password_time_cost: 3           # Argon2id time parameter (iterations)
 #   mfa_required: false             # require MFA for all users (global default)
 #   passkey_requires_mfa: false     # enforce TOTP even after passkey login (global default)
+#   passkey_prompt: "every_login"   # offer a passkey after a sign-in without one: every_login | interval | off
+#   passkey_prompt_interval_days: 7 # with "interval": days without the offer after "Not now"
 #
 # --- Post-deletion email tombstone (A-20) -----------------------------------
 # When a user account is deleted, Hearth writes an `email:reserved:{email}`

@@ -32,6 +32,7 @@ pub mod onboarding;
 pub mod operator_token;
 pub(crate) mod otp;
 mod paging;
+mod passkey_prompt;
 pub mod prelude;
 pub mod ra_token;
 pub(crate) mod realm_limits;
@@ -127,10 +128,10 @@ pub use types::{
     ExternalIdChange, FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest,
     ImportedApplication, InvitationAcceptor, InvitationDetails, InvitationStatus, MfaFactorExport,
     MfaProof, MigrationReport, NewMember, Organization, OrganizationConfig, OrganizationInvitation,
-    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasswordEmail,
-    PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, PendingEmailChange,
-    ProviderSignIn, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasskeyPrompt,
+    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest,
+    PendingEmailChange, ProviderSignIn, RawCredential, Realm, RealmConfig, RealmQuotaConfig,
+    RealmStatus, RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy,
     RequiredAction, RestoredUserState, SamlKeyStep, ScimMappingExport, ScimMappingKind,
     ScimMembersStored, ScopesByResource, Session, SessionContext, SessionLimitPolicy, SignInMethod,
     UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,

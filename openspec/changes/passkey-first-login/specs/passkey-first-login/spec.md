@@ -4,10 +4,13 @@
 After a sign-in on the hosted pages completes, and after every required action, Hearth SHALL show the passkey prompt page when all of these conditions are true:
 
 - The realm's `passkey_prompt` is not `off`.
-- The realm's `allowed_auth_methods` is absent or contains `passkey`.
+- The realm's `allowed_auth_methods` is absent or contains `passkey`, and its `mfa_methods` is absent or contains `webauthn`.
 - The realm does not set `webauthn_required: true`.
 - The sign-in did not use a passkey.
 - The account has no passkey.
+- The account has no authenticator app, or the sign-in used it or a recovery code.
+- The sign-in ended at most 300 seconds ago.
+- When the sign-in goes on to an application that requires a second factor, the sign-in proved one.
 - When `passkey_prompt` is `interval`, the account chose "Not now" no less than `passkey_prompt_interval_days` days ago, or never.
 
 Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the authorization code, or follow the `return_to` redirect, only after the user leaves the prompt. A request with `prompt=none` SHALL never show the prompt.
@@ -29,6 +32,11 @@ Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the autho
 - **THEN** Hearth runs the `UPDATE_PASSWORD` action first
 - **AND** Hearth shows the passkey prompt after it
 
+#### Scenario: An application that requires a second factor
+- **WHEN** a user with no second factor signs in with a password for a client that requires one
+- **THEN** Hearth asks the user to enrol the second factor and shows no prompt in that sign-in
+- **AND** Hearth shows the prompt after a later sign-in, while the account still has no passkey
+
 #### Scenario: A realm that does not allow passkeys
 - **WHEN** a realm sets `allowed_auth_methods: ["password"]`
 - **THEN** its users never see the passkey prompt
@@ -38,7 +46,7 @@ Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the autho
 - **THEN** its users never see the passkey prompt
 
 ### Requirement: The realm controls how often the prompt appears
-Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, `interval` and `off`. The default SHALL be `every_login`. Each realm SHALL have a `passkey_prompt_interval_days` setting, used only by `interval`, with the default `7`. A value of `passkey_prompt_interval_days` below `1` SHALL be refused, by the admin API with `400` and by `hearth.yaml` at startup. Both settings SHALL be available on the admin API, in the admin console and in `hearth.yaml` realm configuration.
+Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, `interval` and `off`. The default SHALL be `every_login`. Each realm SHALL have a `passkey_prompt_interval_days` setting, used only by `interval`, with the default `7`. A value of `passkey_prompt_interval_days` below `1` SHALL be refused by `hearth.yaml` at startup. `hearth.yaml` SHALL accept both settings for the server (`auth`) and for a realm (`realms.<name>.auth`); a realm without its own value SHALL use the server's value, and so SHALL the admin console's sign-in. The settings page of the admin console SHALL offer the server's values. The admin API SHALL NOT change them, as it changes no other realm setting that `hearth.yaml` holds.
 
 #### Scenario: Every login
 - **WHEN** a realm uses `passkey_prompt: every_login` and a user without a passkey chooses "Not now"
@@ -54,8 +62,12 @@ Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, 
 - **THEN** no user in that realm sees the prompt
 
 #### Scenario: An invalid interval
-- **WHEN** an admin sets `passkey_prompt_interval_days: 0` through the admin API
-- **THEN** the response is `400` and the realm keeps its previous value
+- **WHEN** `hearth.yaml` sets `passkey_prompt_interval_days: 0`
+- **THEN** Hearth does not start, and the error names the setting
+
+#### Scenario: A realm without its own value
+- **WHEN** `hearth.yaml` sets `auth.passkey_prompt: off` and a realm sets nothing
+- **THEN** no user in that realm sees the prompt
 
 ### Requirement: The prompt offers enrolment and a one-step dismissal
 The prompt page SHALL offer "Create a passkey" and "Not now". "Not now" SHALL continue the sign-in with one action. A successful enrolment SHALL continue the sign-in. A failed or cancelled enrolment SHALL return the user to the prompt page, where "Not now" still works. When the browser cannot create a passkey, the page SHALL NOT offer "Create a passkey" and SHALL offer "Continue". "Continue" SHALL NOT count as "Not now".

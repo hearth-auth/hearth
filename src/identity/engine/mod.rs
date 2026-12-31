@@ -51,6 +51,7 @@ mod operator_token;
 mod org_write;
 mod organizations;
 mod orphan_audit;
+mod passkey_prompt;
 mod passkey_rows;
 mod passkeys;
 mod password_reset;

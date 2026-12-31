@@ -189,6 +189,21 @@ fn int_gauge(registry: &Registry, name: &str, help: &str) -> IntGauge {
     gauge
 }
 
+pub(super) fn passkey_prompt_total(registry: &Registry) -> CounterVec {
+    let total = CounterVec::new(
+        Opts::new(
+            "hearth_passkey_prompt_total",
+            "Passkey prompts after a sign-in, by what became of them",
+        ),
+        &["outcome"],
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(total.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+    total
+}
+
 pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics {
     let agent_delegation_total = CounterVec::new(
         Opts::new(

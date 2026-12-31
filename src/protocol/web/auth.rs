@@ -372,9 +372,16 @@ pub fn cookie_value_from_headers<'a>(
     values.next().is_none().then_some(value)
 }
 
+#[derive(Clone)]
+pub(super) struct NewSession {
+    pub(super) realm: RealmId,
+    pub(super) session: SessionId,
+}
+
 pub struct IssuedCookies {
     pub session_cookie: String,
     pub csrf_cookie: String,
+    new_session: NewSession,
 }
 
 impl IssuedCookies {
@@ -386,6 +393,7 @@ impl IssuedCookies {
         ] {
             super::handlers::append_cookie(response, cookie);
         }
+        response.extensions_mut().insert(self.new_session.clone());
     }
 }
 
@@ -421,6 +429,10 @@ pub fn issue_auth_cookies(
             "{SESSION_COOKIE}={session_value}; HttpOnly; Path=/ui; SameSite=Lax{secure_attr}"
         ),
         csrf_cookie: format!("{CSRF_COOKIE}={csrf_value}; Path=/ui; SameSite=Lax{secure_attr}"),
+        new_session: NewSession {
+            realm: realm_id.clone(),
+            session: session_id.clone(),
+        },
     }
 }
 

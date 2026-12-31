@@ -1,0 +1,46 @@
+{% extends "ui/_layout.html" %}
+{% block title %}{{ product_name }} · Sign in faster with a passkey{% endblock %}
+{% block body %}
+{#- Offered after a sign-in without a passkey. passkey.js (initPasskeyPrompt)
+    shows "Create a passkey" when the browser can make one, and "Continue" in
+    place of "Not now" when it cannot. -#}
+<div class="rounded-md bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle"
+     id="passkey-prompt-root"
+     data-ticket="{{ ticket.expose() }}"
+     data-retry-url="{{ retry_url }}">
+  <div class="mb-6 flex items-center justify-center gap-2.5">
+    <img src="{{ logo_url }}" alt="{{ product_name }}" class="brand-logo w-24">
+  </div>
+
+  <h1 class="mb-2 text-center font-display text-xl font-medium text-ht-content-primary">Sign in faster next time</h1>
+  <p class="mb-6 text-center text-sm text-ht-content-muted">
+    Create a passkey and sign in with your fingerprint, face or screen lock.
+    There is no password to type, and a fake site cannot steal it.
+  </p>
+
+  {% if failed %}
+  <div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">
+    No passkey was created. Try again, or choose “Not now”.
+  </div>
+  {% endif %}
+  <p id="passkey-prompt-unsupported" class="mb-4 text-center text-sm text-ht-content-muted" hidden>
+    This browser cannot create a passkey. You can add one later from a browser that can.
+  </p>
+
+  <button type="button" id="passkey-prompt-create" hidden
+          class="mb-3 w-full btn-ember rounded px-4 py-2.5 text-sm font-semibold">
+    <span id="passkey-prompt-label">Create a passkey</span>
+  </button>
+  <form method="post" action="/ui/passkey-prompt" id="passkey-prompt-form">
+    <input type="hidden" name="_csrf" value="{% if let Some(token) = csrf %}{{ token }}{% endif %}">
+    <input type="hidden" name="return_to" value="{{ return_to }}">
+    <button type="submit" name="outcome" value="dismissed" id="passkey-prompt-dismiss"
+            class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand">Not now</button>
+    <button type="submit" name="outcome" value="unsupported" id="passkey-prompt-continue" hidden
+            class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand">Continue</button>
+  </form>
+  <noscript>
+    <p class="mt-4 text-center text-sm text-ht-content-muted">Creating a passkey needs JavaScript.</p>
+  </noscript>
+</div>
+{% endblock %}

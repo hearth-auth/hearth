@@ -58,6 +58,24 @@ async fn the_default_realm_follows_the_auth_block_of_a_file_without_realms() {
 }
 
 #[tokio::test]
+async fn the_admin_console_follows_the_global_passkey_prompt() {
+    use hearth::identity::PasskeyPrompt;
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let console = || {
+        let id = hearth::core::RealmId::new(uuid::Uuid::nil());
+        let realm = harness.identity().get_realm(&id).expect("get_realm");
+        realm.expect("system realm").config().passkey_prompt
+    };
+    let mut config = config_with_realms(None);
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+    assert_eq!(console(), Some(PasskeyPrompt::EveryLogin));
+
+    config.auth = serde_norway::from_str("passkey_prompt: off").expect("auth");
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+    assert_eq!(console(), Some(PasskeyPrompt::Off));
+}
+
+#[tokio::test]
 async fn skips_reconciliation_when_realms_exist_and_no_yaml_key() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();

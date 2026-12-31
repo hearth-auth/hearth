@@ -99,6 +99,11 @@ impl SecondFactors {
     }
 
     #[must_use]
+    pub fn passkey_offered(self) -> bool {
+        self.offered.passkey
+    }
+
+    #[must_use]
     pub fn passkey_is_required(self) -> bool {
         self.passkey_required
     }

@@ -190,6 +190,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("usr:id:", USER),
     ("usr:link_mark:", USER),
     ("usr:lw:", USER),
+    ("usr:passkey_prompt:", USER),
     ("usr:sign_in_removal:", USER),
     ("usr:sort:", USER),
     ("usr:srch:doc:", USER),

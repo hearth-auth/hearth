@@ -319,6 +319,14 @@ const AUTH_KEYS: &[SecurityKey] = &[
          (inject_enroll_mfa_if_needed, enrolment-time)",
     ),
     key(
+        "auth.passkey_prompt",
+        "src/config/types/realm.rs (passkey_prompt) -> src/identity/passkey_prompt.rs (prompt_due)",
+    ),
+    key(
+        "auth.passkey_prompt_interval_days",
+        "src/config/types/realm.rs (passkey_prompt) -> src/identity/passkey_prompt.rs (prompt_due)",
+    ),
+    key(
         "auth.webauthn_resident_key",
         "src/config/types/realm_conversion.rs -> src/protocol/web/account.rs",
     ),

@@ -520,6 +520,19 @@ fn validate_webauthn_preference(
     }
 }
 
+fn validate_passkey_prompt_interval(
+    field: &str,
+    days: Option<u32>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    if days == Some(0) {
+        issues.push(ValidationIssue {
+            field: field.to_string(),
+            reason: "must be >= 1".to_string(),
+        });
+    }
+}
+
 fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIssue>) {
     if let Some(memory_cost) = auth.password_memory_cost {
         if memory_cost < argon2::Params::MIN_M_COST {

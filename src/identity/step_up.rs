@@ -129,6 +129,11 @@ impl SignedIn {
             sign_in: SignInMethod::Password,
         }
     }
+
+    pub(crate) fn is_recent(&self, now: Timestamp) -> bool {
+        let age = now.as_micros().saturating_sub(self.at.as_micros());
+        (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age)
+    }
 }
 
 impl From<&Session> for SignedIn {
@@ -173,10 +178,9 @@ fn standing(
     now: Timestamp,
 ) -> Result<Standing, IdentityError> {
     let factors = identity.engine.second_factors(realm_id, user_id)?;
-    let age = now.as_micros().saturating_sub(signed_in.at.as_micros());
     Ok(Standing {
         factors,
-        recent: (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age),
+        recent: signed_in.is_recent(now),
         proof: signed_in.proof,
     })
 }

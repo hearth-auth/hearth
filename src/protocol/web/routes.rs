@@ -9,8 +9,8 @@ use super::static_assets::serve_static;
 use super::{
     account, account_approvals, account_consents, account_linked, admin, confirm_link,
     consent_delegations, continue_page, federation, handlers, link_token, network_gate,
-    oauth_consent, required_action, saml, second_factor, security, serve_branded_404,
-    serve_favicon, WebState,
+    oauth_consent, passkey_prompt, required_action, saml, second_factor, security,
+    serve_branded_404, serve_favicon, WebState,
 };
 
 type WebRouter = Router<Arc<WebState>>;
@@ -39,6 +39,10 @@ pub fn router(state: WebState) -> Router {
     } else {
         web
     };
+    let web = web.route_layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&shared),
+        passkey_prompt::offer_after_sign_in,
+    ));
     web.fallback(serve_branded_404)
         .with_state(shared)
         .layer(axum::middleware::from_fn(
@@ -62,6 +66,7 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = provider_sign_in_routes(routes, shared);
     let routes = behind_network_gate(routes, shared);
     let routes = setup_and_home_routes(routes, shared);
+    let routes = passkey_prompt_routes(routes);
     let routes = account_security_routes(routes);
     let routes = account_grant_routes(routes);
     let routes = oauth_routes(routes);
@@ -246,6 +251,16 @@ fn realm_scoped_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
                 .post(handlers::accept_invitation_submit_scoped)
                 .route_layer(link.clone()),
         )
+}
+
+fn passkey_prompt_routes(routes: WebRouter) -> WebRouter {
+    let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
+    routes.route(
+        "/passkey-prompt",
+        axum::routing::get(passkey_prompt::page)
+            .post(passkey_prompt::submit)
+            .route_layer(cont),
+    )
 }
 
 fn behind_network_gate(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {

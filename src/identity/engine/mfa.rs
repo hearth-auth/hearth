@@ -6,6 +6,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::second_factors::{OfferedMethods, SecondFactors};
+use crate::identity::step_up::SignedIn;
 use crate::identity::totp::{
     self, RecoveryCodes, StoredMfaState, TotpEnrollment, TotpReplacement, TotpSecret,
 };
@@ -942,6 +943,23 @@ impl MfaEngine for EmbeddedIdentityEngine {
         name: &str,
     ) -> Result<(), IdentityError> {
         self.store_webauthn_credential_name(realm_id, user_id, credential_id, name)
+    }
+
+    fn passkey_prompt_due(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        signed_in: SignedIn,
+    ) -> Result<bool, IdentityError> {
+        self.is_passkey_prompt_due(realm_id, user_id, signed_in)
+    }
+
+    fn dismiss_passkey_prompt(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.keep_passkey_prompt_dismissal(realm_id, user_id)
     }
 
     fn issue_email_otp(

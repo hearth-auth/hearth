@@ -88,6 +88,7 @@ pub fn reconcile_realms(
             reconcile_declared_realms(engine, rbac, yaml_realms, config, &mut report)?;
         }
     }
+    engine.apply_system_realm_passkey_prompt(config.auth.passkey_prompt())?;
 
     Ok(report)
 }

@@ -18,6 +18,7 @@ The background cleanup runs every 5 minutes, in every realm and in the system re
 | **Accounts** | | | |
 | User records | Until deleted | — | Deletion of the user |
 | Password hashes, password history, TOTP secrets, passkeys, consents, provider links | Lifetime of the user (TOTP and passkeys: or until removed) | — | Deletion of the user |
+| Time of the last "Not now" on the [passkey page](configuration-reference.md#passkey-prompt-after-a-sign-in) (only with `passkey_prompt: "interval"`) | Lifetime of the user | — | Deletion of the user |
 | Address of a deleted user (tombstone) | 90 days after the deletion | — | Cleanup |
 | Former address of a user who still exists | Until another account takes it or the user is deleted | — | Deletion of the user |
 | Sessions | 24 hours | `auth.session_ttl` | Cleanup |

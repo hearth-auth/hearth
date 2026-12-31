@@ -194,6 +194,11 @@ fn a_realm_whose_users_could_not_meet_its_second_factor_is_refused() {
 fn a_realm_policy_that_would_not_work_is_refused() {
     for (realm, expected) in [
         ("auth: { webauthn_resident_key: required }", None),
+        ("auth: { passkey_prompt_interval_days: 1 }", None),
+        (
+            "auth: { passkey_prompt_interval_days: 0 }",
+            Some("auth.passkey_prompt_interval_days"),
+        ),
         (
             "auth: { webauthn_resident_key: always }",
             Some("auth.webauthn_resident_key"),

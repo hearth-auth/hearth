@@ -700,6 +700,75 @@
     if (btn) btn.addEventListener('click', run);
   }
 
+  // ── Passkey prompt after a sign-in ──────────────────────────────────
+  //
+  // The ticket in the page stands in for a second password entry, once. After
+  // a cancelled or failed try the page loads again and carries a new one.
+
+  function initPasskeyPrompt() {
+    var root = document.getElementById('passkey-prompt-root');
+    if (!root) return;
+    var create = document.getElementById('passkey-prompt-create');
+    var label = document.getElementById('passkey-prompt-label');
+    var dismiss = document.getElementById('passkey-prompt-dismiss');
+
+    if (!window.PublicKeyCredential) {
+      document.getElementById('passkey-prompt-unsupported').hidden = false;
+      document.getElementById('passkey-prompt-continue').hidden = false;
+      dismiss.hidden = true;
+      return;
+    }
+    create.hidden = false;
+
+    function post(url, body, headers) {
+      return fetch(url, {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: Object.assign(
+          { 'Content-Type': 'application/json', 'X-CSRF-Token': csrfToken() },
+          headers
+        ),
+        body: JSON.stringify(body),
+      }).then(function (resp) {
+        if (!resp.ok) throw new Error('refused');
+        return resp;
+      });
+    }
+
+    create.addEventListener('click', function () {
+      create.disabled = true;
+      dismiss.disabled = true;
+      label.textContent = 'Waiting for your passkey…';
+      post('/ui/account/passkeys/register-begin', {}, { 'X-Passkey-Ticket': root.dataset.ticket })
+        .then(function (resp) { return resp.json(); })
+        .then(function (opts) {
+          opts.challenge = b64urlDecode(opts.challenge);
+          opts.user.id = b64urlDecode(opts.user.id);
+          return navigator.credentials.create({ publicKey: opts });
+        })
+        .then(function (cred) {
+          if (!cred) throw new Error('cancelled');
+          return post('/ui/account/passkeys/register-complete', {
+            client_data_json: b64urlEncode(cred.response.clientDataJSON),
+            attestation_object: b64urlEncode(cred.response.attestationObject),
+            client_extension_results: registrationExtensionResults(cred),
+          });
+        })
+        .then(function () {
+          var outcome = document.createElement('input');
+          outcome.type = 'hidden';
+          outcome.name = 'outcome';
+          outcome.value = 'enrolled';
+          var form = document.getElementById('passkey-prompt-form');
+          form.appendChild(outcome);
+          form.submit();
+        })
+        .catch(function () {
+          window.location.replace(root.dataset.retryUrl);
+        });
+    });
+  }
+
   // ── Boot ────────────────────────────────────────────────────────────
 
   function init() {
@@ -710,6 +779,7 @@
     initLoginFormLoadingState();
     initPasskeySecondFactor();
     initRequiredPasskeyEnrol();
+    initPasskeyPrompt();
   }
 
   if (document.readyState === 'loading') {
