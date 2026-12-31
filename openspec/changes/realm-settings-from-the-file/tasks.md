@@ -41,4 +41,4 @@
 - [x] 6.4 Refuse in the check what the file alone shows. Tests: `the_check_refuses_an_application_without_grant_types_before_a_write`, `the_check_refuses_a_reserved_realm_name`
 - [x] 6.5 Mark a declared application before its change. Test: `an_application_whose_change_was_refused_belongs_to_the_file_all_the_same`
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Hearth calls login providers at public addresses unless a network is named
-For calls to the endpoints of a configured identity provider, Hearth SHALL connect only to public addresses and to addresses inside `security.login_providers.allowed_networks`. The list SHALL be empty by default. The check SHALL look at the address that the connection uses, so that a name which later points elsewhere is refused too. `https` SHALL be required and redirects SHALL NOT be followed, whatever the list holds.
+For calls to the endpoints of a configured identity provider, Hearth SHALL connect only to public addresses and to addresses inside `security.login_providers.allowed_networks`. The list SHALL be empty by default. The check SHALL look at the address that the connection uses, so that a name which later points elsewhere is refused too. With `HTTPS_PROXY`, the proxy makes the connection: Hearth SHALL check the address of the host before the call, and the check of the connection then sees the address of the proxy. So a name that changes after the first check is not refused by Hearth, and the proxy must block private addresses. `https` SHALL be required and redirects SHALL NOT be followed, whatever the list holds.
 
 #### Scenario: A provider in a named network
 - **WHEN** `allowed_networks` holds `10.20.0.0/16` and a provider's `token_endpoint` resolves to `10.20.0.5`
@@ -35,7 +35,7 @@ If `security.login_providers.ca_file` is set, Hearth SHALL trust the certificate
 - **AND** a server with a certificate of an unknown authority is still refused
 
 ### Requirement: Addresses that other people enter stay public
-Webhooks, back-channel logout addresses and client metadata documents SHALL be called only at public addresses, with the public authorities, whatever `security.login_providers` holds. An administrator of one realm can enter such an address, and a stranger that of a metadata document.
+Webhooks, back-channel logout addresses and client metadata documents SHALL be called only at public addresses, with the public authorities, whatever `security.login_providers` holds. The rule about `HTTPS_PROXY` above holds here too. An administrator of one realm can enter such an address, and a stranger that of a metadata document.
 
 #### Scenario: A webhook in a named network
 - **WHEN** `allowed_networks` holds `10.20.0.0/16` and an administrator enters a webhook at `10.20.0.5`

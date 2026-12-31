@@ -23,6 +23,17 @@ A role can be assigned only where its scope kind allows. So the calls that creat
 
 ## MODIFIED Requirements
 
+### Requirement: Admin pagination and errors
+Every `AdminClient` list method of a paginated route SHALL accept an optional `limit` (integer; server-defined default) and an optional `cursor` (opaque continuation string). Its response SHALL be a `PageResponse` envelope with the items and an optional `next_cursor`. An absent or null `next_cursor` means there are no more pages. The lists of a user's roles and of a member's extra organization roles are not paginated: these methods take no `limit` or `cursor` and return a plain list. `AdminClient` errors SHALL use the error taxonomy where it applies. An HTTP 4xx or 5xx answer that the taxonomy does not cover (for example `403 Forbidden` on a missing admin role) SHALL NOT be swallowed. TypeScript raises `HearthError` with `status`, Go returns `*APIError` with `StatusCode`, and Python raises `HearthError` with `status_code`. PHP raises a `RuntimeException` whose message names the HTTP status.
+
+#### Scenario: Last page
+- **WHEN** an application lists users with `limit=2`, and follows `next_cursor` until it is absent
+- **THEN** it has read every user once, and the last page has no `next_cursor`
+
+#### Scenario: Status on an uncovered error
+- **WHEN** an admin call answers `409`
+- **THEN** the TypeScript, Go and Python SDKs raise a typed error whose status is `409`, and the PHP SDK raises a `RuntimeException` whose message names HTTP `409`
+
 ### Requirement: Admin organization operations
 Every SDK's `AdminClient` SHALL expose organization CRUD, the members, the invitations and a member's extra organization roles under these names:
 

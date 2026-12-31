@@ -24,3 +24,47 @@ The first step of the setup wizard SHALL show how to declare a realm in `hearth.
 #### Scenario: The realm is not loaded yet
 - **WHEN** an operator continues with realm `acme` before Hearth has loaded a file that declares it
 - **THEN** the answer is `404`, says to declare the realm in `hearth.yaml`, and no realm exists
+
+## MODIFIED Requirements
+
+### Requirement: R-2 System-scoped admin URLs carry no realm
+Admin pages that operate on system-wide state, or that span all realms, MUST live under `/ui/admin/...` with no realm in the path:
+
+| URL | Purpose |
+|---|---|
+| `/ui/admin` | admin home; redirects (`307`) to `/ui/admin/realms` |
+| `/ui/admin/realms` | list of all realms |
+| `/ui/admin/admin-users` | system-realm operators (a system-realm view, see R-3) |
+| `/ui/admin/admin-users/new` | create a system-realm operator |
+| `/ui/admin/settings/...` | check, compare and download a copy of `hearth.yaml`; no route writes the file |
+| `/ui/admin/api/config/reload` | config reload |
+| `/ui/admin/api/nav/realms` | sidebar realm tree |
+| `/ui/admin/test-email` | email transport test |
+| `/ui/admin/api-tokens` | mint a short-lived system-realm API token; system-realm operators only, with a fresh password and second-factor step-up |
+
+#### Scenario: The realm list
+- **WHEN** an admin requests `GET /ui/admin/realms`
+- **THEN** the page lists every realm, and its URL names no realm
+
+#### Scenario: System-realm operators
+- **WHEN** an admin requests `GET /ui/admin/admin-users`
+- **THEN** the page lists the operators of the system realm
+
+#### Scenario: Admin home
+- **WHEN** an admin requests `GET /ui/admin`
+- **THEN** the server answers `307` with `Location: /ui/admin/realms`
+
+### Requirement: R-1 Realm-scoped admin URLs carry the realm in the path
+Every realm-scoped admin URL MUST have the form `/ui/admin/realms/{realm_name}/{sub-resource}/...`, where `{realm_name}` is the realm's slug. The `TargetRealm` extractor SHALL recover the realm from this path segment and from no other source, except the system-realm sentinel (R-3). The realm-scoped surfaces are: users, groups, organizations, applications, sessions, audit, rbac, permission resolver, claims, realm-admin grants, and realm deletion. The first-run onboarding wizard under `/ui/admin/onboarding/...` is the one exception: its steps carry the realm being set up as a `realm` query parameter on `GET` steps and as a `realm` form field on `POST` steps.
+
+#### Scenario: A realm-scoped page
+- **WHEN** an admin requests `GET /ui/admin/realms/acme/users`
+- **THEN** the page lists the users of realm `acme`
+
+#### Scenario: A realm-scoped form
+- **WHEN** an admin submits a form on a page under `/ui/admin/realms/acme/`
+- **THEN** the form posts to a URL under `/ui/admin/realms/acme/`, and the change applies to realm `acme`
+
+#### Scenario: Onboarding wizard step
+- **WHEN** an operator continues from the realm step of the onboarding wizard with realm `acme`, which `hearth.yaml` declares
+- **THEN** the next step is `/ui/admin/onboarding/app?realm=acme`

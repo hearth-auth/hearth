@@ -21,8 +21,8 @@ Creating a user without a value for an attribute that is `required` and `ask_use
 
 - While `COMPLETE_PROFILE` is pending, the user SHALL get no token and no authorization code.
 - An existing user SHALL NOT get the action when the operator adds an attribute to the configuration. An administrator can assign it.
-- A value without a visible character SHALL count as missing.
-- An update of a user SHALL NOT remove the value of a required attribute, with or without `ask_user`.
+- For an attribute with `ask_user`, a value without a visible character SHALL count as missing.
+- An update of a user SHALL NOT remove a required attribute, with or without `ask_user`, and SHALL NOT empty one with `ask_user`.
 - An update that supplies every missing value SHALL remove the action.
 
 #### Scenario: Sign-up

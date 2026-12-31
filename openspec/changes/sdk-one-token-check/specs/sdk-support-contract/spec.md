@@ -5,7 +5,7 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 
 1. The configured audience is checked in every mode, and a `required_action` token is refused. In embedded mode the token is verified locally (`verifyToken()`). In introspection and decision mode the SDK verifies it locally too, or uses its claims only after Hearth accepted that same token.
 2. In introspection mode, roles, groups and permissions come from the introspection answer only, in the guards and in the claims that the handler gets. The answer has no organization groups, so those claims have none. The answer counts as active only when `active` is the JSON boolean `true`, and is refused when `mode` is missing or is not `introspection`.
-3. In decision mode, every accepted request has asked `POST /oauth/authorize`. A guard that the endpoint cannot decide (a role), or a decision-mode setup without a permission, SHALL raise `ConfigurationError` at setup, or on use where the SDK builds the check then (the FastAPI dependency and the Django decorator). Go's `RequirePermission` cannot return an error: with an empty permission it refuses every request.
+3. In decision mode, every accepted request has asked `POST /oauth/authorize`. A guard that the endpoint cannot decide (a role), or a decision-mode setup without a permission, SHALL raise `ConfigurationError` at setup, or on use where the SDK builds the check then (the FastAPI dependency and the Django decorator). Two setups do not raise: Go's `RequirePermission` cannot return an error, and with an empty permission it refuses every request; the Django middleware without `HEARTH_PERMISSION` checks nothing (point 4).
 4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous. The one exception is the Django middleware in decision mode without `HEARTH_PERMISSION`: it has nothing to ask Hearth, so it checks no token and hands none over.
 5. When the token must be verified locally and the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
 6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks, or the client closes the connection early.
@@ -20,7 +20,7 @@ Within one SDK, every request adapter SHALL give the same answer for the same to
 - **THEN** the middleware answers `401`
 
 #### Scenario: Decision mode without a permission
-- **WHEN** an application sets up a middleware in decision mode without a required permission
+- **WHEN** an application sets up a TypeScript, ASGI or WSGI middleware in decision mode without a required permission
 - **THEN** setup fails with `ConfigurationError`
 
 #### Scenario: Bad token on an optional route
@@ -61,3 +61,34 @@ Every supported SDK SHALL refuse a token without an `exp` claim with `TokenInval
 #### Scenario: Permissions as a string
 - **WHEN** a verified token has the string `no-docs.edit-here` as its `permissions`
 - **THEN** a check for the permission `docs.edit` fails
+
+## MODIFIED Requirements
+
+### Requirement: Resource-server middleware
+Every server-side SDK (TypeScript on Node.js, Go, Python, PHP) MUST provide HTTP middleware that:
+
+1. Extracts the bearer token from `Authorization: Bearer <token>`.
+2. Verifies the token locally, through JWKS, by default. Introspection is opt-in.
+3. On success, injects the verified claims into the request context under a well-known key.
+4. On a missing or invalid token, answers `401 Unauthorized` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`. In decision mode the Go and Python middleware MAY answer `403` for a token that Hearth does not accept, because the endpoint does not tell it from a missing permission. When the keys cannot be fetched, the TypeScript, Go and Python middleware answers `503` (see "One token check for every adapter"), and PHP answers `401`.
+5. On insufficient scope or role, answers `403 Forbidden`.
+6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized`. The supported SDKs name the cause: Go hands a `RequiredActionError` with the pending actions to `OnRequiredAction`, TypeScript names it in `error_description`, and Python in the challenge (`error="required_action"`). PHP answers a plain `401`. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
+7. Does not call `next` when authentication fails.
+
+The middleware SHALL follow the configured authorization mode: verify, introspect or decide. The browser code of `@hearth-auth/sdk` is exempt from the middleware requirement, but MUST provide equivalent helpers for SPA route guards.
+
+#### Scenario: No token
+- **WHEN** a request without an `Authorization` header reaches the middleware
+- **THEN** the middleware answers `401` with `WWW-Authenticate: Bearer realm="hearth"`, and the handler does not run
+
+#### Scenario: Valid token reaches the handler
+- **WHEN** a request carries a valid token that holds the required permission
+- **THEN** the handler runs, and can read the verified claims from the request context
+
+#### Scenario: Missing permission
+- **WHEN** a request carries a valid token without the required permission
+- **THEN** the middleware answers `403`, and the handler does not run
+
+#### Scenario: Required-action token
+- **WHEN** a request carries a token with `token_type: "required_action"`
+- **THEN** the middleware answers `401`, and the handler does not run
