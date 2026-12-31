@@ -101,7 +101,7 @@ The same rule applies to the other gated callers: password reset, change passwor
 
 `hearth_kdf_compute_seconds` then measures Argon2id work only.
 
-As built, a request is admitted at the edge as before, and its permit travels with the request. The engine runs each Argon2id operation through the gate, which takes the permit, runs the operation on a gate worker and frees the permit at once. So no caller needs splitting by hand, and a caller that someone adds later follows the rule too. Operations that belong together (the verify and its re-hash, a set of recovery codes) keep one permit. A request that hashes again after it gave its permit back waits for a new one for at most 10 seconds. No lock that a permit holder needs is held during that wait.
+As built, a request is admitted at the edge as before, and its permit travels with the request. The engine runs each Argon2id operation through the gate, which takes the permit, runs the operation on a gate worker and frees the permit at once. So no caller needs splitting by hand, and a caller that someone adds later follows the rule too. A hash outside a request, or in a request that asked for no permit, takes one of the shared gate. Operations that belong together (the verify and its re-hash, a set of recovery codes) keep one permit. A request that hashes again after it gave its permit back waits for a new one for at most 10 seconds. No lock that a permit holder needs is held during that wait.
 
 The expected gain is small, about 10% or less, because the gated part is already mostly hash CPU. The main value is a correct metric and a correct gate.
 

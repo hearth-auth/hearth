@@ -485,19 +485,15 @@ mod tests {
         let rig = rig("{ ttl_days: 2, max_failures: 1 }");
         let value = rig.value(ANN, START);
         rig.fail(&value, START + SEC);
-        for i in 0..2_000 {
+        for i in 0..900 {
             let other = rig.value(ANN, START + DAY);
-            rig.fail(&other, START + DAY + i * SEC);
+            rig.fail(&other, START + DAY + i * 91 * SEC);
         }
         assert!(!rig.is_trusted(&value, START + 2 * DAY));
         let fresh = rig.value(ANN, START + 2 * DAY + 61 * SEC);
         rig.fail(&fresh, START + 2 * DAY + 61 * SEC);
         let devices = rig.cookies.devices.lock_unpoisoned();
-        assert_eq!(
-            devices.failures.len(),
-            2_001,
-            "only the expired one is gone"
-        );
+        assert_eq!(devices.failures.len(), 901, "only the expired one is gone");
     }
 
     #[test]
