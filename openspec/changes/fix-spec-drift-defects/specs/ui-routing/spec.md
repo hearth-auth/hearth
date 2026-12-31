@@ -8,7 +8,7 @@ A realm name MUST NOT collide with any first-segment sub-resource keyword used u
 The set SHALL be closed. Adding a new sub-resource keyword to the route map MUST also add it to this set.
 
 #### Scenario: A reserved name
-- **WHEN** `hearth.yaml` declares a realm named `users`
+- **WHEN** `hearth.yaml` declares a realm named `users` or `agents`
 - **THEN** `hearth config validate` and the start refuse the file because the name is reserved
 
 #### Scenario: Every route keyword is reserved

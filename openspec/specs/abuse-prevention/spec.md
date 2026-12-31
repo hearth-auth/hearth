@@ -2,9 +2,7 @@
 
 ## Purpose
 Every live abuse guard, by its A-N or P-N identifier: limits, defaults, configuration and failure behaviour. `scripts/check-abuse-coverage.sh` requires a `tests/abuse_*.rs` test for every A-N id in this spec.
-
 ## Requirements
-
 ### Requirement: Abuse guards are opt-in and run before password hashing
 The guards listed below, except A-12 and A-53, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A-53 SHALL be on unless `security.device_cookies.enabled` is `false`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. A-9 is no login-form guard: it SHALL answer `403` before any account is looked up, the same for every address with or without an account. One exception applies: when a CAPTCHA provider is configured, a caller that A-3, A-16 or A-54 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
 
@@ -628,13 +626,13 @@ The verified address of a disabled account SHALL be refused in every mode.
 - **THEN** the login fails, and the code is sent to no token endpoint
 
 ### Requirement: A-30 Backup and export hardening
-Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GET /admin/realms/{r}/audit/export`) and `POST /admin/backup/restore` SHALL require the caller's token to carry `hearth.export` in addition to an admin permission (`hearth.admin`, or the sub-admin permission the endpoint accepts). A missing permission SHALL answer `403 Forbidden`.
+Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GET /ui/admin/realms/{realm}/audit/export`, the user export of the admin console) and `POST /admin/backup/restore` SHALL require the caller's token, or the account of a console session, to carry `hearth.export` in addition to an admin permission (`hearth.admin`, or the sub-admin permission the endpoint accepts). A missing permission SHALL answer `403 Forbidden`. A backup token is the exception for `POST /admin/backup` (see "Backup-only token").
 
 - **Restore and system-wide backup.** Every backup restore, and every backup export by a system-realm caller, SHALL require `hearth.admin` itself; a sub-admin holding `hearth.export` SHALL receive `403`.
 - **Seeding.** `hearth.export` SHALL be seeded in every realm and included in the `realm.admin` role by default.
-- **Rate limit.** Exports SHALL be limited to 10 per user per hour (`security.backup.export_rate_limit`), counted per user and not per IP. Over the limit the response SHALL be `429 Too Many Requests`. The permission checks SHALL run first, so a refused caller sees `403`, never `429`, and spends no quota.
-- **Restore signature.** A backup manifest SHALL carry `detached_signature_b64`, a base64url Ed25519 signature over the manifest's canonical bytes (the manifest JSON with that field set to `null`). `security.backup.verify_key` SHALL hold the base64url-encoded 32-byte Ed25519 public key. A refused restore over HTTP SHALL answer `400` with `error` = `missing_manifest_signature` or `invalid_manifest_signature`, and the CLI SHALL exit `2`. Nothing SHALL override a configured key, and the CLI SHALL refuse `--skip-verify` alongside one. When no key is configured, restore SHALL be refused outside dev mode with `error` = `backup_verify_key_not_configured` over HTTP; the HTTP route SHALL have no override, the CLI SHALL accept `--allow-unsigned` as an explicit opt-in, and a `--dev` server SHALL restore with a warning. Both restore paths SHALL import from one private, unlinked copy of the archive, so the bytes imported are the bytes verified. `hearth backup create --sign-key <key.pem>` and `hearth backup sign` SHALL sign the canonical bytes, and `hearth backup keygen` SHALL generate a signing key.
-- **Watermark.** Every export call, whatever its outcome, SHALL emit a `RealmExportWatermarked` audit event before any export data is produced, with `action` `realm_export_watermarked`, `resource_type` `export`, `resource_id` a unique export UUID, `metadata.export_id` the same UUID, `metadata.export_type` `backup`, `users` or `audit`, and `metadata.realm_slug` when a realm filter was applied.
+- **Rate limit.** Exports SHALL be limited to 10 per user per hour (`security.backup.export_rate_limit`), counted per user or per backup token and not per IP, for the REST API and the admin console together. Over the limit the response SHALL be `429 Too Many Requests`. The checks of the caller's permissions SHALL run first, so a caller without them sees `403`, never `429`, and spends no quota. A `POST /admin/backup` that names a realm that the caller may not export SHALL answer `403` and SHALL count against the quota.
+- **Restore signature.** A backup manifest SHALL carry `detached_signature_b64`, a base64url Ed25519 signature over the manifest's canonical bytes (the manifest JSON without that field and without whitespace between its tokens). The check SHALL take these bytes from the text in the archive, so an archive that an earlier release of the same archive format signed SHALL verify, and a manifest with a member that was added, removed or changed after signing SHALL NOT, also when this release does not know the member. `security.backup.verify_key` SHALL hold the base64url-encoded 32-byte Ed25519 public key. A refused restore over HTTP SHALL answer `400` with `error` = `missing_manifest_signature` or `invalid_manifest_signature`, and the CLI SHALL exit `2`. Nothing SHALL override a configured key, and the CLI SHALL refuse `--skip-verify` alongside one. When no key is configured, restore SHALL be refused outside dev mode with `error` = `backup_verify_key_not_configured` over HTTP; the HTTP route SHALL have no override, the CLI SHALL accept `--allow-unsigned` as an explicit opt-in, and a `--dev` server SHALL restore with a warning. Both restore paths SHALL import from one private, unlinked copy of the archive, so the bytes imported are the bytes verified. `hearth backup create --sign-key <key.pem>` and `hearth backup sign` SHALL sign the canonical bytes, and `hearth backup keygen` SHALL generate a signing key.
+- **Watermark.** Every export that passes these checks SHALL emit a `RealmExportWatermarked` audit event before any export data is produced, with `action` `realm_export_watermarked`, `resource_type` `export`, `resource_id` a unique export UUID, `metadata.export_id` the same UUID, `metadata.export_type` `backup`, `users` or `audit`, and `metadata.realm_slug` when a realm filter was applied or the export comes from the admin console.
 
 | Control | Failure mode |
 |---------|--------------|
@@ -654,6 +652,14 @@ Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GE
 #### Scenario: Unsigned archive with a configured key
 - **WHEN** `security.backup.verify_key` is set and an archive without a signature is restored over HTTP
 - **THEN** the response is `400` with `error` = `missing_manifest_signature`
+
+#### Scenario: An archive that an earlier release signed
+- **WHEN** an archive that release 4.18.7 signed is restored with the matching verify key
+- **THEN** the signature verifies and the restore runs
+
+#### Scenario: A member added to a signed manifest
+- **WHEN** a member is added to the manifest of a signed archive, with any value and also one unknown to this release
+- **THEN** the restore is refused as `invalid_manifest_signature`
 
 ### Requirement: A-31 Federation JWT leeway
 The clock-skew leeway applied to an upstream OIDC ID token's `exp` and `nbf` SHALL be configurable per identity provider as `realms.<name>.federation.providers.<name>.leeway_seconds`, SHALL default to 60 seconds, and SHALL be capped at 300 seconds: a larger configured value SHALL be clamped to 300.
@@ -1634,3 +1640,57 @@ Every challenge by this guard SHALL write an `AbuseDetected` audit event with me
 - **WHEN** no CAPTCHA provider is configured and the gate is under pressure
 - **THEN** this guard allows every attempt
 - **AND** the admission gate sheds excess attempts as it does without this guard
+
+### Requirement: The end of a sign-in ends the apps opened from it
+When a sign-in ends because the user signs out, because the user or an administrator ends it, or because the limit of concurrent sessions evicts it, the sessions of all apps and devices that were approved in it SHALL end in the same write. Two cases take more than one write: more than 500 sessions, and sessions that open during each of the first attempts. An app that is being opened at that moment SHALL get no usable token. Ending the session of one app SHALL end only that session. When a session cannot be ended, the request SHALL answer with an error, and a retry SHALL end what is left.
+
+An idle or an absolute timeout ends each session by its own deadlines.
+
+#### Scenario: An administrator ends a sign-in
+- **WHEN** an administrator ends the browser session of a user who opened two apps from it
+- **THEN** the refresh tokens of both apps are refused
+
+#### Scenario: One app is ended
+- **WHEN** a user ends the session of one app
+- **THEN** the browser session and the other apps stay valid
+
+#### Scenario: The sign-out cannot be stored
+- **WHEN** a user signs out and the write fails
+- **THEN** the page answers with an error, the browser keeps its session cookie, and a second sign-out ends the session and its apps
+
+### Requirement: A new sign-in replaces the one in the same browser
+When the same user signs in again in a browser that still holds a live session, the new sign-in SHALL replace the old one, and the app sessions opened from the old one SHALL belong to the new one. When another user signs in, or the same person signs in to another realm, the old sign-in SHALL end with its apps. The old sign-in SHALL stay as it is until all steps of the new one are done, required actions included.
+
+This SHALL also hold when the old sign-in has run out but an app opened from it is still signed in, and when the browser sends a sign-in that another one has already replaced: the sign-in that is current in that browser then takes its place. A new sign-in SHALL close a required action that is still open in the same browser.
+
+When an app or a device approval needs a second factor that the user holds and the realm offers, and the sign-in did not prove it, Hearth SHALL end the browser session, so that the next request asks for a sign-in, and SHALL keep the other apps signed in. A request with `prompt=none` SHALL leave the browser session as it is.
+
+#### Scenario: The user confirms a sign-in
+- **WHEN** a user opened an app and signs in again in the same browser
+- **THEN** the app stays signed in
+- **AND** a later sign-out ends it
+
+#### Scenario: Another user signs in
+- **WHEN** another user signs in in the same browser
+- **THEN** the apps that the first user opened from it are signed out
+
+#### Scenario: The sign-in ran out before the app
+- **WHEN** a sign-in has run out, an app opened from it is still signed in, and another user signs in in the same browser
+- **THEN** the app is signed out
+
+#### Scenario: The sign-in page is sent twice
+- **WHEN** a browser sends the sign-in page twice with the same old sign-in, and the user signs out afterwards
+- **THEN** the apps of the old sign-in are signed out
+
+#### Scenario: A required action in another tab
+- **WHEN** one user has a required action open in one tab and another user signs in in a second tab
+- **THEN** the first tab signs nobody in, and the browser stays with the second user
+
+#### Scenario: A sign-in that is not finished
+- **WHEN** a user who is signed in starts another sign-in in the same browser and has not yet done its required action
+- **THEN** the old sign-in and its apps stay signed in
+
+#### Scenario: An app needs a second factor
+- **WHEN** a user who holds a second factor signed in without it and opens an app that needs one
+- **THEN** the browser session ends, and the apps opened from it stay signed in
+
