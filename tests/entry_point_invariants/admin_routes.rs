@@ -38,7 +38,7 @@ const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
     "POST /v1/approval-requests/{id}/deny",
 ];
 
-const ADMIN_BODIES: [(&str, &str); 32] = [
+const ADMIN_BODIES: [(&str, &str); 35] = [
     (
         "POST /admin/realms/{id}/move-users",
         r#"{"destination":"00000000-0000-0000-0000-0000000000ff"}"#,
@@ -63,6 +63,18 @@ const ADMIN_BODIES: [(&str, &str); 32] = [
     (
         "POST /admin/organizations",
         r#"{"slug":"acme","display_name":"Acme"}"#,
+    ),
+    (
+        "POST /admin/organizations/{id}/members",
+        r#"{"user_id":"00000000-0000-0000-0000-0000000000ff","role":"member"}"#,
+    ),
+    (
+        "PATCH /admin/organizations/{id}/members/{user_id}",
+        r#"{"role":"admin"}"#,
+    ),
+    (
+        "POST /admin/organizations/{id}/invitations",
+        r#"{"email":"invited@example.com","role":"member"}"#,
     ),
     (
         "POST /admin/organizations/{id}/members/{user_id}/roles",

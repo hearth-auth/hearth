@@ -46,6 +46,9 @@ class V1OAuthClientNormalizer implements DenormalizerInterface, NormalizerInterf
         if (\array_key_exists('require_pkce', $data) && \is_int($data['require_pkce'])) {
             $data['require_pkce'] = (bool) $data['require_pkce'];
         }
+        if (\array_key_exists('require_consent', $data) && \is_int($data['require_consent'])) {
+            $data['require_consent'] = (bool) $data['require_consent'];
+        }
         if (\array_key_exists('client_id', $data) && $data['client_id'] !== null) {
             $object->setClientId($data['client_id']);
             unset($data['client_id']);
@@ -142,9 +145,73 @@ class V1OAuthClientNormalizer implements DenormalizerInterface, NormalizerInterf
             $object->setRequirePkce(null);
             unset($data['require_pkce']);
         }
-        foreach ($data as $key => $value_2) {
+        if (\array_key_exists('trust_level', $data) && $data['trust_level'] !== null) {
+            $object->setTrustLevel($data['trust_level']);
+            unset($data['trust_level']);
+        }
+        elseif (\array_key_exists('trust_level', $data) && $data['trust_level'] === null) {
+            $object->setTrustLevel(null);
+            unset($data['trust_level']);
+        }
+        if (\array_key_exists('require_consent', $data) && $data['require_consent'] !== null) {
+            $object->setRequireConsent($data['require_consent']);
+            unset($data['require_consent']);
+        }
+        elseif (\array_key_exists('require_consent', $data) && $data['require_consent'] === null) {
+            $object->setRequireConsent(null);
+            unset($data['require_consent']);
+        }
+        if (\array_key_exists('backchannel_logout_uri', $data) && $data['backchannel_logout_uri'] !== null) {
+            $object->setBackchannelLogoutUri($data['backchannel_logout_uri']);
+            unset($data['backchannel_logout_uri']);
+        }
+        elseif (\array_key_exists('backchannel_logout_uri', $data) && $data['backchannel_logout_uri'] === null) {
+            $object->setBackchannelLogoutUri(null);
+            unset($data['backchannel_logout_uri']);
+        }
+        if (\array_key_exists('frontchannel_logout_uri', $data) && $data['frontchannel_logout_uri'] !== null) {
+            $object->setFrontchannelLogoutUri($data['frontchannel_logout_uri']);
+            unset($data['frontchannel_logout_uri']);
+        }
+        elseif (\array_key_exists('frontchannel_logout_uri', $data) && $data['frontchannel_logout_uri'] === null) {
+            $object->setFrontchannelLogoutUri(null);
+            unset($data['frontchannel_logout_uri']);
+        }
+        if (\array_key_exists('post_logout_redirect_uris', $data) && $data['post_logout_redirect_uris'] !== null) {
+            $values_2 = [];
+            foreach ($data['post_logout_redirect_uris'] as $value_2) {
+                $values_2[] = $value_2;
+            }
+            $object->setPostLogoutRedirectUris($values_2);
+            unset($data['post_logout_redirect_uris']);
+        }
+        elseif (\array_key_exists('post_logout_redirect_uris', $data) && $data['post_logout_redirect_uris'] === null) {
+            $object->setPostLogoutRedirectUris(null);
+            unset($data['post_logout_redirect_uris']);
+        }
+        if (\array_key_exists('slug', $data) && $data['slug'] !== null) {
+            $object->setSlug($data['slug']);
+            unset($data['slug']);
+        }
+        elseif (\array_key_exists('slug', $data) && $data['slug'] === null) {
+            $object->setSlug(null);
+            unset($data['slug']);
+        }
+        if (\array_key_exists('declared_scopes', $data) && $data['declared_scopes'] !== null) {
+            $values_3 = [];
+            foreach ($data['declared_scopes'] as $value_3) {
+                $values_3[] = $value_3;
+            }
+            $object->setDeclaredScopes($values_3);
+            unset($data['declared_scopes']);
+        }
+        elseif (\array_key_exists('declared_scopes', $data) && $data['declared_scopes'] === null) {
+            $object->setDeclaredScopes(null);
+            unset($data['declared_scopes']);
+        }
+        foreach ($data as $key => $value_4) {
             if (preg_match('/.*/', (string) $key)) {
-                $object[$key] = $value_2;
+                $object[$key] = $value_4;
             }
         }
         return $object;
@@ -193,9 +260,38 @@ class V1OAuthClientNormalizer implements DenormalizerInterface, NormalizerInterf
         if ($data->isInitialized('requirePkce') && null !== $data->getRequirePkce()) {
             $dataArray['require_pkce'] = $data->getRequirePkce();
         }
-        foreach ($data->additionalPropertyEntries() as $key => $value_2) {
+        if ($data->isInitialized('trustLevel') && null !== $data->getTrustLevel()) {
+            $dataArray['trust_level'] = $data->getTrustLevel();
+        }
+        if ($data->isInitialized('requireConsent') && null !== $data->getRequireConsent()) {
+            $dataArray['require_consent'] = $data->getRequireConsent();
+        }
+        if ($data->isInitialized('backchannelLogoutUri') && null !== $data->getBackchannelLogoutUri()) {
+            $dataArray['backchannel_logout_uri'] = $data->getBackchannelLogoutUri();
+        }
+        if ($data->isInitialized('frontchannelLogoutUri') && null !== $data->getFrontchannelLogoutUri()) {
+            $dataArray['frontchannel_logout_uri'] = $data->getFrontchannelLogoutUri();
+        }
+        if ($data->isInitialized('postLogoutRedirectUris') && null !== $data->getPostLogoutRedirectUris()) {
+            $values_2 = [];
+            foreach ($data->getPostLogoutRedirectUris() as $value_2) {
+                $values_2[] = $value_2;
+            }
+            $dataArray['post_logout_redirect_uris'] = $values_2;
+        }
+        if ($data->isInitialized('slug') && null !== $data->getSlug()) {
+            $dataArray['slug'] = $data->getSlug();
+        }
+        if ($data->isInitialized('declaredScopes') && null !== $data->getDeclaredScopes()) {
+            $values_3 = [];
+            foreach ($data->getDeclaredScopes() as $value_3) {
+                $values_3[] = $value_3;
+            }
+            $dataArray['declared_scopes'] = $values_3;
+        }
+        foreach ($data->additionalPropertyEntries() as $key => $value_4) {
             if (preg_match('/.*/', (string) $key)) {
-                $dataArray[$key] = $value_2;
+                $dataArray[$key] = $value_4;
             }
         }
         return $dataArray;

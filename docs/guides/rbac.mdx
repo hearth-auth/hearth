@@ -54,7 +54,6 @@ Permissions can be realm-scoped (apply everywhere in a realm) or org-scoped (app
 
 | Item | Limit |
 |------|-------|
-| Permissions per role | 500 |
 | Roles per user (direct) | 50 |
 | Groups per user | 50 |
 | Roles per group | 50 |
@@ -72,7 +71,7 @@ curl -X POST http://127.0.0.1:8420/admin/roles \
   -H "Content-Type: application/json" \
   -d '{
     "name": "docs-editor",
-    "display_name": "Docs Editor",
+    "description": "Can read and edit documents",
     "permissions": ["docs.view", "docs.edit"]
   }'
 ```
@@ -86,7 +85,7 @@ curl -X PATCH http://127.0.0.1:8420/admin/roles/<role-id> \
   -d '{"parent_roles": ["<viewer-role-id>"]}'
 ```
 
-The `docs-admin` role will now include all permissions from `docs-viewer` plus any permissions configured directly on `docs-admin`. Inheritance is transitive and de-duplicated.
+The role now includes all permissions of its parent plus the permissions configured directly on it. Inheritance is transitive and de-duplicated.
 
 ### 3. Create a group
 
@@ -94,7 +93,7 @@ The `docs-admin` role will now include all permissions from `docs-viewer` plus a
 curl -X POST http://127.0.0.1:8420/admin/groups \
   -H "$HEARTH_ADMIN" -H "$REALM" \
   -H "Content-Type: application/json" \
-  -d '{"name": "docs-team", "display_name": "Docs Team"}'
+  -d '{"name": "Docs Team", "slug": "docs-team"}'
 ```
 
 ### 4. Add a user to a group
@@ -103,8 +102,10 @@ curl -X POST http://127.0.0.1:8420/admin/groups \
 curl -X POST http://127.0.0.1:8420/admin/groups/<group-id>/members \
   -H "$HEARTH_ADMIN" -H "$REALM" \
   -H "Content-Type: application/json" \
-  -d '{"user_id": "<user-id>"}'
+  -d '{"type": "user", "id": "<user-id>"}'
 ```
+
+To put a group inside another group, send `{"type": "group", "id": "<group-id>"}`. The user or group must exist: otherwise the answer is `404`.
 
 ### 5. Assign a role to a user or group
 
@@ -131,12 +132,33 @@ curl -X POST http://127.0.0.1:8420/admin/users/<user-id>/roles \
   }'
 ```
 
+A role has a `scope_kind` that says where it may be assigned. The default is `realm`:
+
+| `scope_kind` | Without `org_id` | With `org_id` |
+|---|---|---|
+| `realm` | yes | refused with `400` |
+| `organization` | refused with `400` | yes |
+| `any` | yes | yes |
+
+So give `"scope_kind": "organization"` or `"any"` when you create a role for the last example. The same rule holds for groups, for the Admin console, for imports of users and for `hearth.yaml`.
+
+The rule looks at the role that you assign, not at its parents. A `realm` role with the parent `org.owner` gives the permissions of `org.owner` in the whole realm.
+
 ### 6. Remove an assignment
 
+Every assignment has its own ID. The answer of the assign call holds it, and the list shows it:
+
 ```bash
-curl -X DELETE http://127.0.0.1:8420/admin/users/<user-id>/roles/<role-id> \
+curl http://127.0.0.1:8420/admin/users/<user-id>/roles \
+  -H "$HEARTH_ADMIN" -H "$REALM"
+
+curl -X DELETE http://127.0.0.1:8420/admin/assignments/<assignment-id> \
   -H "$HEARTH_ADMIN" -H "$REALM"
 ```
+
+### Built-in roles
+
+Hearth creates `realm.admin`, `org.owner`, `org.admin`, `org.member` and the other built-in roles in every realm. You can give a built-in role more permissions, parents or another description. A request that takes away a permission it was made with, renames it, changes its `scope_kind` or deletes it is refused with `409` and the code `built_in_role`.
 
 ## Checking effective permissions
 

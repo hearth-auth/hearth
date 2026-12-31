@@ -178,6 +178,7 @@ fn the_holders_over_a_token_limit_are_counted_for_each_way_to_hold_a_role() {
                     name: name.to_string(),
                     permissions: permissions.to_vec(),
                     parent_roles: parents,
+                    scope_kind: RoleScopeKind::Any,
                     ..CreateRoleRequest::default()
                 },
             )

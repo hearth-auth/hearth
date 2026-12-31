@@ -22,6 +22,8 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminAddGroupMemberRequest::class => \Hearth\Generated\Admin\Normalizer\AdminAddGroupMemberRequestNormalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminAddOrganizationMemberRequest::class => \Hearth\Generated\Admin\Normalizer\AdminAddOrganizationMemberRequestNormalizer::class,
+        
         \Hearth\Generated\Admin\Model\AdminAssignRoleRequest::class => \Hearth\Generated\Admin\Normalizer\AdminAssignRoleRequestNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminAssignmentScope::class => \Hearth\Generated\Admin\Normalizer\AdminAssignmentScopeNormalizer::class,
@@ -42,6 +44,8 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminCreateGroupRequest::class => \Hearth\Generated\Admin\Normalizer\AdminCreateGroupRequestNormalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminCreateOrganizationInvitationRequest::class => \Hearth\Generated\Admin\Normalizer\AdminCreateOrganizationInvitationRequestNormalizer::class,
+        
         \Hearth\Generated\Admin\Model\AdminCreateOrganizationRequest::class => \Hearth\Generated\Admin\Normalizer\AdminCreateOrganizationRequestNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminCreateRoleRequest::class => \Hearth\Generated\Admin\Normalizer\AdminCreateRoleRequestNormalizer::class,
@@ -60,6 +64,14 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminOrganization::class => \Hearth\Generated\Admin\Normalizer\AdminOrganizationNormalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminOrganizationInvitation::class => \Hearth\Generated\Admin\Normalizer\AdminOrganizationInvitationNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminOrganizationInvitationPage::class => \Hearth\Generated\Admin\Normalizer\AdminOrganizationInvitationPageNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminOrganizationMember::class => \Hearth\Generated\Admin\Normalizer\AdminOrganizationMemberNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminOrganizationMemberPage::class => \Hearth\Generated\Admin\Normalizer\AdminOrganizationMemberPageNormalizer::class,
+        
         \Hearth\Generated\Admin\Model\AdminOrganizationPage::class => \Hearth\Generated\Admin\Normalizer\AdminOrganizationPageNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminRole::class => \Hearth\Generated\Admin\Normalizer\AdminRoleNormalizer::class,
@@ -75,6 +87,8 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         \Hearth\Generated\Admin\Model\AdminSubject::class => \Hearth\Generated\Admin\Normalizer\AdminSubjectNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminUpdateGroupRequest::class => \Hearth\Generated\Admin\Normalizer\AdminUpdateGroupRequestNormalizer::class,
+        
+        \Hearth\Generated\Admin\Model\AdminUpdateOrganizationMemberRequest::class => \Hearth\Generated\Admin\Normalizer\AdminUpdateOrganizationMemberRequestNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminUpdateOrganizationRequest::class => \Hearth\Generated\Admin\Normalizer\AdminUpdateOrganizationRequestNormalizer::class,
         

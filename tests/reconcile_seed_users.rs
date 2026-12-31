@@ -30,6 +30,7 @@ async fn seed_users_created_with_active_status_and_roles() {
         password: "S33dP@ssword!".to_string(),
         roles: vec!["realm.admin".to_string()],
         email_verified: true,
+        attributes: [("team".to_string(), "ops".to_string())].into(),
     }];
 
     let config = config_with_seed_users("acme", seed_users);
@@ -46,6 +47,7 @@ async fn seed_users_created_with_active_status_and_roles() {
         .expect("seed user must be created");
 
     assert_eq!(user.display_name(), "Alice Seed");
+    assert_eq!(user.attributes()["team"], "ops");
     assert_eq!(
         user.status(),
         UserStatus::Active,
@@ -77,6 +79,7 @@ async fn reconcile_seed_users_is_idempotent() {
         password: "S33dP@ssword!".to_string(),
         roles: vec!["realm.admin".to_string()],
         email_verified: true,
+        attributes: std::collections::BTreeMap::default(),
     }];
 
     let config = config_with_seed_users("idempotent", seed_users);
@@ -113,6 +116,7 @@ async fn invalid_role_name_does_not_abort_reconcile() {
         password: "S33dP@ssword!".to_string(),
         roles: vec!["nonexistent.role.xyz".to_string()],
         email_verified: true,
+        attributes: std::collections::BTreeMap::default(),
     }];
 
     let config = config_with_seed_users("warn-realm", seed_users);

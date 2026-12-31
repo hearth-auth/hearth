@@ -15,9 +15,7 @@ use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
     EmbeddedIdentityEngine, IdentityConfig, UserStatus,
 };
-use hearth::rbac::{
-    prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject, UpdateRoleRequest,
-};
+use hearth::rbac::{prelude::*, AssignRoleRequest, EmbeddedRbacEngine, Scope, Subject};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 use serde_json::json;
 
@@ -665,14 +663,11 @@ fn admin_create_leaves_no_account_when_the_admin_role_gives_nothing() {
     {
         let e = open(&data_dir);
         let role = e.rbac.get_role_by_name(&sys, "realm.admin");
-        let role = role.expect("read").expect("role").id;
-        let empty = UpdateRoleRequest {
-            permissions: Some(Vec::new()),
-            ..UpdateRoleRequest::default()
-        };
+        let mut role = role.expect("read").expect("role");
+        role.permissions.clear();
         e.rbac
-            .update_role(&sys, &role, &empty)
-            .expect("empty the role");
+            .import_role(&sys, &role, true)
+            .expect("a role that an earlier version emptied");
     }
     let run = create(
         &write_config(dir.path(), &data_dir),
