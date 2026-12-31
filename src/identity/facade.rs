@@ -28,8 +28,8 @@ use super::{
     TokenExchangeRequest, TokenIntrospectionRequest, TokenIssuanceContext, TokenPair,
     TokenRevocationRequest, TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest,
     UpdateRealmRequest, UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest,
-    UpdateWebhookRequest, User, UserId, UserInfoResponse, UserStatus, VerificationOrigin,
-    WebAuthnAuthResult, WebAuthnCredentialInfo, Webhook, WebhookId,
+    UpdateWebhookRequest, User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult,
+    WebAuthnCredentialInfo, Webhook, WebhookId,
 };
 use crate::storage::Precondition;
 
@@ -37,6 +37,7 @@ use crate::storage::Precondition;
 mod calls;
 mod carried;
 mod construct;
+mod hashing;
 mod off_thread;
 use carried::Carried;
 pub(super) use off_thread::off_thread;
@@ -1412,55 +1413,7 @@ identity_facade! {
         ) -> Result<CrossRealmMigrationReport, IdentityError>;
         fn realm_move_history() -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
     }
-    hashing {
-        fn create_user_with_password(
-            realm_id: &RealmId,
-            request: &CreateUserRequest,
-            password: CleartextPassword,
-            status: UserStatus,
-        ) -> Result<User, IdentityError>;
-        fn set_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn verify_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<bool, IdentityError>;
-        fn verify_password_from_known_device(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-            known_since: Timestamp,
-        ) -> Result<bool, IdentityError>;
-        fn verify_totp_enrollment(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            code: &str,
-        ) -> Result<(), IdentityError>;
-        fn verify_recovery_code(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            code: &str,
-        ) -> Result<(), IdentityError>;
-        fn check_new_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn confirm_totp_replacement(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            access_generation: uuid::Uuid,
-            code: &str,
-        ) -> Result<uuid::Uuid, IdentityError>;
-        fn regenerate_recovery_codes(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<Vec<String>, IdentityError>;
-    }
+    hashing {}
     infallible {
         fn login_lockout_remaining(
             realm_id: &RealmId,

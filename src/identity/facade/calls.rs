@@ -124,7 +124,7 @@ macro_rules! identity_facade {
         }
 
         #[cfg(test)]
-        const FACADE_METHODS: &[&str] = &[
+        pub(super) const FACADE_METHODS: &[&str] = &[
             $(stringify!($hot),)*
             $(stringify!($name),)*
             $(stringify!($hash),)*
