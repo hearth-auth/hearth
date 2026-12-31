@@ -287,6 +287,7 @@ impl EmbeddedIdentityEngine {
     fn clear_rows_of(&self, realm_id: &RealmId, user: &User) -> Result<Made<()>, IdentityError> {
         let cascaded = self.cascade_user_rows(realm_id, user.id())?;
         let withdrawn = self.withdraw_invitations_to(realm_id, user.email())?;
+        self.delete_invitations_to(realm_id, user.email())?;
         self.delete_links_to(realm_id, user)?;
         Ok(cascaded.map(drop).and(withdrawn.finish()))
     }

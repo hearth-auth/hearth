@@ -2,7 +2,9 @@
 
 ## Purpose
 Token exchange (RFC 8693), scope attenuation across delegation, agent authority tokens (AATs), and the delegation chain.
+
 ## Requirements
+
 ### Requirement: A delegated token names both principals
 A token issued by token exchange MUST encode both the delegating principal and the acting principal. Its `sub` SHALL be the subject token's `sub`. The token MUST carry the `act` (actor) claim of RFC 8693 §4.1. The `act` claim MUST be a JSON object that contains at least `sub`, the acting principal. The `act` claim MAY be nested for multi-hop delegation chains.
 
@@ -309,3 +311,9 @@ After a user revokes a delegation, an exchange of the same subject token by the 
 - **WHEN** a user revokes a delegation and the actor exchanges the same subject token again
 - **THEN** the exchange is refused with `invalid_grant`
 
+### Requirement: A revoked delegation stays revoked
+A revoked delegation SHALL be kept until the subject token it was made from has expired. Until then, the server SHALL refuse a token exchange by the same actor with that subject token.
+
+#### Scenario: Exchange after the delegated token expired
+- **WHEN** a user revoked a delegation, the delegated token has expired, and the actor exchanges the same subject token again
+- **THEN** the server refuses with `invalid_grant`

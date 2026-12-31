@@ -297,6 +297,57 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         .unwrap_or_else(|| Err(Self::no_result()))
     }
 
+    fn preview_records(
+        &self,
+        realm_id: &RealmId,
+        records: RbacImportRecords<'_>,
+        overwrite: bool,
+    ) -> Vec<Result<ImportOutcome, RbacError>> {
+        let keys: Vec<Vec<u8>> = match records {
+            RbacImportRecords::Permissions(records) => records
+                .iter()
+                .map(|r| keys::encode_permission(realm_id, r.name.as_str()))
+                .collect(),
+            RbacImportRecords::Roles(roles) => {
+                roles.iter().map(|r| keys::encode_role(&r.id)).collect()
+            }
+            RbacImportRecords::Scopes(scopes) => scopes
+                .iter()
+                .map(|s| keys::encode_scope(realm_id, &s.name))
+                .collect(),
+            RbacImportRecords::Groups(groups) => {
+                groups.iter().map(|g| keys::encode_group(&g.id)).collect()
+            }
+            RbacImportRecords::Assignments(assignments) => assignments
+                .iter()
+                .map(|a| keys::encode_assignment(&a.id))
+                .collect(),
+            RbacImportRecords::GroupMemberships(edges) => edges
+                .iter()
+                .map(|e| keys::encode_gm_forward(&e.group_id, &e.member))
+                .collect(),
+            RbacImportRecords::UserPermissions(grants) => grants
+                .iter()
+                .map(|g| {
+                    let permission = g.permission.as_str();
+                    keys::encode_user_permission(realm_id, &g.user_id, &g.scope, permission)
+                })
+                .collect(),
+            RbacImportRecords::OrganizationRoles(grants) => {
+                return grants
+                    .iter()
+                    .map(|grant| self.preview_organization_role(realm_id, grant, overwrite))
+                    .collect();
+            }
+        };
+        keys.iter()
+            .map(|key| match self.store.get(realm_id, key)? {
+                Some(_) if !overwrite => Ok(ImportOutcome::Skipped),
+                row => Ok(Self::outcome(row.is_some())),
+            })
+            .collect()
+    }
+
     fn import_records(
         &self,
         realm_id: &RealmId,
@@ -304,6 +355,18 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
         overwrite: bool,
     ) -> Vec<Result<ImportOutcome, RbacError>> {
         match records {
+            RbacImportRecords::Permissions(records) => records
+                .iter()
+                .map(|record| self.import_permission(realm_id, record, overwrite))
+                .collect(),
+            RbacImportRecords::Roles(roles) => roles
+                .iter()
+                .map(|role| self.import_role(realm_id, role, overwrite))
+                .collect(),
+            RbacImportRecords::Scopes(scopes) => scopes
+                .iter()
+                .map(|scope| self.import_scope(realm_id, scope, overwrite))
+                .collect(),
             RbacImportRecords::Groups(groups) => {
                 self.store.import_staged(realm_id, groups, |group| {
                     self.stage_group(realm_id, group, overwrite)
@@ -335,6 +398,38 @@ impl RbacRecordEngine for EmbeddedRbacEngine {
 }
 
 impl EmbeddedRbacEngine {
+    fn preview_organization_role(
+        &self,
+        realm_id: &RealmId,
+        grant: &OrganizationRoleGrant,
+        overwrite: bool,
+    ) -> Result<ImportOutcome, RbacError> {
+        let name = &grant.role_name;
+        let key = keys::encode_org_extra_role(realm_id, &grant.org_id, &grant.user_id, name);
+        let exists = self.store.get(realm_id, &key)?.is_some();
+        if exists && !overwrite {
+            return Ok(ImportOutcome::Skipped);
+        }
+        let Some(role_id) = &grant.role_id else {
+            return Err(RbacError::RoleNotFound);
+        };
+        let gets_the_name = match self.load_role_id_by_name(realm_id, name)? {
+            Some(holder) => holder == *role_id,
+            None => {
+                overwrite
+                    || self
+                        .store
+                        .get(realm_id, &keys::encode_role(role_id))?
+                        .is_none()
+            }
+        };
+        if gets_the_name {
+            Ok(Self::outcome(exists))
+        } else {
+            Err(RbacError::RoleNotFound)
+        }
+    }
+
     fn import_definition(
         &self,
         realm_id: &RealmId,

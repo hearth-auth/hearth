@@ -22,8 +22,8 @@ use super::{
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
+    RevocationExport, ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session,
+    SessionContext, SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
@@ -164,7 +164,7 @@ identity_facade! {
             user_id: &UserId,
             request: &UpdateScimUserRequest,
             turn: Option<&crate::rbac::OperatorTurn>,
-        ) -> Result<User, IdentityError>;
+        ) -> Result<ScimUserChange, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn update_user_in_turn(
             realm_id: &RealmId,
@@ -1237,7 +1237,8 @@ identity_facade! {
         fn import_realm_saml_key(
             realm_id: &RealmId,
             plaintext_json: &[u8],
-        ) -> Result<(), IdentityError>;
+            overwrite: bool,
+        ) -> Result<ImportOutcome, IdentityError>;
         fn import_scim_mapping(
             realm_id: &RealmId,
             mapping: &ScimMappingExport,

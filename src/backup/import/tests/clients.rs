@@ -20,7 +20,7 @@ fn restore_client_line(line: &serde_json::Value) -> (TestRig, RealmId, ClientId,
     );
     let mut report = ImportReport::default();
     let client = serde_json::from_value(line.clone()).expect("parse client line");
-    importer.import_client_line(client, &realm, &opts_with_passphrase(), &mut report);
+    importer.import_client_line(client, &realm, &opts_with_passphrase(), false, &mut report);
     (rig, realm, cid, report)
 }
 
@@ -130,7 +130,7 @@ fn restore_client_line_into(
     );
     let mut report = ImportReport::default();
     let client = serde_json::from_value(line.clone()).expect("parse client line");
-    importer.import_client_line(client, realm, opts, &mut report);
+    importer.import_client_line(client, realm, opts, false, &mut report);
     report
 }
 

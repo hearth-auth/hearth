@@ -125,8 +125,8 @@ Do **not** use `--dev` in production.
 | *(none)* | User record imported, no credential stored | Must reset password |
 
 Users who need to reset their password receive the standard Hearth
-"Set your password" email flow triggered by `POST /admin/realms/<realm-id>/users/<user-id>/send-setup-email`
-or by the admin UI.
+"Set your password" email flow triggered by `POST /admin/users/<user-id>/password-email`
+(with the realm in the `X-Realm-ID` header) or by the admin UI.
 
 > **Security note:** Users without importable credentials (PBKDF2-SHA512, bcrypt, or
 > no credential) are imported as active accounts with no stored password. They cannot

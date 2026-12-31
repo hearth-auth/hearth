@@ -142,28 +142,30 @@ fn simulation_power_loss_at_every_change_keeps_acknowledged_writes() {
     }
 }
 
-#[test]
-fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes() {
-    let torn = tempfile::tempdir().expect("tempdir");
-    let realm = RealmId::generate();
-    let keys: Vec<String> = (0u8..5).map(|i| format!("key-{i}")).collect();
-    {
-        let engine = EmbeddedStorageEngine::open(config(torn.path())).expect("open");
-        for key in &keys {
-            engine.put(&realm, key.as_bytes(), b"value").expect("put");
+fn store_with_a_flushed_and_an_unflushed_half(dir: &Path, realm: &RealmId) -> Vec<String> {
+    let keys: Vec<String> = (0u8..6).map(|i| format!("key-{i}")).collect();
+    let engine = EmbeddedStorageEngine::open(config(dir)).expect("open");
+    for (i, key) in keys.iter().enumerate() {
+        if i == keys.len() / 2 {
+            engine.flush_memtable().expect("flush");
         }
+        engine.put(realm, key.as_bytes(), b"value").expect("put");
     }
-    let log = torn.path().join("hearth.wal");
-    let mut bytes = std::fs::read(&log).expect("read the log");
-    bytes.extend_from_slice(b"half a record");
-    std::fs::write(&log, bytes).expect("tear the log");
+    keys
+}
 
+fn assert_no_power_loss_during_a_start_loses_a_row(
+    store: &Path,
+    realm: &RealmId,
+    keys: &[String],
+    starts_cut_in_a_row: usize,
+) {
     for unsynced in MODES {
         let mut started = false;
         let mut cuts = 0;
         while !started {
             let dir = tempfile::tempdir().expect("tempdir");
-            for entry in std::fs::read_dir(torn.path()).expect("read dir") {
+            for entry in std::fs::read_dir(store).expect("read dir") {
                 let entry = entry.expect("entry");
                 std::fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("copy");
             }
@@ -174,29 +176,107 @@ fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes(
                 config(dir.path()),
                 Arc::clone(&fs) as Arc<dyn Fs>,
             )
-            .and_then(|engine| engine.put(&realm, b"after", b"value"))
+            .and_then(|engine| engine.put(realm, b"after", b"value"))
             .is_ok();
 
             let disk = disk_after(&fs);
+            if !started && starts_cut_in_a_row > 1 {
+                assert_no_power_loss_during_a_start_loses_a_row(
+                    disk.path(),
+                    realm,
+                    keys,
+                    starts_cut_in_a_row - 1,
+                );
+            }
             let engine = EmbeddedStorageEngine::open(config(disk.path()))
                 .unwrap_or_else(|e| panic!("{unsynced:?}, cut {cuts}: no start: {e}"));
-            for key in &keys {
+            for key in keys {
                 assert_eq!(
-                    engine.get(&realm, key.as_bytes()).expect("get"),
+                    engine.get(realm, key.as_bytes()).expect("get"),
                     Some(b"value".to_vec()),
                     "{unsynced:?}, cut {cuts}: {key}"
                 );
             }
             if started {
                 assert_eq!(
-                    engine.get(&realm, b"after").expect("get"),
+                    engine.get(realm, b"after").expect("get"),
                     Some(b"value".to_vec()),
-                    "{unsynced:?}, cut {cuts}: the write after the repair"
+                    "{unsynced:?}, cut {cuts}: the write after the start"
                 );
             }
             cuts += 1;
         }
-        assert!(cuts > 3, "the repair must change the disk, {cuts} cuts");
+        assert!(cuts > 3, "the start must change the disk, {cuts} cuts");
+    }
+}
+
+#[test]
+fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes() {
+    let torn = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let keys = store_with_a_flushed_and_an_unflushed_half(torn.path(), &realm);
+    let log = torn.path().join("hearth.wal");
+    let mut bytes = std::fs::read(&log).expect("read the log");
+    bytes.extend_from_slice(b"half a record");
+    std::fs::write(&log, bytes).expect("tear the log");
+
+    assert_no_power_loss_during_a_start_loses_a_row(torn.path(), &realm, &keys, 2);
+}
+
+#[test]
+fn simulation_power_loss_while_a_start_gives_the_log_a_new_key_keeps_acknowledged_writes() {
+    let store = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let keys = store_with_a_flushed_and_an_unflushed_half(store.path(), &realm);
+
+    assert_no_power_loss_during_a_start_loses_a_row(store.path(), &realm, &keys, 2);
+}
+
+#[test]
+fn simulation_power_loss_in_a_start_after_a_killed_start_keeps_acknowledged_writes() {
+    let store = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let keys = store_with_a_flushed_and_an_unflushed_half(store.path(), &realm);
+    let start = |dir: &Path, fs: &Arc<FaultFs>, changes| {
+        fs.config.reset();
+        fs.config.kill_after_ops(changes);
+        let _ = EmbeddedStorageEngine::open_with_fs(config(dir), Arc::clone(fs) as Arc<dyn Fs>);
+        !fs.config.killed()
+    };
+
+    for unsynced in MODES {
+        let mut killed_at = 0;
+        let mut first_started = false;
+        while !first_started {
+            let mut lost_at = 0;
+            let mut second_started = false;
+            while !second_started {
+                let dir = tempfile::tempdir().expect("tempdir");
+                for entry in std::fs::read_dir(store.path()).expect("read dir") {
+                    let entry = entry.expect("entry");
+                    std::fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("copy");
+                }
+                let fs = Arc::new(FaultFs::with_power_loss(unsynced));
+                fs.sync_dir(dir.path()).expect("take over the files");
+                first_started = start(dir.path(), &fs, killed_at);
+                second_started = start(dir.path(), &fs, lost_at);
+
+                let disk = disk_after(&fs);
+                let place = format!("{unsynced:?}, killed at {killed_at}, power lost at {lost_at}");
+                let engine = EmbeddedStorageEngine::open(config(disk.path()))
+                    .unwrap_or_else(|e| panic!("{place}: no start: {e}"));
+                for key in &keys {
+                    let row = engine.get(&realm, key.as_bytes()).expect("get");
+                    assert_eq!(row.as_deref(), Some(b"value".as_slice()), "{place}: {key}");
+                }
+                lost_at += 1;
+            }
+            killed_at += 1;
+        }
+        assert!(
+            killed_at > 10,
+            "the start must change the disk, {killed_at} cuts"
+        );
     }
 }
 

@@ -497,7 +497,7 @@
         },
         "responses": {
           "200": {
-            "description": "The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. A realm with refused records stays suspended when this restore created it."
+            "description": "The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. errors lists at most 1,000 records of one kind for each realm; errors_not_listed holds the number of the others. A realm with refused records stays suspended when this restore created it. With dry_run=true nothing is written, and the fields say what the restore would do; audit events are only counted."
           },
           "409": {
             "description": "A realm of the archive cannot be restored now: it is live, being deleted, already restored by this archive (mode=overwrite), or another restore of it runs. When a part of the archive was restored, the body holds the same fields as the 200 answer"
@@ -4191,6 +4191,42 @@
         }
       }
     },
+    "/realms/{realm_name}/scim/v2/ResourceTypes/{id}": {
+      "parameters": [
+        {
+          "name": "realm_name",
+          "in": "path",
+          "required": true,
+          "description": "The name of the realm to provision into. It selects the realm; no `X-Realm-ID` header is needed.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM resource type (realm path)",
+        "operationId": "scimRealmResourceType",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM resource type"
+          },
+          "404": {
+            "description": "No definition has this id"
+          }
+        }
+      }
+    },
     "/realms/{realm_name}/scim/v2/Schemas": {
       "parameters": [
         {
@@ -4212,6 +4248,42 @@
         "responses": {
           "200": {
             "description": "SCIM schema definitions"
+          }
+        }
+      }
+    },
+    "/realms/{realm_name}/scim/v2/Schemas/{id}": {
+      "parameters": [
+        {
+          "name": "realm_name",
+          "in": "path",
+          "required": true,
+          "description": "The name of the realm to provision into. It selects the realm; no `X-Realm-ID` header is needed.",
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM schema definition (realm path)",
+        "operationId": "scimRealmSchema",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM schema definition"
+          },
+          "404": {
+            "description": "No definition has this id"
           }
         }
       }
@@ -4558,6 +4630,33 @@
         }
       }
     },
+    "/scim/v2/ResourceTypes/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM resource type",
+        "operationId": "scimResourceType",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM resource type"
+          },
+          "404": {
+            "description": "No definition has this id"
+          }
+        }
+      }
+    },
     "/scim/v2/Schemas": {
       "get": {
         "summary": "SCIM Schemas",
@@ -4568,6 +4667,33 @@
         "responses": {
           "200": {
             "description": "SCIM schema definitions"
+          }
+        }
+      }
+    },
+    "/scim/v2/Schemas/{id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "One SCIM schema definition",
+        "operationId": "scimSchema",
+        "tags": [
+          "SCIM"
+        ],
+        "responses": {
+          "200": {
+            "description": "One SCIM schema definition"
+          },
+          "404": {
+            "description": "No definition has this id"
           }
         }
       }

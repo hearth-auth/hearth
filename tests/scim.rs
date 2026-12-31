@@ -167,7 +167,7 @@ async fn discovery_schemas_lists_user_and_group() {
         .unwrap();
     let (status, body) = send(&rig.app, req).await;
     assert_eq!(status, StatusCode::OK);
-    let arr = body.as_array().expect("array");
+    let arr = body["Resources"].as_array().expect("array");
     let ids: Vec<&str> = arr.iter().filter_map(|v| v["id"].as_str()).collect();
     assert!(ids.contains(&"urn:ietf:params:scim:schemas:core:2.0:User"));
     assert!(ids.contains(&"urn:ietf:params:scim:schemas:core:2.0:Group"));

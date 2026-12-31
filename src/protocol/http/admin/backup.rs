@@ -327,6 +327,13 @@ fn restore_response(result: RestoreResult, dry_run: bool) -> axum::response::Res
     }
 }
 
+#[derive(serde::Serialize)]
+struct NotListed<'a> {
+    realm: &'a str,
+    entity_type: &'a str,
+    count: u64,
+}
+
 fn restore_report(
     reports: &std::collections::HashMap<String, crate::backup::ImportReport>,
     dry_run: bool,
@@ -336,6 +343,7 @@ fn restore_report(
     let mut counts = serde_json::Map::new();
     let mut returned: Vec<serde_json::Value> = Vec::new();
     let mut errors: Vec<serde_json::Value> = Vec::new();
+    let mut errors_not_listed = Vec::new();
 
     for (slug, report) in reports {
         not_restored += report.errored();
@@ -365,6 +373,13 @@ fn restore_report(
                 "reason": conflict.reason,
             }));
         }
+        for (entity_type, count) in report.conflicts.not_listed() {
+            errors_not_listed.push(NotListed {
+                realm: slug,
+                entity_type,
+                count,
+            });
+        }
     }
 
     serde_json::json!({
@@ -373,6 +388,7 @@ fn restore_report(
         "counts": counts,
         "returned": returned,
         "errors": errors,
+        "errors_not_listed": errors_not_listed,
         "dry_run": dry_run,
     })
 }

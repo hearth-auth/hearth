@@ -465,6 +465,13 @@ impl StorageEngine for ClusterStorageAdapter {
         tokio::task::block_in_place(|| self.engine.inner.await_batch_durable(handle))
     }
 
+    fn await_writes_so_far(&self) -> Result<(), crate::storage::StorageError> {
+        if self.engine.raft.is_some() {
+            return Ok(());
+        }
+        tokio::task::block_in_place(|| self.engine.inner.await_writes_so_far())
+    }
+
     fn write_batch(
         &self,
         realm_id: &RealmId,

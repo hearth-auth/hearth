@@ -576,7 +576,10 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DelegationGrantNotFound);
         }
         if grant.revoked {
-            return Ok(());
+            return self
+                .storage
+                .await_writes_so_far()
+                .map_err(Self::storage_err);
         }
         self.revoke_delegation_tree(realm_id, grant, "self")
     }

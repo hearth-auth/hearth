@@ -4,8 +4,9 @@ use std::sync::Arc;
 use hearth::core::{RealmId, Timestamp};
 use hearth::storage::encryption;
 use hearth::storage::wal::{SyncMode, Wal, WalConfig, WalEntry, WalOperation};
+use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine, StorageError};
 
-use crate::FaultFs;
+use crate::{FaultFs, Unsynced};
 
 fn test_kek() -> (encryption::KeyEncryptionKey, encryption::KekId) {
     let mut kek_bytes = [0u8; 32];
@@ -108,4 +109,66 @@ fn simulation_every_write_syncs_once_per_append() {
         "EveryWrite must sync at least once per append; got {} syncs for 5 appends",
         after - before
     );
+}
+
+fn open_store(dir: &std::path::Path, fs: &Arc<FaultFs>) -> EmbeddedStorageEngine {
+    let mut config = StorageConfig::production(dir.to_path_buf(), 1 << 20, 1 << 20, 100);
+    config.dev_mode = true;
+    EmbeddedStorageEngine::open_with_fs(config, Arc::clone(fs) as Arc<dyn hearth::storage::Fs>)
+        .expect("open store")
+}
+
+fn row_after_power_loss(fs: &FaultFs, realm: &RealmId, key: &[u8]) -> Option<Vec<u8>> {
+    let disk = tempfile::tempdir().expect("tempdir");
+    fs.disk_after_power_loss(disk.path())
+        .expect("write the disk");
+    open_store(disk.path(), &Arc::new(FaultFs::new()))
+        .get(realm, key)
+        .expect("get")
+}
+
+#[test]
+fn simulation_a_row_of_another_writer_is_durable_after_a_wait_for_the_writes_so_far() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fs = Arc::new(FaultFs::with_power_loss(Unsynced::Lost));
+    let engine = open_store(dir.path(), &fs);
+    let realm = RealmId::generate();
+    let row = (b"status".to_vec(), b"revoked".to_vec());
+    drop(engine.enqueue_batch(&realm, &[row]).expect("enqueue"));
+    let seen = engine.get(&realm, b"status").expect("get");
+    assert_eq!(seen.as_deref(), Some(b"revoked".as_slice()));
+    assert_eq!(
+        row_after_power_loss(&fs, &realm, b"status"),
+        None,
+        "setup: the row that the reader saw is not on the disk yet"
+    );
+
+    engine.await_writes_so_far().expect("wait");
+
+    assert_eq!(
+        row_after_power_loss(&fs, &realm, b"status").as_deref(),
+        Some(b"revoked".as_slice())
+    );
+}
+
+#[test]
+fn simulation_a_wait_for_the_writes_so_far_fails_when_a_seen_row_did_not_reach_the_log() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fs = Arc::new(FaultFs::new());
+    let engine = open_store(dir.path(), &fs);
+    let realm = RealmId::generate();
+    engine.put(&realm, b"status", b"active").expect("put");
+    engine.await_writes_so_far().expect("a healthy log");
+    fs.config.arm_sync_failure();
+    engine
+        .put(&realm, b"status", b"revoked")
+        .expect_err("the sync fails");
+    let seen = engine.get(&realm, b"status").expect("get");
+    assert_eq!(seen.as_deref(), Some(b"revoked".as_slice()));
+
+    let error = engine
+        .await_writes_so_far()
+        .expect_err("the row that readers see is not in the log");
+
+    assert!(matches!(error, StorageError::Io(_)), "{error}");
 }
