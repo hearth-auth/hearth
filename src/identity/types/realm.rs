@@ -363,6 +363,7 @@ impl Realm {
         self.unfinished_restore = Some(restore);
         self.restored_from = None;
         self.status = RealmStatus::Suspended;
+        self.suspended_before_archive = false;
     }
 
     pub(crate) fn finish_restore(&mut self) {

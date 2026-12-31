@@ -96,7 +96,11 @@ impl EmbeddedIdentityEngine {
                 return Err(IdentityError::RealmRestoreLost);
             }
             realm.begin_restore(UnfinishedRestore {
-                status: stopped.status,
+                suspended_before_archive: stopped.was_suspended(),
+                status: match realm.status() {
+                    RealmStatus::Archived => RealmStatus::Archived,
+                    _ => stopped.status,
+                },
                 ..claimed.clone()
             });
             Ok(())
