@@ -216,7 +216,7 @@ tool only after a person approves each call.
    `/deny` and an own token. A holder of `hearth.agents.admin` can decide every request. A delegated
    token and an agent's own token cannot decide.
 3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). After the
-   approval the answer carries `capability_token`, valid for `capability_ttl_secs` after the decision
+   approval the answer carries the capability token in `capability_token.token`, valid for `capability_ttl_secs` after the decision
    (300 by default, at most 3600).
 4. The agent sends `POST /v1/tools/invoke` with the delegated token, the capability token in
    `X-Capability-Token`, and the same `tool`, `action` and `parameters`.
