@@ -377,6 +377,7 @@ For CLI tools or headless servers that need interactive user approval:
 const resp = await client.startDeviceFlow("openid");
 // resp.user_code          — display this to the user (e.g. "WDJB-MJHT")
 // resp.verification_uri   — URL the user visits to approve
+// resp.verification_uri_complete — the same page with the code filled in, for a QR code
 console.log(`Visit ${resp.verification_uri} and enter code: ${resp.user_code}`);
 
 // Poll until the user approves (or the device code expires)

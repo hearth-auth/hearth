@@ -1260,6 +1260,7 @@ pub struct DeviceAuthorizationResponse {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
+    pub verification_uri_complete: String,
     pub expires_in: i64,
     pub interval: i64,
 }
