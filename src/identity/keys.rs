@@ -441,6 +441,15 @@ pub(crate) fn parse_retiring_key_deadline(key_bytes: &[u8]) -> Option<u64> {
     parse_retiring_deadline_after(key_bytes, REALM_RETIRING_KEY_PREFIX)
 }
 
+pub(crate) fn parse_realm_of_retiring_key(key: &[u8]) -> Option<RealmId> {
+    let key = std::str::from_utf8(key).ok()?;
+    let rest = key
+        .strip_prefix(REALM_RETIRING_KEY_PREFIX)
+        .or_else(|| key.strip_prefix(REALM_ID_TOKEN_RSA_RETIRING_PREFIX))?;
+    let realm = uuid::Uuid::parse_str(rest.split_once(':')?.0);
+    realm.ok().map(RealmId::new)
+}
+
 fn parse_retiring_kid_after(key_bytes: &[u8], prefix: &str) -> Option<String> {
     let key_str = std::str::from_utf8(key_bytes).ok()?;
     let after_prefix = key_str.strip_prefix(prefix)?;

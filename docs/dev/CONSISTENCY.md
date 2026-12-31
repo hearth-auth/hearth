@@ -294,9 +294,9 @@ revoked must stop working on every node.
 
 | ID | Promise | Status |
 |---|---|---|
-| **V1** | After a revocation is acknowledged, every node **in contact** rejects the revoked session, token (JTI) or permission within: replication delay + `RELOAD_MIN_SPACING` (200 ms) + `EPOCH_SYNC_INTERVAL_MICROS` (200 ms). | Implemented — measured with delays on the peer links (section 9) |
+| **V1** | After a revocation is acknowledged, every node **in contact** rejects the revoked session, token (JTI) or permission within: replication delay + `RELOAD_MIN_SPACING` (200 ms) + `EPOCH_SYNC_INTERVAL_MICROS` (200 ms) + the time that a reload takes (it reads the realms, the revoked tokens and the blocked keys). When the bump of the control epoch is lost, `BUMP_GRACE` (500 ms) + `IDLE_RECHECK` (1 s) come on top. | Implemented — measured with delays on the peer links (section 9) |
 | **V2** | A node that is not in contact MUST NOT accept a credential that it cannot prove is still live. It MUST answer unavailable instead (same rule as R2). | Implemented (cluster-read-fencing) |
-| **V3** | A revocation that cannot bump the control epoch is never forgotten. It is retried until it succeeds, or covered by the next leader's election bump. | Implemented |
+| **V3** | A revocation that cannot bump the control epoch is never forgotten. It is retried until it succeeds, and every other node that applies the row and sees no bump reloads by itself. | Implemented |
 | **V4** | A refresh under way on any node never makes a revoked, suspended or deleted session live again. It spends its token and stores the successor in one log entry. | Implemented (cluster-conditional-writes) |
 
 Evidence:
@@ -312,8 +312,15 @@ Evidence:
   before it answers: a conditional write with no rows that expects the row to be absent
   (`row_or_agreed_absence`, `src/identity/engine/write_if.rs`). So it also reaches a session that
   another node made a moment ago (`src/identity/engine/tests/stale_read_single_use.rs`).
-- An owed bump is retried with backoff. A node that becomes leader bumps the epoch once
-  (`control.rs:74-88`).
+- An owed bump is retried with backoff, also when the node is told that it is not the leader: a
+  node that cannot reach a healthy leader gets the same answer, and no election follows. A node that
+  becomes leader bumps the epoch once.
+- A node that applies the end of a session, a change of a realm record or a change of a blocked
+  DPoP key expects a bump. If no reload starts within `BUMP_GRACE`, it reloads by itself
+  (`expect_a_bump_for_this_row`, `src/identity/engine/control.rs`). So a control also binds when the
+  node that made it lost power before the bump.
+- Suspending a realm bumps the epoch again after its sessions have ended, so a reload in between
+  does not keep a session that was still there.
 - **V2.** `validate_token`, the session lookup, refresh, introspection, the `/oauth/authorize`
   permission decision and token exchange ask `StorageEngine::serves_reads` before any cache. On
   a cluster node that is the read gate (R2); on a single node it is always `Ok`. A refusal

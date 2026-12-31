@@ -1332,7 +1332,7 @@ fn owed_gauge() -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
+async fn a_control_whose_bump_failed_binds_on_every_follower() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
@@ -1392,47 +1392,23 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         "precondition: no control epoch bump since the followers were built"
     );
     clock.advance(1_000_000);
+
     for node in cluster.followers() {
-        node.identity
-            .validate_token(&seeded.realm_id, &seeded.access_token)
-            .unwrap_or_else(|e| {
-                panic!(
-                    "precondition: with the bump lost node {} should not know yet: {e:?}",
-                    node.id()
-                )
-            });
-    }
-
-    let new_leader_id = cluster
-        .leader()
-        .cluster
-        .transfer_leadership()
-        .await
-        .expect("step down");
-    assert_ne!(new_leader_id, old_leader_id);
-    fail.store(false, std::sync::atomic::Ordering::SeqCst);
-    cluster.converge().await;
-    clock.advance(1_000_000);
-
-    for node in cluster.nodes.iter().filter(|n| n.id() != old_leader_id) {
-        let err = eventual_rejection_where(node, &seeded.realm_id, &seeded.access_token, |e| {
-            matches!(e, hearth::identity::IdentityError::RealmSuspended)
+        eventual_rejection_where(node, &seeded.realm_id, &seeded.access_token, |e| {
+            matches!(e, IdentityError::RealmSuspended)
         })
         .await;
-        assert!(
-            matches!(err, hearth::identity::IdentityError::RealmSuspended),
-            "node {} (new leader: {}) never enforced a suspension whose bump the old \
-             leader lost: {err:?}",
-            node.id(),
-            node.id() == new_leader_id
-        );
     }
+    assert_eq!(
+        probe.made.load(std::sync::atomic::Ordering::SeqCst),
+        bumps_before_followers,
+        "the followers learned it from the row, not from a bump"
+    );
 
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
     poll::eventually(RELOAD_DEADLINE, async || match owed_gauge() {
         0 => Ok(()),
-        owed => Err(format!(
-            "the old leader still owes bumps it can never make: {owed}"
-        )),
+        owed => Err(format!("the leader still owes bumps: {owed}")),
     })
     .await;
 
@@ -1514,6 +1490,93 @@ async fn only_the_change_itself_takes_the_mark_on_a_server_with_one_node() {
     let (_rbac, identity, audit) = app_stack_over_wrapped(&alone, &clock, &|_, storage| storage);
     let node: (&dyn AuditEngine, &dyn IdentityEngine) = (audit.as_ref(), identity.as_ref());
     assert_only_the_change_takes_the_mark(&[node, node], async || ()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_kind_of_control_asserted_on_the_leader_binds_on_both_followers() {
+    type Assert = fn(&dyn IdentityEngine, &RealmId);
+    type Wanted = fn(&IdentityError) -> bool;
+    const JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
+    let kinds: [(&str, Assert, Wanted); 3] = [
+        (
+            "shorter-sessions",
+            |engine, realm| {
+                let config = RealmConfig {
+                    absolute_timeout_secs: Some(1),
+                    ..RealmConfig::default()
+                };
+                let change = UpdateRealmRequest {
+                    config: Some(config),
+                    ..Default::default()
+                };
+                engine.update_realm(realm, &change).unwrap();
+            },
+            |e| matches!(e, IdentityError::InvalidToken),
+        ),
+        (
+            "blocked-proof-key",
+            |engine, realm| engine.block_dpop_jkt(realm, JKT).unwrap(),
+            |e| matches!(e, IdentityError::DPopJktBlocked),
+        ),
+        (
+            "replaced-signing-key",
+            |engine, realm| engine.rotate_realm_signing_key(realm, 0).unwrap(),
+            |e| matches!(e, IdentityError::InvalidToken),
+        ),
+    ];
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let start = Timestamp::from_micros(1_700_000_000_000_000);
+    let clock = Arc::new(FakeClock::new(start));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    for (kind, assert_control, wanted) in kinds {
+        let seeded = seed_realm_user_and_token(&cluster, &clock, kind).await;
+        let leader = cluster.leader().identity.as_ref();
+        let token = if kind == "blocked-proof-key" {
+            let client = register_machine_client(leader, &seeded.realm_id);
+            let request = ClientCredentialsRequest {
+                client_id: client,
+                client_secret: Some(MACHINE_SECRET.to_string()),
+                scope: Some("openid".to_string()),
+                dpop_jkt: Some(JKT.to_string()),
+                client_assertion_type: None,
+                client_assertion: None,
+                resource: None,
+            };
+            let issued = leader.client_credentials_token(&seeded.realm_id, &request);
+            issued.unwrap().access_token().to_string()
+        } else {
+            seeded.access_token.clone()
+        };
+        cluster.converge().await;
+        for node in cluster.followers() {
+            node.identity
+                .validate_token(&seeded.realm_id, &token)
+                .unwrap_or_else(|e| panic!("{kind}: node {} refused: {e:?}", node.id()));
+        }
+
+        assert_control(leader, &seeded.realm_id);
+        cluster.converge().await;
+        clock.advance(2_000_000);
+        for node in cluster.followers() {
+            eventual_rejection_where(node, &seeded.realm_id, &token, wanted).await;
+        }
+    }
+    cluster.shutdown();
+}
+
+const MACHINE_SECRET: &str = "machine-secret-42!";
+
+fn register_machine_client(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::core::ClientId {
+    let request = hearth::identity::RegisterClientRequest {
+        client_name: "Machine".to_string(),
+        client_secret: Some(MACHINE_SECRET.to_string()),
+        grant_types: vec!["client_credentials".to_string()],
+        require_consent: false,
+        ..Default::default()
+    };
+    let client = engine.register_client(realm, &request).unwrap();
+    client.client_id().clone()
 }
 
 fn copy_dir(src: &Path, dst: &Path) {

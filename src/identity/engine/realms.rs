@@ -290,6 +290,7 @@ impl EmbeddedIdentityEngine {
             Some(RealmStatus::Suspended | RealmStatus::Archived | RealmStatus::DeletingInProgress)
         ) {
             updated = updated.and(self.bulk_revoke_sessions(realm_id));
+            self.bump_control_epoch();
         }
 
         updated.finish()

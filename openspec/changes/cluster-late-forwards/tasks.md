@@ -14,4 +14,4 @@
 ## 3. Close-out
 
 - [x] 3.1 `docs/dev/CONSISTENCY.md` W3, the clustering guide, the configuration reference.
-- [ ] 3.2 Jepsen `same-node`, `register`, `set` and `single-use` with 600 s of faults each.
+- [x] 3.2 Jepsen `same-node`, `register`, `set` and `single-use` with 600 s of faults each.

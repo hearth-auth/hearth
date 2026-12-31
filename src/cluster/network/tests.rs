@@ -818,6 +818,7 @@ async fn a_follower_far_behind_a_slow_link_catches_up() {
         match tokio::time::timeout(in_time, sending).await {
             Ok(Ok(AppendEntriesResponse::PartialSuccess(Some(last)))) => next = last.index + 1,
             Ok(Ok(AppendEntriesResponse::Success)) => next = LAST + 1,
+            Ok(Ok(AppendEntriesResponse::PartialSuccess(None))) => {}
             Ok(other) => panic!("the peer answers every request: {other:?}"),
             Err(_) => dropped_after.push(attempt),
         }
@@ -825,6 +826,7 @@ async fn a_follower_far_behind_a_slow_link_catches_up() {
     server.abort();
 
     assert_eq!(next, LAST + 1, "sends dropped: {dropped_after:?}");
+    assert!(dropped_after.len() <= 2, "dropped: {dropped_after:?}");
     let sizes: Vec<usize> = peer.entries.lock().unwrap().iter().map(Vec::len).collect();
     assert!(
         sizes.windows(2).any(|sends| sends[1] > sends[0]),
