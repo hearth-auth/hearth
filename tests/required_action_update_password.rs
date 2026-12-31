@@ -597,7 +597,7 @@ async fn post_password_mismatch_rerenders_form() {
 }
 
 #[tokio::test]
-async fn post_expired_ra_token_redirects_to_root() {
+async fn post_expired_ra_token_redirects_to_the_sign_in_page() {
     use hearth::identity::ra_token::OidcParams;
 
     let rig = build_rig_default();
@@ -668,11 +668,7 @@ async fn post_expired_ra_token_redirects_to_root() {
         .expect("oneshot");
 
     assert_continue_page(&resp);
-    let loc = location_of(&resp).expect("Location header");
-    assert_eq!(
-        loc, "/",
-        "expired RA token should redirect to root, got: {loc}"
-    );
+    assert_eq!(location_of(&resp), Some(login_page(&rig)));
 }
 
 #[tokio::test]
@@ -976,6 +972,11 @@ async fn post_with_empty_current_password_is_rejected() {
     );
 }
 
+fn login_page(rig: &Rig) -> String {
+    let realm = rig.identity.get_realm(&rig.realm_id).expect("lookup");
+    format!("/ui/realms/{}/login", realm.expect("realm").name())
+}
+
 fn update_body(current: &str, new: &str) -> String {
     format!(
         "current_password={}&new_password={}&confirm_password={}",
@@ -999,11 +1000,18 @@ async fn a_second_submission_with_the_same_ra_cookie_is_refused() {
 
     let replay = post_update_password(&rig, &ra_token, None, update_body(first, second)).await;
     assert_eq!(
-        replay.status(),
-        StatusCode::BAD_REQUEST,
-        "a spent RA cookie must be refused"
+        location_of(&replay),
+        Some(login_page(&rig)),
+        "a replay resumes no flow"
     );
-    assert!(location_of(&replay).is_none(), "a replay resumes no flow");
+    let cookies = replay.headers().get_all(header::SET_COOKIE).iter();
+    assert_eq!(
+        cookies
+            .filter(|c| c.as_bytes().starts_with(b"hearth_ui_session="))
+            .count(),
+        0,
+        "a spent RA cookie opens no session"
+    );
     assert!(
         password_still_matches(&rig, email, first),
         "the replay must not have changed the password"

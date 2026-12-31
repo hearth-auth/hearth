@@ -14,6 +14,7 @@ use crate::identity::{
 };
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::PeerAddr;
+use crate::protocol::step_up::needs_mailed_code;
 
 use super::auth::{
     clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies,
@@ -89,7 +90,16 @@ pub(super) async fn second_factor_step(
         .email_otp();
     let address_comes_first = user
         .required_actions()
-        .contains(&RequiredAction::VerifyEmail);
+        .contains(&RequiredAction::VerifyEmail)
+        || needs_mailed_code(
+            &state.identity,
+            state.email.as_ref(),
+            realm.id(),
+            user.id(),
+            first.sign_in_method(),
+            first.proof(),
+        )
+        .await?;
     Ok(match sign_in_step(state, realm, user, first).await? {
         SignInStep::Prove(SecondFactor::Totp) => Some(SecondFactorStep::Totp),
         SignInStep::Prove(SecondFactor::WithdrawnTotp) => Some(SecondFactorStep::WithdrawnTotp),

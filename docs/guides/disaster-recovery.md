@@ -864,7 +864,10 @@ systemctl start hearth
 
 The command prints one link to stdout. Open it after the server runs again and set the password.
 The link works once and expires like every link for a first password. Treat it like a password:
-whoever opens it first owns the account. The first sign-in then asks for a second factor.
+whoever opens it first sets the password. The first sign-in then asks for a code sent to the address
+of the account and for a second factor. When mail does not work, set `email.transport: log` with
+`email.allow_log_transport_in_production: true` until you have signed in: Hearth then asks for no
+code, so whoever opens the link first owns the account.
 
 - It creates a new account and never changes an existing one. When the address is already taken in
   the system realm, use another address, then repair the old account in the console.

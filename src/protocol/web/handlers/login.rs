@@ -412,13 +412,7 @@ async fn login_finish(
     }
 
     if user.status() == crate::identity::UserStatus::PendingVerification {
-        send_new_verification_link(&state, &realm, &user, &render_ctx.action_prefix).await;
-        return render_ctx.error_page(
-            "Your email is not verified yet. Open the link in our latest mail, then sign in. \
-             We send a new link with your sign-in, at most once an hour.",
-            StatusCode::FORBIDDEN,
-            Some(&email),
-        );
+        return refuse_unverified(&state, &realm, &user, &client_ip, &render_ctx, &email).await;
     }
     let secure = state.is_secure_request(&headers);
     if let Some(answer) = second_factor_answer(
@@ -465,6 +459,33 @@ async fn login_finish(
         secure,
     )
     .await
+}
+
+async fn refuse_unverified(
+    state: &Arc<WebState>,
+    realm: &Realm,
+    user: &crate::identity::User,
+    client_ip: &str,
+    render_ctx: &LoginRenderCtx,
+    email: &str,
+) -> Response {
+    state
+        .identity
+        .acting_as(signing_in(Actor::Anonymous, Some(client_ip)))
+        .record_failed_sign_in(
+            realm.id(),
+            Some(user.id()),
+            "password",
+            "account_unverified",
+        )
+        .await;
+    send_new_verification_link(state, realm, user, &render_ctx.action_prefix).await;
+    render_ctx.error_page(
+        "Your email is not verified yet. Open the link in our latest mail, then sign in. \
+         We send a new link with your sign-in, at most once an hour.",
+        StatusCode::FORBIDDEN,
+        Some(email),
+    )
 }
 
 async fn second_factor_answer(
@@ -533,7 +554,7 @@ async fn reject_unknown_account(
     state
         .identity
         .acting_as(signing_in(Actor::Anonymous, Some(client_ip)))
-        .record_failed_sign_in(realm.id(), "password", "unknown_account")
+        .record_failed_sign_in(realm.id(), None, "password", "unknown_account")
         .await;
     state.abuse_guards.record_login_failure(guard_ip);
 }

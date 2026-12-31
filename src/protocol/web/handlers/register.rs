@@ -445,26 +445,32 @@ async fn register_submit_impl(
     } = prepared;
     let sent_url = format!("{action_prefix}/register/sent");
 
-    let render_err = |msg: String, email: String| {
+    let render_err = |status: StatusCode, msg: String, email: String| {
         let mut tmpl = RegisterTemplate::new(&state, &realm, &action_prefix, email, Some(msg));
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(&headers).map(str::to_string);
-        let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
+        let mut resp = render_status(&tmpl, status);
         super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
         resp
     };
 
     if !registration_enabled(&realm) {
         return render_err(
+            StatusCode::BAD_REQUEST,
             "Registration is not enabled for this realm.".to_string(),
             form.email,
         );
     }
     if realm.config().allows_auth_method("password") {
         if *form.password != *form.password_confirm {
-            return render_err("Passwords do not match.".to_string(), form.email);
+            return render_err(
+                StatusCode::BAD_REQUEST,
+                "Passwords do not match.".to_string(),
+                form.email,
+            );
         }
         if form.password.len() < MIN_BROWSER_PASSWORD_LENGTH {
             return render_err(
+                StatusCode::BAD_REQUEST,
                 format!("Password must be at least {MIN_BROWSER_PASSWORD_LENGTH} characters."),
                 form.email,
             );
@@ -493,7 +499,11 @@ async fn register_submit_impl(
         }
         Err(e) => {
             log_unexpected_register_error(&e);
-            return render_err(register_error_message(&e), form.email);
+            let status = match e {
+                IdentityError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+                _ => StatusCode::BAD_REQUEST,
+            };
+            return render_err(status, register_error_message(&e), form.email);
         }
     };
 

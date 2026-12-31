@@ -214,6 +214,14 @@ openssl s_client -connect smtp.example.com:587 -starttls smtp
 
 ---
 
+### The first second factor cannot be set up
+
+**Symptom:** After the password, the page asks for a code sent by email, and no code arrives.
+
+Somebody who proved only a password enters a mailed code before the first TOTP or passkey. Repair the mail delivery with the steps above, and check that the address of the account is right. An administrator can change it on the user's edit page. If you cannot repair the mail now, set `email.transport: log` with `email.allow_log_transport_in_production: true` and restart: Hearth then asks for no code.
+
+---
+
 ### Port already in use
 
 **Symptom:** Server exits immediately with "address already in use" or `EADDRINUSE`.

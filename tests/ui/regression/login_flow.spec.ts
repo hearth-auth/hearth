@@ -15,7 +15,7 @@ test.describe('Login flow', () => {
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button[type="submit"]');
     // The system realm always requires MFA: the password step asks for TOTP.
-    await passSecondFactor(page, adminTotpSecret());
+    await passSecondFactor(page, ADMIN_EMAIL, adminTotpSecret());
     await page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 15_000 });
 
     // Sidebar nav confirms authenticated shell rendered
@@ -83,7 +83,7 @@ test.describe('Login flow', () => {
     await page.fill('input[name="password"]', ADMIN_PASSWORD);
     await page.click('button[type="submit"]');
     // The system realm always requires MFA: the password step asks for TOTP.
-    await passSecondFactor(page, adminTotpSecret());
+    await passSecondFactor(page, ADMIN_EMAIL, adminTotpSecret());
     await page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 15_000 });
 
     // Successful login — authenticated admin shell is visible.

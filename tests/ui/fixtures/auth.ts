@@ -1,6 +1,7 @@
 import * as fs from 'fs';
 import * as path from 'path';
 import { chromium, Page } from '@playwright/test';
+import { enterMailedCode } from '../helpers/mailcatcher';
 import { computeTotp, markTotpUsed, nextTotp } from './totp';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
@@ -48,25 +49,26 @@ export function adminTotpSecret(): string {
  * Clears the second factor after the password step. Every realm requires MFA
  * by default (scope-trim-trusted-core, spec `mfa-policy`), so the login page
  * either asks for a TOTP code inline, or — for an account with no factor —
- * sends the user to forced TOTP enrolment. Returns the secret it used, so a
- * secret learned at enrolment can be saved. Does nothing when neither appears.
+ * mails a code to `email` and then sets up TOTP. Returns the secret it used, so
+ * a secret learned at enrolment can be saved. Does nothing when neither appears.
  */
-export async function passSecondFactor(page: Page, secret: string): Promise<string> {
+export async function passSecondFactor(page: Page, email: string, secret: string): Promise<string> {
   const inline = page.locator('#totp_code');
   await Promise.race([
     inline.waitFor({ state: 'visible', timeout: 10_000 }).catch(() => undefined),
     page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 10_000 }).catch(() => undefined),
   ]);
 
-  if (page.url().includes('/ui/mfa-enroll-required')) {
+  if (page.url().includes('/required-action/enroll-mfa')) {
+    await enterMailedCode(page, email);
     const shown = (await page
       .locator('p:has-text("Or enter the secret manually") + code')
       .innerText()).trim();
     await page.fill('#code', computeTotp(shown));
     markTotpUsed(shown);
     await Promise.all([
-      page.waitForURL((url) => !url.pathname.includes('/mfa-enroll-required'), { timeout: 15_000 }),
-      page.click('form[action="/ui/mfa-enroll-required/activate"] button[type="submit"]'),
+      page.waitForURL((url) => !url.pathname.includes('/enroll-mfa'), { timeout: 15_000 }),
+      page.click('form[action="/required-action/enroll-mfa"] button[type="submit"]'),
     ]);
     return shown;
   }
@@ -162,7 +164,7 @@ export async function setupAdminAuth(): Promise<void> {
   await page.click('button[type="submit"]');
 
   // The system realm always requires MFA: a TOTP code, or forced enrolment.
-  const used = await passSecondFactor(page, adminTotpSecret());
+  const used = await passSecondFactor(page, ADMIN_EMAIL, adminTotpSecret());
   if (used && used !== cachedSecret('admin_totp_secret')) {
     fs.writeFileSync(ADMIN_TOTP_PATH, used);
   }
@@ -224,7 +226,7 @@ export async function setupRealmUserAuth(): Promise<void> {
     await page.click('button[type="submit"]');
 
     // The dev realm requires MFA; bootstrap enrolled TOTP for this user.
-    await passSecondFactor(page, cachedSecret('totp_secret'));
+    await passSecondFactor(page, DEV_REALM_USER_EMAIL, cachedSecret('totp_secret'));
     await page.waitForURL((url) => !url.pathname.includes('/login'), { timeout: 15_000 });
 
     await context.storageState({ path: path.join(AUTH_DIR, 'realm-user.json') });
