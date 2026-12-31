@@ -748,7 +748,7 @@ fn send_code(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> Result<String,
         "owner@example.com",
         b"a-key-for-this-test-only",
         &service,
-        None,
+        hearth::identity::MailedCodeUse::SecondFactor,
         NOW_SECS,
     )
 }

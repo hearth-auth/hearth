@@ -11,6 +11,7 @@ use crate::identity::types::{MfaProof, RequiredAction, SignInMethod};
 pub const RA_SESSION_COOKIE: &str = "hearth_ra_session";
 
 pub const RA_TOKEN_TTL_SECS: i64 = 900;
+const RA_COOKIE_SECS: i64 = 86_400;
 
 const MICROS_PER_SEC: i64 = 1_000_000;
 const JWT_ALGORITHM: &str = "EdDSA";
@@ -328,7 +329,7 @@ pub fn ra_session_cookie(value: &str, secure: bool) -> String {
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
         "{RA_SESSION_COOKIE}={value}; HttpOnly; Path=/required-action; \
-         SameSite=Lax; Max-Age={RA_TOKEN_TTL_SECS}{secure_attr}"
+         SameSite=Lax; Max-Age={RA_COOKIE_SECS}{secure_attr}"
     )
 }
 
@@ -507,7 +508,10 @@ mod tests {
         assert!(cookie.contains("HttpOnly"));
         assert!(cookie.contains("Path=/required-action"));
         assert!(cookie.contains("SameSite=Lax"));
-        assert!(cookie.contains("Max-Age=900"));
+        assert!(
+            cookie.contains("Max-Age=86400"),
+            "the cookie outlives its token, so that an expired step still knows its realm"
+        );
         assert!(cookie.contains("Secure"));
     }
 

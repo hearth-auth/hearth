@@ -419,6 +419,16 @@ impl Rig {
         location(&resp).unwrap_or_default()
     }
 
+    async fn confirm_address(&self, browser: &mut Browser) {
+        let last = || self.mail.0.lock().expect("mailbox").last().cloned();
+        let confirmed = browser
+            .confirm_mailed_code("/required-action/enroll-mfa/mailed-code", || {
+                last().expect("a mail")
+            })
+            .await;
+        assert_eq!(location(&confirmed).as_deref(), Some(ENROL_MFA));
+    }
+
     async fn enrol_totp_in_flow(&self, browser: &mut Browser) -> Response {
         self.enrol_totp_with_code_of(browser, 0).await
     }
@@ -627,6 +637,7 @@ async fn a_realm_that_offers_only_passkeys_lets_a_user_set_one_up() {
     rig.set_password();
     let (mut browser, resp) = rig.password_step().await;
     assert_eq!(location(&resp).as_deref(), Some(ENROL_MFA));
+    rig.confirm_address(&mut browser).await;
     let page = browser.get(ENROL_MFA).await;
     assert_eq!(page.status(), StatusCode::OK);
     assert!(body_text(page).await.contains("data-ra-passkey"));
@@ -845,6 +856,9 @@ async fn an_app_that_requires_mfa_offers_set_up_to_a_user_who_has_none() {
         let to = rig.authorize(&mut browser, &client).await;
         assert_eq!(to, ENROL_MFA, "{sign_in:?} {proof:?}");
         assert!(rig.live(&session), "{sign_in:?} {proof:?}: still signed in");
+        if sign_in == SignInMethod::Password && proof == MfaProof::None {
+            rig.confirm_address(&mut browser).await;
+        }
 
         let resp = rig.enrol_totp_in_flow(&mut browser).await;
         let callback = location(&resp).expect("the flow goes on");
@@ -888,6 +902,9 @@ async fn approving_a_device_for_an_mfa_app_offers_set_up() {
         let (mut browser, _) = rig.signed_in(SignInMethod::Password, proof);
         let to = rig.approve_device(&mut browser, &user_code).await;
         assert_eq!(to, ENROL_MFA, "{proof:?}");
+        if proof == MfaProof::None {
+            rig.confirm_address(&mut browser).await;
+        }
         let resp = rig.enrol_totp_in_flow(&mut browser).await;
         assert_eq!(location(&resp).as_deref(), Some("/ui/device"), "{proof:?}");
         let to = rig.approve_device(&mut browser, &user_code).await;
@@ -983,8 +1000,7 @@ async fn a_withdrawn_totp_with_nothing_to_replace_it_gets_an_explanation() {
 async fn setting_up_totp_at_sign_in_mails_the_user() {
     const ACTIVATE: &str = "/ui/mfa-enroll-required/activate";
     let rig = rig(&["totp"], true).await;
-    rig.set_password();
-    let (mut browser, resp) = rig.password_step().await;
+    let (mut browser, resp) = rig.follow_magic_link().await;
     let page = location(&resp).expect("the set-up page");
     assert_eq!(page, "/ui/mfa-enroll-required");
     let html = body_text(browser.get(&page).await).await;

@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::audit::Actor;
 use crate::core::RealmId;
-use crate::identity::{IdentityError, SessionContext};
+use crate::identity::{IdentityError, MailedCodeUse, SessionContext};
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::PeerAddr;
 
@@ -110,7 +110,14 @@ async fn issue_login_otp(
             let key = super::required_action::email_otp_hmac_key_bytes(state);
             let nonce = state
                 .identity
-                .issue_email_otp(realm_id, user.email(), &key, email_service, None, now_ts)
+                .issue_email_otp(
+                    realm_id,
+                    user.email(),
+                    &key,
+                    email_service,
+                    MailedCodeUse::SecondFactor,
+                    now_ts,
+                )
                 .await?;
             Ok((
                 nonce,
@@ -493,6 +500,7 @@ async fn verify_login_otp(
                     user.email(),
                     code,
                     &super::required_action::email_otp_hmac_key_bytes(state),
+                    crate::identity::MailedCodeUse::SecondFactor,
                     now_ts,
                 )
                 .await

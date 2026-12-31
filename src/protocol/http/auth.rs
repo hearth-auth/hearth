@@ -952,14 +952,20 @@ pub(crate) async fn extract_first_party_user_auth(
         .map(|(user_id, _)| user_id)
 }
 
+pub(crate) struct FirstPartySignIn {
+    pub(crate) user_id: UserId,
+    pub(crate) signed_in: crate::identity::SignedIn,
+    pub(crate) browser: crate::identity::SignedIn,
+    pub(crate) access_generation: uuid::Uuid,
+}
+
 pub(crate) async fn extract_first_party_user_sign_in(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
     htm: &str,
     htu: &str,
-) -> Result<(UserId, crate::identity::SignedIn, uuid::Uuid), (StatusCode, Json<serde_json::Value>)>
-{
+) -> Result<FirstPartySignIn, (StatusCode, Json<serde_json::Value>)> {
     let (user_id, claims) = first_party_claims(headers, state, realm_id, htm, htu).await?;
     let refused = |e: crate::identity::IdentityError| identity_error_to_response(&e);
     let access_generation = state
@@ -977,7 +983,20 @@ pub(crate) async fn extract_first_party_user_sign_in(
         crate::identity::SignedIn::never,
         crate::identity::SignedIn::from,
     );
-    Ok((user_id, signed_in, access_generation))
+    let behind = match &session {
+        Some(app) => state.identity.sign_in_behind(realm_id, app.id()).await,
+        None => Ok(None),
+    };
+    let browser = behind
+        .map_err(refused)?
+        .as_ref()
+        .map_or(signed_in, crate::identity::SignedIn::from);
+    Ok(FirstPartySignIn {
+        user_id,
+        signed_in,
+        browser,
+        access_generation,
+    })
 }
 
 async fn first_party_claims(
