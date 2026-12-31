@@ -67,7 +67,7 @@ fn answers_to(
         let value = answers.get(&def.key).map_or("", |value| value.trim());
         if value.is_empty() || value.chars().any(char::is_control) {
             return Err(IdentityError::InvalidAttribute {
-                reason: format!("Enter a value for {}.", def.display_label()),
+                reason: format!("Enter a value: {}", def.display_label()),
             });
         }
         given.insert(def.key.clone(), value.to_string());
