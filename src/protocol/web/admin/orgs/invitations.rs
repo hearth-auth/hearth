@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::invitation_email::{may_invite, send_invitation, Invitation};
 
 pub(super) async fn send_invitation_email(
     state: &Arc<WebState>,
@@ -8,39 +9,20 @@ pub(super) async fn send_invitation_email(
     email: &str,
     token: &str,
 ) -> InviteDelivery {
-    let mut delivery = InviteDelivery::NoTransport;
-    if let Some(ref email_service) = state.email {
-        let org_name = state
-            .identity
-            .get_organization(realm.id(), org_id)
-            .await
-            .ok()
-            .flatten()
-            .map_or_else(|| "your organization".to_string(), |o| o.name().to_string());
-        let accept_url = format!(
-            "{}/ui/realms/{}/accept-invitation?token={token}",
-            state.public_base_url(),
-            realm.name()
-        );
-        let config = realm.config();
-        if let Err(e) = email_service.send_invitation_email(
-            email,
-            &accept_url,
-            &org_name,
-            &session.user_email,
-            config.email_branding.as_ref(),
-            config.email_templates.get("invitation"),
-        ) {
-            tracing::warn!(
-                error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                "failed to send invitation email"
-            );
-            delivery = InviteDelivery::TransportFailed;
-        } else {
-            delivery = InviteDelivery::Delivered;
-        }
-    }
-    delivery
+    let invitation = Invitation {
+        org_id,
+        email,
+        token,
+        invited_by: &session.user_email,
+    };
+    send_invitation(
+        &state.identity,
+        state.email.as_deref(),
+        &state.public_base_url(),
+        realm,
+        &invitation,
+    )
+    .await
 }
 
 struct InvitationsPage {
@@ -66,6 +48,18 @@ impl InvitationsPage {
 
     fn with(&self, message: &str, kind: &str) -> Response {
         super::templates::redirect_with_flash(&self.url, message, kind, self.secure)
+    }
+
+    fn over_the_cap(&self, state: &WebState, realm: &RealmId, address: &str) -> Option<Response> {
+        let may = may_invite(
+            state.email.as_deref(),
+            &state.abuse_guards,
+            state.audit.as_ref(),
+            realm,
+            address,
+        );
+        let says = "No invitation was made: the outbound email limit is reached. Try again later.";
+        (!may).then(|| self.with(says, "error"))
     }
 }
 
@@ -100,6 +94,9 @@ pub async fn admin_org_invite(
     let back = InvitationsPage::new(&org_id, target.0.name(), &shown, secure);
 
     let role = parse_org_role(&form.role);
+    if let Some(refused) = back.over_the_cap(&state, target.id(), &form.email) {
+        return refused;
+    }
 
     match state
         .identity_as(&session)
@@ -127,7 +124,7 @@ pub async fn admin_org_invite(
                 email = %crate::identity::email::mask_email_address(&form.email),
                 "create_invitation failed"
             );
-            back.with("Failed to create invitation", "error")
+            back.with(&format!("No invitation was made: {e}."), "error")
         }
     }
 }
@@ -216,6 +213,9 @@ pub async fn admin_org_resend_invite(
 
     let email = existing.email().to_string();
     let role = existing.role();
+    if let Some(refused) = back.over_the_cap(&state, target.id(), &email) {
+        return refused;
+    }
 
     if let Err(e) = state
         .identity_as(&session)
@@ -250,7 +250,7 @@ pub async fn admin_org_resend_invite(
                 email = %crate::identity::email::mask_email_address(&email),
                 "resend create_invitation failed"
             );
-            back.with("Failed to resend invitation", "error")
+            back.with(&format!("No new invitation was made: {e}."), "error")
         }
     }
 }

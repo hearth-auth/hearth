@@ -144,6 +144,7 @@ impl Fixture {
                 .map(|p| Permission::new(*p).unwrap())
                 .collect(),
             parent_roles: parent_roles.to_vec(),
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         self.h.rbac().create_role(&self.realm, &request).unwrap().id
@@ -532,6 +533,7 @@ async fn an_operator_token_does_not_list_a_denied_tool() {
         let request = CreateRoleRequest {
             name: format!("role-{}", uuid::Uuid::new_v4()),
             permissions: vec![Permission::new(permission).unwrap()],
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         h.rbac().create_role(&system, &request).unwrap().id

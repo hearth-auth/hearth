@@ -16,6 +16,9 @@
   <div>
     <h1 class="font-display text-2xl font-medium text-ht-content-primary">
       <code class="font-mono text-2xl">{{ role.name }}</code>
+      {% if role.status == crate::rbac::RoleStatus::Archived %}
+        <span class="ml-2 inline-flex items-center rounded-full bg-steel-bg px-2 py-0.5 align-middle text-xs font-medium text-steel-fg" title="No longer in hearth.yaml: it grants nothing and cannot be assigned">Archived</span>
+      {% endif %}
     </h1>
     {% match role.description %}
       {% when Some with (desc) %}

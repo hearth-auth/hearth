@@ -101,7 +101,7 @@ A referenced variable that is **not set** is a **startup error** — there is no
 
 ## The Config Editor in the Console
 
-The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
+The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The visual editor writes the file anew: comments go and the keys are sorted, so the comparison shows many changed lines. To keep your comments, edit in **Raw YAML**. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
 
 - A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. So do the values of `observability.otlp.headers` and the user part of a URL (`https://user:password@host`). Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
 - The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
@@ -1953,8 +1953,9 @@ Each entry in the list is a `SeedUserYamlConfig`:
 | `email` | string | — | Email address, unique within the realm. **Required.** |
 | `display_name` | string | — | Human-readable display name. **Required.** |
 | `password` | string | — | Initial plaintext password. Hashed with Argon2id at startup before storage. **Required.** Use `${ENV_VAR}` substitution to avoid committing passwords. |
-| `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. |
+| `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. The user gets them for the whole realm, so `hearth config validate` refuses a role with `scope_kind: organization`, such as `org.owner`. |
 | `email_verified` | bool | `true` | When `true`, the account is activated immediately with no email verification step. Set to `false` to leave the account in `PendingVerification`. |
+| `attributes` | map of strings | `{}` | Attributes of the account. Must hold every attribute that `attribute_definitions.users` marks as `required`; `hearth config validate` refuses the file otherwise. |
 
 ```yaml
 realms:
@@ -2023,7 +2024,7 @@ Each list entry declares one attribute:
 |-------|------|---------|-------------|
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
-| `type` | string | `"string"` | Data type hint for validation and UI rendering: `"string"`, `"number"`, `"boolean"`, or `"enum"`. |
+| `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
 | `required` | bool | `false` | When `true`, the attribute must be present when creating a record. |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
 | `enum_values` | list of strings | `[]` | Allowed values when `type: enum`. Ignored for other types. |
