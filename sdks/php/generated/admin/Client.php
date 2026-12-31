@@ -115,7 +115,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminVerifyAudit(), $fetch);
     }
     /**
-     * An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+     * An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
      * @param array{
      *    "realm"?: string, //The name of the realm
      *    "include_audit"?: bool, //Put the audit log in the archive

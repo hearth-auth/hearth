@@ -123,7 +123,7 @@ export interface paths {
         put?: never;
         /**
          * Create a backup
-         * @description An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+         * @description An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
          */
         post: operations["adminBackupCreate"];
         delete?: never;

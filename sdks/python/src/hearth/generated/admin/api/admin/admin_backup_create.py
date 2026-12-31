@@ -97,7 +97,8 @@ def sync_detailed(
     """Create a backup
 
      An administrator of a realm gets that realm. An administrator of the system realm gets the realm
-    that `realm` names, or every realm without it.
+    that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup
+    token`), which needs no `X-Realm-ID` header.
 
     Args:
         realm (str | Unset):
@@ -132,7 +133,8 @@ def sync(
     """Create a backup
 
      An administrator of a realm gets that realm. An administrator of the system realm gets the realm
-    that `realm` names, or every realm without it.
+    that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup
+    token`), which needs no `X-Realm-ID` header.
 
     Args:
         realm (str | Unset):
@@ -162,7 +164,8 @@ async def asyncio_detailed(
     """Create a backup
 
      An administrator of a realm gets that realm. An administrator of the system realm gets the realm
-    that `realm` names, or every realm without it.
+    that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup
+    token`), which needs no `X-Realm-ID` header.
 
     Args:
         realm (str | Unset):
@@ -195,7 +198,8 @@ async def asyncio(
     """Create a backup
 
      An administrator of a realm gets that realm. An administrator of the system realm gets the realm
-    that `realm` names, or every realm without it.
+    that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup
+    token`), which needs no `X-Realm-ID` header.
 
     Args:
         realm (str | Unset):

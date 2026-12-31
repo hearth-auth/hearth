@@ -2119,7 +2119,7 @@ type ClientInterface interface {
 
 	// AdminBackupCreate Create a backup
 	//
-	// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+	// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
 	//
 	// Corresponds with POST /admin/backup (the `AdminBackupCreate` operationId).
 	AdminBackupCreate(ctx context.Context, params *AdminBackupCreateParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -3021,7 +3021,7 @@ func (c *Client) AdminVerifyAudit(ctx context.Context, reqEditors ...RequestEdit
 
 // AdminBackupCreate Create a backup
 //
-// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
 //
 // Corresponds with POST /admin/backup (the `AdminBackupCreate` operationId).
 func (c *Client) AdminBackupCreate(ctx context.Context, params *AdminBackupCreateParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -9335,7 +9335,7 @@ type ClientWithResponsesInterface interface {
 
 	// AdminBackupCreateWithResponse Create a backup
 	//
-	// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+	// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -15802,7 +15802,7 @@ func (c *ClientWithResponses) AdminVerifyAuditWithResponse(ctx context.Context, 
 
 // AdminBackupCreateWithResponse Create a backup
 //
-// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
 //
 // Returns a wrapper object for the known response body format(s).
 //

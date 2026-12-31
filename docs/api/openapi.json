@@ -871,10 +871,19 @@
     "/admin/backup": {
       "post": {
         "summary": "Create a backup",
-        "description": "An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.",
+        "description": "An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.",
         "operationId": "adminBackupCreate",
         "tags": [
           "Admin"
+        ],
+        "security": [
+          {
+            "bearerAuth": [],
+            "realmId": []
+          },
+          {
+            "bearerAuth": []
+          }
         ],
         "parameters": [
           {
@@ -957,13 +966,7 @@
               }
             }
           }
-        },
-        "security": [
-          {
-            "bearerAuth": [],
-            "realmId": []
-          }
-        ]
+        }
       }
     },
     "/admin/backup/restore": {

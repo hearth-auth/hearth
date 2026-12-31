@@ -2706,9 +2706,14 @@ paths:
       description:
         >-
           An administrator of a realm gets that realm. An administrator of the system
-          realm gets the realm that `realm` names, or every realm without it.
+          realm gets the realm that `realm` names, or every realm without it. So
+          does the bearer of a backup token (`hearth backup token`), which needs no
+          `X-Realm-ID` header.
       operationId: adminBackupCreate
       tags: [Admin]
+      security:
+        - {bearerAuth: [], realmId: []}
+        - {bearerAuth: []}
       parameters:
         - {name: realm, in: query, schema: {type: string}, description: The name of the realm}
         - {name: include_audit, in: query, schema: {type: boolean, default: false}, description: Put the audit log in the archive}
