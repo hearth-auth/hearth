@@ -70,7 +70,7 @@ func TestEveryCallRefusesPlaintextBaseURL(t *testing.T) {
 		"PollDeviceToken":   func() error { _, e := c.PollDeviceToken(ctx, "d"); return e },
 		"RequestMagicLink":  func() error { return c.RequestMagicLink(ctx, "user@example.com") },
 		"RequestMagicLinkTo": func() error {
-			return c.RequestMagicLinkTo(ctx, "user@example.com", "https://app.example.com/authorize")
+			return c.RequestMagicLinkTo(ctx, "user@example.com", "https://auth.example.com/realms/acme/authorize?client_id=app")
 		},
 		"ExchangeMagicLink": func() error { _, e := c.ExchangeMagicLink(ctx, "t"); return e },
 		"BeginLogin":        func() error { _, e := c.BeginLogin(ctx, "https://app.example.com/cb"); return e },
