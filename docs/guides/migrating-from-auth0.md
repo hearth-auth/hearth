@@ -30,7 +30,7 @@ Auth0 does not provide a single export endpoint. You must call several Managemen
 ### Prerequisites
 
 - Auth0 Management API access (Machine-to-Machine application with `read:users`, `read:clients`, `read:organizations`, `read:roles` scopes)
-- Node.js 18 or later
+- Node.js 22 or later
 
 ### Run the bundler
 

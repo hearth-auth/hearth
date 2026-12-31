@@ -169,6 +169,11 @@ class _Guard:
         self._mode = mode
         self._client_id = client_id or client._client_id
         self._client_secret = client_secret or client._client_secret
+        if mode == "introspection" and not (self._client_id and self._client_secret):
+            raise ConfigurationError(
+                "introspection mode needs a client_id and a client_secret",
+                field="client_secret",
+            )
         self._organization_id = organization_id
         self._resource = resource
         self._audience = audience or client._audience
@@ -290,7 +295,8 @@ class RequirePermissionMiddleware:
         client's own.
     :param organization_id: Accept only tokens issued in this organization.
     :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
-    :raises ConfigurationError: when *mode* is unknown.
+    :raises ConfigurationError: when *mode* is unknown, or is ``introspection``
+        without a client ID and secret.
     """
 
     def __init__(
@@ -360,7 +366,8 @@ class WsgiPermissionMiddleware:
         client's own.
     :param organization_id: Accept only tokens issued in this organization.
     :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
-    :raises ConfigurationError: when *mode* is unknown.
+    :raises ConfigurationError: when *mode* is unknown, or is ``introspection``
+        without a client ID and secret.
     """
 
     def __init__(

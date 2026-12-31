@@ -305,6 +305,25 @@ func TestRefusalResponse_ConfigurationErrorIs5xx(t *testing.T) {
 
 // ─── ModeIntrospection ───────────────────────────────────────────────────────
 
+func TestMiddlewareIntrospectionWithoutCredentialsPanicsAtConstruction(t *testing.T) {
+	for _, cfg := range []MiddlewareConfig{
+		{ExpectedMode: ModeIntrospection},
+		{ExpectedMode: ModeIntrospection, ClientID: "res-server"},
+		{ExpectedMode: ModeIntrospection, ClientSecret: "secret"},
+	} {
+		func() {
+			defer func() {
+				err, _ := recover().(error)
+				var cfgErr *ConfigurationError
+				if !errors.As(err, &cfgErr) {
+					t.Errorf("ClientID %q: expected a *ConfigurationError, got %v", cfg.ClientID, err)
+				}
+			}()
+			RequirePermission(NewClient("https://auth.test", "acme"), "docs.edit", cfg)
+		}()
+	}
+}
+
 func introspectResponse(active bool, mode string, permissions []string) IntrospectResponse {
 	return IntrospectResponse{
 		Active:      active,
@@ -408,6 +427,7 @@ func TestMiddlewareIntrospectionAbsentModeRejected(t *testing.T) {
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
+		ClientSecret: "secret",
 	}, token)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("an answer without a mode must be denied (403), got %d", rr.Code)
@@ -431,6 +451,7 @@ func TestMiddlewareIntrospectionMissingPermission(t *testing.T) {
 	rr := applyMiddleware(t, c, "docs.edit", MiddlewareConfig{
 		ExpectedMode: ModeIntrospection,
 		ClientID:     "res-server",
+		ClientSecret: "secret",
 	}, token)
 	if rr.Code != http.StatusForbidden {
 		t.Fatalf("expected 403 when permission absent, got %d", rr.Code)

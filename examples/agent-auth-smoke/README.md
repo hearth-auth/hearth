@@ -27,7 +27,7 @@ make sdk-smoke-local
 ## Prerequisites
 
 - `cargo` — builds `hearth` in debug mode
-- `node ≥ 18` — native crypto for DPoP proof generation (no extra packages)
+- `node ≥ 22` — native crypto for DPoP proof generation (no extra packages)
 - `jq`, `curl`, `python3`
 
 ## Config
