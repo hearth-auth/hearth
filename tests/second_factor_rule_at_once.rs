@@ -254,6 +254,39 @@ async fn a_rule_of_one_app_holds_for_that_app_only() {
 }
 
 #[tokio::test]
+async fn an_exchange_follows_the_rule_of_the_app_that_gets_the_token() {
+    let f = fx().await;
+    let strict = register(&f.h, &f.realm);
+    f.h.identity()
+        .update_client(
+            &f.realm,
+            &strict,
+            &UpdateClientRequest {
+                mfa_required: Some(Some(true)),
+                ..UpdateClientRequest::default()
+            },
+        )
+        .expect("strict app");
+    f.h.identity()
+        .update_client(
+            &f.realm,
+            &f.app,
+            &UpdateClientRequest {
+                token_exchange_clients: Some(vec![strict.clone()]),
+                ..UpdateClientRequest::default()
+            },
+        )
+        .expect("allow the exchange");
+    let unproved = f.grant(&f.app, MfaProof::None);
+    let proved = f.grant(&f.app, MfaProof::Proved);
+    assert!(is_invalid_grant(
+        &f.exchange(&strict, &unproved.subject_token)
+    ));
+    f.exchange(&strict, &proved.subject_token)
+        .expect("a proved factor counts for the other app");
+}
+
+#[tokio::test]
 async fn a_passkey_rule_asks_for_the_passkey() {
     let f = fx().await;
     let by_code = f.grant(&f.app, MfaProof::Proved);

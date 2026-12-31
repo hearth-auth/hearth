@@ -373,15 +373,7 @@ impl EmbeddedIdentityEngine {
             .get_session(realm_id, session_id)?
             .filter(|s| s.user_id() == &request.user_id)
             .map_or(crate::identity::MfaProof::None, |s| s.mfa_proof());
-        if !proof.satisfies_mfa_required()
-            && self.effective_mfa_requirement(
-                realm_id,
-                &request.user_id,
-                Some(client.client_id()),
-            )?
-        {
-            return Err(IdentityError::MfaRequired);
-        }
+        self.check_mfa_policy(realm_id, &request.user_id, Some(client.client_id()), proof)?;
         Ok(proof)
     }
 

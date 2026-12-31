@@ -843,7 +843,7 @@ impl EmbeddedIdentityEngine {
             })
     }
 
-    fn check_mfa_policy(
+    pub(super) fn check_mfa_policy(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,

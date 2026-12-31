@@ -137,7 +137,7 @@ impl EmbeddedIdentityEngine {
             })?;
         Self::require_proof_of_bound_token("subject_token", &subject_claims, request)?;
         self.require_exchange_allowed(realm_id, &request.client_id, &subject_claims)?;
-        self.check_subject_mfa_policy(realm_id, &subject_claims)?;
+        self.check_subject_mfa_policy(realm_id, &subject_claims, &request.client_id)?;
         if let Some(ref jti) = request.dpop_jti {
             self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
         }
@@ -168,6 +168,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         subject: &TokenClaims,
+        exchanger: &ClientId,
     ) -> Result<(), IdentityError> {
         let Some(session_id) = Self::parse_session_id_claim(subject)? else {
             return Ok(());
@@ -175,15 +176,11 @@ impl EmbeddedIdentityEngine {
         let session = self
             .get_session_arc(realm_id, &session_id)?
             .ok_or(IdentityError::SessionNotFound)?;
-        self.check_grant_mfa_policy(
-            realm_id,
-            session.user_id(),
-            subject
-                .client_id()
-                .and_then(parse_issued_client_id)
-                .as_ref(),
-            session.mfa_proof(),
-        )
+        let issued_to = subject.client_id().and_then(parse_issued_client_id);
+        for app in [issued_to.as_ref(), Some(exchanger)] {
+            self.check_grant_mfa_policy(realm_id, session.user_id(), app, session.mfa_proof())?;
+        }
+        Ok(())
     }
 
     fn require_exchange_allowed(

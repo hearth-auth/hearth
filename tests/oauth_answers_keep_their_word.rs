@@ -183,6 +183,22 @@ impl Rig {
             .expect("assignment");
     }
 
+    fn realm_knows(&self, name: &str) {
+        self.h
+            .rbac()
+            .create_role(
+                &self.realm,
+                &CreateRoleRequest {
+                    name: "unassigned".into(),
+                    description: None,
+                    permissions: vec![Permission::new(name).expect("permission")],
+                    parent_roles: Vec::new(),
+                    scope_kind: hearth::rbac::RoleScopeKind::Realm,
+                },
+            )
+            .expect("role");
+    }
+
     fn magic_link(&self) -> String {
         self.h
             .identity()
@@ -574,6 +590,89 @@ async fn a_magic_link_gives_an_application_no_more_than_it_asks_for() {
 }
 
 #[tokio::test]
+async fn a_magic_link_narrows_to_a_permission_that_the_user_lacks() {
+    let rig = rig(RealmConfig::default()).await;
+    rig.give_permissions(&["docs.admin", "docs.erase"]);
+    rig.realm_knows("docs.view");
+    let own = id(&rig.client(RegisterClientRequest {
+        redirect_uris: vec![format!("{ORIGIN}/cb")],
+        grant_types: vec!["authorization_code".into(), "refresh_token".into()],
+        trust_level: ClientTrustLevel::FirstParty,
+        require_consent: false,
+        ..Default::default()
+    }));
+    let answer = rig
+        .post(
+            "/token",
+            &[
+                ("grant_type", MAGIC_LINK),
+                ("token", &rig.magic_link()),
+                ("client_id", &own),
+                ("scope", "openid docs.view"),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+    let claims = rig.claims(answer.body["access_token"].as_str().expect("token"));
+    assert!(claims.permissions.is_empty(), "{:?}", claims.permissions);
+
+    let refreshed = rig
+        .post(
+            "/token",
+            &[
+                ("grant_type", "refresh_token"),
+                (
+                    "refresh_token",
+                    answer.body["refresh_token"].as_str().expect("refresh"),
+                ),
+                ("client_id", &own),
+            ],
+        )
+        .await;
+    assert_eq!(refreshed.status, StatusCode::OK, "{}", refreshed.body);
+    let claims = rig.claims(refreshed.body["access_token"].as_str().expect("token"));
+    assert!(claims.permissions.is_empty(), "{:?}", claims.permissions);
+}
+
+#[tokio::test]
+async fn a_magic_link_outlives_a_wrong_scope_and_then_works_once() {
+    let rig = rig(RealmConfig::default()).await;
+    let own = id(&rig.public_app());
+    let link = rig.magic_link();
+    let redeem = |scope: &'static str| {
+        let (rig, own, link) = (&rig, &own, &link);
+        async move {
+            rig.post(
+                "/token",
+                &[
+                    ("grant_type", MAGIC_LINK),
+                    ("token", link),
+                    ("client_id", own),
+                    ("scope", scope),
+                ],
+            )
+            .await
+        }
+    };
+    let wrong = redeem("docs.nope").await;
+    assert_eq!(wrong.status, StatusCode::BAD_REQUEST, "{}", wrong.body);
+    assert_eq!(wrong.body["error"], "invalid_scope");
+
+    let first = redeem("openid").await;
+    assert_eq!(first.status, StatusCode::OK, "{}", first.body);
+    assert!(
+        first.body.get("refresh_token").is_none(),
+        "the application may not use a refresh token: {}",
+        first.body
+    );
+
+    let second = redeem("openid").await;
+    assert_eq!(second.status, StatusCode::BAD_REQUEST, "{}", second.body);
+    assert_eq!(second.body["error"], "invalid_grant");
+    assert_eq!(second.body["error_code"], "HEARTH_MAGIC_LINK_INVALID");
+}
+
+#[tokio::test]
 async fn a_magic_link_is_no_second_factor_for_an_application_that_wants_one() {
     let rig = rig(RealmConfig::default()).await;
     let strict = rig.client(RegisterClientRequest {
@@ -594,7 +693,8 @@ async fn a_magic_link_is_no_second_factor_for_an_application_that_wants_one() {
             ],
         )
         .await;
-    assert_eq!(answer.status, StatusCode::FORBIDDEN, "{}", answer.body);
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert_eq!(answer.body["error"], "invalid_grant");
     assert_eq!(answer.body["error_code"], "HEARTH_MFA_REQUIRED");
 }
 

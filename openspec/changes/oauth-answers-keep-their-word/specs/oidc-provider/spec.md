@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A magic link is redeemed by an application
-The token endpoint SHALL authenticate the client of a `urn:hearth:grant-type:magic-link` request like the client of the `authorization_code` grant, before it reads the link. A request without a known client SHALL get `401 invalid_client`. A third-party application and an agent SHALL get `400 unauthorized_client`, because the user saw no consent page. A refusal of the client SHALL NOT use up the link. The tokens SHALL be issued to that client: they carry its `client_id`, the scopes that the request names, the second-factor rule of the application applies, and a DPoP proof binds them. The client does not need to list the grant in its `grant_types`.
+The token endpoint SHALL authenticate the client of a `urn:hearth:grant-type:magic-link` request like the client of the `authorization_code` grant, before it reads the link. A request without a known client SHALL get `401 invalid_client`. A third-party application and an agent SHALL get `400 unauthorized_client`, because the user saw no consent page. A refusal of the client, and of a scope for a user who already has an account, SHALL NOT use up the link. The tokens SHALL be issued to that client: they carry its `client_id`, the scopes that the request names, the second-factor rule of the application applies, and a DPoP proof binds them. The answer SHALL hold a refresh token only if the application may use the `refresh_token` grant. A link that is used, overtaken or expired, and a missing second factor, SHALL be `400 invalid_grant`. The client does not need to list the grant in its `grant_types`.
 
 #### Scenario: No client is named
 - **WHEN** a caller redeems a magic link at `/token` without a `client_id`
@@ -10,7 +10,11 @@ The token endpoint SHALL authenticate the client of a `urn:hearth:grant-type:mag
 
 #### Scenario: The application requires a second factor
 - **WHEN** an application with `mfa_required: true` redeems a magic link
-- **THEN** it gets no token
+- **THEN** it gets `400 invalid_grant` and no token
+
+#### Scenario: The scope names a permission that the user lacks
+- **WHEN** an application redeems a magic link with `scope=openid docs.view`, and the user holds other permissions but not `docs.view`
+- **THEN** the token and its refreshes carry no permission
 
 #### Scenario: The application proves a key
 - **WHEN** the request carries a valid DPoP proof

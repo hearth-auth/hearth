@@ -710,7 +710,7 @@ async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
         .await
         .map_err(|e| token_error_response(&e))?
         .ok_or_else(invalid_client_response)?;
-    if client.trust_level() == ClientTrustLevel::ThirdParty || client.is_agent() {
+    if client.trust_level() == ClientTrustLevel::ThirdParty {
         return Err(token_error_response(&IdentityError::UnsupportedGrantType));
     }
     if client.dpop_bound_access_tokens() && dpop_jkt.is_none() {
@@ -734,6 +734,13 @@ async fn magic_link_grant(ctx: GrantContext<'_>, body: HttpTokenRequest) -> Gran
     };
     exchange_magic_link(state, realm_id, link, sign_in_address, user_agent)
         .await
-        .map(|tokens| TokenResponse::answer(tokens.access_token(), "", tokens.refresh_token()))
+        .map(|tokens| {
+            let refresh_token = if client.allows_refresh_token() {
+                tokens.refresh_token()
+            } else {
+                ""
+            };
+            TokenResponse::answer(tokens.access_token(), "", refresh_token)
+        })
         .map_err(|e| token_error_response(&e))
 }

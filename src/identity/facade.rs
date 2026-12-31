@@ -595,6 +595,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<MagicLinkResponse, IdentityError>;
+        fn magic_link_user(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<Option<UserId>, IdentityError>;
         fn redeem_magic_link(
             realm_id: &RealmId,
             token: &str,

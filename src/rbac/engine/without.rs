@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 use crate::rbac::error::RbacError;
 use crate::rbac::resolve::{Resolver, ScopeLookup};
@@ -126,12 +128,12 @@ impl Resolver for Without<'_> {
         self.engine.permission_archived(realm_id, permission)
     }
 
-    fn permission_known(
+    fn first_unknown_permission(
         &self,
         realm_id: &RealmId,
-        permission: &Permission,
-    ) -> Result<bool, RbacError> {
-        self.engine.permission_known(realm_id, permission)
+        permissions: BTreeSet<Permission>,
+    ) -> Result<Option<Permission>, RbacError> {
+        self.engine.first_unknown_permission(realm_id, permissions)
     }
 
     fn additional_roles(

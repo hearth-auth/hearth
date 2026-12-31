@@ -580,7 +580,7 @@ async fn magic_link_grant_refuses_a_user_who_holds_a_second_factor() {
         .expect("mint magic link");
 
     let (status, text) = magic_link_grant(&h, &realm, minted.token()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "body: {text}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {text}");
     assert!(
         !text.contains("access_token"),
         "no tokens may be issued: {text}"

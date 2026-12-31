@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use crate::core::{OrganizationId, RealmId, Uri, UserId};
 
 use crate::rbac::error::RbacError;
@@ -111,29 +113,34 @@ impl Resolver for EmbeddedRbacEngine {
         }
     }
 
-    fn permission_known(
+    fn first_unknown_permission(
         &self,
         realm_id: &RealmId,
-        permission: &Permission,
-    ) -> Result<bool, RbacError> {
-        let key = keys::encode_permission(realm_id, permission.as_str());
-        if permission.is_reserved() || self.store.get(realm_id, &key)?.is_some() {
-            return Ok(true);
+        permissions: BTreeSet<Permission>,
+    ) -> Result<Option<Permission>, RbacError> {
+        let mut unknown = BTreeSet::new();
+        for permission in permissions {
+            let key = keys::encode_permission(realm_id, permission.as_str());
+            if !permission.is_reserved() && self.store.get(realm_id, &key)?.is_none() {
+                unknown.insert(permission);
+            }
+        }
+        if unknown.is_empty() {
+            return Ok(None);
         }
         let prefix = keys::role_scan_prefix();
         for row in self
             .store
             .scan(realm_id, prefix, &keys::prefix_end(prefix))?
         {
-            if !keys::is_role_name(&row.key)
-                && Self::de::<Role>(&row.value)?
-                    .permissions
-                    .contains(permission)
-            {
-                return Ok(true);
+            if keys::is_role_name(&row.key) {
+                continue;
+            }
+            for permission in &Self::de::<Role>(&row.value)?.permissions {
+                unknown.remove(permission);
             }
         }
-        Ok(false)
+        Ok(unknown.pop_first())
     }
 
     fn additional_roles(

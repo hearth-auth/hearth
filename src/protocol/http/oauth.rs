@@ -266,6 +266,23 @@ async fn exchange_magic_link(
         .identity
         .check_realm_network_policy(realm_id, client_ip)
         .await?;
+    let requested: Vec<String> = link.scope.split_whitespace().map(str::to_string).collect();
+    let check_scope = |user_id: crate::core::UserId| {
+        let (app, scope) = (&link.client_id, link.scope);
+        let named = !requested.is_empty();
+        async move {
+            if named {
+                state
+                    .identity
+                    .authorization_scopes(realm_id, &user_id, app, scope, None, None)
+                    .await?;
+            }
+            Ok::<_, crate::identity::IdentityError>(())
+        }
+    };
+    if let Ok(Some(user_id)) = state.identity.magic_link_user(realm_id, link.token).await {
+        check_scope(user_id).await?;
+    }
     let crate::identity::MagicLinkSignIn {
         user_id,
         access_generation,
@@ -289,15 +306,7 @@ async fn exchange_magic_link(
     {
         return Err(crate::identity::IdentityError::MfaRequired);
     }
-    let granted_scopes = if link.scope.trim().is_empty() {
-        Vec::new()
-    } else {
-        state
-            .identity
-            .authorization_scopes(realm_id, &user_id, &link.client_id, link.scope, None, None)
-            .await?
-            .scopes
-    };
+    check_scope(user_id.clone()).await?;
     let session = state
         .identity
         .start_session(
@@ -320,7 +329,7 @@ async fn exchange_magic_link(
             session.id(),
             &crate::identity::TokenIssuanceContext {
                 client_id: Some(link.client_id),
-                granted_scopes: granted_scopes.into_iter().collect(),
+                granted_scopes: requested.into_iter().collect(),
                 dpop_jkt: link.dpop_jkt,
                 ..Default::default()
             },

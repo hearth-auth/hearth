@@ -666,7 +666,8 @@ The generated Go and TypeScript types of `CreateAgentApiKey`, `ListAgentCredenti
   you add each client to `token_exchange_clients` of the application that the token was issued to: in
   `hearth.yaml`, with `PATCH /admin/applications/{id}`, or in the console. For the delegated tokens of
   an agent, use `PATCH /v1/agents/{id}/login`.
-- A token that names no client, for example one from a magic link, cannot be exchanged.
+- A token that names no client cannot be exchanged. A token from a magic link names the app that
+  redeemed the link.
 - An exchange for another resource keeps only the scopes that this resource defines. For a third-party
   application, the user must have agreed to these scopes for that resource.
 - An `actor_token` without a `scope` allows nothing. Ask for the scope when you get that token.

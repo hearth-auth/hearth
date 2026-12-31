@@ -389,11 +389,20 @@ fn token_error_to_response(
         body["error_description"] = body["error"].take();
         body["error"] = "invalid_request".into();
     }
+    if matches!(
+        err,
+        IdentityError::MagicLinkTokenInvalid | IdentityError::MfaRequired
+    ) {
+        body["error_description"] = body["error"].take();
+        body["error"] = "invalid_grant".into();
+    }
     let body = Json(body);
     match err {
         IdentityError::InvalidDPopProof { .. }
         | IdentityError::DPopProofReplay
-        | IdentityError::DPopNonceInvalid => (StatusCode::BAD_REQUEST, body),
+        | IdentityError::DPopNonceInvalid
+        | IdentityError::MagicLinkTokenInvalid
+        | IdentityError::MfaRequired => (StatusCode::BAD_REQUEST, body),
         _ => (status, body),
     }
 }

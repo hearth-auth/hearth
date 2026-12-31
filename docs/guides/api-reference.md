@@ -373,7 +373,9 @@ The six `/webauthn/*` routes answer under the realm's address too, `/realms/{rea
 An app redeems the token of the link at `/token` with
 `grant_type=urn:hearth:grant-type:magic-link` and `token`. It sends its `client_id`, and its secret
 if it has one, as for a code. The tokens belong to that app: `scope` and `mfa_required` count, and a
-DPoP proof binds them. Only a first-party app can use this grant, because no consent page is shown.
+DPoP proof binds them. The answer holds a refresh token only if the app may use the `refresh_token`
+grant. A link that does not work any more, and a user who needs a second factor, answer
+`400 invalid_grant`. Only a first-party app can use this grant, because no consent page is shown.
 
 ---
 

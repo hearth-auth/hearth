@@ -642,6 +642,70 @@ async fn json_authorize_refuses_an_mfa_required_client_for_an_unproved_session()
 }
 
 #[tokio::test]
+async fn json_authorize_asks_for_the_passkey_that_the_realm_requires() {
+    let f = setup().await;
+    let client = f
+        .harness
+        .identity()
+        .register_client(
+            &f.realm,
+            &RegisterClientRequest {
+                client_name: "passkey-app".into(),
+                redirect_uris: vec![REDIRECT_URI.into()],
+                grant_types: vec!["authorization_code".into()],
+                require_consent: false,
+                trust_level: ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("register")
+        .client_id()
+        .clone();
+    let token_with = |mfa_proof| {
+        let id = f.harness.identity();
+        let session = id
+            .create_session(
+                &f.realm,
+                &f.user,
+                &SessionContext {
+                    mfa_proof,
+                    ..SessionContext::default()
+                },
+            )
+            .expect("session");
+        id.issue_tokens(&f.realm, &f.user, session.id())
+            .expect("issue")
+            .access_token()
+            .to_string()
+    };
+    let by_code = token_with(hearth::identity::MfaProof::Proved);
+    let by_passkey = token_with(hearth::identity::MfaProof::ProvedWebAuthn);
+    f.harness
+        .identity()
+        .update_realm(
+            &f.realm,
+            &hearth::identity::UpdateRealmRequest {
+                config: Some(hearth::identity::RealmConfig {
+                    mfa_required: Some(false).into(),
+                    webauthn_required: Some(true),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .expect("the realm asks for a passkey");
+
+    for (token, expected) in [
+        (&by_code, StatusCode::FORBIDDEN),
+        (&by_passkey, StatusCode::OK),
+    ] {
+        let body = authorize_body(&client, "openid");
+        let (status, body) = post_authorize(&f, "/authorize", token, body, None).await;
+        assert_eq!(status, expected, "body {body}");
+    }
+}
+
+#[tokio::test]
 async fn realm_authorize_accepts_a_dpop_proof_for_the_full_request_path() {
     let f = setup().await;
     let client = f.register(ClientTrustLevel::FirstParty, false);
