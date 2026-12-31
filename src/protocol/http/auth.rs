@@ -86,59 +86,45 @@ pub(crate) async fn enforce_admin_dpop(
     req: axum::extract::Request,
     next: axum::middleware::Next,
 ) -> Response {
-    let path = req
-        .extensions()
-        .get::<axum::extract::OriginalUri>()
-        .map_or_else(|| req.uri().path().to_string(), |o| o.0.path().to_string());
-    let method = req.method().as_str().to_string();
-
-    let headers = req.headers();
-    let proof = match dpop_proof(headers) {
-        Ok(proof) => proof,
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
-    let bound = match (access_token(headers), extract_realm_id(headers)) {
-        (Some((_, token)), Ok(realm_id)) => match state.identity.validate_token(&realm_id, token) {
-            Ok(claims) => {
-                if let Err(refusal) = check_token_scheme(headers, claims.cnf.is_some()) {
-                    return refusal.into_response();
-                }
-                claims.cnf.as_ref().map(|cnf| {
-                    let proof = proof.map(str::to_owned);
-                    (token.to_owned(), realm_id, cnf.jkt.clone(), proof)
-                })
-            }
-            Err(e) if claims_a_binding(token) => return refused_token_response(&e).into_response(),
-            Err(_) => None,
-        },
-        _ => None,
-    };
-    let outcome = match bound {
-        Some((token, realm_id, jkt, proof)) => {
-            let htu = match issuer(&state.identity).await {
-                Ok(issuer) => format!("{issuer}{path}"),
-                Err(response) => return response,
-            };
-            Some(
-                enforce_dpop_binding(
-                    proof.as_deref(),
-                    &state,
-                    &realm_id,
-                    &token,
-                    &jkt,
-                    &method,
-                    &htu,
-                )
-                .await,
-            )
+    let (parts, body) = req.into_parts();
+    match check_admin_dpop(&state, &parts).await {
+        Ok(()) => {
+            next.run(axum::extract::Request::from_parts(parts, body))
+                .await
         }
-        None => None,
-    };
-
-    match outcome {
-        Some(Err(rejection)) => rejection.into_response(),
-        _ => next.run(req).await,
+        Err(refusal) => refusal.into_response(),
     }
+}
+
+pub(crate) async fn check_admin_dpop(
+    state: &AppState,
+    parts: &axum::http::request::Parts,
+) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
+    let headers = &parts.headers;
+    let proof = dpop_proof(headers).map_err(|e| identity_error_to_response(&e))?;
+    let (Some((_, token)), Ok(realm_id)) = (access_token(headers), extract_realm_id(headers))
+    else {
+        return Ok(());
+    };
+    let claims = match state.identity.validate_token(&realm_id, token) {
+        Ok(claims) => claims,
+        Err(e) if claims_a_binding(token) => return Err(refused_token_response(&e)),
+        Err(_) => return Ok(()),
+    };
+    check_token_scheme(headers, claims.cnf.is_some())?;
+    let Some(cnf) = claims.cnf.as_ref() else {
+        return Ok(());
+    };
+    let discovery = state.identity.oidc_discovery().await;
+    let issuer = discovery
+        .map_err(|e| identity_error_to_response(&e))?
+        .issuer;
+    let path = parts
+        .extensions
+        .get::<axum::extract::OriginalUri>()
+        .map_or_else(|| parts.uri.path(), |original| original.0.path());
+    let (method, htu) = (parts.method.as_str(), format!("{issuer}{path}"));
+    enforce_dpop_binding(proof, state, &realm_id, token, &cnf.jkt, method, &htu).await
 }
 
 pub(crate) fn require_cluster_operator(
