@@ -473,7 +473,7 @@ async fn the_overload_page_of_the_verification_link_leads_back_to_its_form() {
     assert!(hearth::identity::init_gate(KdfGateConfig {
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(20),
-        retry_after: Duration::from_secs(1),
+        ..KdfGateConfig::default()
     }));
     let rig = rig(open_registration()).await;
     let mut browser = rig.browser();
