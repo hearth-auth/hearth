@@ -63,7 +63,7 @@ pub(super) async fn admin_backup_create(
 
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
-        &state,
+        state.audit.as_ref(),
         &caller.realm_id,
         &caller.actor,
         "backup",

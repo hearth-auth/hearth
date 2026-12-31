@@ -53,7 +53,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) registration_email_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.

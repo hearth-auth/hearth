@@ -10,7 +10,7 @@ class RbacAdminServiceResolveEffectivePermissions extends \Hearth\Generated\Admi
      * @param array{
      *    "realm_id"?: string,
      *    "org_id"?: string, //optional; empty means realm-only
-     *    "scope"?: string, //optional; empty means no narrowing
+     *    "scope"?: string, //optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`
      * } $queryParameters
      */
     public function __construct(string $userId, array $queryParameters = [])

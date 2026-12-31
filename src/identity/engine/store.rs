@@ -85,7 +85,7 @@ impl EmbeddedIdentityEngine {
         );
         pruned += prune_rate_tracker(
             &mut self.registration_ip_rate_trackers.lock_unpoisoned(),
-            |t| t.last_failure_micros,
+            RecentFailures::last_micros,
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(

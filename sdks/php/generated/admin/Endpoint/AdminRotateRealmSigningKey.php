@@ -43,6 +43,7 @@ class AdminRotateRealmSigningKey extends \Hearth\Generated\Admin\Runtime\Client\
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyForbiddenException
      *
      * @return null
      */
@@ -55,6 +56,9 @@ class AdminRotateRealmSigningKey extends \Hearth\Generated\Admin\Runtime\Client\
         }
         if (400 === $status) {
             throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException($response);
+        }
+        if (403 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyForbiddenException($response);
         }
     }
     public function getAuthenticationScopes(): array

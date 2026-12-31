@@ -4,7 +4,7 @@ Click the link below to sign in. No password required.
 
 {{ magic_link_url }}
 
-This link expires in 15 minutes and can be used once. If you didn't ask to sign in, you can safely ignore this message — nobody gains access to your account.
+This link expires in {{ expires_in }} and can be used once. If you didn't ask to sign in, you can safely ignore this message — nobody gains access to your account.
 {% if support_email.is_some() %}
 Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
 {% endif %}

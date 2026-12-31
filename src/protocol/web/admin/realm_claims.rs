@@ -1,6 +1,8 @@
 use super::*;
+use crate::identity::claims_config::{default_claim_profile, ClaimMapping};
 
 struct ClaimMappingRow {
+    built_in: bool,
     claim: String,
     source: String,
     include_in_access_token: bool,
@@ -42,6 +44,19 @@ fn claim_source_label(source: &ClaimSource) -> String {
     }
 }
 
+fn claim_row(mapping: &ClaimMapping, built_in: bool) -> ClaimMappingRow {
+    ClaimMappingRow {
+        built_in,
+        claim: mapping.claim.clone(),
+        source: claim_source_label(&mapping.source),
+        include_in_access_token: mapping.include_in_access_token,
+        include_in_id_token: mapping.include_in_id_token,
+        include_in_userinfo: mapping.include_in_userinfo,
+        first_party_only: mapping.first_party_only,
+        required_scopes: mapping.required_scopes.clone().unwrap_or_default(),
+    }
+}
+
 pub async fn admin_realm_claims(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
@@ -54,30 +69,13 @@ pub async fn admin_realm_claims(
         return super::handlers_common::not_found_authed(&state, &session, "Realm not found.");
     };
 
-    let mappings = state
-        .config
-        .as_ref()
-        .and_then(|cfg| cfg.realms.as_ref())
-        .and_then(|realms| realms.get(realm.name()))
-        .and_then(|r| r.claims.as_ref().map(|profile| (r, profile)))
-        .map(|(r, profile)| {
-            let managed = r.managed_client_ids(realm.name(), &mut Vec::new());
-            profile
-                .mappings
-                .iter()
-                .filter_map(|m| m.to_domain(&managed).ok())
-                .map(|m| ClaimMappingRow {
-                    claim: m.claim.clone(),
-                    source: claim_source_label(&m.source),
-                    include_in_access_token: m.include_in_access_token,
-                    include_in_id_token: m.include_in_id_token,
-                    include_in_userinfo: m.include_in_userinfo,
-                    first_party_only: m.first_party_only,
-                    required_scopes: m.required_scopes.clone().unwrap_or_default(),
-                })
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let configured = realm.config().claim_profile.as_ref();
+    let mappings = configured
+        .iter()
+        .flat_map(|profile| &profile.mappings)
+        .map(|mapping| claim_row(mapping, false))
+        .chain(default_claim_profile().iter().map(|m| claim_row(m, true)))
+        .collect();
 
     render(&RealmClaimsTemplate {
         realm_name: realm.name().to_string(),

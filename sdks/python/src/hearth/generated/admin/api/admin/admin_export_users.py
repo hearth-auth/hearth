@@ -15,7 +15,7 @@ from ...types import UNSET, Unset
 
 def _get_kwargs(
     *,
-    format_: AdminExportUsersFormat | Unset = UNSET,
+    format_: AdminExportUsersFormat | Unset = AdminExportUsersFormat.JSON,
     email: str | Unset = UNSET,
     username: str | Unset = UNSET,
     status: AdminExportUsersStatus | Unset = UNSET,
@@ -62,6 +62,12 @@ def _parse_response(
     if response.status_code == 400:
         return None
 
+    if response.status_code == 403:
+        return None
+
+    if response.status_code == 429:
+        return None
+
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
     else:
@@ -82,7 +88,7 @@ def _build_response(
 def sync_detailed(
     *,
     client: AuthenticatedClient | Client,
-    format_: AdminExportUsersFormat | Unset = UNSET,
+    format_: AdminExportUsersFormat | Unset = AdminExportUsersFormat.JSON,
     email: str | Unset = UNSET,
     username: str | Unset = UNSET,
     status: AdminExportUsersStatus | Unset = UNSET,
@@ -91,7 +97,7 @@ def sync_detailed(
     """Export users
 
     Args:
-        format_ (AdminExportUsersFormat | Unset):
+        format_ (AdminExportUsersFormat | Unset):  Default: AdminExportUsersFormat.JSON.
         email (str | Unset):
         username (str | Unset):
         status (AdminExportUsersStatus | Unset):
@@ -123,7 +129,7 @@ def sync_detailed(
 async def asyncio_detailed(
     *,
     client: AuthenticatedClient | Client,
-    format_: AdminExportUsersFormat | Unset = UNSET,
+    format_: AdminExportUsersFormat | Unset = AdminExportUsersFormat.JSON,
     email: str | Unset = UNSET,
     username: str | Unset = UNSET,
     status: AdminExportUsersStatus | Unset = UNSET,
@@ -132,7 +138,7 @@ async def asyncio_detailed(
     """Export users
 
     Args:
-        format_ (AdminExportUsersFormat | Unset):
+        format_ (AdminExportUsersFormat | Unset):  Default: AdminExportUsersFormat.JSON.
         email (str | Unset):
         username (str | Unset):
         status (AdminExportUsersStatus | Unset):

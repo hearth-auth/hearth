@@ -2,7 +2,8 @@ use std::sync::Arc;
 
 use askama::Template;
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
+use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, UserId};
@@ -10,6 +11,7 @@ use crate::identity::{IdentityError, RequiredAction, User};
 
 use super::super::templates::render;
 use super::super::WebState;
+use super::super::{auth, link_token};
 use super::clear_persisted_action;
 
 #[derive(Template)]
@@ -70,11 +72,38 @@ pub(super) async fn send_verification_link(
             state,
             &realm,
             user.email().to_string(),
-            &token,
+            &format!("{token}&realm={}", realm_id.as_uuid()),
             "/required-action/VERIFY_EMAIL/confirm",
         );
     }
     Ok(())
+}
+
+#[derive(Deserialize)]
+pub struct LinkRealm {
+    realm: Option<String>,
+}
+
+pub(super) async fn page_for_any_browser(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    link: &LinkRealm,
+) -> Option<Response> {
+    let token = link_token::read(headers)?;
+    let realm = auth::last_realm_value(
+        &state.identity,
+        &RealmId::new(link.realm.as_ref()?.parse().ok()?),
+    )
+    .await;
+    let sign_in = auth::login_url_for_realm(Some(&realm));
+    let query = form_urlencoded::Serializer::new(String::new())
+        .append_pair("token", &token)
+        .finish();
+    let page = format!(
+        "{}/verify-email?{query}",
+        sign_in.trim_end_matches("/login")
+    );
+    Some(link_token::mark_spent(Redirect::to(&page).into_response()))
 }
 
 pub(super) fn render_verify_email_page(

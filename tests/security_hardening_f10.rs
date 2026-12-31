@@ -386,7 +386,7 @@ fn confirm_link_submit_redirect_on_failure_goes_to_login() {
         "/src/protocol/web/confirm_link.rs"
     ));
     assert!(
-        src.contains("login_error(realm_name, \"fed_link_failed\", None)"),
+        src.contains("login_error(realm, \"fed_link_failed\", return_to)"),
         "federation confirm_link_submit must redirect to the login page on password failure"
     );
     assert!(

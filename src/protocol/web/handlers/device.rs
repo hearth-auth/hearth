@@ -106,7 +106,7 @@ pub async fn device_approve_form(
     render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
-        user_email: Some(session.user_email.clone()),
+        user_email: Some(session.label()),
         is_admin: admin,
         flash,
         csrf: session.csrf.clone(),
@@ -412,10 +412,10 @@ async fn confirm_device(
         Ok(consent) => consent,
         Err(e) => return device_lookup_failed(&e),
     };
-    render(&DeviceApproveTemplate {
+    let mut resp = render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
-        user_email: Some(session.user_email.clone()),
+        user_email: Some(session.label()),
         is_admin: is_admin(state, session),
         flash: None,
         csrf: session.csrf.clone(),
@@ -433,7 +433,9 @@ async fn confirm_device(
             consent,
         )),
         shown_code: grouped_code(code),
-    })
+    });
+    super::super::security::allow_image(&mut resp, client.client_logo_url());
+    resp
 }
 
 async fn deny_device(

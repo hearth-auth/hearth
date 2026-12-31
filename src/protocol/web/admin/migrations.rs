@@ -138,16 +138,17 @@ pub struct OrphanResolveForm {
     pub destination: Option<String>,
 }
 
-#[derive(Template)]
+#[derive(Default, Template)]
 #[template(path = "ui/admin/migrations/_orphan_yaml.html")]
 struct OrphanYamlTemplate {
     slug: String,
     destination: Option<String>,
     command: String,
+    refused: Option<String>,
 }
 
 pub async fn admin_migrations_orphan_resolve(
-    State(_state): State<Arc<WebState>>,
+    State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
     FriendlyForm(form): FriendlyForm<OrphanResolveForm>,
 ) -> Response {
@@ -155,17 +156,50 @@ pub async fn admin_migrations_orphan_resolve(
         return resp;
     }
 
-    let destination = form.destination.filter(|d| !d.is_empty());
+    let destination = form.destination.as_deref().map(str::trim);
+    let destination = destination.filter(|d| !d.is_empty());
+    match orphan_command(&state, &form.slug, destination).await {
+        Ok(Ok(command)) => render(&OrphanYamlTemplate {
+            destination: destination.map(str::to_string),
+            slug: form.slug,
+            command,
+            refused: None,
+        }),
+        Ok(Err(refused)) => render(&OrphanYamlTemplate {
+            refused: Some(refused),
+            ..OrphanYamlTemplate::default()
+        }),
+        Err(e) => {
+            tracing::warn!(error = %e, "the realms of a move cannot be read");
+            super::handlers_common::server_error()
+        }
+    }
+}
 
-    let command = if let Some(dest) = destination.as_deref() {
-        format!("hearth realm move-users {} --to {dest}", form.slug)
+async fn orphan_command(
+    state: &WebState,
+    source: &str,
+    destination: Option<&str>,
+) -> Result<Result<String, String>, IdentityError> {
+    if state.identity.get_realm_by_name(source).await?.is_none() {
+        return Ok(Err(format!("There is no realm '{source}' any more.")));
+    }
+    let action = if let Some(name) = destination {
+        if name == source {
+            return Ok(Err("Choose another realm than the source.".to_string()));
+        }
+        match state.identity.get_realm_by_name(name).await? {
+            None => return Ok(Err(format!("There is no realm '{name}'."))),
+            Some(realm) if realm.status() != RealmStatus::Active => {
+                return Ok(Err(format!("Realm '{name}' is not active.")));
+            }
+            Some(_) => format!("move-users {source} --to {name}"),
+        }
     } else {
-        String::new()
+        format!("delete {source}")
     };
-
-    render(&OrphanYamlTemplate {
-        slug: form.slug,
-        destination,
-        command,
-    })
+    Ok(Ok(format!(
+        "hearth realm {action} --url {} --token-env HEARTH_ADMIN_TOKEN",
+        state.public_base_url()
+    )))
 }

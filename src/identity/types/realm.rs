@@ -9,6 +9,7 @@ use crate::identity::claims_config::ClaimProfile;
 use crate::identity::email::stored_templates::LocalizedEmailTemplate;
 use crate::identity::email::EmailBranding;
 use crate::identity::federation::LinkMode;
+use crate::identity::magic_link::{MAGIC_LINK_EXPIRY_MICROS, PASSWORD_RESET_EXPIRY_MICROS};
 use crate::identity::validation;
 use crate::rbac::{Group, PermissionDefinition, ProtectedResource, Role, ScopeBundle};
 
@@ -41,6 +42,14 @@ pub enum DcrPolicy {
     Disabled,
     Open,
     Authenticated,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasskeyPrompt {
+    EveryLogin,
+    Interval { days: u32 },
+    Off,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +199,8 @@ pub struct RealmConfig {
     pub lockout_duration_micros: Option<i64>,
     pub passkey_requires_mfa: Option<bool>,
     pub webauthn_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_prompt: Option<PasskeyPrompt>,
     pub webauthn_resident_key: Option<String>,
     pub webauthn_user_verification: Option<String>,
     pub registration_policy: Option<RegistrationPolicy>,
@@ -241,6 +252,11 @@ pub struct RealmConfig {
     pub tool_groups: HashMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_retention_days: Option<u32>,
+}
+
+fn lifetime(configured_micros: Option<i64>, default_micros: i64) -> std::time::Duration {
+    let micros = configured_micros.unwrap_or(default_micros);
+    std::time::Duration::from_micros(u64::try_from(micros).unwrap_or(0))
 }
 
 impl RealmConfig {
@@ -538,10 +554,42 @@ pub struct UpdateRealmRequest {
 
 impl RealmConfig {
     #[must_use]
+    pub fn password_reset_lifetime(&self) -> std::time::Duration {
+        lifetime(
+            self.password_reset_token_ttl_micros,
+            PASSWORD_RESET_EXPIRY_MICROS,
+        )
+    }
+
+    #[must_use]
+    pub fn magic_link_lifetime(&self) -> std::time::Duration {
+        lifetime(self.magic_link_ttl_micros, MAGIC_LINK_EXPIRY_MICROS)
+    }
+
+    #[must_use]
+    pub fn requires_a_user_attribute(&self) -> bool {
+        self.attribute_definitions
+            .iter()
+            .flat_map(|definitions| &definitions.users)
+            .any(AttributeDefinition::required_of_an_administrator)
+    }
+
+    #[must_use]
     pub fn allows_auth_method(&self, method: &str) -> bool {
         self.allowed_auth_methods
             .as_ref()
             .is_none_or(|allowed| allowed.iter().any(|m| m == method))
+    }
+
+    #[must_use]
+    pub fn first_sign_in_is_by_mail(&self) -> bool {
+        !self.allows_auth_method("password")
+            && (self.allows_auth_method("magic_link") || self.allows_auth_method("passkey"))
+    }
+
+    #[must_use]
+    pub fn asks_everyone_for_a_passkey(&self) -> bool {
+        self.first_sign_in_is_by_mail() && !self.allows_auth_method("magic_link")
     }
 }
 

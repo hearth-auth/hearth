@@ -658,6 +658,12 @@ paths:
               properties:
                 email:
                   type: string
+                return_to:
+                  type: string
+                  description: >
+                    An authorization URL of this realm. The browser continues
+                    there after the link is opened. Any other address is a
+                    `400`.
                 captcha_token:
                   type: string
                   description: >
@@ -668,6 +674,9 @@ paths:
           description: >
             Accepted. The same answer whether or not the address has an
             account; a link is mailed only to an address that can sign in.
+        "400":
+          description: >
+            `return_to` is not an authorization URL of this realm.
         "403":
           description: >
             The caller is challenged: resend with a solved `captcha_token`.
@@ -1097,6 +1106,8 @@ paths:
           description: New signing key published
         "400":
           description: grace_period_secs was not a non-negative integer
+        "403":
+          description: The token does not hold `hearth.admin`, or belongs to another realm
 
   /admin/realms/{id}/move-users:
     post:
@@ -1421,7 +1432,7 @@ paths:
       operationId: adminExportUsers
       tags: [Admin]
       parameters:
-        - { name: format, in: query, schema: { type: string, enum: [ndjson] }, description: "`ndjson` for one user per line; JSON without it" }
+        - { name: format, in: query, schema: { type: string, enum: [json, ndjson], default: json }, description: "`ndjson` for one user per line. Any other value is refused" }
         - { name: email, in: query, schema: { type: string }, description: Exact email match }
         - { name: username, in: query, schema: { type: string }, description: Part of the display name }
         - { name: status, in: query, schema: { type: string, enum: [active, disabled, pending_verification] } }
@@ -1431,6 +1442,10 @@ paths:
           description: Exported users that match all filters
         "400":
           description: A filter is malformed, or a parameter is not known
+        "403":
+          description: The token does not hold `hearth.export`
+        "429":
+          description: More exports in the last hour than `security.backup.export_rate_limit` allows
 
   /admin/webhooks:
     get:
@@ -2217,6 +2232,8 @@ paths:
         - {name: start_time, in: query, description: Microseconds since the Unix epoch., schema: {type: integer, format: int64}}
         - {name: end_time, in: query, description: Microseconds since the Unix epoch., schema: {type: integer, format: int64}}
         - {name: limit, in: query, description: "Default 50, at most 200.", schema: {type: integer, minimum: 1}}
+        - {name: agent_id, in: query, description: "The ID of an agent. Finds the events that name this agent as the actor, as the changed record, or anywhere in a delegation chain.", schema: {type: string}}
+        - {name: tool, in: query, description: The exact name of a tool., schema: {type: string}}
       responses:
         "200":
           description: Matching audit events

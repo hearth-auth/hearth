@@ -61,6 +61,9 @@ async fn passkey_login_begin_with_realm(
 ) -> Response {
     use base64::Engine as _;
 
+    if !realm.config().allows_auth_method("passkey") {
+        return (StatusCode::FORBIDDEN, "Authentication method not permitted").into_response();
+    }
     let origin = state.public_origin_str(&headers);
     let rp_id = origin
         .trim_start_matches("https://")
@@ -477,7 +480,10 @@ async fn start_passkey_session(
         .into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "passkey-login: create_session failed");
-            (StatusCode::UNAUTHORIZED, "Authentication failed").into_response()
+            match super::handlers_common::limit_reached(&e) {
+                Some(message) => (StatusCode::TOO_MANY_REQUESTS, message).into_response(),
+                None => (StatusCode::UNAUTHORIZED, "Authentication failed").into_response(),
+            }
         }
     }
 }

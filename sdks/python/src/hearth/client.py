@@ -915,17 +915,22 @@ class HearthClient:
     # §4.5.3 — Magic Link initiation (passwordless)
     # ------------------------------------------------------------------
 
-    def request_magic_link(self, email: str) -> None:
+    def request_magic_link(self, email: str, return_to: str | None = None) -> None:
         """Request a magic-link email for passwordless sign-in (§4.5.3).
 
         Always silently succeeds on 202 (enumeration resistance).
 
         :param email: The email address to send the magic link to.
+        :param return_to: An authorization URL of the realm. After the link is
+            opened, the browser continues there and the sign-in ends in your
+            application.
         :raises HearthError: on non-202 responses (e.g. HTTP 429 rate limit).
         """
         resp = self._http.post(
             f"{self._base}/v1/{self._realm}/auth/magic-link",
-            json={"email": email},
+            json={"email": email}
+            if return_to is None
+            else {"email": email, "return_to": return_to},
         )
         if resp.status_code == 202:
             return

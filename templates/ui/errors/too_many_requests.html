@@ -1,5 +1,5 @@
 {% extends "ui/_layout.html" %}
-{% block title %}{{ product_name }} · Too many attempts{% endblock %}
+{% block title %}{{ product_name }} · {{ heading }}{% endblock %}
 {% block body %}
 <div class="rounded-md bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle">
   <div class="mb-6 flex items-center justify-center">
@@ -18,13 +18,13 @@
       </svg>
     </div>
     <h1 class="mb-2 font-display text-xl font-medium text-ht-content-primary">
-      Too many attempts
+      {{ heading }}
     </h1>
     <p class="text-sm text-ht-content-secondary">{{ message }}</p>
   </div>
 
   <div class="text-center">
-    <a href="/ui/login"
+    <a href="{{ login_url }}"
        class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
       Back to sign in
     </a>
