@@ -281,6 +281,7 @@ fn seed_saml_state(
             idp_id: idp_id.clone(),
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
+            fresh: None,
         })
         .expect("put saml state");
 }

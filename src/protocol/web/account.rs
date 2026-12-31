@@ -14,7 +14,8 @@ use crate::core::FormSecret;
 use crate::identity::email::SignInChange;
 use crate::identity::{
     gate_for_realm, is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment,
-    IdentityError, MfaProof, RegistrationOptions, RequiredAction, SessionContext, StepUpError,
+    IdentityError, MfaProof, OfferedMethods, RegistrationOptions, RequiredAction, SecondFactors,
+    SessionContext, StepUpError,
 };
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
@@ -46,6 +47,8 @@ struct AccountIndexTemplate {
     password_error: Option<String>,
     set_password_url: Option<String>,
     mfa_enabled: bool,
+    offers: OfferedMethods,
+    has_allowed_passkey: bool,
     passkey_credentials: Vec<PasskeyRow>,
     chrome: bool,
     active: &'static str,
@@ -68,59 +71,43 @@ struct PasskeyRow {
     discoverable: bool,
 }
 
-impl AccountIndexTemplate {
-    fn new(
-        session: &UiSession,
-        mfa_enabled: bool,
-        passkey_credentials: Vec<PasskeyRow>,
-        password_error: Option<String>,
-        is_admin: bool,
-        product_name: String,
-        logo_url: String,
-    ) -> Self {
-        Self {
-            password_error,
-            set_password_url: None,
-            mfa_enabled,
-            passkey_credentials,
-            chrome: true,
-            active: "account",
-            user_email: Some(session.user_email.clone()),
-            is_admin,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: true,
-            product_name,
-            logo_url,
-            realm_theme_url: None,
-            inline_theme_css: None,
-            step_up: step_up::StepUpView::default(),
-        }
-    }
+pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
+    account_page(&state, &session, None).await
 }
 
-pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let mfa_enabled = state
+async fn account_page(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    password_error: Option<&str>,
+) -> Response {
+    let factors = state
         .identity
-        .mfa_enabled(&session.realm_id, &session.user_id)
+        .second_factors(&session.realm_id, &session.user_id)
         .await
-        .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(&state, &session).await;
-    let admin = super::handlers::is_admin(&state, &session);
-    let mut tmpl = AccountIndexTemplate::new(
-        &session,
-        mfa_enabled,
-        passkey_credentials,
-        None,
-        admin,
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    tmpl.step_up = step_up::StepUpView::load(&state, &session, "/ui/account").await;
-    tmpl.set_password_url = set_password_url(&state, &session).await;
-    tmpl.realm_theme_url = state.realm_theme_url();
-    tmpl.inline_theme_css = state.inline_theme_css();
-    render(&tmpl)
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "account: factor lookup failed");
+            SecondFactors::default()
+        });
+    render(&AccountIndexTemplate {
+        password_error: password_error.map(str::to_string),
+        set_password_url: set_password_url(state, session).await,
+        mfa_enabled: factors.holds_totp(),
+        offers: factors.offered,
+        has_allowed_passkey: factors.passkey(),
+        passkey_credentials: load_passkey_rows(state, session).await,
+        chrome: true,
+        active: "account",
+        user_email: session.own_email(),
+        is_admin: super::handlers::is_admin(state, session),
+        flash: None,
+        csrf: session.csrf.clone(),
+        narrow: true,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+        step_up: step_up::StepUpView::load(state, session, "/ui/account").await,
+    })
 }
 
 async fn set_password_url(state: &Arc<WebState>, session: &UiSession) -> Option<String> {
@@ -290,27 +277,7 @@ async fn render_with_password_error(
     session: &UiSession,
     msg: &str,
 ) -> Response {
-    let mfa_enabled = state
-        .identity
-        .mfa_enabled(&session.realm_id, &session.user_id)
-        .await
-        .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(state, session).await;
-    let admin = super::handlers::is_admin(state, session);
-    let mut tmpl = AccountIndexTemplate::new(
-        session,
-        mfa_enabled,
-        passkey_credentials,
-        Some(msg.to_string()),
-        admin,
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    tmpl.step_up = step_up::StepUpView::load(state, session, "/ui/account").await;
-    tmpl.set_password_url = set_password_url(state, session).await;
-    tmpl.realm_theme_url = state.realm_theme_url();
-    tmpl.inline_theme_css = state.inline_theme_css();
-    render(&tmpl)
+    account_page(state, session, Some(msg)).await
 }
 
 pub(super) async fn sign_in_again(state: &WebState, session: &UiSession, notice: &str) -> Response {
@@ -402,7 +369,7 @@ impl TotpEnrollTemplate {
             disable_error: None,
             chrome: true,
             active: "account",
-            user_email: Some(session.user_email.clone()),
+            user_email: session.own_email(),
             is_admin,
             flash: None,
             csrf: session.csrf.clone(),
@@ -452,12 +419,14 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
 
     match enroll_result {
         Ok(enrollment) => {
-            let qr_svg = generate_qr_svg(&enrollment.provisioning_uri);
+            let provisioning_uri =
+                enrollment.provisioning_uri(&state.product_name_for(&session.realm_id));
+            let qr_svg = generate_qr_svg(&provisioning_uri);
             let mut tmpl = TotpEnrollTemplate::new(
                 &session,
                 false,
                 enrollment.secret_base32,
-                enrollment.provisioning_uri,
+                provisioning_uri,
                 qr_svg,
                 enrollment.recovery_codes.as_slice().to_vec(),
                 None,
@@ -791,11 +760,11 @@ pub async fn totp_disable(
         return replace_totp(&state, &session, &headers, peer_addr, proof).await;
     }
 
-    match state
+    let disabled = state
         .identity
         .disable_mfa(&session.realm_id, &session.user_id)
-        .await
-    {
+        .await;
+    match IdentityError::unless_done(disabled) {
         disabled @ (Ok(()) | Err(IdentityError::MfaNotEnabled)) => {
             let change = if proof == "recovery_code" {
                 SignInChange::TotpRemovedWithRecoveryCode
@@ -987,8 +956,8 @@ async fn render_totp_error(state: &Arc<WebState>, session: &UiSession, msg: &str
     } else {
         crate::identity::totp::generate_provisioning_uri(
             &secret_base32,
-            &session.user_email,
-            "Hearth",
+            &session.label(),
+            &state.product_name_for(&session.realm_id),
         )
     };
     let qr_svg = if provisioning_uri.is_empty() {
@@ -1149,7 +1118,10 @@ pub async fn passkey_register_begin(
         Ok(generation) => generation,
         Err(resp) => return resp,
     };
-    if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
+    if super::passkey_prompt::takes_ticket(&state, &session, &headers).await {
+        let proof = Some("sign_in_ticket");
+        audit_mfa_event(&state, &session, "passkey_register_start", proof);
+    } else if let Err(e) = step_up::verify(&state, &session, body.into_proof(&origin)).await {
         return step_up_error_response(&e);
     }
 
@@ -1198,25 +1170,23 @@ pub async fn passkey_register_begin(
                 "rp": { "id": rp_id, "name": state.product_name },
                 "user": {
                     "id": user_id_b64,
-                    "name": session.user_email,
-                    "displayName": session.user_email,
+                    "name": session.label(),
+                    "displayName": session.label(),
                 },
                 "pubKeyCredParams": super::handlers_common::passkey_algorithms(),
                 "authenticatorSelection": {
                     "residentKey": resident_key,
                     "userVerification": user_verification,
                 },
-                "attestation": "none",
             });
-            super::handlers_common::add_registration_extensions(
-                &state,
-                &session.realm_id,
-                &mut body,
-            )
-            .await;
+            super::handlers_common::apply_registration_policy(&state, &session.realm_id, &mut body)
+                .await;
             Json(body).into_response()
         }
         Err(e) => {
+            if let Some(refused) = super::handlers_common::passkey_registration_refused(&e) {
+                return refused;
+            }
             tracing::warn!(error = %e, "start_webauthn_registration failed");
             (
                 StatusCode::INTERNAL_SERVER_ERROR,

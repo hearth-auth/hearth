@@ -194,6 +194,8 @@ pub enum IdentityError {
     FederationEmailNotVerified,
     #[error("federation login requires confirm-to-link")]
     FederationLinkConfirmationRequired { ticket: String },
+    #[error("the provider did not confirm a new sign-in")]
+    FederationSignInNotFresh,
     #[error("external identity is not linked")]
     FederationNotLinked,
     #[error("external identity is already linked")]
@@ -256,6 +258,8 @@ pub enum IdentityError {
     },
     #[error("invalid or expired email OTP")]
     InvalidEmailOtp,
+    #[error("invalid or expired email OTP")]
+    EmailOtpSpent,
     #[error("invalid, expired, or already used request_uri")]
     InvalidPushedAuthorizationRequest,
     #[error("invalid DPoP proof: {reason}")]

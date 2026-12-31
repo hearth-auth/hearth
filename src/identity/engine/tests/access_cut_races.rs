@@ -129,7 +129,7 @@ fn an_app_opened_while_its_browser_signs_out_gets_no_session() {
         &f.realm,
         &user,
         crate::identity::MfaProof::None,
-        None,
+        (None, crate::identity::AuthTime::default()),
         generation,
         Some(&browser),
         None,
@@ -698,7 +698,7 @@ fn open_app(
             realm,
             user,
             crate::identity::MfaProof::None,
-            None,
+            (None, crate::identity::AuthTime::default()),
             engine.access_generation(realm, user).expect("generation"),
             Some(browser),
             None,
@@ -879,7 +879,7 @@ fn two_joins_at_once_for_one_invitation_make_one_member() {
             display_name: "Invitee".to_string(),
             first_name: String::new(),
             last_name: String::new(),
-            password: password(NEW),
+            password: Some(password(NEW)),
         })
     };
     let (first, link) = (member(), token.clone());

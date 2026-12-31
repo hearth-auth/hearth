@@ -7,6 +7,10 @@ Hearth SHALL start or finish a step of the required-action flow only while that 
 - **WHEN** a browser in a flow that asks only for `VERIFY_EMAIL` opens the page to set up an authenticator app
 - **THEN** Hearth redirects to `VERIFY_EMAIL`, and no set-up is started
 
+#### Scenario: Mail for a step that is not pending
+- **WHEN** a browser in a flow that does not ask for `VERIFY_EMAIL` asks for the verification mail again
+- **THEN** Hearth sends no mail and redirects to the step that is next
+
 ### Requirement: Wrong e-mail codes count before they are checked
 At sign-in and at the set-up of e-mail codes, Hearth SHALL count an attempt before it checks the code, SHALL count a wrong code as a failed second factor of the user, and SHALL give the attempts back after a correct one. While the second factor is locked, Hearth SHALL answer `429` and SHALL NOT turn e-mail codes on.
 
@@ -26,11 +30,15 @@ Hearth SHALL mail the user when an authenticator app or a passkey is removed fro
 - **THEN** the user gets a mail that says so
 
 ### Requirement: A withdrawn authenticator app can be removed
-A user SHALL be able to remove an authenticator app with a code from it, also when the realm no longer offers authenticator apps.
+A user SHALL be able to remove an authenticator app with a code from it, also when the realm no longer offers authenticator apps, unless a second factor is required and the user holds no allowed passkey. In that case Hearth SHALL refuse the removal and SHALL NOT use the code up.
 
 #### Scenario: Realm that changed to passkeys
-- **WHEN** a realm takes `totp` out of `mfa_methods`, and a user types a correct code to remove the app
+- **WHEN** a realm takes `totp` out of `mfa_methods`, and a user for whom no second factor is required, or who holds an allowed passkey, types a correct code to remove the app
 - **THEN** the app is removed
+
+#### Scenario: The app is the only required second factor
+- **WHEN** a realm that requires a second factor takes `totp` out of `mfa_methods`, and a user without a passkey types a correct code to remove the app
+- **THEN** the removal is refused, and the app and the code stay valid
 
 ### Requirement: A recovery code stands in for a lost authenticator app
 On the account page, a recovery code SHALL confirm the removal of the authenticator app and the replacement of the recovery codes, as a code from the app does. The code SHALL be used up. Hearth SHALL name the recovery code as the proof in the audit event and in a mail to the user. New recovery codes SHALL replace all old ones. Entering a recovery code SHALL NOT confirm any other change of sign-in methods.

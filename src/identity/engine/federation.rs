@@ -459,6 +459,26 @@ impl FederationEngine for EmbeddedIdentityEngine {
         Ok(t)
     }
 
+    fn get_federation_state(
+        &self,
+        realm_id: &RealmId,
+        state_token: &str,
+    ) -> Result<crate::identity::federation::StateBag, IdentityError> {
+        let bytes = self
+            .storage
+            .get(realm_id, &keys::encode_federation_state_key(state_token))
+            .map_err(Self::storage_err)?
+            .ok_or(IdentityError::FederationInvalidState)?;
+        let bag: crate::identity::federation::StateBag =
+            serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
+                reason: e.to_string(),
+            })?;
+        if self.clock.now().as_micros() >= bag.expires_at.as_micros() {
+            return Err(IdentityError::FederationInvalidState);
+        }
+        Ok(bag)
+    }
+
     fn get_confirm_link_ticket(
         &self,
         realm_id: &RealmId,

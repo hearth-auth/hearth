@@ -564,11 +564,12 @@ async fn email_verification_completes_in_a_real_browser() {
     assert_eq!(hop.status(), StatusCode::SEE_OTHER);
     let confirm = location(&hop).expect("Location");
     let html = open(&mut browser, &confirm).await;
-    let resp = submit(&mut browser, &html, &confirm, &[]).await;
+    let resp = submit(&mut browser, &html, CONFIRM, &[]).await;
     assert_flow_finished(&resp);
 }
 
 const VERIFY_PAGE: &str = "/required-action/VERIFY_EMAIL";
+const CONFIRM: &str = "/required-action/VERIFY_EMAIL/confirm";
 
 #[tokio::test]
 async fn the_verification_page_mails_once_and_again_only_on_the_button() {
@@ -1762,8 +1763,197 @@ async fn a_clicked_link_whose_action_could_not_be_cleared_has_no_event() {
     let confirm = location(&browser.get(&link).await).expect("Location");
     let html = open(&mut browser, &confirm).await;
     stop_user_writes_after_the_next_write_of(&rig, USER_RECORDS);
-    submit(&mut browser, &html, &confirm, &[]).await;
+    submit(&mut browser, &html, CONFIRM, &[]).await;
     let stored = rig.identity.get_user(&rig.realm_id, &user).expect("lookup");
     assert!(stored.expect("user").email_verified());
     assert_still_pending_without_an_event(&rig, &user, action);
+}
+
+fn change_config(rig: &Rig, change: impl FnOnce(&mut RealmConfig)) {
+    let realm = rig.identity.get_realm(&rig.realm_id).expect("read");
+    let mut config = realm.expect("realm").config().clone();
+    change(&mut config);
+    let update = hearth::identity::UpdateRealmRequest {
+        config: Some(config),
+        ..Default::default()
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &update)
+        .expect("update realm");
+}
+
+#[tokio::test]
+async fn a_demanded_new_password_must_differ_from_the_current_one() {
+    let rig = build_rig(&[]);
+    let (mut browser, user) = signed_in_browser(
+        &rig,
+        "jar-same@example.com",
+        vec![RequiredAction::UpdatePassword],
+    );
+    let page = start_flow(&rig, &mut browser).await;
+    let html = open(&mut browser, &page).await;
+    let same = [
+        ("current_password", PASSWORD),
+        ("new_password", PASSWORD),
+        ("confirm_password", PASSWORD),
+    ];
+    let refused = submit(&mut browser, &html, &page, &same).await;
+    let text = body_text(refused).await;
+    assert!(text.contains("different from your current one"), "{text}");
+    assert_eq!(
+        pending_on_account(&rig, &user),
+        [RequiredAction::UpdatePassword]
+    );
+    assert_flow_finished(&change_password(&mut browser, &page).await);
+}
+
+#[tokio::test]
+async fn a_password_from_a_reset_link_must_differ_from_the_current_one() {
+    let rig = build_rig(&[]);
+    let (_, user) = signed_in_browser(&rig, "jar-reset@example.com", vec![]);
+    let link = || {
+        rig.identity
+            .request_password_reset(&rig.realm_id, "jar-reset@example.com")
+            .expect("request")
+            .expect("a link")
+    };
+    let choose = |password: &str| {
+        let password = CleartextPassword::from_string(password.to_string());
+        rig.identity
+            .reset_password_with_token(&rig.realm_id, &link(), &password)
+            .map(drop)
+    };
+    let same = choose(PASSWORD);
+    assert!(
+        matches!(same, Err(hearth::identity::IdentityError::PasswordReused)),
+        "{same:?}"
+    );
+    choose("another-password-9").expect("a new password");
+    let new = CleartextPassword::from_string("another-password-9".to_string());
+    assert!(rig
+        .identity
+        .verify_password(&rig.realm_id, &user, &new)
+        .expect("verify"));
+}
+
+#[tokio::test]
+async fn a_verification_link_works_in_another_browser() {
+    let rig = build_rig(&[]);
+    let (mut browser, user) = signed_in_browser(
+        &rig,
+        "jar-elsewhere@example.com",
+        vec![RequiredAction::VerifyEmail],
+    );
+    start_flow(&rig, &mut browser).await;
+    open(&mut browser, VERIFY_PAGE).await;
+    rig.outbox.wait_for_count(1).await;
+    let mail = rig.outbox.last_mail().replace("&amp;", "&");
+    let link = link_in(&mail, "/required-action/VERIFY_EMAIL/confirm?token=");
+
+    let mut phone = Browser::new(rig.app.clone());
+    let mut next = link;
+    let html = loop {
+        let answer = phone.get(&next).await;
+        if let Some(onward) = location(&answer) {
+            next = onward;
+        } else {
+            assert_eq!(answer.status(), StatusCode::OK, "{next}");
+            break body_text(answer).await;
+        }
+    };
+    let verified = submit(&mut phone, &html, &next, &[]).await;
+    assert_eq!(verified.status(), StatusCode::OK);
+    assert!(!phone.has_cookie("hearth_ui_session"), "nobody signed in");
+    assert!(!phone.has_cookie("hearth_link_token"), "the link is spent");
+    let stored = rig.identity.get_user(&rig.realm_id, &user).expect("read");
+    assert!(stored.expect("user").email_verified());
+
+    let onward = browser.get(VERIFY_PAGE).await;
+    assert_redirected_out_of_flow(&onward);
+}
+
+#[tokio::test]
+async fn a_page_of_another_browser_says_where_to_open_it() {
+    let rig = build_rig(&["email_otp"]);
+    let mut other = Browser::new(rig.app.clone());
+    for page in [
+        VERIFY_PAGE,
+        "/required-action/VERIFY_EMAIL/confirm",
+        "/required-action/UPDATE_PASSWORD",
+        "/required-action/ENROLL_EMAIL_OTP",
+        "/required-action/enroll-mfa",
+    ] {
+        if page.ends_with("/confirm") {
+            other.accept_set_cookie("hearth_link_token=old; Path=/", page);
+        }
+        let answer = other.get(page).await;
+        assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{page}");
+        let text = body_text(answer).await;
+        assert!(text.contains("browser where you signed in"), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn an_email_code_that_is_spent_says_so() {
+    const VERIFY: &str = "/required-action/ENROLL_EMAIL_OTP/verify";
+    let rig = build_rig(&["email_otp"]);
+    change_config(&rig, |config| config.email_otp_max_attempts = Some(2));
+    let (mut browser, _) = signed_in_browser(
+        &rig,
+        "jar-spent@example.com",
+        vec![RequiredAction::EnrollEmailOtp],
+    );
+    let page = start_flow(&rig, &mut browser).await;
+    let html = open(&mut browser, &page).await;
+    let send = "/required-action/ENROLL_EMAIL_OTP/send";
+    let html = body_text(submit(&mut browser, &html, send, &[]).await).await;
+    let code = six_digit_code(&rig.outbox.last_mail());
+    let wrong = if code == "000000" { "000001" } else { "000000" };
+    for (typed, spent) in [(wrong, false), (wrong, true), (code.as_str(), true)] {
+        let answer = submit(&mut browser, &html, VERIFY, &[("code", typed)]).await;
+        let text = body_text(answer).await;
+        assert_eq!(text.contains("used up"), spent, "{typed}: {text}");
+        assert_eq!(text.contains("not correct"), !spent, "{typed}");
+        assert!(text.contains("Send a new code"));
+    }
+}
+
+#[tokio::test]
+async fn no_verification_mail_is_sent_for_a_step_that_is_not_asked_for() {
+    let rig = build_rig(&["email_otp"]);
+    let (mut browser, _) = signed_in_browser(
+        &rig,
+        "jar-no-mail@example.com",
+        vec![RequiredAction::EnrollEmailOtp],
+    );
+    let own = start_flow(&rig, &mut browser).await;
+    let html = open(&mut browser, &own).await;
+    let token = [("_csrf".to_string(), page_csrf(&html))];
+    let answer = browser.post_form(VERIFY_PAGE, &token).await;
+    assert_eq!(location(&answer).as_deref(), Some(own.as_str()));
+    assert!(rig.outbox.mail.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_realm_that_forbids_none_asks_for_an_attestation_during_the_sign_in() {
+    let rig = build_rig_with(&["webauthn"], true);
+    change_config(&rig, |config| {
+        config.webauthn_attestation = Some(hearth::identity::WebAuthnAttestationPolicy {
+            allow_none: false,
+            aaguid_allowlist: vec![],
+            require_prf: false,
+            require_large_blob: false,
+        });
+    });
+    password_only_user(&rig, "pk-direct@example.com");
+    let (mut browser, _) = log_in(&rig, "pk-direct@example.com").await;
+    let html = open(&mut browser, PASSKEY_PAGE).await;
+    let csrf = page_csrf(&html);
+    let token = [("x-csrf-token", csrf.as_str())];
+    let answer = browser
+        .post_json(PASSKEY_BEGIN, &serde_json::json!({}), &token)
+        .await;
+    let options: serde_json::Value =
+        serde_json::from_str(&body_text(answer).await).expect("options");
+    assert_eq!(options["attestation"], "direct", "{options}");
 }

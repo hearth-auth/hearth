@@ -70,19 +70,29 @@ pub async fn send_password_email(
         format!("realms/{name}")
     };
     let url = format!(
-        "{}/ui/{pages}/reset-password?token={}",
+        "{}/ui/{pages}/{}?token={}",
         base_url.trim_end_matches('/'),
+        if mail.signs_in {
+            "magic-link"
+        } else {
+            "reset-password"
+        },
         mail.token
     );
     let branding = realm.config().email_branding.as_ref();
     let templates = &realm.config().email_templates;
     let sent = match mail.kind {
-        PasswordEmailKind::Setup => {
-            email.send_welcome_email(&mail.email, &url, branding, templates.get("welcome"))
-        }
+        PasswordEmailKind::Setup => email.send_welcome_email(
+            &mail.email,
+            &url,
+            mail.signs_in,
+            branding,
+            templates.get("welcome"),
+        ),
         PasswordEmailKind::Reset => email.send_password_reset_email(
             &mail.email,
             &url,
+            realm.config().password_reset_lifetime(),
             branding,
             templates.get("password_reset"),
         ),

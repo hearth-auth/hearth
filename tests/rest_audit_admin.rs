@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use hearth::audit::{AuditAction, CreateAuditEvent};
+use hearth::audit::{AuditAction, AuditMetadata, CreateAuditEvent};
 use hearth::core::RealmId;
 use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
@@ -281,4 +281,95 @@ async fn an_action_filter_takes_both_spellings_and_refuses_an_unknown_name() {
         assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {body}");
         assert_eq!(body["error"], "invalid_request", "{filter}");
     }
+}
+
+#[tokio::test]
+async fn an_agent_and_a_tool_are_found_wherever_an_event_names_them() {
+    let ctx = Ctx::new().await;
+    let token = ctx.token(Some("realm.admin"));
+    let (agent, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let chain = |second: uuid::Uuid| {
+        serde_json::json!([
+            format!("user_{}", uuid::Uuid::new_v4()),
+            format!("client_{other}"),
+            format!("client_{second}"),
+        ])
+    };
+    let event = |name: &str, resource: &str, metadata: Option<Value>| CreateAuditEvent {
+        realm_id: ctx.realm.clone(),
+        actor: name.to_owned(),
+        action: AuditAction::AgentDelegation,
+        resource_type: "test".to_owned(),
+        resource_id: resource.to_owned(),
+        metadata: metadata.map(|m| AuditMetadata::of(&m)),
+    };
+    let created = agent.to_string();
+    for event in [
+        event("lifecycle", &created, None),
+        event(&created, "own action", None),
+        event(
+            "approval",
+            "request",
+            Some(serde_json::json!({ "agent_id": created, "tool": "mail" })),
+        ),
+        event(
+            "exchange",
+            "token",
+            Some(serde_json::json!({ "actor": format!("client_{agent}"), "delegation_chain": [] })),
+        ),
+        event(
+            "chain",
+            "token",
+            Some(
+                serde_json::json!({ "actor": format!("client_{other}"), "tool": "mail",
+                "delegation_chain": chain(agent) }),
+            ),
+        ),
+        event(
+            "revoked",
+            "delegation",
+            Some(serde_json::json!({ "actor_sub": format!("client_{agent}") })),
+        ),
+        event(
+            "a user",
+            "x",
+            Some(serde_json::json!({ "actor": format!("user_{agent}") })),
+        ),
+        event(
+            "somebody else",
+            "token",
+            Some(serde_json::json!({ "tool": "mailbox", "delegation_chain": chain(other) })),
+        ),
+    ] {
+        ctx.h.audit().append(&event).expect("event");
+    }
+
+    let whole = [
+        "revoked",
+        "chain",
+        "exchange",
+        "approval",
+        &created,
+        "lifecycle",
+    ];
+    for (filter, expected) in [
+        (format!("agent_id={agent}"), &whole[..]),
+        (format!("agent_id=agt_{agent}"), &whole[..]),
+        (format!("agent_id=client_{agent}&limit=2"), &whole[..2]),
+        (
+            format!("agent_id={agent}&tool=mail"),
+            &["chain", "approval"],
+        ),
+        ("tool=mail".to_owned(), &["chain", "approval"]),
+        ("tool=calendar".to_owned(), &[]),
+    ] {
+        let uri = format!("/admin/audit?{filter}");
+        let (status, body) = ctx.list(&uri, Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{filter}: {body}");
+        assert_eq!(actors(&body), expected, "{filter}");
+    }
+    let uri = "/admin/audit?agent_id=mail-bot";
+    let (status, body) = ctx.list(uri, Some(&token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_request");
 }

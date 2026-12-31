@@ -4,8 +4,8 @@ use crate::telemetry::ObservabilityConfig;
 use super::{
     config_error_to_issue, is_loopback_str, validate_argon2_ceilings, validate_argon2_costs_all,
     validate_auth_password_costs, validate_cidr_policies, validate_cluster_all,
-    validate_trusted_proxies, validate_webauthn_preference, DEMO_FORBIDDEN_IN_PROD,
-    KEK_REQUIRED_IN_PROD, TLS_REQUIRED_IN_PROD,
+    validate_passkey_prompt_interval, validate_trusted_proxies, validate_webauthn_preference,
+    DEMO_FORBIDDEN_IN_PROD, KEK_REQUIRED_IN_PROD, TLS_REQUIRED_IN_PROD,
 };
 
 const MAX_TIMEOUT_SECS: u64 = 36_500 * 86_400;
@@ -311,6 +311,11 @@ impl Config {
         validate_webauthn_preference(
             "auth.webauthn_user_verification",
             self.auth.webauthn_user_verification.as_deref(),
+            issues,
+        );
+        validate_passkey_prompt_interval(
+            "auth.passkey_prompt_interval_days",
+            self.auth.passkey_prompt_interval_days,
             issues,
         );
 

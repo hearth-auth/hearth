@@ -3,7 +3,7 @@ use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::magic_link::{
-    self, PasswordLinkPurpose, StoredPasswordReset, PASSWORD_RESET_EXPIRY_MICROS,
+    self, MagicLinkPurpose, PasswordLinkPurpose, StoredPasswordReset, PASSWORD_RESET_EXPIRY_MICROS,
     SET_PASSWORD_EXPIRY_MICROS,
 };
 use crate::identity::prelude::*;
@@ -192,12 +192,19 @@ impl EmbeddedIdentityEngine {
         )
     }
 
+    fn realm_uses_passwords(&self, realm_id: &RealmId) -> Result<bool, IdentityError> {
+        let realm = self
+            .get_realm(realm_id)?
+            .ok_or(IdentityError::RealmNotFound)?;
+        Ok(realm.config().allows_auth_method("password"))
+    }
+
     pub(super) fn password_link_is_live(
         &self,
         realm_id: &RealmId,
         stored: &StoredPasswordReset,
     ) -> Result<bool, IdentityError> {
-        if stored.used {
+        if stored.used || !self.realm_uses_passwords(realm_id)? {
             return Ok(false);
         }
         let Ok(uuid) = uuid::Uuid::parse_str(&stored.user_id) else {
@@ -225,6 +232,7 @@ impl EmbeddedIdentityEngine {
         email: &str,
     ) -> Result<Option<String>, IdentityError> {
         self.require_active_realm(realm_id)?;
+        self.check_allowed_auth_method(realm_id, "password")?;
         let normalized = validation::validate_email(email)?;
 
         self.check_password_reset_rate_limit(realm_id, &normalized)?;
@@ -251,9 +259,30 @@ impl EmbeddedIdentityEngine {
         let user = self
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
-        self.check_allowed_auth_method(realm_id, "password")?;
+        let signs_in = self.realm_admits_magic_link(realm_id, MagicLinkPurpose::FirstSignIn)?;
+        if !signs_in {
+            self.check_allowed_auth_method(realm_id, "password")?;
+        }
         let normalized = validation::validate_email(user.email())?;
         self.check_password_reset_rate_limit(realm_id, &normalized)?;
+
+        if signs_in {
+            let token = self.issue_magic_link(
+                realm_id,
+                &normalized,
+                Some(user_id),
+                MagicLinkPurpose::FirstSignIn,
+                None,
+            )?;
+            self.record_password_reset_request(realm_id, &normalized);
+            self.record_password_email(realm_id, user_id, PasswordEmailKind::Setup);
+            return Ok(PasswordEmail {
+                kind: PasswordEmailKind::Setup,
+                email: user.email().to_string(),
+                token,
+                signs_in,
+            });
+        }
 
         let has_password = self
             .storage
@@ -271,6 +300,7 @@ impl EmbeddedIdentityEngine {
             kind,
             email: user.email().to_string(),
             token,
+            signs_in,
         })
     }
 
@@ -375,6 +405,9 @@ impl EmbeddedIdentityEngine {
             let seen = self.password_rows(realm_id, user_id, None)?;
             let expires_at = self.check_password_link_usable(realm_id, user_id, stored, key)?;
             let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
+            if history_depth == 0 {
+                self.refuse_current_password(realm_id, user_id, new_password)?;
+            }
             if !claim_link(expires_at)? {
                 return Err(IdentityError::PasswordResetTokenInvalid);
             }
@@ -414,7 +447,7 @@ impl EmbeddedIdentityEngine {
                 reason: e.to_string(),
             })?;
 
-        if stored.used {
+        if stored.used || !self.realm_uses_passwords(realm_id)? {
             return Err(IdentityError::PasswordResetTokenInvalid);
         }
 

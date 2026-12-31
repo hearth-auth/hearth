@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use crate::audit::AuditAction;
 use crate::core::UserId;
+use crate::identity::IdentityError;
 
 use super::super::{
     identity_error_to_response, rbac_error_to_response, require_user_admin_ceiling, AppState,
@@ -25,6 +26,8 @@ pub(super) struct AuditQueryParams {
     limit: Option<usize>,
     start_date: Option<String>,
     end_date: Option<String>,
+    agent_id: Option<String>,
+    tool: Option<String>,
 }
 
 pub(super) async fn admin_list_audit(
@@ -56,6 +59,10 @@ pub(super) async fn admin_list_audit(
         Ok(action) => action,
         Err(reason) => return refused(&reason),
     };
+    let agent_id = match crate::protocol::audit_log::agent_filter(params.agent_id.as_deref()) {
+        Ok(agent_id) => agent_id,
+        Err(reason) => return refused(&reason),
+    };
 
     let actor = params.actor.map(|actor| {
         crate::protocol::audit_log::actor_named(&state.identity, &[&auth.realm_id], &actor)
@@ -72,14 +79,14 @@ pub(super) async fn admin_list_audit(
         actor,
         action,
         limit: Some(params.limit.unwrap_or(50).min(200)),
-        agent_id: None,
-        tool: None,
+        agent_id,
+        tool: crate::protocol::audit_log::tool_filter(params.tool.as_deref()),
     };
 
     let result = if query.start_time.is_none() {
-        state.audit.recent(&query)
+        crate::audit::recent(&state.audit, query).await
     } else {
-        state.audit.query(&query)
+        crate::audit::off_thread::query(&state.audit, query).await
     };
     match result {
         Ok(events) => (
@@ -238,23 +245,23 @@ pub(super) async fn admin_get_user_effective_permissions(
     };
     let scope = params.get("scope").cloned();
 
-    let mut resolved = match state.rbac.resolve_permissions(
+    let realm = match state.identity.get_realm(&auth.realm_id).await {
+        Ok(Some(realm)) => realm,
+        Ok(None) => {
+            return identity_error_to_response(&IdentityError::RealmNotFound).into_response()
+        }
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let resolved = match crate::protocol::permission_preview::permissions_of_a_first_party_token(
+        state.rbac.as_ref(),
+        &realm,
         &user_id,
-        &auth.realm_id,
         org_id.as_ref(),
         scope.as_deref(),
     ) {
         Ok(r) => r,
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    match state.identity.get_realm(&auth.realm_id).await {
-        Ok(Some(realm)) => crate::rbac::tool_permissions::remove_denied_tools(
-            &mut resolved.permissions,
-            &realm.config().tool_groups,
-        ),
-        Ok(None) => {}
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    }
 
     (
         StatusCode::OK,

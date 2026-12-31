@@ -22,7 +22,8 @@ realms:
     web:
       theme: cloud             # light theme for the customer-facing login page
       product_name: "Acme Customer Portal"
-      # custom_css: "/etc/hearth/customer-portal.css"   # e.g. :root { --ht-accent: #c04000; }
+      primary_color: "#c04000" # buttons and links
+      # custom_css: "/etc/hearth/customer-portal.css"   # e.g. :root { --ht-surface-base: #fffaf5; }
 
   internal-tools:
     web:
@@ -36,6 +37,8 @@ realms:
   realm's login and account pages only.
 - `custom_css` is the path to a CSS file. The file must exist when Hearth starts; it is loaded after Hearth's compiled stylesheet. Use CSS custom properties
   (`--ht-*`) from `ui/tailwind.config.js` to override tokens without breaking the layout.
+- `web.primary_color` sets the color of buttons and links. Hearth picks dark or white button text,
+  whichever has the higher contrast.
 - Available themes: `ember` (dark, default), `ocean` (dark), `midnight` (dark),
   `forest` (dark), `cloud` (light), `slate` (light).
 - Dark-mode-only (`ember`, `ocean`, `midnight`, `forest`) and light themes (`cloud`, `slate`)

@@ -212,8 +212,8 @@ async fn email_otp_expired_returns_invalid() {
         .expect_err("expired OTP must fail");
 
     assert!(
-        matches!(err, hearth::identity::IdentityError::InvalidEmailOtp),
-        "expected InvalidEmailOtp for expired OTP, got {err:?}"
+        matches!(err, hearth::identity::IdentityError::EmailOtpSpent),
+        "expected EmailOtpSpent for expired OTP, got {err:?}"
     );
 }
 
@@ -250,8 +250,8 @@ async fn email_otp_replay_fails() {
         .expect_err("replay must fail");
 
     assert!(
-        matches!(err, hearth::identity::IdentityError::InvalidEmailOtp),
-        "expected InvalidEmailOtp for replay, got {err:?}"
+        matches!(err, hearth::identity::IdentityError::EmailOtpSpent),
+        "expected EmailOtpSpent for replay, got {err:?}"
     );
 }
 
@@ -299,8 +299,8 @@ async fn email_otp_attempt_exhaustion_returns_invalid() {
         .expect_err("exhausted OTP must fail even with correct code");
 
     assert!(
-        matches!(err, hearth::identity::IdentityError::InvalidEmailOtp),
-        "expected InvalidEmailOtp after exhaustion, got {err:?}"
+        matches!(err, hearth::identity::IdentityError::EmailOtpSpent),
+        "expected EmailOtpSpent after exhaustion, got {err:?}"
     );
 }
 
@@ -349,8 +349,8 @@ async fn email_otp_realm_expiry_override() {
         .expect_err("OTP must expire after realm-configured 60 s");
 
     assert!(
-        matches!(err, hearth::identity::IdentityError::InvalidEmailOtp),
-        "expected InvalidEmailOtp after realm-level expiry, got {err:?}"
+        matches!(err, hearth::identity::IdentityError::EmailOtpSpent),
+        "expected EmailOtpSpent after realm-level expiry, got {err:?}"
     );
 }
 

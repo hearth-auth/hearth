@@ -18,7 +18,7 @@ pub use passkey::{passkey_begin, passkey_complete, PasskeyRegistrationBody};
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::{Form, State};
+use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -49,6 +49,7 @@ pub use enroll_email_otp::{
 };
 pub use enroll_mfa::{enroll_mfa_page, enroll_mfa_submit, EnrollMfaForm};
 use enroll_mfa::{enroll_mfa_status, EnrollMfaStatus};
+use verify_email::LinkRealm;
 
 #[derive(Template)]
 #[template(path = "ui/required_action/update_password.html")]
@@ -374,7 +375,7 @@ pub(super) async fn start_browser_actions(
 
     if !matches!(state.identity.access_generation(realm, user_id), Ok(now) if now == access_generation)
     {
-        return Some(Redirect::to("/ui/login").into_response());
+        return Some(Redirect::to(&super::auth::login_page_of(state, realm).await).into_response());
     }
 
     let cookie = ra_token::ra_session_cookie(&token, secure);
@@ -475,8 +476,9 @@ pub(super) fn forbidden_page() -> Response {
     super::templates::render_status(&page, StatusCode::FORBIDDEN)
 }
 
-fn sign_in_again(clear_cookie: &str) -> Response {
-    let mut response = Redirect::to("/ui/login").into_response();
+async fn sign_in_again(state: &WebState, realm: &RealmId, clear_cookie: &str) -> Response {
+    let mut response =
+        Redirect::to(&super::auth::login_page_of(state, realm).await).into_response();
     append_cookie(&mut response, clear_cookie);
     response
 }
@@ -510,7 +512,9 @@ pub async fn resume_browser_flow(
         .await
     {
         Ok(s) => s,
-        Err(IdentityError::Unauthorized) => return sign_in_again(&clear_cookie),
+        Err(IdentityError::Unauthorized) => {
+            return sign_in_again(state, realm, &clear_cookie).await
+        }
         Err(IdentityError::MfaRequired) => {
             let mut response = owed_factor_or_refusal(
                 state,
@@ -526,7 +530,9 @@ pub async fn resume_browser_flow(
         }
         Err(e) => {
             tracing::warn!(error = %e, "resume_browser_flow: create_session failed");
-            return handlers_common::server_error();
+            return handlers_common::limit_page(state, realm, &e)
+                .await
+                .unwrap_or_else(handlers_common::server_error);
         }
     };
 
@@ -592,7 +598,9 @@ pub async fn resume_oidc_flow(
                 params.session_id = Some(session.id().clone());
                 Some(issue_auth_cookies(state, realm, &session, secure))
             }
-            Err(IdentityError::Unauthorized) => return sign_in_again(&clear_cookie),
+            Err(IdentityError::Unauthorized) => {
+                return sign_in_again(state, realm, &clear_cookie).await
+            }
             Err(e) => {
                 tracing::warn!(error = %e, "resume_oidc_flow: create_session failed");
                 let mut response = handlers_common::server_error();
@@ -867,6 +875,9 @@ pub async fn verify_email_send_again(
     if !ra_form_ok(&state, &headers, &form.csrf) {
         return forbidden_page();
     }
+    if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+        return next;
+    }
     let user_id = match ra_claims_user_id(&claims) {
         Ok(user_id) => user_id,
         Err(response) => return response,
@@ -892,16 +903,29 @@ pub async fn verify_email_send_again(
 
 pub async fn verify_email_confirm(
     State(state): State<Arc<WebState>>,
+    Query(link): Query<LinkRealm>,
     headers: HeaderMap,
 ) -> Response {
-    if let Ok((_, claims, _)) = validated_ra_session_at(&state, &headers, state.clock.now()).await {
-        if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
-            return next;
+    let session = validated_ra_session_at(&state, &headers, state.clock.now()).await;
+    let Some(token) = super::link_token::read(&headers) else {
+        return match session {
+            Ok((_, claims, _)) => unless_pending(&claims, RequiredAction::VerifyEmail),
+            Err(_) => None,
+        }
+        .unwrap_or_else(|| render_verify_email_expired(&state));
+    };
+    match session {
+        Ok((_, claims, _)) => {
+            if let Some(next) = unless_pending(&claims, RequiredAction::VerifyEmail) {
+                return next;
+            }
+        }
+        Err(refused) => {
+            return verify_email::page_for_any_browser(&state, &headers, &link)
+                .await
+                .unwrap_or(refused);
         }
     }
-    let Some(token) = super::link_token::read(&headers) else {
-        return render_verify_email_expired(&state);
-    };
     super::handlers::render_link_confirm(
         &state,
         &headers,
@@ -1264,9 +1288,7 @@ async fn validated_ra_session_at(
     now: Timestamp,
 ) -> Result<(RealmId, ra_token::RaClaims, String), Response> {
     let Some(token) = read_ra_cookie(headers) else {
-        return Err(handlers_common::bad_request(
-            "No active required-action session",
-        ));
+        return Err(no_open_sign_in());
     };
     let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
         return Err(handlers_common::bad_request("Malformed RA session token"));
@@ -1278,7 +1300,10 @@ async fn validated_ra_session_at(
     };
     let realm = RealmId::new(realm_uuid);
     match state.identity.validate_ra_token(&realm, &token, now).await {
-        Ok(claims) => Ok((realm, claims, token)),
+        Ok(claims) => {
+            state.set_current_realm(realm.clone());
+            Ok((realm, claims, token))
+        }
         Err(ra_token::RaTokenError::Expired) => Err(Redirect::to("/").into_response()),
         Err(_) => Err(handlers_common::bad_request(
             "Invalid required-action session token",
@@ -1293,17 +1318,21 @@ fn ra_claims_user_id(claims: &ra_token::RaClaims) -> Result<UserId, Response> {
     Ok(UserId::new(user_uuid))
 }
 
+fn no_open_sign_in() -> Response {
+    handlers_common::bad_request(
+        "No sign-in is waiting in this browser. Open this page in the browser where you signed in, \
+         or start the sign-in again.",
+    )
+}
+
 fn unless_pending(claims: &ra_token::RaClaims, action: RequiredAction) -> Option<Response> {
     if claims.pending_actions.contains(&action) {
         return None;
     }
     let next = claims.pending_actions.iter().min_by_key(|a| a.priority());
-    Some(next.map_or_else(
-        || handlers_common::bad_request("No active required-action session"),
-        |next| {
-            Redirect::to(&format!("/required-action/{}", next.as_path_segment())).into_response()
-        },
-    ))
+    Some(next.map_or_else(no_open_sign_in, |next| {
+        Redirect::to(&format!("/required-action/{}", next.as_path_segment())).into_response()
+    }))
 }
 
 const RA_FORM_PURPOSE: &str = "hearth-ra-form";

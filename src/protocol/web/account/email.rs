@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use crate::core::RealmId;
 use crate::identity::email::{LinkEmail, OutboundCheck, SignInChange};
+use crate::identity::federation::is_placeholder_address;
 use crate::identity::{IdentityError, PendingEmailChange};
 use crate::protocol::sign_in_change_mail::{notify_address, notify_sign_in_change};
 
@@ -32,7 +33,6 @@ const SENT: &str = "If this address can be used, a link is on its way to it. You
 #[derive(Template)]
 #[template(path = "ui/account/email.html")]
 struct EmailPage {
-    address: String,
     managed: bool,
     can_mail: bool,
     error: Option<String>,
@@ -68,7 +68,6 @@ async fn page(
         }
     };
     render(&EmailPage {
-        address: session.user_email.clone(),
         managed,
         can_mail: state.email.is_some(),
         error,
@@ -77,7 +76,7 @@ async fn page(
         active: "account",
         narrow: true,
         is_admin: handlers::is_admin(state, session),
-        user_email: Some(session.user_email.clone()),
+        user_email: session.own_email(),
         flash,
         csrf: session.csrf.clone(),
         product_name: state.product_name.clone(),
@@ -288,9 +287,14 @@ async fn link_page(state: &Arc<WebState>, source: RealmSource, headers: &HeaderM
         Ok(asked) => asked,
         Err(resp) => return resp,
     };
+    let before = asked.user.email();
+    let from = if is_placeholder_address(before) {
+        String::new()
+    } else {
+        format!(" from {before}")
+    };
     let message = format!(
-        "The address of your account changes from {} to {}. You are signed out on all devices.",
-        asked.user.email(),
+        "The address of your account changes{from} to {}. You are signed out on all devices.",
         asked.new_email
     );
     render_link_confirm(

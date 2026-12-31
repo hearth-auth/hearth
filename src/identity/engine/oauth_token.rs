@@ -99,7 +99,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             &stored_code.user_id,
             stored_code.mfa_proof,
-            stored_code.auth_time,
+            (stored_code.auth_time, stored_code.auth_time_source),
             stored_code.access_generation,
             stored_code.authorizing_session_id.as_ref(),
             stored_code.browser_address.clone(),
@@ -438,7 +438,10 @@ impl EmbeddedIdentityEngine {
             ClaimTarget::IdToken,
         )?;
         validate_claim_payload(ClaimTarget::IdToken, &id_roles, &id_groups, &id_permissions)?;
-        insert_auth_time(&mut id_custom, stored_code.auth_time);
+        insert_auth_time(
+            &mut id_custom,
+            stored_code.auth_time_source.known(stored_code.auth_time),
+        );
 
         TokenClaims::insert_client_id(&mut access_custom, client.issued_client_id());
 

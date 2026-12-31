@@ -14,17 +14,16 @@ pub use invitation::{
     accept_invitation_submit_scoped,
 };
 pub(crate) use login::kdf_shed_html_response;
-pub use login::{
-    admin_login_form, admin_login_submit, login_form, login_form_scoped, login_submit,
-    login_submit_scoped, LoginForm, LoginQuery,
-};
+pub use login::{admin_login_submit, login_submit, login_submit_scoped, LoginForm};
+pub use login_page::{admin_login_form, login_form, login_form_scoped, LoginQuery};
 pub use magic_link::{
     magic_link_page, magic_link_page_scoped, magic_link_redeem, magic_link_redeem_scoped,
+    magic_link_request, magic_link_request_scoped, MagicLinkRequestForm,
 };
 pub(super) use mfa::{challenge_error, old_code_page, verify_code, CodeCheck, OldCode};
 pub use mfa::{
     mfa_challenge_form, mfa_challenge_submit, mfa_enroll_required_form, mfa_enroll_required_submit,
-    mfa_recovery_form, MfaChallengeForm, MfaEnrollRequiredForm,
+    mfa_recovery_form, MfaChallengeForm, MfaEnrollRequiredForm, MfaEnrollRequiredQuery,
 };
 pub(super) use mfa_otp::OtpFactor;
 pub use mfa_otp::{
@@ -63,6 +62,7 @@ mod dashboard;
 mod device;
 mod invitation;
 mod login;
+mod login_page;
 mod magic_link;
 mod mfa;
 mod mfa_otp;

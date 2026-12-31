@@ -7,8 +7,8 @@ use hearth::core::{Clock, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CreateRealmRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    KdfGateConfig, RealmConfig, RegistrationPolicy,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdentityConfig, IdentityEngine, KdfGateConfig, RealmConfig, RegistrationPolicy,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -32,6 +32,10 @@ fn null_email_service() -> Arc<EmailService> {
 }
 
 fn build_rig(dev_mode: bool) -> axum::Router {
+    rig_with_a_reset_link(dev_mode).0
+}
+
+fn rig_with_a_reset_link(dev_mode: bool) -> (axum::Router, String) {
     let temp = tempfile::tempdir().expect("tempdir");
     let data_dir = temp.path().to_path_buf();
     let _ = temp.keep();
@@ -61,7 +65,7 @@ fn build_rig(dev_mode: bool) -> axum::Router {
         Arc::clone(&clock),
     )) as Arc<dyn RbacEngine>;
 
-    identity
+    let realm = identity
         .create_realm(&CreateRealmRequest {
             name: "solo".to_string(),
             config: Some(RealmConfig {
@@ -70,6 +74,20 @@ fn build_rig(dev_mode: bool) -> axum::Router {
             }),
         })
         .expect("create realm");
+    let user = identity
+        .create_user(
+            realm.id(),
+            &CreateUserRequest {
+                email: "ana@example.test".to_string(),
+                display_name: "Ana".to_string(),
+                ..Default::default()
+            },
+        )
+        .expect("create user");
+    let link = identity
+        .request_password_email(realm.id(), user.id())
+        .expect("reset link")
+        .token;
 
     let onboarding = Arc::new(OnboardingService::new(
         Arc::clone(&identity),
@@ -87,7 +105,7 @@ fn build_rig(dev_mode: bool) -> axum::Router {
         Arc::clone(&clock),
     )
     .with_dev_mode(dev_mode);
-    web::router(state)
+    (web::router(state), link)
 }
 
 async fn post_form(app: &axum::Router, path: &str, body: &str) -> (StatusCode, HeaderMap) {
@@ -223,11 +241,10 @@ async fn bad_csrf_register_rejected_before_consuming_a_kdf_permit() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn password_mismatch_reset_rejected_before_consuming_a_kdf_permit() {
-    let app = build_rig(true);
+    let (app, link) = rig_with_a_reset_link(true);
     let (holder, release) = saturate_shared_gate().await;
 
-    let binding =
-        web::link_token::link_binding(&CookieSecret::from_bytes(COOKIE_SECRET), "any-token");
+    let binding = web::link_token::link_binding(&CookieSecret::from_bytes(COOKIE_SECRET), &link);
     let body = format!("link_binding={binding}&password=newpassword1&password_confirm=different");
     let resp = app
         .clone()
@@ -236,7 +253,7 @@ async fn password_mismatch_reset_rejected_before_consuming_a_kdf_permit() {
                 .method("POST")
                 .uri("/ui/reset-password")
                 .header("content-type", "application/x-www-form-urlencoded")
-                .header("cookie", "hearth_link_token=any-token")
+                .header("cookie", format!("hearth_link_token={link}"))
                 .body(Body::from(body))
                 .expect("build POST request"),
         )

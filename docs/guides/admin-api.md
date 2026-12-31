@@ -249,7 +249,9 @@ Emails the user a single-use link to choose a password. Use it after you create 
 - A user with no password gets the `welcome` email. Its set-password link lives for the realm's `auth.token.set_password_token_ttl` (default `72h`).
 - A user with a password gets the password reset email. Its link lives for `auth.token.password_reset_token_ttl` (default `30m`).
 
-The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, under `onboarding.base_url` (or the server's public URL). A new link replaces the user's earlier one. The request counts against the per-address reset limit, which self-service "forgot password" also uses: 3 links per 15 minutes.
+In a realm that does not allow `password` but allows `magic_link` or `passkey`, every user gets the `welcome` email with a link that signs in once and asks for no password. Where `magic_link` is off, the person sets up a passkey before the session starts. That link lives for `set_password_token_ttl`.
+
+Otherwise the link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, under `onboarding.base_url` (or the server's public URL). A new link replaces the user's earlier one. The request counts against the per-address reset limit, which self-service "forgot password" also uses: 3 links per 15 minutes.
 
 **Response (200 OK):**
 
@@ -266,7 +268,7 @@ The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, unde
 | `400` | The ID is not a UUID |
 | `403` | The caller lacks `hearth.users.admin`, or the user outranks the caller |
 | `404` | No such user in the realm |
-| `409` | The realm does not allow password sign-in (`realms.<name>.auth.allowed_auth_methods`) |
+| `409` | The realm allows sign-in only through a provider (`realms.<name>.auth.allowed_auth_methods`) |
 | `429` | The per-address reset limit, or an outbound email cap (A-4, A-50) |
 | `502` | The email transport refused the message |
 | `503` | No email transport is configured |
@@ -350,7 +352,7 @@ An entry that fails gets an error in `results` and no user. The other entries co
 
 `GET /admin/users/export`
 
-Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`.
+Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`. Any `format` other than `json` and `ndjson` gets `400`.
 
 It takes the filters `email`, `username`, `status` and `attr` of [list users](#list-users), combined with AND. Any other parameter, `search` included, gets `400`: an export never drops a filter silently.
 

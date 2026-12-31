@@ -275,6 +275,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/cli/serve/identity.rs (per-IP login limiter)",
     ),
     key(
+        "security.rate_limiting.registration_per_hour",
+        "src/identity/engine/registration.rs (per-IP registration limiter), src/cli/serve/identity.rs",
+    ),
+    key(
         "security.rate_limiting.token_per_minute",
         "src/protocol/admin_auth.rs (TokenRateLimiter), src/cli/serve/guards.rs",
     ),
@@ -361,6 +365,14 @@ const AUTH_KEYS: &[SecurityKey] = &[
         "src/config/types/realm_conversion.rs -> src/identity/engine/sessions.rs (create_session, use-time via \
          MfaProof::satisfies_webauthn_required) + src/protocol/web/required_action.rs \
          (inject_enroll_mfa_if_needed, enrolment-time)",
+    ),
+    key(
+        "auth.passkey_prompt",
+        "src/config/types/realm.rs (passkey_prompt) -> src/identity/passkey_prompt.rs (prompt_due)",
+    ),
+    key(
+        "auth.passkey_prompt_interval_days",
+        "src/config/types/realm.rs (passkey_prompt) -> src/identity/passkey_prompt.rs (prompt_due)",
     ),
     key(
         "auth.webauthn_resident_key",

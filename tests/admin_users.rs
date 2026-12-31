@@ -2024,3 +2024,31 @@ async fn an_imported_user_follows_the_rules_of_the_realm_like_a_created_one() {
     assert_eq!(one.required_actions(), [RequiredAction::VerifyEmail]);
     assert_import_is_audited(&h, &realm, &one);
 }
+
+#[tokio::test]
+async fn an_export_format_that_does_not_exist_is_refused() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
+    for (format, expected) in [
+        ("json", StatusCode::OK),
+        ("ndjson", StatusCode::OK),
+        ("csv", StatusCode::BAD_REQUEST),
+        ("", StatusCode::BAD_REQUEST),
+    ] {
+        let request = Request::get(format!("/admin/users/export?format={format}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .body(Body::empty())
+            .expect("request");
+        let answer = app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), expected, "{format}");
+        if expected == StatusCode::BAD_REQUEST {
+            let body: serde_json::Value =
+                serde_json::from_str(&resp_text(answer).await).expect("a JSON body");
+            assert_eq!(body["error"], "invalid_request", "{format}");
+        }
+    }
+}

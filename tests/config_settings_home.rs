@@ -69,6 +69,8 @@ auth:
   passkey_requires_mfa: true
   allowed_auth_methods: [password]
   webauthn_required: true
+  passkey_prompt: interval
+  passkey_prompt_interval_days: 3
   webauthn_resident_key: required
   webauthn_user_verification: required
   webauthn_attestation:

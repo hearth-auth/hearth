@@ -41,6 +41,14 @@ pub(super) async fn change_required_password(
     has_password: bool,
     csrf_echo: Option<String>,
 ) -> Result<uuid::Uuid, Response> {
+    if has_password && *form.current_password == *form.new_password {
+        return Err(render_update_password_form(
+            state,
+            Some("Choose a password that is different from your current one."),
+            has_password,
+            csrf_echo,
+        ));
+    }
     let current = CleartextPassword::new(form.current_password.as_bytes().to_vec());
     let new_pw = CleartextPassword::new(form.new_password.as_bytes().to_vec());
     let identity = state.identity.clone();

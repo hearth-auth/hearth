@@ -344,13 +344,7 @@ fn wal_rate_trackers_survive_restart() {
             .registration_ip_rate_trackers
             .lock()
             .expect("lock")
-            .insert(
-                "10.0.0.1".to_string(),
-                AttemptTracker {
-                    failed_count: 1,
-                    last_failure_micros: now,
-                },
-            );
+            .insert("10.0.0.1".to_string(), RecentFailures(vec![now]));
     }
 
     let engine2 = open_engine_at(&dir, 3, lockout_micros, &Arc::clone(&clock));
@@ -658,13 +652,7 @@ fn sweep_expired_prunes_all_five_rate_tracker_maps() {
         .registration_ip_rate_trackers
         .lock()
         .expect("lock")
-        .insert(
-            "k".to_string(),
-            AttemptTracker {
-                failed_count: 1,
-                last_failure_micros: t0,
-            },
-        );
+        .insert("k".to_string(), RecentFailures(vec![t0]));
     engine
         .ip_login_rate_trackers
         .lock()

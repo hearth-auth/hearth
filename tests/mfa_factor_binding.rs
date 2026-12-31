@@ -859,9 +859,6 @@ async fn a_password_change_ends_a_sign_in_that_waits_for_the_second_factor() {
 
     let page = get(&app, "/ui/mfa-challenge", Some(&pending)).await;
     assert_eq!(page.status(), StatusCode::SEE_OTHER);
-    assert!(
-        location(&page).starts_with("/ui/login"),
-        "the sign-in starts again: {}",
-        location(&page)
-    );
+    let sign_in_page = format!("/ui/realms/{realm_name}/login");
+    assert_eq!(location(&page), sign_in_page, "the sign-in starts again");
 }

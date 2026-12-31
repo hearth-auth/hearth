@@ -118,7 +118,10 @@ fn wrong_passwords_at_the_same_time_stop_at_the_limit() {
             }
         }
     };
-    server.storage.after_next_read("cred:", guess_on);
+    let between_the_count_and_the_check = Arc::clone(&server.storage);
+    server.storage.after_next_read("cred:", move || {
+        between_the_count_and_the_check.after_next_read("cred:", guess_on);
+    });
     let first = server.tries(&realm, &user, "wrong-password-1");
 
     server.storage.assert_hook_ran();

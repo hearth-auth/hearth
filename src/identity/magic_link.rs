@@ -30,6 +30,18 @@ pub(crate) struct StoredMagicLink {
     pub access_generation: uuid::Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link_mark: Option<uuid::Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub return_to: Option<String>,
+    #[serde(default)]
+    pub purpose: MagicLinkPurpose,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum MagicLinkPurpose {
+    #[default]
+    SignIn,
+    FirstSignIn,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,6 +54,7 @@ pub(crate) struct NewestMagicLink {
 pub struct MagicLinkSignIn {
     pub user_id: crate::core::UserId,
     pub access_generation: uuid::Uuid,
+    pub return_to: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -151,6 +164,8 @@ mod tests {
             used: false,
             access_generation: uuid::Uuid::nil(),
             link_mark: None,
+            return_to: None,
+            purpose: MagicLinkPurpose::SignIn,
         };
         let bytes = serde_json::to_vec(&stored).expect("serialize");
         let deserialized: StoredMagicLink = serde_json::from_slice(&bytes).expect("deserialize");

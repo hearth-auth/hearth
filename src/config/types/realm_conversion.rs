@@ -1,5 +1,6 @@
 use sha2::{Digest, Sha256};
 
+use super::realm::passkey_prompt;
 use super::realm_settings::RealmFileSettings;
 use super::{
     parse_duration_to_micros, AttributeDefinitionYaml, AttributeTypeYaml, AuthConfig,
@@ -126,6 +127,7 @@ impl RealmYamlConfig {
             lockout_duration_micros: settings.lockout_duration_micros,
             passkey_requires_mfa: settings.passkey_requires_mfa,
             webauthn_required: settings.webauthn_required,
+            passkey_prompt: Some(passkey_prompt(self.auth.as_ref(), global)),
             webauthn_resident_key: settings.webauthn_resident_key,
             webauthn_user_verification: settings.webauthn_user_verification,
             webauthn_attestation: settings.webauthn_attestation_policy,

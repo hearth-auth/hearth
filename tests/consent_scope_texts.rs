@@ -255,23 +255,19 @@ async fn the_device_page_says_what_each_scope_means() {
 }
 
 #[tokio::test]
-async fn the_lists_of_applications_say_what_each_scope_means() {
+async fn the_list_of_applications_says_what_each_scope_means() {
     let mut rig = rig().await;
     rig.consent("email read:docs", None);
     rig.consent("mcp:tools:invoke", Some(MCP));
-    for path in ["/ui/account/applications", "/ui/account/consents"] {
-        let page = rig.page(path).await;
-        assert_shows(&page, path, &READ_DOCS);
-        assert_shows(&page, path, &INVOKE);
-        assert_shows(&page, path, &[">email<", EMAIL_TEXT]);
-        assert!(
-            !page.contains(TOOL),
-            "{path} names tools beyond the consent"
-        );
-    }
+    let path = "/ui/account/applications";
+    let page = rig.page(path).await;
+    assert_shows(&page, path, &READ_DOCS);
+    assert_shows(&page, path, &INVOKE);
+    assert_shows(&page, path, &[">email<", EMAIL_TEXT]);
+    assert!(!page.contains(TOOL), "a tool beyond the consent");
 
     reconcile(&rig.h, "", "Acme Notes");
-    let page = rig.page("/ui/account/applications").await;
+    let page = rig.page(path).await;
     assert_shows(&page, "a scope no longer declared", &[">read:docs<"]);
     assert!(!page.contains(READ_DOCS[1]));
 }
@@ -297,8 +293,6 @@ async fn text_from_outside_cannot_turn_the_text_beside_it_around() {
     let page = rig.device_page("read:docs", None).await;
     assert_shows(&page, "device page", &texts);
     rig.consent("read:docs", None);
-    for path in ["/ui/account/applications", "/ui/account/consents"] {
-        let page = rig.page(path).await;
-        assert_shows(&page, path, &texts);
-    }
+    let page = rig.page("/ui/account/applications").await;
+    assert_shows(&page, "applications", &texts);
 }

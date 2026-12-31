@@ -870,11 +870,7 @@ async fn a_device_code_that_was_approved_twice_is_invalid_not_an_error() {
 #[tokio::test]
 async fn a_list_of_apps_that_cannot_be_read_is_not_shown_as_empty() {
     let device = DeviceSignIn::new();
-    let lists = [
-        "/ui/account/applications",
-        "/ui/account/consents",
-        "/ui/consent/delegations",
-    ];
+    let lists = ["/ui/account/applications", "/ui/consent/delegations"];
     for uri in lists {
         let answer = device.fixture.web().oneshot(device.signed_in(page(uri)));
         assert_eq!(answer.await.expect("answer").status(), StatusCode::OK);

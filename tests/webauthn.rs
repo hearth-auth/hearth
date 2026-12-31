@@ -1745,3 +1745,47 @@ async fn a_passkey_signs_in_while_the_password_queue_sheds() {
     drop(release);
     flood.await.expect("join").expect("flood");
 }
+
+#[tokio::test]
+async fn a_passkey_id_of_another_user_is_refused_for_every_registration() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let realm = create_realm(&harness);
+    let origin = "https://example.com";
+    let authenticator = webauthn_helper::TestAuthenticator::new("example.com");
+    let register = |user: &User, discoverable: bool| {
+        let options = RegistrationOptions {
+            rp_id: "example.com".to_string(),
+            discoverable,
+        };
+        let challenge = harness
+            .identity()
+            .start_webauthn_registration(&realm, user.id(), &options)
+            .expect("begin");
+        let (client_data, attestation) =
+            authenticator.build_registration_response(&challenge, origin);
+        harness
+            .identity()
+            .complete_webauthn_registration(
+                &realm,
+                user.id(),
+                &client_data,
+                &attestation,
+                origin,
+                discoverable,
+                &ClientExtensionResults::default(),
+            )
+            .map(drop)
+    };
+    let (owner, other) = (create_user(&harness, &realm), create_user(&harness, &realm));
+    register(&owner, true).expect("the owner");
+    for discoverable in [true, false] {
+        let refused = register(&other, discoverable);
+        assert!(
+            matches!(
+                refused,
+                Err(IdentityError::WebAuthnRegistrationFailed { .. })
+            ),
+            "discoverable: {discoverable}: {refused:?}"
+        );
+    }
+}

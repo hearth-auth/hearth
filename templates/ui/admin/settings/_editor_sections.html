@@ -479,6 +479,25 @@
       <p data-error-for="auth.webauthn_required" class="hidden mt-1 text-xs text-danger-fg"></p>
     </div>
     <div>
+      <label class="block text-sm font-medium text-ht-content-secondary">Passkey Prompt</label>
+      <p class="mt-0.5 text-xs text-ht-content-muted">Offer a passkey after a sign-in without one.</p>
+      <select data-bind="auth.passkey_prompt" data-error-field="auth.passkey_prompt"
+              class="mt-1.5 block w-full rounded-sm border border-divider bg-ht-surface-input px-3 py-2 text-sm text-ht-content-primary focus:border-brand-ember focus:outline-none focus:ring-1 focus:ring-brand-ember">
+        <option value="">— inherit default (every login) —</option>
+        <option value="every_login">At every login</option>
+        <option value="interval">Again some days after “Not now”</option>
+        <option value="off">Off</option>
+      </select>
+      <p data-error-for="auth.passkey_prompt" class="hidden mt-1 text-xs text-danger-fg"></p>
+    </div>
+    <div>
+      <label class="block text-sm font-medium text-ht-content-secondary">Passkey Prompt Interval (days)</label>
+      <p class="mt-0.5 text-xs text-ht-content-muted">Days without the prompt after “Not now”. Default 7.</p>
+      <input type="number" min="1" data-bind="auth.passkey_prompt_interval_days" data-error-field="auth.passkey_prompt_interval_days"
+             class="mt-1.5 block w-full rounded-sm border border-divider bg-ht-surface-input px-3 py-2 text-sm text-ht-content-primary focus:border-brand-ember focus:outline-none focus:ring-1 focus:ring-brand-ember">
+      <p data-error-for="auth.passkey_prompt_interval_days" class="hidden mt-1 text-xs text-danger-fg"></p>
+    </div>
+    <div>
       <label class="block text-sm font-medium text-ht-content-secondary">Resident Key (residentKey)</label>
       <p class="mt-0.5 text-xs text-ht-content-muted">Controls whether passkeys are stored on the authenticator device.</p>
       <select data-bind="auth.webauthn_resident_key" data-error-field="auth.webauthn_resident_key"

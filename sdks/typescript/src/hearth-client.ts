@@ -758,17 +758,20 @@ export class HearthClient {
    *
    * Requires a realm (a `realmId` or a `/realms/{name}` issuer URL).
    *
+   * @param options.returnTo - An authorization URL, such as `authorize()`
+   *   builds. After the link is opened, the browser continues there and the
+   *   sign-in ends in your application. Without it, it ends on the account page.
    * @throws {@link ConfigurationError} when no realm is configured.
    * @throws {@link OAuthFlowError} on a non-2xx response or a network failure.
    */
-  async requestMagicLink(email: string): Promise<void> {
+  async requestMagicLink(email: string, options: { returnTo?: string } = {}): Promise<void> {
     if (!this.realm) {
       throw new ConfigurationError("a realm is required for requestMagicLink()");
     }
     const resp = await this.send(`${this.root}/v1/${this.realm}/auth/magic-link`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email }),
+      body: JSON.stringify({ email, return_to: options.returnTo }),
     });
     if (!resp.ok) throw await oauthFlowError(resp);
   }

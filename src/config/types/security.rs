@@ -646,6 +646,8 @@ pub struct GlobalRateLimitYaml {
     pub admin_per_minute: Option<u32>,
     #[serde(default)]
     pub token_per_minute: Option<u32>,
+    #[serde(default)]
+    pub registration_per_hour: Option<u32>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]

@@ -418,10 +418,7 @@ async fn revoke_current_session_clears_cookie_and_redirects_to_login() {
         .to_str()
         .expect("Location header must be valid UTF-8")
         .to_string();
-    assert!(
-        location.ends_with("/ui/login") || location == "/ui/login",
-        "expected redirect to /ui/login, got {location}",
-    );
+    assert_eq!(location, "/ui/realms/acme/login");
 
     let set_cookies: Vec<String> = response
         .headers()

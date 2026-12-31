@@ -4,7 +4,7 @@
 <div class="mb-8 flex items-start justify-between gap-6">
   <div>
     <h1 class="font-display text-2xl font-medium text-ht-content-primary">Email address</h1>
-    <p class="mt-1 text-sm text-ht-content-muted">You sign in with <span class="font-mono text-ht-content-secondary">{{ address }}</span>.</p>
+    <p class="mt-1 text-sm text-ht-content-muted">{% if let Some(address) = user_email %}You sign in with <span class="break-all font-mono text-ht-content-secondary">{{ address }}</span>.{% else %}This account has no email address yet.{% endif %}</p>
   </div>
   <a href="/ui/account" class="text-sm text-ht-content-muted hover:text-ht-content-secondary">Back to account</a>
 </div>

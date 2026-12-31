@@ -109,6 +109,16 @@ pub(super) async fn second_factor_step(
     })
 }
 
+pub(super) async fn passkey_instead(
+    state: &WebState,
+    realm: &RealmId,
+    user: &UserId,
+    first: FirstFactor,
+) -> bool {
+    let factors = state.identity.second_factors(realm, user).await;
+    factors.is_ok_and(|f| f.passkey_instead_of_code(first.sign_in_method()))
+}
+
 pub(super) async fn step_for_app(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -128,6 +138,9 @@ pub(super) async fn step_for_app(
             .effective_mfa_requirement(realm, user_id, client_id)
             .await?;
     let factors = state.identity.second_factors(realm, user_id).await?;
+    if client_id.is_none() && factors.lacks_the_way_in(sign_in) {
+        return Ok(factors.next_step(sign_in, proof, at_sign_in));
+    }
     Ok(factors.next_step_for_app(sign_in, proof, at_sign_in, for_app))
 }
 
@@ -194,8 +207,14 @@ async fn pending_passkey_login(
             "Your sign-in has expired.",
         ));
     };
-    match second_factor_step(state, &realm, &user, pending.first_factor).await {
+    let first = pending.first_factor;
+    match second_factor_step(state, &realm, &user, first).await {
         Ok(Some(SecondFactorStep::Passkey)) => Ok((realm, user)),
+        Ok(Some(SecondFactorStep::Totp))
+            if passkey_instead(state, realm.id(), user.id(), first).await =>
+        {
+            Ok((realm, user))
+        }
         Ok(_) => Err(json_error(
             StatusCode::FORBIDDEN,
             "A passkey cannot complete this sign-in.",
@@ -248,6 +267,8 @@ fn rp_id_for(origin: &str) -> String {
 #[template(path = "ui/mfa_passkey_challenge.html")]
 struct MfaPasskeyChallengeTemplate {
     withdrawn: bool,
+    code_instead: bool,
+    login_url: String,
     error: Option<String>,
     begin_url: &'static str,
     complete_url: &'static str,
@@ -272,6 +293,8 @@ fn passkey_challenge(
 ) -> MfaPasskeyChallengeTemplate {
     MfaPasskeyChallengeTemplate {
         withdrawn: false,
+        code_instead: false,
+        login_url: "/ui/login".to_string(),
         error: None,
         begin_url,
         complete_url,
@@ -308,30 +331,22 @@ pub async fn mfa_passkey_challenge_form(
     let Some(pending) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE)
         .and_then(|raw| live_pending_sign_in(&state, raw))
     else {
-        return Redirect::to("/ui/login").into_response();
+        return Redirect::to(&super::auth::login_page_from(&state, &headers).await).into_response();
     };
-    let secure = state.is_secure_request(&headers);
-    let (csrf_value, fresh_cookie) =
-        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(&headers) {
-            (existing.to_string(), None)
-        } else {
-            let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
-            (val, Some(cookie))
-        };
-    let tmpl = MfaPasskeyChallengeTemplate {
+    let first = pending.first_factor;
+    let token = super::auth::PageToken::of(&state, &headers);
+    let page = render(&MfaPasskeyChallengeTemplate {
+        code_instead: passkey_instead(&state, &pending.realm_id, &pending.user_id, first).await,
+        login_url: super::auth::login_page_of(&state, &pending.realm_id).await,
         realm_theme_url: state.realm_theme_url_for(&pending.realm_id),
         ..passkey_challenge(
             &state,
             "/ui/mfa-passkey-challenge/begin",
             "/ui/mfa-passkey-challenge/complete",
-            Some(csrf_value),
+            Some(token.value.clone()),
         )
-    };
-    let mut response = render(&tmpl);
-    if let Some(cookie) = fresh_cookie {
-        append_cookie(&mut response, &cookie);
-    }
-    response
+    });
+    token.keep(page)
 }
 
 pub async fn mfa_passkey_challenge_begin(
@@ -607,7 +622,10 @@ async fn start_passkey_mfa_session(
         }
         Err(e) => {
             tracing::warn!(error = %e, "mfa-passkey-challenge: create_session failed");
-            json_error(StatusCode::UNAUTHORIZED, "Sign-in failed.")
+            match super::handlers_common::limit_reached(&e) {
+                Some(message) => json_error(StatusCode::TOO_MANY_REQUESTS, message),
+                None => json_error(StatusCode::UNAUTHORIZED, "Sign-in failed."),
+            }
         }
     }
 }

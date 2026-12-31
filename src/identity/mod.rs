@@ -32,6 +32,7 @@ pub mod onboarding;
 pub mod operator_token;
 pub(crate) mod otp;
 mod paging;
+mod passkey_prompt;
 pub mod prelude;
 pub mod ra_token;
 pub(crate) mod realm_limits;
@@ -121,7 +122,7 @@ pub use tokens::{
 };
 pub use totp::{is_totp_code, RecoveryCodes, TotpEnrollment};
 pub use types::{
-    canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType,
+    canonicalize_scopes, AttributeDefinition, AttributeDefinitions, AttributeType, AuthTime,
     AuthorizationScopes, BeforeUserWrite, BreachCheckConfig, BulkResult, ChangedEmail, CidrPolicy,
     ConsentDecision, ConsentDisclosure, ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry,
     ConsentPreview, ConsentRecord, ConsentState, ConsentSurface, CreateInvitationRequest,
@@ -130,10 +131,10 @@ pub use types::{
     ExternalIdChange, FederationLinkExport, ImportClientRequest, ImportRecords, ImportUserRequest,
     ImportedApplication, InvitationAcceptor, InvitationDetails, InvitationStatus, MfaFactorExport,
     MfaProof, MigrationReport, NewMember, Organization, OrganizationConfig, OrganizationInvitation,
-    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasswordEmail,
-    PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest, PendingEmailChange,
-    ProviderSignIn, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy,
+    OrganizationMembership, OrganizationRole, OrganizationStatus, Page, PasskeyPrompt,
+    PasswordEmail, PasswordEmailKind, PasswordPolicy, PendingAuthorizationRequest,
+    PendingEmailChange, ProviderSignIn, RawCredential, Realm, RealmConfig, RealmQuotaConfig,
+    RealmStatus, RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy,
     RequiredAction, RestoredUserState, SamlKeyStep, ScimMappingExport, ScimMappingKind,
     ScimMembersStored, ScimUserChange, ScopesByResource, Session, SessionContext,
     SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest, UpdateRealmRequest,
@@ -162,7 +163,7 @@ pub(crate) use validation::{
     validate_cors_origin, validate_email, validate_logout_uri, validate_realm_name,
     validate_redirect_uri,
 };
-pub(crate) use webauthn::PASSKEY_ALGORITHMS;
+pub(crate) use webauthn::{attestation_to_ask_for, PASSKEY_ALGORITHMS};
 pub use webauthn::{
     fuzz_parse_webauthn, AuthenticationOptions, ClientExtensionResults,
     CompleteAuthenticationParams, LargeBlobInputs, LargeBlobOutputs, PrfInputs,

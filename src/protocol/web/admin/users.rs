@@ -756,7 +756,11 @@ pub async fn admin_user_consents_list(
         inline_theme_css: None,
     };
     tmpl.realm_theme_url = state.realm_theme_url();
-    render(&tmpl)
+    let mut resp = render(&tmpl);
+    for row in &tmpl.consents {
+        super::super::security::allow_image(&mut resp, row.client_logo_url.as_deref());
+    }
+    resp
 }
 
 pub async fn admin_user_consent_revoke(
@@ -874,7 +878,7 @@ pub async fn admin_users_bulk_action(
         }
         "send_invite" => bulk::send_invites(&state, &session, target.id(), &user_ids).await,
         "assign_role" => bulk::assign_role(&state, &session, target.id(), &user_ids, &form.role_id),
-        "export" => return bulk::export(&state, &session, target.id(), &user_ids),
+        "export" => return bulk::export(&state, &session, &target.0, &user_ids),
         _ => Flash::error("Choose an action."),
     };
     show(outcome)

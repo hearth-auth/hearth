@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::State;
-use axum::http::{HeaderMap, StatusCode};
+use axum::extract::{Query, State};
+use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::core::{RealmId, UserId};
 use crate::identity::{
     admitted_for_hashing, is_totp_code, FactorEnrolment, IdentityError, MfaProof, RequiredAction,
-    SecondFactor, SessionContext, SignInStep,
+    SecondFactor, SecondFactors, SessionContext, SignInStep,
 };
 use crate::protocol::client_info::PeerAddr;
 
@@ -21,7 +21,8 @@ use super::super::auth::{
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
-use super::login::{kdf_shed_html_response, with_return_to};
+use super::login::kdf_shed_html_response;
+use super::login_page::with_return_to;
 use super::realm_resolution::internal_error_response;
 
 #[derive(Template)]
@@ -32,6 +33,7 @@ struct MfaEnrollRequiredTemplate {
     provisioning_uri: String,
     qr_svg: String,
     recovery_codes: Vec<String>,
+    passkey_instead: bool,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -61,6 +63,7 @@ impl MfaEnrollRequiredTemplate {
             provisioning_uri,
             qr_svg,
             recovery_codes,
+            passkey_instead: false,
             chrome: false,
             active: "",
             user_email: None,
@@ -87,6 +90,8 @@ struct MfaChallengeTemplate {
     recovery_code_url: String,
     return_to: Option<String>,
     reload_url: Option<String>,
+    passkey_instead: bool,
+    login_url: String,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -116,6 +121,8 @@ impl MfaChallengeTemplate {
             recovery_code_url: "/ui/mfa-recovery".to_string(),
             return_to,
             reload_url: None,
+            passkey_instead: false,
+            login_url: "/ui/login".to_string(),
             chrome: false,
             active: "",
             user_email: None,
@@ -149,29 +156,26 @@ pub async fn mfa_recovery_form(State(state): State<Arc<WebState>>, headers: Head
     challenge_page(&state, &headers, true).await
 }
 
+pub(super) async fn sign_in_again(state: &WebState, headers: &HeaderMap) -> Response {
+    Redirect::to(&super::auth::login_page_from(state, headers).await).into_response()
+}
+
 async fn challenge_page(state: &Arc<WebState>, headers: &HeaderMap, recovery: bool) -> Response {
     let Some(raw) = cookie_value_from_headers(headers, MFA_PENDING_COOKIE) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(state, headers).await;
     };
     let Some(pending) = live_pending_sign_in(state, raw) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(state, headers).await;
     };
     let replacement = match withdrawn_totp_replacement(state, &pending).await {
         Ok(replacement) => replacement,
         Err(response) => return response,
     };
     if replacement == WithdrawnTotp::NothingToSetUp {
-        return nothing_to_set_up_page(state);
+        return nothing_to_set_up_page(state, &pending.realm_id).await;
     }
-
-    let secure = state.is_secure_request(headers);
-    let (csrf_value, fresh_cookie) =
-        if let Some(existing) = super::auth::csrf_cookie_value_from_headers(headers) {
-            (existing.to_string(), None)
-        } else {
-            let (val, cookie) = super::auth::fresh_csrf_cookie(secure);
-            (val, Some(cookie))
-        };
+    let token = super::auth::PageToken::of(state, headers);
+    let passkey_instead = passkey_instead(state, &pending).await;
 
     let mut tmpl = MfaChallengeTemplate::new(
         None,
@@ -181,13 +185,14 @@ async fn challenge_page(state: &Arc<WebState>, headers: &HeaderMap, recovery: bo
     );
     tmpl.recovery = recovery;
     tmpl.withdrawn = replacement != WithdrawnTotp::No;
-    tmpl.csrf = Some(csrf_value);
+    tmpl.passkey_instead = passkey_instead;
+    tmpl.csrf = Some(token.value.clone());
+    token.keep(render(&tmpl))
+}
 
-    let mut resp = render(&tmpl);
-    if let Some(cookie) = fresh_cookie {
-        append_cookie(&mut resp, &cookie);
-    }
-    resp
+async fn passkey_instead(state: &WebState, pending: &super::auth::MfaPending) -> bool {
+    let (realm, user, first) = (&pending.realm_id, &pending.user_id, pending.first_factor);
+    super::second_factor::passkey_instead(state, realm, user, first).await
 }
 
 pub async fn mfa_challenge_submit(
@@ -198,10 +203,10 @@ pub async fn mfa_challenge_submit(
 ) -> Response {
     let session_ctx = super::required_action::client_context(&state, &headers, peer_addr);
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
-        return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+        return mfa_expired_response(&state, &headers).await;
     };
     let Some(pending) = live_pending_sign_in(&state, raw) else {
-        return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+        return mfa_expired_response(&state, &headers).await;
     };
 
     let csrf_ok = match super::auth::csrf_cookie_value_from_headers(&headers) {
@@ -213,7 +218,9 @@ pub async fn mfa_challenge_submit(
     }
 
     let withdrawn = match withdrawn_totp_replacement(&state, &pending).await {
-        Ok(WithdrawnTotp::NothingToSetUp) => return nothing_to_set_up_page(&state),
+        Ok(WithdrawnTotp::NothingToSetUp) => {
+            return nothing_to_set_up_page(&state, &pending.realm_id).await
+        }
         Ok(WithdrawnTotp::SetUp(action)) => Some(action),
         Ok(WithdrawnTotp::No) => None,
         Err(response) => return response,
@@ -238,6 +245,7 @@ pub async fn mfa_challenge_submit(
             pending.return_to.clone(),
             !is_totp_code(code),
             withdrawn.is_some(),
+            passkey_instead(&state, &pending).await,
             &e,
         );
     }
@@ -252,11 +260,11 @@ pub async fn mfa_challenge_submit(
         {
             Ok(true) => {}
             Ok(false) => {
-                return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+                return mfa_expired_response(&state, &headers).await;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "mfa-challenge: nonce redemption failed");
-                return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+                return mfa_expired_response(&state, &headers).await;
             }
         }
     }
@@ -268,7 +276,7 @@ pub async fn mfa_challenge_submit(
         Ok(response) => response,
         Err(e) => {
             tracing::error!(error = %e, "mfa-challenge: create_session failed");
-            internal_error_response()
+            session_refused(&state, &pending.realm_id, &e).await
         }
     }
 }
@@ -332,7 +340,7 @@ async fn withdrawn_totp_replacement(
     })
 }
 
-fn nothing_to_set_up_page(state: &WebState) -> Response {
+async fn nothing_to_set_up_page(state: &WebState, realm_id: &RealmId) -> Response {
     let mut tmpl = MfaChallengeTemplate::new(
         Some(
             "Authenticator apps are no longer accepted here, and there is no other method that \
@@ -344,6 +352,7 @@ fn nothing_to_set_up_page(state: &WebState) -> Response {
         None,
     );
     tmpl.closed = true;
+    tmpl.login_url = super::auth::login_page_of(state, realm_id).await;
     render_status(&tmpl, StatusCode::CONFLICT)
 }
 
@@ -376,7 +385,10 @@ async fn start_replacement(
     )
     .await;
     state.set_current_realm(pending.realm_id.clone());
-    started.unwrap_or_else(|| Redirect::to("/ui/login").into_response())
+    match started {
+        Some(response) => response,
+        None => sign_in_again(state, headers).await,
+    }
 }
 
 pub(in crate::protocol::web) struct CodeCheck<'a> {
@@ -473,6 +485,7 @@ fn challenge_failure_response(
     return_to: Option<String>,
     recovery: bool,
     withdrawn: bool,
+    passkey_instead: bool,
     error: &IdentityError,
 ) -> Response {
     let (message, status) = challenge_error(error);
@@ -484,8 +497,19 @@ fn challenge_failure_response(
     );
     tmpl.recovery = recovery;
     tmpl.withdrawn = withdrawn;
+    tmpl.passkey_instead = passkey_instead;
     tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
     render_status(&tmpl, status)
+}
+
+pub(super) async fn session_refused(
+    state: &WebState,
+    realm_id: &RealmId,
+    error: &IdentityError,
+) -> Response {
+    super::handlers_common::limit_page(state, realm_id, error)
+        .await
+        .unwrap_or_else(internal_error_response)
 }
 
 async fn finish_mfa_sign_in(
@@ -571,31 +595,34 @@ async fn finish_mfa_sign_in(
     Ok(response)
 }
 
-pub(super) fn mfa_expired_response(product_name: String, logo_url: String) -> Response {
-    let tmpl = MfaChallengeTemplate::new(
+pub(super) async fn mfa_expired_response(state: &WebState, headers: &HeaderMap) -> Response {
+    let mut tmpl = MfaChallengeTemplate::new(
         Some("Your session has expired. Please sign in again.".to_string()),
-        product_name,
-        logo_url,
+        state.product_name.clone(),
+        state.logo_url.clone(),
         None,
     );
+    tmpl.closed = true;
+    tmpl.login_url = super::auth::login_page_from(state, headers).await;
     render_status(&tmpl, StatusCode::UNAUTHORIZED)
 }
 
 async fn forced_enrolment_refusal(
     state: &Arc<WebState>,
+    headers: &HeaderMap,
     pending: &super::auth::MfaPending,
 ) -> Option<Response> {
     let (Ok(Some(realm)), Ok(Some(user))) = (
         state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
-        return Some(Redirect::to("/ui/login").into_response());
+        return Some(sign_in_again(state, headers).await);
     };
     match super::second_factor::second_factor_step(state, &realm, &user, pending.first_factor).await
     {
         Ok(Some(super::second_factor::SecondFactorStep::EnrolTotp)) => None,
         Ok(Some(step)) => Some(Redirect::to(step.path()).into_response()),
-        Ok(None) => Some(Redirect::to("/ui/login").into_response()),
+        Ok(None) => Some(sign_in_again(state, headers).await),
         Err(e) => {
             tracing::warn!(error = %e, "forced enrolment: factor lookup failed");
             Some(internal_error_response())
@@ -603,23 +630,72 @@ async fn forced_enrolment_refusal(
     }
 }
 
+#[derive(Debug, Default, Deserialize)]
+pub struct MfaEnrollRequiredQuery {
+    #[serde(default)]
+    pub with: Option<String>,
+}
+
+async fn start_passkey_set_up(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: std::net::SocketAddr,
+    pending: &super::auth::MfaPending,
+) -> Response {
+    let first = pending.first_factor;
+    let started = super::required_action::required_action_check_browser(
+        state,
+        &pending.realm_id,
+        &pending.user_id,
+        pending.return_to.as_deref(),
+        &SessionContext {
+            mfa_proof: first.proof(),
+            sign_in: first.sign_in_method(),
+            ..super::required_action::client_context(state, headers, peer_addr)
+        },
+        pending.access_generation,
+        first,
+        headers,
+        state.clock.now(),
+    )
+    .await;
+    let Some(mut response) = started else {
+        return sign_in_again(state, headers).await;
+    };
+    let location = response.headers().get(header::LOCATION);
+    if location.is_some_and(|to| to == "/required-action/enroll-mfa") {
+        response.headers_mut().insert(
+            header::LOCATION,
+            HeaderValue::from_static("/required-action/enroll-mfa?with=passkey"),
+        );
+    }
+    response
+}
+
 pub async fn mfa_enroll_required_form(
     State(state): State<Arc<WebState>>,
+    PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
+    Query(query): Query<MfaEnrollRequiredQuery>,
 ) -> Response {
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
     let Some(pending) = live_pending_sign_in(&state, raw) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
-    if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
+    if let Some(refusal) = forced_enrolment_refusal(&state, &headers, &pending).await {
         return refusal;
     }
 
     let realm_id = pending.realm_id.clone();
     let user_id = pending.user_id.clone();
     let identity = state.identity.clone();
+    let factors = identity.second_factors(&realm_id, &user_id).await;
+    let passkey_instead = factors.is_ok_and(SecondFactors::passkey_instead_of_new_app);
+    if passkey_instead && query.with.as_deref() == Some("passkey") {
+        return start_passkey_set_up(&state, &headers, peer_addr, &pending).await;
+    }
     let enroll_result = identity.enroll_totp(&realm_id, &user_id).await;
 
     let secure = state.is_secure_request(&headers);
@@ -634,16 +710,18 @@ pub async fn mfa_enroll_required_form(
     match enroll_result {
         Ok(enrollment) => {
             use super::account::generate_qr_svg;
-            let qr_svg = generate_qr_svg(&enrollment.provisioning_uri);
+            let provisioning_uri = enrollment.provisioning_uri(&state.product_name_for(&realm_id));
+            let qr_svg = generate_qr_svg(&provisioning_uri);
             let mut tmpl = MfaEnrollRequiredTemplate::new(
                 None,
                 enrollment.secret_base32,
-                enrollment.provisioning_uri,
+                provisioning_uri,
                 qr_svg,
                 enrollment.recovery_codes.as_slice().to_vec(),
                 state.product_name.clone(),
                 state.logo_url.clone(),
             );
+            tmpl.passkey_instead = passkey_instead;
             tmpl.csrf = Some(csrf_value);
             let mut resp = render(&tmpl);
             if let Some(cookie) = fresh_csrf_cookie {
@@ -684,10 +762,10 @@ pub async fn mfa_enroll_required_submit(
 ) -> Response {
     let session_ctx = super::required_action::client_context(&state, &headers, peer_addr);
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
     let Some(pending) = live_pending_sign_in(&state, raw) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
 
     let csrf_ok = match cookie_value_from_headers(&headers, super::auth::CSRF_COOKIE) {
@@ -703,7 +781,7 @@ pub async fn mfa_enroll_required_submit(
         );
     }
 
-    if let Some(refusal) = forced_enrolment_refusal(&state, &pending).await {
+    if let Some(refusal) = forced_enrolment_refusal(&state, &headers, &pending).await {
         return refusal;
     }
 
@@ -736,11 +814,11 @@ pub async fn mfa_enroll_required_submit(
         {
             Ok(true) => {}
             Ok(false) => {
-                return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+                return mfa_expired_response(&state, &headers).await;
             }
             Err(e) => {
                 tracing::warn!(error = %e, "forced enrol: nonce redemption failed");
-                return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+                return mfa_expired_response(&state, &headers).await;
             }
         }
     }
@@ -749,7 +827,7 @@ pub async fn mfa_enroll_required_submit(
         Ok(response) => response,
         Err(e) => {
             tracing::error!(error = %e, "forced enrollment: create_session failed");
-            internal_error_response()
+            session_refused(&state, &pending.realm_id, &e).await
         }
     }
 }

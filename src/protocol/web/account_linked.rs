@@ -86,7 +86,7 @@ async fn linked_accounts_page(
         active: "account",
         narrow: true,
         is_admin: super::handlers::is_admin(state.as_ref(), session),
-        user_email: Some(session.user_email.clone()),
+        user_email: session.own_email(),
         flash: None,
         csrf: session.csrf.clone(),
         product_name: state.product_name.clone(),
