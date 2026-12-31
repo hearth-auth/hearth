@@ -2,9 +2,7 @@
 
 ## Purpose
 Human-in-the-loop approval of agent actions: the approval lifecycle, approvers, capability tokens, and continuous access evaluation.
-
 ## Requirements
-
 ### Requirement: Approval-required permissions start a human-in-the-loop flow
 Hearth MUST support step-up authorization in which a human approves before an agent may proceed. The `tool.{name}.invoke_with_approval` permission SHALL start the flow:
 
@@ -29,12 +27,13 @@ At `POST /v1/tools/invoke`, an invocation that needs approval SHALL be refused u
 - **THEN** the first call is authorized, and the second is refused
 
 ### Requirement: The approval request
-An approval request SHALL be created only with a delegated token whose outermost actor is an active agent. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. Hearth SHALL take the agent, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
+An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. A token from a token exchange whose outermost actor is not an agent SHALL be refused. One application SHALL create at most 100 requests for one user in 24 hours, counted from the first of them, whatever became of them, and a further one SHALL be refused with `429`. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
 
 | Field | Type | Meaning |
 |---|---|---|
 | `request_id` | UUID | Unique identifier. |
 | `agent_id` | `AgentId` | The agent that asked: the token's outermost actor. |
+| `client_id` | `ClientId`, optional | The third-party application that asked, instead of an agent. |
 | `user_id` | `UserId` | The user that the agent acts for: the token's `sub`. |
 | `tool` | String | The tool requested. |
 | `action` | String | The specific action, for example `invoke`. |
@@ -61,6 +60,22 @@ An approval request SHALL be created only with a delegated token whose outermost
 - **WHEN** an agent sends a `user_id` in the body
 - **THEN** the request is refused
 
+#### Scenario: A token for a registered resource
+- **WHEN** an agent creates a request with a delegated token whose audience is a registered resource
+- **THEN** the request is created, and the approved call works with the same token
+
+#### Scenario: A third-party application asks
+- **WHEN** a third-party application creates a request with the access token of a user who agreed to a scope with `tool.X.invoke_with_approval`, and the user approves
+- **THEN** the application reads the capability token with an access token of that user, and the call works once
+
+#### Scenario: The consent ends after the approval
+- **WHEN** the user withdraws the consent, or the application is deleted or disabled, after the approval and before the call
+- **THEN** the call is refused
+
+#### Scenario: The user consents again
+- **WHEN** the user approves a request of an application, withdraws the consent and gives it again
+- **THEN** the old approval does not work, and the application must ask again
+
 ### Requirement: Approval policies are permissions
 Realms MUST be able to configure approval policies per tool and per agent. Each policy SHALL be expressed as a permission in a role.
 
@@ -77,15 +92,16 @@ Policies SHOULD support risk-based configuration, so different tools get differe
 - **THEN** the invocation is denied
 
 ### Requirement: An approval issues a scoped capability token
-An approved request MUST issue a capability token. Its TTL SHALL be configurable, with a default of 5 minutes and a maximum of 1 hour, counted from the decision. The token SHALL name the agent and the approval request; the request holds the user, the tool, the action and the parameters. Only the agent that asked SHALL get it, from `GET /v1/approval-requests/{id}` with its own login. One approval SHALL authorize one call, however many times the agent reads it.
+An approved request MUST issue a capability token. Its TTL SHALL be configurable, with a default of 5 minutes and a maximum of 1 hour, counted from the decision. The token SHALL name the agent or the application, and the approval request; the request holds the user, the tool, the action and the parameters. Only the agent that asked SHALL get it, from `GET /v1/approval-requests/{id}` with its own login. An application that asked SHALL get it there with an access token that the same user gave it. One approval SHALL authorize one call, however many times the agent reads it.
 
 At the call, Hearth SHALL check all of these before it records the approval as spent:
 
 - the caller's token names the same user and has the same agent as its outermost actor;
 - the tool, the action and the parameters are the approved ones;
 - the agent and the user are active, and the delegation is not revoked;
-- the agent was not suspended or revoked after the decision;
-- the user, at that moment, still holds a permission for the tool and holds no deny for it.
+- the agent was not suspended or revoked after the decision, and the application was not switched off after it;
+- the user, at that moment, still holds a permission for the tool and holds no deny for it;
+- for an application, the user has not withdrawn the consent since the decision, even if the user consented again.
 
 #### Scenario: The default TTL
 - **WHEN** a request is approved without a TTL
@@ -219,3 +235,16 @@ An approval request SHALL be kept for 90 days after it was approved or denied, o
 #### Scenario: A used capability token after the cleanup
 - **WHEN** a capability token that was used is presented again after the cleanup ran
 - **THEN** it is refused
+
+### Requirement: The user is told that a request waits
+When an approval request is created and a mail server is configured, Hearth SHALL send the user of the request a mail with a link that leads through the sign-in of the realm to the approvals of the account area. The mail MUST NOT contain the name of the agent or the application, the tool, the parameters or the context, because the caller chooses them. Hearth SHALL send one user at most one such mail in 5 minutes, however many callers ask. In a cluster, requests that two nodes take at the same moment MAY send one mail each. A mail that cannot be sent SHALL NOT fail the request. The account page SHALL show how many requests wait for the user.
+
+#### Scenario: A request waits
+- **WHEN** an agent creates a request for a user
+- **THEN** the user gets one mail with the link to the approvals
+- **AND** the account page of the user says that one request waits
+
+#### Scenario: Many requests
+- **WHEN** ten requests for one user are created within 5 minutes
+- **THEN** the user gets one mail
+

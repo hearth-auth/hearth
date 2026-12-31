@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The person chooses between an authenticator app and a passkey
-After the first factor, a person who holds an authenticator app and a passkey that the realm allows SHALL be able to use either. At a first set-up, a realm that offers both SHALL offer both. In a realm that sets `webauthn_required`, the set-up SHALL offer only the passkey, and a code SHALL NOT open a session: the person SHALL still prove the passkey.
+After a first factor that is not a passkey, a person who holds an authenticator app and a passkey that the realm allows SHALL be able to use either. In the table of "One rule gives the next step of a sign-in", a row that asks for TOTP SHALL also accept the passkey of a person who holds one, except after a passkey sign-in. At a first set-up, a realm that offers both SHALL offer both. In a realm that sets `webauthn_required`, the set-up SHALL offer only the passkey, and a code SHALL NOT open a session: the person SHALL still prove the passkey.
 
 #### Scenario: Both factors
 - **WHEN** a person with an authenticator app and a passkey has entered the password
