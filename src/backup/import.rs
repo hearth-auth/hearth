@@ -739,6 +739,7 @@ impl BackupImporter {
                     status => status,
                 },
                 suspended_before_archive: realm.suspended_before_archive(),
+                created_at: Some(realm.created_at()),
             },
             taken: TakenNames::default(),
             refused_factors: HashSet::new(),

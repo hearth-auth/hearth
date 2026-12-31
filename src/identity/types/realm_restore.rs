@@ -54,4 +54,5 @@ pub struct RealmRestoreStart {
     pub archive: String,
     pub status: RealmStatus,
     pub suspended_before_archive: bool,
+    pub created_at: Option<Timestamp>,
 }

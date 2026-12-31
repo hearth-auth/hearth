@@ -172,6 +172,9 @@ impl EmbeddedIdentityEngine {
             Self::holds_restore(realm, start.run)?;
             realm.set_name(request.name.clone());
             realm.set_config(request.config.clone().unwrap_or_default());
+            if let Some(created_at) = start.created_at {
+                realm.set_created_at(created_at);
+            }
             realm.begin_restore(self.claimed_restore(start));
             Ok(())
         })?

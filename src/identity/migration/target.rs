@@ -75,6 +75,7 @@ fn import_run() -> RealmRestoreStart {
         archive: IMPORT_MARK.to_string(),
         status: RealmStatus::Active,
         suspended_before_archive: false,
+        created_at: None,
     }
 }
 

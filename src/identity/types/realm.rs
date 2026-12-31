@@ -469,6 +469,10 @@ impl Realm {
         self.config = config;
     }
 
+    pub(crate) fn set_created_at(&mut self, ts: Timestamp) {
+        self.created_at = ts;
+    }
+
     pub(crate) fn set_updated_at(&mut self, ts: Timestamp) {
         self.updated_at = ts;
     }
