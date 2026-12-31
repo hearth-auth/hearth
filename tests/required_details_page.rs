@@ -266,7 +266,7 @@ async fn a_person_signs_up_and_fills_in_what_the_realm_needs() {
     assert!(next.starts_with("/ui"), "{next}");
     let user = rig.user();
     assert_eq!(*user.attributes(), stored(&ANSWERS));
-    assert!(user.required_actions().is_empty());
+    assert_eq!(user.required_actions(), []);
     assert_eq!(browser.get("/ui/account").await.status(), StatusCode::OK);
 
     let query = AuditQuery::for_realm(rig.realm.clone());
@@ -447,7 +447,7 @@ async fn a_page_with_nothing_left_to_ask_continues_the_sign_in() {
     assert_eq!(next, PAGE);
     let next = location(&browser.get(PAGE).await).expect("the sign-in goes on");
     assert!(next.starts_with("/ui"), "{next}");
-    assert!(rig.user().required_actions().is_empty());
+    assert_eq!(rig.user().required_actions(), []);
 }
 
 #[tokio::test]

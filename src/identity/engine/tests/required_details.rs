@@ -96,7 +96,7 @@ fn a_new_user_without_an_asked_value_has_to_complete_the_profile() {
     let complete = engine
         .create_user(&realm, &request("b@example.com", &[("phone", "555")]))
         .expect("create");
-    assert!(complete.required_actions().is_empty());
+    assert_eq!(complete.required_actions(), []);
 
     let imported = engine.import_users(
         &realm,
@@ -148,7 +148,7 @@ fn an_update_keeps_the_values_and_ends_the_question_when_it_supplies_them() {
     let still = update(&new, &[("note", "y")]).expect("update");
     assert_eq!(still.required_actions(), ASKED);
     let done = update(&new, &[("note", "y"), ("phone", "555")]).expect("update");
-    assert!(done.required_actions().is_empty());
+    assert_eq!(done.required_actions(), []);
 }
 
 #[test]
@@ -176,7 +176,7 @@ fn the_answers_fill_only_the_missing_asked_values() {
     let done = stored().expect("user");
     let expected = values(&[("phone", "555 01"), ("employee", "E-1"), ("title", "Dr")]);
     assert_eq!(done.attributes(), &expected);
-    assert!(done.required_actions().is_empty());
+    assert_eq!(done.required_actions(), []);
 
     let again = values(&[("phone", "666")]);
     let completed = engine.complete_profile(&realm, user.id(), &again);
