@@ -51,7 +51,11 @@ A trusted attempt SHALL get these treatments:
 
 All other guards SHALL apply to a trusted attempt as to an untrusted one.
 
-A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures inside `failure_window_secs`, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. The deny list SHALL hold at most `deny_list_capacity` entries and SHALL drop the oldest entry first. Each successful sign-in SHALL replace the cookie with a new one.
+At most one trusted attempt per account SHALL run or wait on a node at a time. While it does, every other attempt for that account SHALL be untrusted, also with a valid device cookie.
+
+A trusted attempt SHALL NOT change the count of `login_per_account`: a wrong password does not add to it, and a right password does not clear it. A wrong password on a trusted attempt SHALL still write the `login_failed` audit event.
+
+A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures inside `failure_window_secs`, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. The deny list SHALL hold at most `deny_list_capacity` entries and SHALL drop the cookies that expire first. Each successful sign-in SHALL replace the cookie with a new one.
 
 | Key (`security.device_cookies.*`) | Default | Meaning |
 |-----|---------|---------|
@@ -75,6 +79,7 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **AND** the account's owner then submits the correct password from a browser that holds a valid device cookie for that account
 - **THEN** the lockout does not refuse the owner's attempt
 - **AND** the owner signs in
+- **AND** the lockout stays in force for attempts without a valid device cookie
 
 #### Scenario: A cookie for another account does not help
 - **WHEN** an attempt carries a valid device cookie that is bound to a different identifier than the one submitted
@@ -89,6 +94,11 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **WHEN** attempts that carry one device cookie submit `max_failures` wrong passwords inside `failure_window_secs`
 - **THEN** later attempts with that cookie are untrusted on that node until the cookie expires
 
+#### Scenario: One trusted attempt per account at a time
+- **WHEN** a trusted attempt for an account waits at the KDF admission gate
+- **AND** a second attempt for the same account arrives with a valid device cookie
+- **THEN** the second attempt is untrusted
+
 #### Scenario: The cookie is renewed
 - **WHEN** a user signs in successfully with a valid device cookie
 - **THEN** the response sets a new device cookie whose value differs from the old one
@@ -99,7 +109,7 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **AND** every login-form attempt is untrusted
 
 ### Requirement: A-54 Challenge under KDF pressure
-While the shared KDF admission gate is under pressure (see `credential-hashing`), the server SHALL challenge every untrusted login-form attempt before it takes a permit. The challenge SHALL be answered as the A-16 table says for a configured provider. A trusted attempt (see A-53) SHALL NOT be challenged by this guard. A token that the provider verifies SHALL let that one attempt continue to the admission gate. It SHALL NOT clear the pressure state. When no CAPTCHA provider is configured, this guard SHALL allow every attempt.
+While the shared KDF admission gate is under pressure (see `credential-hashing`), the server SHALL challenge every untrusted login-form attempt before it takes a permit. The challenge SHALL be answered as the A-16 table says for a configured provider. A trusted attempt (see A-53) SHALL NOT be challenged by this guard. The admin console's login form and the JSON sign-in endpoints SHALL NOT be challenged by this guard. A challenge by this guard SHALL NOT count as an A-16 failure; a token that the provider rejects SHALL. A token that the provider verifies SHALL let that one attempt continue to the admission gate. It SHALL NOT clear the pressure state. When no CAPTCHA provider is configured, this guard SHALL allow every attempt.
 
 Every challenge by this guard SHALL write an `AbuseDetected` audit event with metadata `ip`, `username`, `guard: "a54"` and `surface: "ui"`. At most one event SHALL be written per IP and username in each pressure window.
 

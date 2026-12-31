@@ -45,6 +45,14 @@ with the owning `RealmId`, except signing keys which live in the **system realm*
 | Live-session index | `ses:live:{session_uuid}` | empty | One entry per session that is not revoked; no PII |
 | Session created-time index | `ses:ct:a:{created_time}{session_uuid}`, `ses:ct:d:{created_time}{session_uuid}` | empty | Two entries per session that is not revoked (oldest-first and newest-first order of the admin session list); the key holds the session creation time; no PII |
 
+**Device cookie.** After a completed sign-in on the hosted pages, the browser gets the first-party
+cookie `__Host-hearth_device_<realm-id>`. It is used only to protect sign-in: Hearth recognises a browser
+from which this account signed in before. It holds a random number, the time of issue, a keyed hash (HMAC)
+of the user's email address and a signature. It holds no readable email address or user id, and the server
+stores no record of it; the node keeps the random number in memory only after wrong passwords. The browser
+keeps the cookie for `security.device_cookies.ttl_days` (90 days), also after a sign-out. Name it in your
+privacy notice, or turn it off with `security.device_cookies.enabled: false`.
+
 ### 1.4 MFA Secrets
 
 | Category | Storage Key | Format | Notes |
@@ -402,6 +410,7 @@ redact metadata.
 | WebAuthn public key | Yes | COSE JSON | `webauthn:cred:…` |
 | Session token (JWT) | **No** | — | JWT verified by signature + WAL counter |
 | Session record (IP, UA) | Yes | Plaintext JSON | `ses:id:…` |
+| Device cookie | **No** (browser only) | Keyed hash of the email address, random number, time, signature | `__Host-hearth_device_…` cookie — 90 days |
 | OAuth client secret | Yes | SHA-256 (Hearth-generated) or Argon2id (caller-chosen) hash | `oauth:client:…` |
 | OAuth bearer / refresh tokens | **No** | — | Only SHA-256 hash of refresh stored |
 | Auth codes, magic links, reset tokens | Yes (hash only) | SHA-256 | Key-addressed |

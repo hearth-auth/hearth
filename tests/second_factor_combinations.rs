@@ -311,7 +311,7 @@ impl Rig {
                 },
             )
             .expect("setup: session");
-        let issued = web::auth::issue_auth_cookies(
+        let issued = web::auth::session_cookies(
             &CookieSecret::from_bytes(COOKIE_SECRET),
             &self.realm,
             session.id(),
@@ -1433,7 +1433,7 @@ fn console_admin(rig: &Rig) -> Browser {
         .create_session(&system, admin.id(), &context)
         .expect("session");
     let secret = CookieSecret::from_bytes(COOKIE_SECRET);
-    let issued = web::auth::issue_auth_cookies(&secret, &system, session.id(), false);
+    let issued = web::auth::session_cookies(&secret, &system, session.id(), false);
     let mut browser = rig.browser();
     browser.accept_set_cookie(&issued.session_cookie, "/ui/login");
     browser.accept_set_cookie(&issued.csrf_cookie, "/ui/login");

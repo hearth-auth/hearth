@@ -46,6 +46,8 @@ pub struct SecurityYaml {
     pub cross_realm_aggregation_cap: CrossRealmAggCapYaml,
     #[serde(default)]
     pub adaptive_backoff: AdaptiveBackoffYaml,
+    #[serde(default)]
+    pub device_cookies: DeviceCookiesYaml,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -340,6 +342,7 @@ impl Default for SecurityYaml {
             outbound_volume_shield: OutboundVolumeShieldYaml::default(),
             cross_realm_aggregation_cap: CrossRealmAggCapYaml::default(),
             adaptive_backoff: AdaptiveBackoffYaml::default(),
+            device_cookies: DeviceCookiesYaml::default(),
         }
     }
 }
@@ -393,6 +396,28 @@ impl SecurityYaml {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DeviceCookiesYaml {
+    pub enabled: bool,
+    pub ttl_days: u32,
+    pub max_failures: usize,
+    pub failure_window_secs: u64,
+    pub deny_list_capacity: usize,
+}
+
+impl Default for DeviceCookiesYaml {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ttl_days: 90,
+            max_failures: 5,
+            failure_window_secs: 900,
+            deny_list_capacity: 100_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptchaYaml {
     pub provider: CaptchaProviderKind,
@@ -404,6 +429,8 @@ pub struct CaptchaYaml {
     pub window_secs: u64,
     #[serde(default = "CaptchaYaml::default_challenge_ttl_secs")]
     pub challenge_ttl_secs: u64,
+    #[serde(default = "CaptchaYaml::default_kdf_pressure")]
+    pub kdf_pressure: bool,
 }
 
 impl CaptchaYaml {
@@ -412,6 +439,9 @@ impl CaptchaYaml {
     }
     const fn default_challenge_ttl_secs() -> u64 {
         1_800
+    }
+    const fn default_kdf_pressure() -> bool {
+        true
     }
 }
 

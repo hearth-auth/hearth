@@ -34,13 +34,14 @@ pub use types::BackupSecurityYaml;
 pub use types::{
     AccountRateLimitYaml, ApplicationYamlConfig, AuthConfig, BrandingConfig, CaptchaProviderKind,
     CaptchaYaml, ClaimMappingYaml, ClaimsYamlConfig, CompactionSection, DemoConfig,
-    FederationProviderYaml, FederationYamlConfig, GlobalRateLimitYaml, GroupYamlConfig,
-    IpRateLimitYaml, LinkModeYaml, MetricsConfig, OidcYamlConfig, OnboardingConfig,
-    OperationalConfig, PasswordPolicyYaml, PasswordSecurityYaml, PepperYaml, PermissionYamlConfig,
-    ProtectedResourceYamlConfig, RateLimitYaml, RealmAuthYaml, RealmEmailYaml, RealmScimYaml,
-    RealmSecurityYaml, RealmTokenYaml, RealmWebYaml, RealmYamlConfig, RoleYamlConfig,
-    ScopeBundleYamlConfig, SecurityYaml, SeedUserYamlConfig, SeedingYamlConfig, ServerConfig,
-    StorageSection, TlsMinVersionYaml, TokenYamlConfig, TurnstileYaml, UserCreateAdmissionConfig,
+    DeviceCookiesYaml, FederationProviderYaml, FederationYamlConfig, GlobalRateLimitYaml,
+    GroupYamlConfig, IpRateLimitYaml, LinkModeYaml, MetricsConfig, OidcYamlConfig,
+    OnboardingConfig, OperationalConfig, PasswordPolicyYaml, PasswordSecurityYaml, PepperYaml,
+    PermissionYamlConfig, ProtectedResourceYamlConfig, RateLimitYaml, RealmAuthYaml,
+    RealmEmailYaml, RealmScimYaml, RealmSecurityYaml, RealmTokenYaml, RealmWebYaml,
+    RealmYamlConfig, RoleYamlConfig, ScopeBundleYamlConfig, SecurityYaml, SeedUserYamlConfig,
+    SeedingYamlConfig, ServerConfig, StorageSection, TlsMinVersionYaml, TokenYamlConfig,
+    TurnstileYaml, UserCreateAdmissionConfig,
 };
 pub use types::{
     AdaptiveBackoffYaml, CidrPolicyYaml, CrossRealmAggCapYaml, DistributedAttackDetectorYaml,

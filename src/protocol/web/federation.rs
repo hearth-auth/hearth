@@ -891,7 +891,7 @@ async fn sign_in_or_next_step(
             };
         }
     };
-    let cookies = auth::issue_auth_cookies(&state.cookie_secret, realm_id, session.id(), secure);
+    let cookies = auth::issue_auth_cookies(state, realm_id, &session, secure);
     state.set_current_realm(realm_id.clone());
     let mut response = Redirect::to(return_to).into_response();
     cookies.append_to(&mut response, secure);

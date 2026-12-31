@@ -159,7 +159,8 @@ pub use user_create_gate::{
 };
 pub use validation::fuzz_validate_redirect_uri;
 pub(crate) use validation::{
-    validate_cors_origin, validate_logout_uri, validate_realm_name, validate_redirect_uri,
+    validate_cors_origin, validate_email, validate_logout_uri, validate_realm_name,
+    validate_redirect_uri,
 };
 pub(crate) use webauthn::PASSKEY_ALGORITHMS;
 pub use webauthn::{

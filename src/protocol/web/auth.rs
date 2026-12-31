@@ -375,6 +375,7 @@ pub fn cookie_value_from_headers<'a>(
 pub struct IssuedCookies {
     pub session_cookie: String,
     pub csrf_cookie: String,
+    pub device_cookie: Option<String>,
 }
 
 impl IssuedCookies {
@@ -384,6 +385,9 @@ impl IssuedCookies {
             &self.csrf_cookie,
             &crate::identity::ra_token::clear_ra_session_cookie(secure),
         ] {
+            super::handlers::append_cookie(response, cookie);
+        }
+        if let Some(cookie) = &self.device_cookie {
             super::handlers::append_cookie(response, cookie);
         }
     }
@@ -400,7 +404,27 @@ fn compute_mac(secret: &CookieSecret, session_id: &SessionId, realm_id: &RealmId
 }
 
 #[must_use]
-pub fn issue_auth_cookies(
+pub(super) fn issue_auth_cookies(
+    state: &WebState,
+    realm_id: &RealmId,
+    session: &Session,
+    secure: bool,
+) -> IssuedCookies {
+    let user = state.identity.get_user(realm_id, session.user_id());
+    let device_cookie = user.ok().flatten().and_then(|user| {
+        let now = state.clock.now();
+        state
+            .device_cookies
+            .issue(&state.cookie_secret, realm_id, user.email(), now)
+    });
+    IssuedCookies {
+        device_cookie,
+        ..session_cookies(&state.cookie_secret, realm_id, session.id(), secure)
+    }
+}
+
+#[must_use]
+pub fn session_cookies(
     secret: &CookieSecret,
     realm_id: &RealmId,
     session_id: &SessionId,
@@ -421,6 +445,7 @@ pub fn issue_auth_cookies(
             "{SESSION_COOKIE}={session_value}; HttpOnly; Path=/ui; SameSite=Lax{secure_attr}"
         ),
         csrf_cookie: format!("{CSRF_COOKIE}={csrf_value}; Path=/ui; SameSite=Lax{secure_attr}"),
+        device_cookie: None,
     }
 }
 

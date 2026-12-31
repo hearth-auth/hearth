@@ -528,7 +528,7 @@ pub async fn resume_browser_flow(
         }
     };
 
-    let cookies = issue_auth_cookies(&state.cookie_secret, realm, session.id(), secure);
+    let cookies = issue_auth_cookies(state, realm, &session, secure);
 
     let last_realm_cookie = super::auth::last_realm_cookie(
         &super::auth::last_realm_value(&state.identity, realm).await,
@@ -588,12 +588,7 @@ pub async fn resume_oidc_flow(
         {
             Ok(session) => {
                 params.session_id = Some(session.id().clone());
-                Some(issue_auth_cookies(
-                    &state.cookie_secret,
-                    realm,
-                    session.id(),
-                    secure,
-                ))
+                Some(issue_auth_cookies(state, realm, &session, secure))
             }
             Err(IdentityError::Unauthorized) => return sign_in_again(&clear_cookie),
             Err(e) => {

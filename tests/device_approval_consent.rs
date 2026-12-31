@@ -12,7 +12,7 @@ use hearth::identity::{
     DeviceAuthorizationRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityError, MfaProof,
     RegisterClientRequest, SessionContext,
 };
-use hearth::protocol::web::auth::{issue_auth_cookies, CookieSecret, CSRF_COOKIE};
+use hearth::protocol::web::auth::{session_cookies, CookieSecret, CSRF_COOKIE};
 use hearth::protocol::web::{self, WebState};
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -111,7 +111,7 @@ fn rig_with_proof(mfa_proof: MfaProof) -> Rig {
         data_dir,
     ));
     let secret = CookieSecret::random();
-    let cookies = issue_auth_cookies(&secret, &realm, session.id(), false);
+    let cookies = session_cookies(&secret, &realm, session.id(), false);
     let session_pair = cookies.session_cookie.split(';').next().unwrap_or("");
     let cookies = format!("{session_pair}; {CSRF_COOKIE}={CSRF}");
     let state = WebState::new(

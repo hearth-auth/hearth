@@ -552,6 +552,29 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         answer
     }
 
+    fn verify_password_from_known_device(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<bool, IdentityError> {
+        self.check_allowed_auth_method(realm_id, "password")?;
+        let answer = self.compare_password(realm_id, user_id, password);
+        if matches!(
+            answer,
+            Ok(false) | Err(IdentityError::InvalidCredential { .. })
+        ) {
+            self.audit_failed_sign_in(
+                realm_id,
+                Account::Known(user_id),
+                Step::First("password"),
+                "wrong_password_known_device",
+                None,
+            );
+        }
+        answer
+    }
+
     fn has_password_credential(
         &self,
         realm_id: &RealmId,

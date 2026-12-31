@@ -26,6 +26,7 @@ pub enum PreAuthVerdict {
 pub enum ChallengeGuard {
     A3,
     A16,
+    A54,
 }
 
 impl ChallengeGuard {
@@ -34,6 +35,7 @@ impl ChallengeGuard {
         match self {
             Self::A3 => "a3",
             Self::A16 => "a16",
+            Self::A54 => "a54",
         }
     }
 }
@@ -58,6 +60,7 @@ pub struct AbuseGuardsConfig {
     pub detector: Option<DetectorConfig>,
     pub volume_shield: Option<VolumeShieldConfig>,
     pub agg_cap: Option<CrossRealmAggCapConfig>,
+    pub kdf_pressure: bool,
 }
 
 pub struct AbuseGuards {
@@ -65,6 +68,7 @@ pub struct AbuseGuards {
     detector: DistributedAttackDetector,
     volume_shield: OutboundVolumeShield,
     agg_cap: CrossRealmAggregationCap,
+    kdf_pressure: bool,
     captcha: Option<Arc<dyn CaptchaProvider>>,
     audit_limiter: Mutex<ExpiringMap<u64, Instant>>,
 }
@@ -104,6 +108,7 @@ impl AbuseGuards {
                 CrossRealmAggregationCap::disabled,
                 CrossRealmAggregationCap::new,
             ),
+            kdf_pressure: config.kdf_pressure,
             captcha: None,
             audit_limiter: audit_limiter(),
         }
@@ -179,6 +184,7 @@ impl AbuseGuards {
         let window = match challenge.guard {
             ChallengeGuard::A3 => self.detector.window(),
             ChallengeGuard::A16 => self.challenge.window(),
+            ChallengeGuard::A54 => challenge.retry_after,
         }
         .max(Duration::from_secs(1));
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -266,6 +272,15 @@ impl AbuseGuards {
             }),
             None => PreAuthVerdict::Allow,
         }
+    }
+
+    #[must_use]
+    pub fn kdf_pressure_challenge(&self, window: Duration) -> Option<Challenge> {
+        (self.kdf_pressure && self.captcha.is_some()).then_some(Challenge {
+            guard: ChallengeGuard::A54,
+            reason: "a54_kdf_pressure",
+            retry_after: window,
+        })
     }
 
     pub fn record_login_failure(&self, ip: Option<IpAddr>) {
