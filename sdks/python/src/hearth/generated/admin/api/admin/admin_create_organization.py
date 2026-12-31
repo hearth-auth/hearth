@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_create_organization_request import AdminCreateOrganizationRequest
 from ...models.admin_organization import AdminOrganization
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -34,14 +35,15 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminOrganization | Any | None:
+) -> AdminOrganization | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminOrganization.from_dict(response.json())
 
         return response_201
 
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if client.raise_on_unexpected_status:
@@ -52,7 +54,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminOrganization | Any]:
+) -> Response[AdminOrganization | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -63,9 +65,9 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationRequest,
-) -> Response[AdminOrganization | Any]:
+) -> Response[AdminOrganization | RpcStatus]:
     """Create an organization
 
      Requires `hearth.realm.admin`. Body: `{slug, display_name, member_limit?, mfa_required?,
@@ -80,7 +82,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganization | Any]
+        Response[AdminOrganization | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -96,9 +98,9 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationRequest,
-) -> AdminOrganization | Any | None:
+) -> AdminOrganization | RpcStatus | None:
     """Create an organization
 
      Requires `hearth.realm.admin`. Body: `{slug, display_name, member_limit?, mfa_required?,
@@ -113,7 +115,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganization | Any
+        AdminOrganization | RpcStatus
     """
 
     return sync_detailed(
@@ -124,9 +126,9 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationRequest,
-) -> Response[AdminOrganization | Any]:
+) -> Response[AdminOrganization | RpcStatus]:
     """Create an organization
 
      Requires `hearth.realm.admin`. Body: `{slug, display_name, member_limit?, mfa_required?,
@@ -141,7 +143,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganization | Any]
+        Response[AdminOrganization | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -155,9 +157,9 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationRequest,
-) -> AdminOrganization | Any | None:
+) -> AdminOrganization | RpcStatus | None:
     """Create an organization
 
      Requires `hearth.realm.admin`. Body: `{slug, display_name, member_limit?, mfa_required?,
@@ -172,7 +174,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganization | Any
+        AdminOrganization | RpcStatus
     """
 
     return (

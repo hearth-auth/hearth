@@ -48,6 +48,6 @@ class IdentityAdminServiceGetRealm extends \Hearth\Generated\Admin\Runtime\Clien
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

@@ -33,6 +33,10 @@ class AdminRevokeUserPermission extends \Hearth\Generated\Admin\Runtime\Client\B
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     protected function getQueryOptionsResolver(): \Symfony\Component\OptionsResolver\OptionsResolver
     {
         $optionsResolver = parent::getQueryOptionsResolver();
@@ -56,12 +60,12 @@ class AdminRevokeUserPermission extends \Hearth\Generated\Admin\Runtime\Client\B
         if (204 === $status) {
             return null;
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRevokeUserPermissionForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

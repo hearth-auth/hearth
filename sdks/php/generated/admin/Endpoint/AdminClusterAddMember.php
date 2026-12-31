@@ -68,6 +68,6 @@ class AdminClusterAddMember extends \Hearth\Generated\Admin\Runtime\Client\BaseE
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

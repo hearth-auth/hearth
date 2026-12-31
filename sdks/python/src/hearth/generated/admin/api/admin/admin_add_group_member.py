@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_add_group_member_request import AdminAddGroupMemberRequest
 from ...models.admin_group_membership import AdminGroupMembership
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -37,26 +38,30 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminGroupMembership | Any | None:
+) -> AdminGroupMembership | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminGroupMembership.from_dict(response.json())
 
         return response_201
 
     if response.status_code == 400:
-        response_400 = cast(Any, None)
+        response_400 = RpcStatus.from_dict(response.json())
+
         return response_400
 
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if response.status_code == 413:
-        response_413 = cast(Any, None)
+        response_413 = RpcStatus.from_dict(response.json())
+
         return response_413
 
     if client.raise_on_unexpected_status:
@@ -67,7 +72,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminGroupMembership | Any]:
+) -> Response[AdminGroupMembership | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -79,9 +84,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddGroupMemberRequest,
-) -> Response[AdminGroupMembership | Any]:
+) -> Response[AdminGroupMembership | RpcStatus]:
     """Add a member to a group
 
     Args:
@@ -93,7 +98,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminGroupMembership | Any]
+        Response[AdminGroupMembership | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -111,9 +116,9 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddGroupMemberRequest,
-) -> AdminGroupMembership | Any | None:
+) -> AdminGroupMembership | RpcStatus | None:
     """Add a member to a group
 
     Args:
@@ -125,7 +130,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminGroupMembership | Any
+        AdminGroupMembership | RpcStatus
     """
 
     return sync_detailed(
@@ -138,9 +143,9 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddGroupMemberRequest,
-) -> Response[AdminGroupMembership | Any]:
+) -> Response[AdminGroupMembership | RpcStatus]:
     """Add a member to a group
 
     Args:
@@ -152,7 +157,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminGroupMembership | Any]
+        Response[AdminGroupMembership | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -168,9 +173,9 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddGroupMemberRequest,
-) -> AdminGroupMembership | Any | None:
+) -> AdminGroupMembership | RpcStatus | None:
     """Add a member to a group
 
     Args:
@@ -182,7 +187,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminGroupMembership | Any
+        AdminGroupMembership | RpcStatus
     """
 
     return (

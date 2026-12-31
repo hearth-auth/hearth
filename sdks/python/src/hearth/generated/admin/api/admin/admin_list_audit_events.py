@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_audit_event_list import AdminAuditEventList
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
 from typing import cast
 
@@ -47,14 +48,15 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminAuditEventList | Any | None:
+) -> AdminAuditEventList | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminAuditEventList.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 400:
-        response_400 = cast(Any, None)
+        response_400 = RpcStatus.from_dict(response.json())
+
         return response_400
 
     if client.raise_on_unexpected_status:
@@ -65,7 +67,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminAuditEventList | Any]:
+) -> Response[AdminAuditEventList | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -76,13 +78,13 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminAuditEventList | Any]:
+) -> Response[AdminAuditEventList | RpcStatus]:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -99,7 +101,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminAuditEventList | Any]
+        Response[AdminAuditEventList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -119,13 +121,13 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminAuditEventList | Any | None:
+) -> AdminAuditEventList | RpcStatus | None:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -142,7 +144,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminAuditEventList | Any
+        AdminAuditEventList | RpcStatus
     """
 
     return sync_detailed(
@@ -157,13 +159,13 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminAuditEventList | Any]:
+) -> Response[AdminAuditEventList | RpcStatus]:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -180,7 +182,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminAuditEventList | Any]
+        Response[AdminAuditEventList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -198,13 +200,13 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminAuditEventList | Any | None:
+) -> AdminAuditEventList | RpcStatus | None:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -221,7 +223,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminAuditEventList | Any
+        AdminAuditEventList | RpcStatus
     """
 
     return (

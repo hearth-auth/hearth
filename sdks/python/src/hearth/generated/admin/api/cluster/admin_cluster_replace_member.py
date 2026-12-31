@@ -91,7 +91,7 @@ def _build_response(
 def sync_detailed(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterReplaceMemberRequest,
 ) -> Response[AdminClusterError | AdminClusterMembers]:
     """Replace a voter by a learner
@@ -127,7 +127,7 @@ def sync_detailed(
 def sync(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterReplaceMemberRequest,
 ) -> AdminClusterError | AdminClusterMembers | None:
     """Replace a voter by a learner
@@ -158,7 +158,7 @@ def sync(
 async def asyncio_detailed(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterReplaceMemberRequest,
 ) -> Response[AdminClusterError | AdminClusterMembers]:
     """Replace a voter by a learner
@@ -192,7 +192,7 @@ async def asyncio_detailed(
 async def asyncio(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterReplaceMemberRequest,
 ) -> AdminClusterError | AdminClusterMembers | None:
     """Replace a voter by a learner

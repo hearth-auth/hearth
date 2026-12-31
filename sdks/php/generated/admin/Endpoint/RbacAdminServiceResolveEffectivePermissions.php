@@ -65,6 +65,6 @@ class RbacAdminServiceResolveEffectivePermissions extends \Hearth\Generated\Admi
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

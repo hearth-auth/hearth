@@ -22,11 +22,13 @@ class V1ResolveEffectivePermissionsResponse:
         roles (list[str] | Unset):
         groups (list[str] | Unset):
         permissions (list[str] | Unset):
+        scope (None | str | Unset): The `scope` of the request, when it named one
     """
 
     roles: list[str] | Unset = UNSET
     groups: list[str] | Unset = UNSET
     permissions: list[str] | Unset = UNSET
+    scope: None | str | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -42,6 +44,12 @@ class V1ResolveEffectivePermissionsResponse:
         if not isinstance(self.permissions, Unset):
             permissions = self.permissions
 
+        scope: None | str | Unset
+        if isinstance(self.scope, Unset):
+            scope = UNSET
+        else:
+            scope = self.scope
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -51,6 +59,8 @@ class V1ResolveEffectivePermissionsResponse:
             field_dict["groups"] = groups
         if permissions is not UNSET:
             field_dict["permissions"] = permissions
+        if scope is not UNSET:
+            field_dict["scope"] = scope
 
         return field_dict
 
@@ -63,10 +73,20 @@ class V1ResolveEffectivePermissionsResponse:
 
         permissions = cast(list[str], d.pop("permissions", UNSET))
 
+        def _parse_scope(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        scope = _parse_scope(d.pop("scope", UNSET))
+
         v1_resolve_effective_permissions_response = cls(
             roles=roles,
             groups=groups,
             permissions=permissions,
+            scope=scope,
         )
 
         v1_resolve_effective_permissions_response.additional_properties = d

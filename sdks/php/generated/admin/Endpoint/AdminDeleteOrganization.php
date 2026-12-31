@@ -26,6 +26,10 @@ class AdminDeleteOrganization extends \Hearth\Generated\Admin\Runtime\Client\Bas
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     /**
      * {@inheritdoc}
      *
@@ -40,12 +44,12 @@ class AdminDeleteOrganization extends \Hearth\Generated\Admin\Runtime\Client\Bas
         if (204 === $status) {
             return null;
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminDeleteOrganizationForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

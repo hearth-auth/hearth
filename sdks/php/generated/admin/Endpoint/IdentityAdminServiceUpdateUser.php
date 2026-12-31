@@ -53,6 +53,6 @@ class IdentityAdminServiceUpdateUser extends \Hearth\Generated\Admin\Runtime\Cli
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

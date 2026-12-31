@@ -9,7 +9,6 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.rpc_status import RpcStatus
-from ...models.v1_empty import V1Empty
 from typing import cast
 
 
@@ -29,11 +28,10 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> RpcStatus | V1Empty:
-    if response.status_code == 200:
-        response_200 = V1Empty.from_dict(response.json())
-
-        return response_200
+) -> Any | RpcStatus:
+    if response.status_code == 204:
+        response_204 = cast(Any, None)
+        return response_204
 
     response_default = RpcStatus.from_dict(response.json())
 
@@ -42,7 +40,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[RpcStatus | V1Empty]:
+) -> Response[Any | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -54,8 +52,8 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[RpcStatus | V1Empty]:
+    client: AuthenticatedClient,
+) -> Response[Any | RpcStatus]:
     """
     Args:
         id (str):
@@ -65,7 +63,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[RpcStatus | V1Empty]
+        Response[Any | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -82,8 +80,8 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> RpcStatus | V1Empty | None:
+    client: AuthenticatedClient,
+) -> Any | RpcStatus | None:
     """
     Args:
         id (str):
@@ -93,7 +91,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        RpcStatus | V1Empty
+        Any | RpcStatus
     """
 
     return sync_detailed(
@@ -105,8 +103,8 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[RpcStatus | V1Empty]:
+    client: AuthenticatedClient,
+) -> Response[Any | RpcStatus]:
     """
     Args:
         id (str):
@@ -116,7 +114,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[RpcStatus | V1Empty]
+        Response[Any | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -131,8 +129,8 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> RpcStatus | V1Empty | None:
+    client: AuthenticatedClient,
+) -> Any | RpcStatus | None:
     """
     Args:
         id (str):
@@ -142,7 +140,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        RpcStatus | V1Empty
+        Any | RpcStatus
     """
 
     return (

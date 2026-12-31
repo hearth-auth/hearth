@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_create_group_request import AdminCreateGroupRequest
 from ...models.admin_group import AdminGroup
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -34,14 +35,15 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminGroup | Any | None:
+) -> AdminGroup | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminGroup.from_dict(response.json())
 
         return response_201
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if client.raise_on_unexpected_status:
@@ -52,7 +54,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminGroup | Any]:
+) -> Response[AdminGroup | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -63,9 +65,9 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateGroupRequest,
-) -> Response[AdminGroup | Any]:
+) -> Response[AdminGroup | RpcStatus]:
     """Create a group
 
     Args:
@@ -76,7 +78,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminGroup | Any]
+        Response[AdminGroup | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -92,9 +94,9 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateGroupRequest,
-) -> AdminGroup | Any | None:
+) -> AdminGroup | RpcStatus | None:
     """Create a group
 
     Args:
@@ -105,7 +107,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminGroup | Any
+        AdminGroup | RpcStatus
     """
 
     return sync_detailed(
@@ -116,9 +118,9 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateGroupRequest,
-) -> Response[AdminGroup | Any]:
+) -> Response[AdminGroup | RpcStatus]:
     """Create a group
 
     Args:
@@ -129,7 +131,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminGroup | Any]
+        Response[AdminGroup | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -143,9 +145,9 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateGroupRequest,
-) -> AdminGroup | Any | None:
+) -> AdminGroup | RpcStatus | None:
     """Create a group
 
     Args:
@@ -156,7 +158,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminGroup | Any
+        AdminGroup | RpcStatus
     """
 
     return (

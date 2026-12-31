@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_replace_saml_key_response_200 import AdminReplaceSamlKeyResponse200
 from ...models.admin_replace_saml_key_step import AdminReplaceSamlKeyStep
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -39,22 +40,25 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminReplaceSamlKeyResponse200 | Any | None:
+) -> AdminReplaceSamlKeyResponse200 | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminReplaceSamlKeyResponse200.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 400:
-        response_400 = cast(Any, None)
+        response_400 = RpcStatus.from_dict(response.json())
+
         return response_400
 
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if client.raise_on_unexpected_status:
@@ -65,7 +69,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminReplaceSamlKeyResponse200 | Any]:
+) -> Response[AdminReplaceSamlKeyResponse200 | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -77,9 +81,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     step: AdminReplaceSamlKeyStep,
-) -> Response[AdminReplaceSamlKeyResponse200 | Any]:
+) -> Response[AdminReplaceSamlKeyResponse200 | RpcStatus]:
     """Replace the realm's SAML signing key
 
      `publish` makes a new key and publishes its certificate in the SP metadata next to the old one,
@@ -96,7 +100,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminReplaceSamlKeyResponse200 | Any]
+        Response[AdminReplaceSamlKeyResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -114,9 +118,9 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     step: AdminReplaceSamlKeyStep,
-) -> AdminReplaceSamlKeyResponse200 | Any | None:
+) -> AdminReplaceSamlKeyResponse200 | RpcStatus | None:
     """Replace the realm's SAML signing key
 
      `publish` makes a new key and publishes its certificate in the SP metadata next to the old one,
@@ -133,7 +137,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminReplaceSamlKeyResponse200 | Any
+        AdminReplaceSamlKeyResponse200 | RpcStatus
     """
 
     return sync_detailed(
@@ -146,9 +150,9 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     step: AdminReplaceSamlKeyStep,
-) -> Response[AdminReplaceSamlKeyResponse200 | Any]:
+) -> Response[AdminReplaceSamlKeyResponse200 | RpcStatus]:
     """Replace the realm's SAML signing key
 
      `publish` makes a new key and publishes its certificate in the SP metadata next to the old one,
@@ -165,7 +169,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminReplaceSamlKeyResponse200 | Any]
+        Response[AdminReplaceSamlKeyResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -181,9 +185,9 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     step: AdminReplaceSamlKeyStep,
-) -> AdminReplaceSamlKeyResponse200 | Any | None:
+) -> AdminReplaceSamlKeyResponse200 | RpcStatus | None:
     """Replace the realm's SAML signing key
 
      `publish` makes a new key and publishes its certificate in the SP metadata next to the old one,
@@ -200,7 +204,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminReplaceSamlKeyResponse200 | Any
+        AdminReplaceSamlKeyResponse200 | RpcStatus
     """
 
     return (

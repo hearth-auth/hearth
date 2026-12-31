@@ -43,12 +43,12 @@ class AdminListUserAssignments extends \Hearth\Generated\Admin\Runtime\Client\Ba
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRoleAssignmentList', 'json');
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListUserAssignmentsNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

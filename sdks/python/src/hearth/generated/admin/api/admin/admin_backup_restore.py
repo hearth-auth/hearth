@@ -8,23 +8,46 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...types import File, FileTypes
-from io import BytesIO
+from ...models.admin_backup_restore_body import AdminBackupRestoreBody
+from ...models.admin_backup_restore_mode import AdminBackupRestoreMode
+from ...models.admin_restore_answer import AdminRestoreAnswer
+from ...models.rpc_status import RpcStatus
+from ...types import UNSET, Unset
+from typing import cast
 
 
 def _get_kwargs(
     *,
-    body: File,
+    body: AdminBackupRestoreBody,
+    mode: AdminBackupRestoreMode | Unset = AdminBackupRestoreMode.SKIP,
+    realm: str | Unset = UNSET,
+    dry_run: bool | Unset = False,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
+
+    params: dict[str, Any] = {}
+
+    json_mode: str | Unset = UNSET
+    if not isinstance(mode, Unset):
+        json_mode = mode.value
+
+    params["mode"] = json_mode
+
+    params["realm"] = realm
+
+    params["dry_run"] = dry_run
+
+    params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
         "url": "/admin/backup/restore",
+        "params": params,
     }
 
-    _kwargs["content"] = body.payload
-    headers["Content-Type"] = "application/octet-stream"
+    _kwargs["files"] = body.to_multipart()
+
+    headers["Content-Type"] = "multipart/form-data; boundary=+++"
 
     _kwargs["headers"] = headers
     return _kwargs
@@ -32,18 +55,51 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> AdminRestoreAnswer | RpcStatus | None:
     if response.status_code == 200:
-        return None
+        response_200 = AdminRestoreAnswer.from_dict(response.json())
+
+        return response_200
+
+    if response.status_code == 400:
+        response_400 = RpcStatus.from_dict(response.json())
+
+        return response_400
+
+    if response.status_code == 403:
+        response_403 = RpcStatus.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 404:
+        response_404 = RpcStatus.from_dict(response.json())
+
+        return response_404
 
     if response.status_code == 409:
-        return None
+        response_409 = RpcStatus.from_dict(response.json())
+
+        return response_409
+
+    if response.status_code == 413:
+        response_413 = RpcStatus.from_dict(response.json())
+
+        return response_413
+
+    if response.status_code == 429:
+        response_429 = RpcStatus.from_dict(response.json())
+
+        return response_429
 
     if response.status_code == 503:
-        return None
+        response_503 = RpcStatus.from_dict(response.json())
+
+        return response_503
 
     if response.status_code == 507:
-        return None
+        response_507 = RpcStatus.from_dict(response.json())
+
+        return response_507
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -53,7 +109,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[AdminRestoreAnswer | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -64,24 +120,36 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
-    body: File,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminBackupRestoreBody,
+    mode: AdminBackupRestoreMode | Unset = AdminBackupRestoreMode.SKIP,
+    realm: str | Unset = UNSET,
+    dry_run: bool | Unset = False,
+) -> Response[AdminRestoreAnswer | RpcStatus]:
     """Restore from a backup
 
+     The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a
+    server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+
     Args:
-        body (File):
+        mode (AdminBackupRestoreMode | Unset):  Default: AdminBackupRestoreMode.SKIP.
+        realm (str | Unset):
+        dry_run (bool | Unset):  Default: False.
+        body (AdminBackupRestoreBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[AdminRestoreAnswer | RpcStatus]
     """
 
     kwargs = _get_kwargs(
         body=body,
+        mode=mode,
+        realm=realm,
+        dry_run=dry_run,
     )
 
     response = client.get_httpx_client().request(
@@ -91,28 +159,114 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     *,
-    client: AuthenticatedClient | Client,
-    body: File,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminBackupRestoreBody,
+    mode: AdminBackupRestoreMode | Unset = AdminBackupRestoreMode.SKIP,
+    realm: str | Unset = UNSET,
+    dry_run: bool | Unset = False,
+) -> AdminRestoreAnswer | RpcStatus | None:
     """Restore from a backup
 
+     The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a
+    server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+
     Args:
-        body (File):
+        mode (AdminBackupRestoreMode | Unset):  Default: AdminBackupRestoreMode.SKIP.
+        realm (str | Unset):
+        dry_run (bool | Unset):  Default: False.
+        body (AdminBackupRestoreBody):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        AdminRestoreAnswer | RpcStatus
+    """
+
+    return sync_detailed(
+        client=client,
+        body=body,
+        mode=mode,
+        realm=realm,
+        dry_run=dry_run,
+    ).parsed
+
+
+async def asyncio_detailed(
+    *,
+    client: AuthenticatedClient,
+    body: AdminBackupRestoreBody,
+    mode: AdminBackupRestoreMode | Unset = AdminBackupRestoreMode.SKIP,
+    realm: str | Unset = UNSET,
+    dry_run: bool | Unset = False,
+) -> Response[AdminRestoreAnswer | RpcStatus]:
+    """Restore from a backup
+
+     The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a
+    server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+
+    Args:
+        mode (AdminBackupRestoreMode | Unset):  Default: AdminBackupRestoreMode.SKIP.
+        realm (str | Unset):
+        dry_run (bool | Unset):  Default: False.
+        body (AdminBackupRestoreBody):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminRestoreAnswer | RpcStatus]
     """
 
     kwargs = _get_kwargs(
         body=body,
+        mode=mode,
+        realm=realm,
+        dry_run=dry_run,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    *,
+    client: AuthenticatedClient,
+    body: AdminBackupRestoreBody,
+    mode: AdminBackupRestoreMode | Unset = AdminBackupRestoreMode.SKIP,
+    realm: str | Unset = UNSET,
+    dry_run: bool | Unset = False,
+) -> AdminRestoreAnswer | RpcStatus | None:
+    """Restore from a backup
+
+     The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a
+    server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+
+    Args:
+        mode (AdminBackupRestoreMode | Unset):  Default: AdminBackupRestoreMode.SKIP.
+        realm (str | Unset):
+        dry_run (bool | Unset):  Default: False.
+        body (AdminBackupRestoreBody):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminRestoreAnswer | RpcStatus
+    """
+
+    return (
+        await asyncio_detailed(
+            client=client,
+            body=body,
+            mode=mode,
+            realm=realm,
+            dry_run=dry_run,
+        )
+    ).parsed

@@ -54,7 +54,7 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[RpcStatus | V1SendPasswordEmailResponse]:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
@@ -85,7 +85,7 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> RpcStatus | V1SendPasswordEmailResponse | None:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
@@ -111,7 +111,7 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[RpcStatus | V1SendPasswordEmailResponse]:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
@@ -140,7 +140,7 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> RpcStatus | V1SendPasswordEmailResponse | None:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset

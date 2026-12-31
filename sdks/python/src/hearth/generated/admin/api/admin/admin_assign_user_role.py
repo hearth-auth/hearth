@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_assign_role_request import AdminAssignRoleRequest
 from ...models.admin_role_assignment import AdminRoleAssignment
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -37,22 +38,25 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminRoleAssignment | Any | None:
+) -> AdminRoleAssignment | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminRoleAssignment.from_dict(response.json())
 
         return response_201
 
     if response.status_code == 400:
-        response_400 = cast(Any, None)
+        response_400 = RpcStatus.from_dict(response.json())
+
         return response_400
 
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if client.raise_on_unexpected_status:
@@ -63,7 +67,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminRoleAssignment | Any]:
+) -> Response[AdminRoleAssignment | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -75,9 +79,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAssignRoleRequest,
-) -> Response[AdminRoleAssignment | Any]:
+) -> Response[AdminRoleAssignment | RpcStatus]:
     """Assign a role to a user
 
      Realm-wide, or inside one organization when `org_id` is set.
@@ -91,7 +95,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRoleAssignment | Any]
+        Response[AdminRoleAssignment | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -109,9 +113,9 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAssignRoleRequest,
-) -> AdminRoleAssignment | Any | None:
+) -> AdminRoleAssignment | RpcStatus | None:
     """Assign a role to a user
 
      Realm-wide, or inside one organization when `org_id` is set.
@@ -125,7 +129,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRoleAssignment | Any
+        AdminRoleAssignment | RpcStatus
     """
 
     return sync_detailed(
@@ -138,9 +142,9 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAssignRoleRequest,
-) -> Response[AdminRoleAssignment | Any]:
+) -> Response[AdminRoleAssignment | RpcStatus]:
     """Assign a role to a user
 
      Realm-wide, or inside one organization when `org_id` is set.
@@ -154,7 +158,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRoleAssignment | Any]
+        Response[AdminRoleAssignment | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -170,9 +174,9 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAssignRoleRequest,
-) -> AdminRoleAssignment | Any | None:
+) -> AdminRoleAssignment | RpcStatus | None:
     """Assign a role to a user
 
      Realm-wide, or inside one organization when `org_id` is set.
@@ -186,7 +190,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRoleAssignment | Any
+        AdminRoleAssignment | RpcStatus
     """
 
     return (

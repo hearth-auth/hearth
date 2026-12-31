@@ -59,18 +59,18 @@ class AdminReplaceSamlKey extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRealmsIdReplaceSamlKeyPostResponse200', 'json');
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminReplaceSamlKeyConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

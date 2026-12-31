@@ -8,7 +8,6 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
-from ..types import UNSET, Unset
 from typing import cast
 
 if TYPE_CHECKING:
@@ -22,27 +21,27 @@ T = TypeVar("T", bound="V1ListUserConsentsResponse")
 class V1ListUserConsentsResponse:
     """
     Attributes:
-        consents (list[V1ConsentEntry] | Unset):
+        items (list[V1ConsentEntry]):
     """
 
-    consents: list[V1ConsentEntry] | Unset = UNSET
+    items: list[V1ConsentEntry]
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         from ..models.v1_consent_entry import V1ConsentEntry  # noqa: PLC0415
 
-        consents: list[dict[str, Any]] | Unset = UNSET
-        if not isinstance(self.consents, Unset):
-            consents = []
-            for consents_item_data in self.consents:
-                consents_item = consents_item_data.to_dict()
-                consents.append(consents_item)
+        items = []
+        for items_item_data in self.items:
+            items_item = items_item_data.to_dict()
+            items.append(items_item)
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
-        if consents is not UNSET:
-            field_dict["consents"] = consents
+        field_dict.update(
+            {
+                "items": items,
+            }
+        )
 
         return field_dict
 
@@ -51,17 +50,15 @@ class V1ListUserConsentsResponse:
         from ..models.v1_consent_entry import V1ConsentEntry  # noqa: PLC0415
 
         d = dict(src_dict)
-        _consents = d.pop("consents", UNSET)
-        consents: list[V1ConsentEntry] | Unset = UNSET
-        if _consents is not UNSET:
-            consents = []
-            for consents_item_data in _consents:
-                consents_item = V1ConsentEntry.from_dict(consents_item_data)
+        items = []
+        _items = d.pop("items")
+        for items_item_data in _items:
+            items_item = V1ConsentEntry.from_dict(items_item_data)
 
-                consents.append(consents_item)
+            items.append(items_item)
 
         v1_list_user_consents_response = cls(
-            consents=consents,
+            items=items,
         )
 
         v1_list_user_consents_response.additional_properties = d

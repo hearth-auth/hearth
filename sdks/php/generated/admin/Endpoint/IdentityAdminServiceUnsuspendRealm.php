@@ -46,18 +46,18 @@ class IdentityAdminServiceUnsuspendRealm extends \Hearth\Generated\Admin\Runtime
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\V1Realm', 'json');
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceUnsuspendRealmConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

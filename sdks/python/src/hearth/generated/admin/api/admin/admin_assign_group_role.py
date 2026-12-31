@@ -8,10 +8,18 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.admin_assign_role_request import AdminAssignRoleRequest
+from ...models.admin_role_assignment import AdminRoleAssignment
+from ...models.rpc_status import RpcStatus
+from typing import cast
+
 
 def _get_kwargs(
     id: str,
+    *,
+    body: AdminAssignRoleRequest,
 ) -> dict[str, Any]:
+    headers: dict[str, Any] = {}
 
     _kwargs: dict[str, Any] = {
         "method": "post",
@@ -20,20 +28,31 @@ def _get_kwargs(
         ),
     }
 
+    _kwargs["json"] = body.to_dict()
+
+    headers["Content-Type"] = "application/json"
+
+    _kwargs["headers"] = headers
     return _kwargs
 
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> AdminRoleAssignment | RpcStatus | None:
     if response.status_code == 201:
-        return None
+        response_201 = AdminRoleAssignment.from_dict(response.json())
+
+        return response_201
 
     if response.status_code == 403:
-        return None
+        response_403 = RpcStatus.from_dict(response.json())
+
+        return response_403
 
     if response.status_code == 404:
-        return None
+        response_404 = RpcStatus.from_dict(response.json())
+
+        return response_404
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -43,7 +62,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[AdminRoleAssignment | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -55,26 +74,29 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminAssignRoleRequest,
+) -> Response[AdminRoleAssignment | RpcStatus]:
     """Assign a role to a group
 
-     Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`.
-    Unassign with `DELETE /admin/assignments/{id}`.
+     Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE
+    /admin/assignments/{id}`.
 
     Args:
         id (str):
+        body (AdminAssignRoleRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[AdminRoleAssignment | RpcStatus]
     """
 
     kwargs = _get_kwargs(
         id=id,
+        body=body,
     )
 
     response = client.get_httpx_client().request(
@@ -84,31 +106,96 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminAssignRoleRequest,
+) -> AdminRoleAssignment | RpcStatus | None:
     """Assign a role to a group
 
-     Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`.
-    Unassign with `DELETE /admin/assignments/{id}`.
+     Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE
+    /admin/assignments/{id}`.
 
     Args:
         id (str):
+        body (AdminAssignRoleRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        AdminRoleAssignment | RpcStatus
+    """
+
+    return sync_detailed(
+        id=id,
+        client=client,
+        body=body,
+    ).parsed
+
+
+async def asyncio_detailed(
+    id: str,
+    *,
+    client: AuthenticatedClient,
+    body: AdminAssignRoleRequest,
+) -> Response[AdminRoleAssignment | RpcStatus]:
+    """Assign a role to a group
+
+     Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE
+    /admin/assignments/{id}`.
+
+    Args:
+        id (str):
+        body (AdminAssignRoleRequest):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminRoleAssignment | RpcStatus]
     """
 
     kwargs = _get_kwargs(
         id=id,
+        body=body,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    id: str,
+    *,
+    client: AuthenticatedClient,
+    body: AdminAssignRoleRequest,
+) -> AdminRoleAssignment | RpcStatus | None:
+    """Assign a role to a group
+
+     Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE
+    /admin/assignments/{id}`.
+
+    Args:
+        id (str):
+        body (AdminAssignRoleRequest):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminRoleAssignment | RpcStatus
+    """
+
+    return (
+        await asyncio_detailed(
+            id=id,
+            client=client,
+            body=body,
+        )
+    ).parsed

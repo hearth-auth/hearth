@@ -48,6 +48,6 @@ class ApplicationAdminServiceRegenerateApplicationSecret extends \Hearth\Generat
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

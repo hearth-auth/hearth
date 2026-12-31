@@ -55,7 +55,7 @@ def sync_detailed(
     user_id: str,
     role_name: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[Any]:
     """Remove a member's extra org role
 
@@ -92,7 +92,7 @@ async def asyncio_detailed(
     user_id: str,
     role_name: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[Any]:
     """Remove a member's extra org role
 

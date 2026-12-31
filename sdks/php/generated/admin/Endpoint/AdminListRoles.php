@@ -58,6 +58,6 @@ class AdminListRoles extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoint
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

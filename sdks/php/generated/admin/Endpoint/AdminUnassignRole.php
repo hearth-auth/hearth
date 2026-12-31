@@ -41,6 +41,6 @@ class AdminUnassignRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

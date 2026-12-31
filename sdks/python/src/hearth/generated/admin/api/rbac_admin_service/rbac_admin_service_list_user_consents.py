@@ -64,7 +64,7 @@ def _build_response(
 def sync_detailed(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> Response[RpcStatus | V1ListUserConsentsResponse]:
     """List all active consents for a user.
@@ -96,7 +96,7 @@ def sync_detailed(
 def sync(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> RpcStatus | V1ListUserConsentsResponse | None:
     """List all active consents for a user.
@@ -123,7 +123,7 @@ def sync(
 async def asyncio_detailed(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> Response[RpcStatus | V1ListUserConsentsResponse]:
     """List all active consents for a user.
@@ -153,7 +153,7 @@ async def asyncio_detailed(
 async def asyncio(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> RpcStatus | V1ListUserConsentsResponse | None:
     """List all active consents for a user.

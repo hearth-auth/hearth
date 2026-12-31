@@ -8,7 +8,12 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.admin_rotate_realm_signing_key_response_200 import (
+    AdminRotateRealmSigningKeyResponse200,
+)
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
+from typing import cast
 
 
 def _get_kwargs(
@@ -36,12 +41,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> AdminRotateRealmSigningKeyResponse200 | RpcStatus | None:
     if response.status_code == 200:
-        return None
+        response_200 = AdminRotateRealmSigningKeyResponse200.from_dict(response.json())
+
+        return response_200
 
     if response.status_code == 400:
-        return None
+        response_400 = RpcStatus.from_dict(response.json())
+
+        return response_400
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -51,7 +60,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[AdminRotateRealmSigningKeyResponse200 | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -63,9 +72,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     grace_period_secs: int | Unset = 0,
-) -> Response[Any]:
+) -> Response[AdminRotateRealmSigningKeyResponse200 | RpcStatus]:
     """Rotate the realm's Ed25519 signing key
 
      Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old
@@ -82,7 +91,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[AdminRotateRealmSigningKeyResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -97,12 +106,12 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     grace_period_secs: int | Unset = 0,
-) -> Response[Any]:
+) -> AdminRotateRealmSigningKeyResponse200 | RpcStatus | None:
     """Rotate the realm's Ed25519 signing key
 
      Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old
@@ -119,7 +128,39 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        AdminRotateRealmSigningKeyResponse200 | RpcStatus
+    """
+
+    return sync_detailed(
+        id=id,
+        client=client,
+        grace_period_secs=grace_period_secs,
+    ).parsed
+
+
+async def asyncio_detailed(
+    id: str,
+    *,
+    client: AuthenticatedClient,
+    grace_period_secs: int | Unset = 0,
+) -> Response[AdminRotateRealmSigningKeyResponse200 | RpcStatus]:
+    """Rotate the realm's Ed25519 signing key
+
+     Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old
+    key stop validating immediately, which is what makes this a usable remedy for a leaked key. A
+    planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a
+    compromise, because the window protects whoever holds the leaked key too.
+
+    Args:
+        id (str):
+        grace_period_secs (int | Unset):  Default: 0.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminRotateRealmSigningKeyResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -130,3 +171,37 @@ async def asyncio_detailed(
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    id: str,
+    *,
+    client: AuthenticatedClient,
+    grace_period_secs: int | Unset = 0,
+) -> AdminRotateRealmSigningKeyResponse200 | RpcStatus | None:
+    """Rotate the realm's Ed25519 signing key
+
+     Publishes a new signing key and revokes every retired key for the realm. Tokens signed with the old
+    key stop validating immediately, which is what makes this a usable remedy for a leaked key. A
+    planned rotation may opt into a grace window with `grace_period_secs`; do not use it after a
+    compromise, because the window protects whoever holds the leaked key too.
+
+    Args:
+        id (str):
+        grace_period_secs (int | Unset):  Default: 0.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminRotateRealmSigningKeyResponse200 | RpcStatus
+    """
+
+    return (
+        await asyncio_detailed(
+            id=id,
+            client=client,
+            grace_period_secs=grace_period_secs,
+        )
+    ).parsed

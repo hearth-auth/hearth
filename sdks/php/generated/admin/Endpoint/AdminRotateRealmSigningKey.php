@@ -30,6 +30,10 @@ class AdminRotateRealmSigningKey extends \Hearth\Generated\Admin\Runtime\Client\
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     protected function getQueryOptionsResolver(): \Symfony\Component\OptionsResolver\OptionsResolver
     {
         $optionsResolver = parent::getQueryOptionsResolver();
@@ -44,21 +48,21 @@ class AdminRotateRealmSigningKey extends \Hearth\Generated\Admin\Runtime\Client\
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException
      *
-     * @return null
+     * @return null|\Hearth\Generated\Admin\Model\AdminRealmsIdRotateSigningKeyPostResponse200
      */
     protected function transformResponseBody(\Psr\Http\Message\ResponseInterface $response, \Symfony\Component\Serializer\SerializerInterface $serializer, ?string $contentType = null)
     {
         $status = $response->getStatusCode();
         $body = (string) $response->getBody();
-        if (200 === $status) {
-            return null;
+        if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRealmsIdRotateSigningKeyPostResponse200', 'json');
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

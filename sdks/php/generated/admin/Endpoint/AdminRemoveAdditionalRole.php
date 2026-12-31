@@ -48,6 +48,6 @@ class AdminRemoveAdditionalRole extends \Hearth\Generated\Admin\Runtime\Client\B
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

@@ -121,7 +121,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Create a backup */
+        /**
+         * Create a backup
+         * @description An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it.
+         */
         post: operations["adminBackupCreate"];
         delete?: never;
         options?: never;
@@ -138,7 +141,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Restore from a backup */
+        /**
+         * Restore from a backup
+         * @description The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+         */
         post: operations["adminBackupRestore"];
         delete?: never;
         options?: never;
@@ -413,7 +419,7 @@ export interface paths {
         put?: never;
         /**
          * Assign a role to a group
-         * @description Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+         * @description Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
          */
         post: operations["adminAssignGroupRole"];
         delete?: never;
@@ -721,6 +727,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/realms/{realm_id}/cross-realm-policies": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                realm_id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * List the trust policies of a realm
+         * @description A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+         */
+        get: operations["adminListCrossRealmPolicies"];
+        put?: never;
+        /** Add a trust policy to a realm */
+        post: operations["adminCreateCrossRealmPolicy"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/realms/{realm_id}/cross-realm-policies/{policy_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove a trust policy from a realm */
+        delete: operations["adminDeleteCrossRealmPolicy"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/realms/{realm_id}/users/{user_id}/required-actions": {
         parameters: {
             query?: never;
@@ -800,6 +846,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/sessions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** End a session */
+        delete: operations["adminRevokeSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/users": {
         parameters: {
             query?: never;
@@ -807,7 +870,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Users */
+        /**
+         * List or search the users of the realm
+         * @description The filters go together. A query parameter that is not known is ignored.
+         */
         get: operations["IdentityAdminService_ListUsers"];
         put?: never;
         post: operations["IdentityAdminService_CreateUser"];
@@ -826,7 +892,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Bulk create or disable users */
+        /**
+         * Bulk create or disable users
+         * @description An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
+         */
         post: operations["adminBulkUsers"];
         delete?: never;
         options?: never;
@@ -922,7 +991,7 @@ export interface paths {
         put?: never;
         /**
          * Grant a permission directly to a user
-         * @description Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+         * @description A sub-admin may grant only a permission it holds; `granted_by` is the caller.
          */
         post: operations["adminGrantUserPermission"];
         delete?: never;
@@ -968,6 +1037,23 @@ export interface paths {
          * @description Realm-wide, or inside one organization when `org_id` is set.
          */
         post: operations["adminAssignUserRole"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/users/{id}/sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List the sessions of a user */
+        get: operations["adminListUserSessions"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -1051,7 +1137,7 @@ export interface paths {
         };
         /** Get a webhook */
         get: operations["adminGetWebhook"];
-        /** Replace a webhook */
+        /** Change a webhook */
         put: operations["adminUpdateWebhook"];
         post?: never;
         /** Delete a webhook */
@@ -1132,6 +1218,24 @@ export interface components {
         AdminAuditEventList: {
             events: components["schemas"]["AdminAuditEvent"][];
         };
+        AdminBulkUserResult: {
+            /** @description The place of the entry in the request; left out when it is 0 */
+            index?: number;
+            /** @description Left out when the entry failed */
+            success?: boolean;
+            user?: components["schemas"]["v1User"];
+            error?: string;
+        };
+        AdminBulkUsersAnswer: {
+            /** @description One result for each entry, in the order of the request; left out when there is none. */
+            results?: components["schemas"]["AdminBulkUserResult"][];
+        };
+        AdminBulkUsersRequest: {
+            /** @enum {string} */
+            operation: "create" | "disable";
+            users?: components["schemas"]["v1CreateUserRequest"][];
+            user_ids?: string[];
+        };
         AdminClusterAddMemberRequest: {
             /**
              * Format: int64
@@ -1204,6 +1308,26 @@ export interface components {
              */
             new_node_id: number;
         };
+        AdminClusterStatus: {
+            /** @description `leader`, `follower`, `candidate`, `learner` or `unknown` */
+            role: string;
+            /** Format: int64 */
+            term: number;
+            /** Format: int64 */
+            last_applied_index: number | null;
+            peers: {
+                /** Format: int64 */
+                id: number;
+                addr: string;
+                /** @description True only in the answer of the leader */
+                is_healthy: boolean;
+            }[];
+            peers_drift: boolean;
+            config_not_applied: string[];
+            config_differs: string | null;
+            settings_not_ready: string[];
+            settings_differ: string[];
+        };
         AdminCreateGroupRequest: {
             name: string;
             slug: string;
@@ -1225,6 +1349,23 @@ export interface components {
             description?: string | null;
             permissions?: string[];
             parent_roles?: string[];
+        };
+        AdminCreateWebhookRequest: {
+            /** @description An address inside a private network is refused */
+            url: string;
+            /** @description The key of the signature on each delivery */
+            secret: string;
+            /** @default true */
+            enabled: boolean;
+            /** @description The audit actions to send, such as `user_created`. An empty list sends all, except those of single tokens. */
+            event_filters?: string[];
+        };
+        AdminEmailTemplate: {
+            default: {
+                subject?: string;
+                html_body?: string;
+                text_body?: string;
+            };
         };
         AdminGroup: {
             /** Format: uuid */
@@ -1282,6 +1423,20 @@ export interface components {
             /** @description A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the server's ceilings fails the entry. Without it, the user gets no password. */
             password_hash?: string;
         };
+        AdminImportUsersAnswer: {
+            imported: number;
+            failed: number;
+            total: number;
+            results: {
+                email: string;
+                /**
+                 * Format: uuid
+                 * @description The new user
+                 */
+                id?: string;
+                error: string | null;
+            }[];
+        };
         AdminImportUsersRequest: {
             users: components["schemas"]["AdminImportUserEntry"][];
         };
@@ -1313,6 +1468,42 @@ export interface components {
         AdminOrganizationPage: {
             items: components["schemas"]["AdminOrganization"][];
             next_cursor?: string | null;
+        };
+        AdminRealmBranding: {
+            logo_url: string | null;
+            primary_color: string | null;
+            email_branding: {
+                accent_color?: string | null;
+                support_email?: string | null;
+                custom_footer_text?: string | null;
+            } | null;
+        };
+        AdminRestoreAnswer: {
+            realms_restored: number;
+            records_not_restored: number;
+            /** @description By the name of the realm, then by the kind of record. */
+            counts: {
+                [key: string]: {
+                    [key: string]: {
+                        created: number;
+                        skipped: number;
+                        overwritten: number;
+                        errored: number;
+                    };
+                };
+            };
+            returned: {
+                realm?: string;
+                entity_type?: string;
+                identifier?: string;
+            }[];
+            errors: {
+                realm?: string;
+                entity_type?: string;
+                identifier?: string;
+                reason?: string;
+            }[];
+            dry_run: boolean;
         };
         AdminRole: {
             /** Format: uuid */
@@ -1360,12 +1551,50 @@ export interface components {
         AdminRoleAssignmentList: {
             items: components["schemas"]["AdminRoleAssignment"][];
         };
+        AdminRoleMemberPage: {
+            items: {
+                /** @enum {string} */
+                subject_type: "user" | "group";
+                /** Format: uuid */
+                subject_id: string;
+            }[];
+            next_cursor: string | null;
+        };
         AdminRoleNameList: {
             items: string[];
         };
         AdminRolePage: {
             items: components["schemas"]["AdminRole"][];
             next_cursor: string | null;
+        };
+        AdminSession: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            user_id: string;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            expires_at: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            last_refreshed_at: number;
+            ip_address: string | null;
+            device_label: string | null;
+        };
+        AdminSessionPage: {
+            items: components["schemas"]["AdminSession"][];
+            next_cursor: string | null;
+            /** Format: int64 */
+            total: number;
         };
         /** @description A user or a group, as a group member or a role-assignment subject. */
         AdminSubject: {
@@ -1402,16 +1631,118 @@ export interface components {
             permissions?: string[];
             parent_roles?: string[];
         };
-        protobufAny: {
-            "@type"?: string;
-        } & {
-            [key: string]: unknown;
+        /** @description Absent fields are unchanged. */
+        AdminUpdateWebhookRequest: {
+            /** @description An address inside a private network is refused */
+            url?: string;
+            /** @description The key of the signature on each delivery */
+            secret?: string;
+            enabled?: boolean;
+            /** @description The audit actions to send, such as `user_created`. An empty list sends all, except those of single tokens. */
+            event_filters?: string[];
+        };
+        AdminUserExport: {
+            count: number;
+            users: components["schemas"]["v1User"][];
+        };
+        AdminUserPermission: {
+            permission: string;
+            /** @enum {string} */
+            scope_type: "realm" | "org";
+            /** Format: uuid */
+            org_id: string | null;
+            granted_by: string | null;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            granted_at: number;
+        };
+        AdminUserPermissionList: {
+            items: components["schemas"]["AdminUserPermission"][];
+        };
+        AdminWebhook: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            realm_id: string;
+            url: string;
+            secret: string;
+            enabled: boolean;
+            /** @description The audit actions that are sent, such as `UserCreated`; a request writes the same action as `user_created`. An empty list sends all, except those of single tokens. */
+            event_filters: string[];
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            updated_at: number;
+        };
+        AdminWebhookDelivery: {
+            id: string;
+            /** Format: uuid */
+            webhook_id: string;
+            /** Format: uuid */
+            realm_id: string;
+            event_id: string;
+            attempt: number;
+            /** @enum {string} */
+            status: "Success" | "Failed";
+            /** @description The HTTP status of the receiver */
+            response_status?: number;
+            error_message?: string;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            attempted_at: number;
+        };
+        CreateCrossRealmPolicyRequest: {
+            /**
+             * Format: uuid
+             * @description The system realm, `00000000-0000-0000-0000-000000000000`; another realm is refused
+             */
+            source_realm_id: string;
+            allowed_capabilities: string[];
+            /** Format: int64 */
+            expires_in_secs?: number;
+        };
+        CrossRealmPolicy: {
+            policy_id: string;
+            /** Format: uuid */
+            target_realm_id: string;
+            /** Format: uuid */
+            source_realm_id: string;
+            allowed_capabilities: string[];
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            expires_at?: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            created_at: number;
+        };
+        CrossRealmPolicyList: {
+            items: components["schemas"]["CrossRealmPolicy"][];
         };
         rpcStatus: {
-            /** Format: int32 */
-            code?: number;
+            /** @description An OAuth error code, or a sentence, by route */
+            error: string;
+            error_description?: string;
+            /** @description A stable code for a program (docs/guides/error-codes.md) */
+            error_code?: string;
             message?: string;
-            details?: components["schemas"]["protobufAny"][];
+            /** @description With 429, the limit that was reached */
+            limiter?: string;
+            /** @description With `required_action`, what the user must do first */
+            actions?: string[];
         };
         /**
          * @description Controls how access-token authorization data is exposed to resource servers.
@@ -1437,13 +1768,20 @@ export interface components {
          */
         v1ClientTrustLevel: "CLIENT_TRUST_LEVEL_UNSPECIFIED" | "CLIENT_TRUST_LEVEL_THIRD_PARTY" | "CLIENT_TRUST_LEVEL_FIRST_PARTY";
         v1ConsentEntry: {
-            client_id?: string;
-            client_name?: string;
-            granted_scopes?: string[];
-            /** Format: int64 */
-            granted_at?: number;
-            /** Format: int64 */
-            updated_at?: number;
+            client_id: string;
+            client_name?: string | null;
+            client_logo_url?: string | null;
+            scopes: string[];
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            granted_at: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            updated_at: number;
         };
         /** @description Request to create a new user. */
         v1CreateUserRequest: {
@@ -1455,10 +1793,8 @@ export interface components {
                 [key: string]: string;
             };
         };
-        /** @description Empty response type for delete RPCs. */
-        v1Empty: Record<string, never>;
         v1ListUserConsentsResponse: {
-            consents?: components["schemas"]["v1ConsentEntry"][];
+            items: components["schemas"]["v1ConsentEntry"][];
         };
         /** @description A registered OAuth 2.0 client. */
         v1OAuthClient: {
@@ -1541,10 +1877,7 @@ export interface components {
         v1RegisterClientRequest: {
             client_name?: string;
             redirect_uris?: string[];
-            /**
-             * @description Not accepted on the admin create paths (REST and gRPC refuse it): Hearth
-             *     generates client secrets. Request one with token_endpoint_auth_method.
-             */
+            /** @description Refused. The server makes the secret and returns it once */
             client_secret?: string;
             grant_types?: string[];
             access_token_authorization?: components["schemas"]["v1AccessTokenAuthorization"];
@@ -1574,13 +1907,23 @@ export interface components {
              * @enum {string}
              */
             token_endpoint_auth_method?: "client_secret_basic" | "client_secret_post" | "private_key_jwt" | "none";
+            response_types?: "code"[];
+            /** @description The public keys (JSON Web Key Set) for `private_key_jwt` */
+            jwks?: {
+                [key: string]: unknown;
+            } | null;
+            /** @description Recorded, but not fetched. `private_key_jwt` needs `jwks` */
+            jwks_uri?: string;
+            dpop_bound_access_tokens?: boolean;
+            require_pkce?: boolean;
         };
         v1ResolveEffectivePermissionsResponse: {
             roles?: string[];
             groups?: string[];
             permissions?: string[];
+            /** @description The `scope` of the request, when it named one */
+            scope?: string | null;
         };
-        v1RevokeConsentResponse: Record<string, never>;
         /** @description The password email Hearth sent. */
         v1SendPasswordEmailResponse: {
             kind?: components["schemas"]["v1PasswordEmailKind"];
@@ -1595,6 +1938,21 @@ export interface components {
             trust_level?: components["schemas"]["v1ClientTrustLevel"];
             /** @description ID-token signing algorithm: "RS256" or "EdDSA". Omit to leave unchanged. */
             id_token_signed_response_alg?: string;
+            /** @description The public keys (JSON Web Key Set) for `private_key_jwt` */
+            jwks?: {
+                [key: string]: unknown;
+            } | null;
+            dpop_bound_access_tokens?: boolean;
+            require_pkce?: boolean;
+            require_consent?: boolean;
+            mfa_required?: boolean;
+            cors_origins?: string[];
+            post_logout_redirect_uris?: string[];
+            backchannel_logout_uri?: string | null;
+            frontchannel_logout_uri?: string | null;
+            /** @description The clients that may exchange a token of this client */
+            token_exchange_clients?: string[];
+            assertion_public_key?: string | null;
         };
         /** @description Request to update an existing user. */
         v1UpdateUserRequest: {
@@ -1638,7 +1996,12 @@ export interface components {
         /** @description A cursor-based page of users. */
         v1UserPage: {
             items?: components["schemas"]["v1User"][];
-            next_cursor?: string;
+            next_cursor?: string | null;
+            /**
+             * Format: int64
+             * @description Only with the filter `email` or `search`
+             */
+            total?: number;
         };
         /**
          * @description The lifecycle status of a user account.
@@ -1899,7 +2262,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -1912,18 +2277,29 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description `{ok, event_count}` */
+            /** @description The result */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        ok: boolean;
+                        /** Format: int64 */
+                        event_count: number;
+                    };
+                };
             };
         };
     };
     adminBackupCreate: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description The name of the realm */
+                realm?: string;
+                /** @description Put the audit log in the archive */
+                include_audit?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -1935,27 +2311,71 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/octet-stream": string;
+                };
+            };
+            /** @description The caller may not back up this realm */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The realm does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The rate limit of the caller is reached; retry after `Retry-After` seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
     adminBackupRestore: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description `skip` keeps each record that exists, and `merge` does the same. `overwrite` restores only a realm that does not exist. */
+                mode?: "skip" | "overwrite" | "merge";
+                /** @description Restore only the realm with this name */
+                realm?: string;
+                /** @description Report what the restore would do and change nothing */
+                dry_run?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/octet-stream": string;
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description The archive
+                     */
+                    file: string;
+                };
             };
         };
         responses: {
@@ -1964,28 +2384,81 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminRestoreAnswer"];
+                };
+            };
+            /** @description `file` or the signature is missing, the archive cannot be read, or `mode` is not known */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The caller may not restore this realm */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The archive does not hold the realm that `realm` names */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description A realm of the archive cannot be restored now: it is live, being deleted, already restored by this archive (mode=overwrite), or another restore of it runs. When a part of the archive was restored, the body holds the same fields as the 200 answer */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The archive is larger than `operational.max_restore_upload_mb` */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The rate limit of the caller is reached; retry after `Retry-After` seconds */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description HEARTH_BACKUP_PASSPHRASE is not set on the server */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The server has too little free space for the uploaded archive, or for the records in its data directory. Nothing was restored */
             507: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2052,7 +2525,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2070,7 +2545,34 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        node_id: number;
+                        /** Format: int64 */
+                        term: number;
+                        /** Format: int64 */
+                        leader_id: number | null;
+                    };
+                };
+            };
+            /** @description This node may not start the cluster */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description Not in cluster mode */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2392,7 +2894,18 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminClusterStatus"];
+                };
+            };
+            /** @description Not in cluster mode, or the node is not ready */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2403,42 +2916,67 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": {
+                    /**
+                     * Format: int64
+                     * @description Refused with 422
+                     */
+                    target_node_id?: number | null;
+                };
+            };
+        };
         responses: {
             /** @description Another voter now leads; body is {"new_leader_id":<u64>,"exact_target":false}. exact_target is deprecated and always false (a request naming a target is refused with 422). */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        /** Format: int64 */
+                        new_leader_id: number;
+                        /** @deprecated */
+                        exact_target: boolean;
+                    };
+                };
             };
             /** @description Body is not valid JSON or contains an unknown field */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description This node is not the leader, or it is already stepping down */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description target_node_id was supplied; targeted leadership transfer is not supported */
             422: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description Not in cluster mode */
             503: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2492,7 +3030,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2521,7 +3061,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2548,7 +3090,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2581,7 +3125,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2613,7 +3159,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2646,28 +3194,36 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The group holds permissions the caller lacks, or the member holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such group in the realm */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description `resource_exhausted`: the nested groups would be more than 10 levels deep */
             413: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2698,7 +3254,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2711,28 +3269,38 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminAssignRoleRequest"];
+            };
+        };
         responses: {
             /** @description The role assignment */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminRoleAssignment"];
+                };
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such group or organization */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2786,7 +3354,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2815,7 +3385,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2842,7 +3414,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2875,14 +3449,18 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description A member holds admin authority the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2937,21 +3515,27 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such organization, user or role */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The user is not a member of the organization */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -2986,12 +3570,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description `{items: [{name, status}]}` */
+            /** @description The permissions */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        items: {
+                            name: string;
+                            status: string;
+                        }[];
+                    };
+                };
             };
         };
     };
@@ -3070,13 +3661,11 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description A successful response. */
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["v1Empty"];
-                };
+                content?: never;
             };
             /** @description An unexpected error response. */
             default: {
@@ -3105,7 +3694,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminRealmBranding"];
+                };
             };
         };
     };
@@ -3125,7 +3716,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        [key: string]: components["schemas"]["AdminEmailTemplate"];
+                    };
+                };
             };
         };
     };
@@ -3146,7 +3741,18 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminEmailTemplate"];
+                };
+            };
+            /** @description The realm does not change this template */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3210,21 +3816,27 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description Realm not found */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description Nothing was moved: the source realm is in use, the destination realm is not active, users exist there already, a move to another realm is half way, or the server is or was a cluster node */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3260,21 +3872,27 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The caller is not a system-realm admin */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The step does not fit, and nothing changed */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3297,14 +3915,22 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        message: string;
+                        /** Format: int64 */
+                        grace_period_secs: number;
+                    };
+                };
             };
             /** @description grace_period_secs was not a non-negative integer */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3333,21 +3959,27 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description Realm not found */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), or a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING) */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3376,21 +4008,123 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description Realm not found */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The realm is archived or being deleted (HEARTH_REALM_ARCHIVED), a backup restore works on it (HEARTH_REALM_RESTORE_RUNNING), or an import into it did not finish (HEARTH_REALM_IMPORT_UNFINISHED) */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+        };
+    };
+    adminListCrossRealmPolicies: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                realm_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The policies */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrossRealmPolicyList"];
+                };
+            };
+        };
+    };
+    adminCreateCrossRealmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                realm_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateCrossRealmPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description The policy */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CrossRealmPolicy"];
+                };
+            };
+            /** @description `source_realm_id` is not the system realm, or `expires_in_secs` is too large */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The caller is not an administrator of the system realm */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+        };
+    };
+    adminDeleteCrossRealmPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                realm_id: string;
+                policy_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
                 content?: never;
+            };
+            /** @description The policy does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3406,16 +4140,30 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": {
+                    add?: string[];
+                    remove?: string[];
+                };
             };
         };
         responses: {
-            /** @description Updated required actions */
+            /** @description The user, with the new `required_actions` */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["v1User"];
+                };
+            };
+            /** @description An action is not known */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3469,21 +4217,27 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description A role with this name exists */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description `resource_exhausted`: the chain of parent roles would be more than 10 levels deep */
             413: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3512,7 +4266,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3542,14 +4298,18 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The role is in use and `cascade` is not set */
             409: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3582,28 +4342,36 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The role would hold permissions the caller lacks, or the change takes an admin permission from somebody who outranks the caller, or takes such a holder over a token limit */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such role in the realm */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description `resource_exhausted`: the chain of parent roles would be more than 10 levels deep */
             413: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3621,20 +4389,71 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description `{items: [{subject_type, subject_id}], next_cursor}` */
+            /** @description One page of members */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
+                content: {
+                    "application/json": components["schemas"]["AdminRoleMemberPage"];
+                };
+            };
+        };
+    };
+    adminRevokeSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Ended; its tokens stop at once */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
                 content?: never;
+            };
+            /** @description The session ID is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The session does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
     IdentityAdminService_ListUsers: {
         parameters: {
             query?: {
+                /** @description `next_cursor` of the page before */
                 cursor?: string;
+                /** @description From 1 to 100; a value outside becomes the nearest of the two */
                 limit?: number;
+                /** @description Part of the email address or of the display name */
+                search?: string;
+                /** @description Exact email match */
+                email?: string;
+                /** @description Part of the display name */
+                username?: string;
+                status?: "active" | "disabled" | "pending_verification";
+                /** @description An attribute as `key:value` */
+                attr?: string;
             };
             header?: never;
             path?: never;
@@ -3642,13 +4461,22 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A successful response. */
+            /** @description One page of users */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["v1UserPage"];
+                };
+            };
+            /** @description The cursor or a filter is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
                 };
             };
             /** @description An unexpected error response. */
@@ -3704,7 +4532,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": components["schemas"]["AdminBulkUsersRequest"];
             };
         };
         responses: {
@@ -3713,7 +4541,36 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminBulkUsersAnswer"];
+                };
+            };
+            /** @description The operation is not known, or a user ID is not valid. Nothing was changed */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description A user holds admin permissions that the caller lacks. Nothing was changed */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description `own_account`: an administrator of the system realm cannot disable the own account */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3741,14 +4598,19 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminUserExport"];
+                    "application/x-ndjson": string;
+                };
             };
             /** @description A filter is malformed, or a parameter is not known */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3770,7 +4632,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminImportUsersAnswer"];
+                };
             };
         };
     };
@@ -3912,12 +4776,14 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description `{items: [{permission, scope_type, org_id, granted_by, granted_at}]}` */
+            /** @description The grants */
             200: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminUserPermissionList"];
+                };
             };
         };
     };
@@ -3930,35 +4796,54 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody: {
+            content: {
+                "application/json": {
+                    permission: string;
+                    /**
+                     * Format: uuid
+                     * @description Grant inside this organization only
+                     */
+                    org_id?: string | null;
+                };
+            };
+        };
         responses: {
             /** @description The grant */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminUserPermission"];
+                };
             };
             /** @description The user is not a member of the organization that `org_id` names */
             400: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The caller does not hold the permission, or the user holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such user or organization */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -3988,7 +4873,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -4017,7 +4904,9 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -4050,21 +4939,72 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks */
             403: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
             /** @description No such user or role in the realm */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+        };
+    };
+    adminListUserSessions: {
+        parameters: {
+            query?: {
+                /** @description `next_cursor` of the page before */
+                cursor?: string;
+                /** @description From 1 to 100; a value outside becomes the nearest of the two */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description One page of sessions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSessionPage"];
+                };
+            };
+            /** @description The user ID is not valid */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The user does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -4116,13 +5056,11 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description A successful response. */
-            200: {
+            204: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content: {
-                    "application/json": components["schemas"]["v1RevokeConsentResponse"];
-                };
+                content?: never;
             };
             /** @description An unexpected error response. */
             default: {
@@ -4174,7 +5112,9 @@ export interface operations {
     };
     adminListWebhooks: {
         parameters: {
-            query?: never;
+            query?: {
+                enabled_only?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
@@ -4186,7 +5126,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        webhooks: components["schemas"]["AdminWebhook"][];
+                    };
+                };
             };
         };
     };
@@ -4199,7 +5143,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": components["schemas"]["AdminCreateWebhookRequest"];
             };
         };
         responses: {
@@ -4208,7 +5152,18 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminWebhook"];
+                };
+            };
+            /** @description The URL, the secret or an event is refused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -4228,7 +5183,18 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminWebhook"];
+                };
+            };
+            /** @description The webhook does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -4243,7 +5209,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": Record<string, never>;
+                "application/json": components["schemas"]["AdminUpdateWebhookRequest"];
             };
         };
         responses: {
@@ -4252,7 +5218,27 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["AdminWebhook"];
+                };
+            };
+            /** @description The webhook does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The URL, the secret or an event is refused */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
             };
         };
     };
@@ -4274,11 +5260,22 @@ export interface operations {
                 };
                 content?: never;
             };
+            /** @description The webhook does not exist */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     adminListWebhookDeliveries: {
         parameters: {
-            query?: never;
+            query?: {
+                limit?: number;
+            };
             header?: never;
             path: {
                 id: string;
@@ -4292,7 +5289,11 @@ export interface operations {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": {
+                        deliveries: components["schemas"]["AdminWebhookDelivery"][];
+                    };
+                };
             };
         };
     };

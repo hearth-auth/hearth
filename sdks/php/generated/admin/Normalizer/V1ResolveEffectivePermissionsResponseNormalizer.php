@@ -73,6 +73,14 @@ class V1ResolveEffectivePermissionsResponseNormalizer implements DenormalizerInt
             $object->setPermissions(null);
             unset($data['permissions']);
         }
+        if (\array_key_exists('scope', $data) && $data['scope'] !== null) {
+            $object->setScope($data['scope']);
+            unset($data['scope']);
+        }
+        elseif (\array_key_exists('scope', $data) && $data['scope'] === null) {
+            $object->setScope(null);
+            unset($data['scope']);
+        }
         foreach ($data as $key => $value_3) {
             if (preg_match('/.*/', (string) $key)) {
                 $object[$key] = $value_3;
@@ -103,6 +111,9 @@ class V1ResolveEffectivePermissionsResponseNormalizer implements DenormalizerInt
                 $values_2[] = $value_2;
             }
             $dataArray['permissions'] = $values_2;
+        }
+        if ($data->isInitialized('scope') && null !== $data->getScope()) {
+            $dataArray['scope'] = $data->getScope();
         }
         foreach ($data->additionalPropertyEntries() as $key => $value_3) {
             if (preg_match('/.*/', (string) $key)) {

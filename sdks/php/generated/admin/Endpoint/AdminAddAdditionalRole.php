@@ -34,6 +34,10 @@ class AdminAddAdditionalRole extends \Hearth\Generated\Admin\Runtime\Client\Base
         }
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     /**
      * {@inheritdoc}
      *
@@ -50,18 +54,18 @@ class AdminAddAdditionalRole extends \Hearth\Generated\Admin\Runtime\Client\Base
         if (204 === $status) {
             return null;
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddAdditionalRoleConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

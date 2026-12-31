@@ -61,6 +61,6 @@ class RbacAdminServiceListUserConsents extends \Hearth\Generated\Admin\Runtime\C
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

@@ -75,7 +75,7 @@ def _build_response(
 def sync_detailed(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[AdminClusterError | AdminClusterMembers]:
     """Promote a learner to voter
 
@@ -107,7 +107,7 @@ def sync_detailed(
 def sync(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> AdminClusterError | AdminClusterMembers | None:
     """Promote a learner to voter
 
@@ -134,7 +134,7 @@ def sync(
 async def asyncio_detailed(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[AdminClusterError | AdminClusterMembers]:
     """Promote a learner to voter
 
@@ -164,7 +164,7 @@ async def asyncio_detailed(
 async def asyncio(
     node_id: int,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> AdminClusterError | AdminClusterMembers | None:
     """Promote a learner to voter
 

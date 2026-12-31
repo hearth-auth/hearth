@@ -37,17 +37,17 @@ class V1ListUserConsentsResponseNormalizer implements DenormalizerInterface, Nor
         if (isset($data['$recursiveRef'])) {
             return new Reference($data['$recursiveRef'], $context['document-origin']);
         }
-        if (\array_key_exists('consents', $data) && $data['consents'] !== null) {
+        if (\array_key_exists('items', $data) && $data['items'] !== null) {
             $values = [];
-            foreach ($data['consents'] as $value) {
+            foreach ($data['items'] as $value) {
                 $values[] = $this->denormalizer->denormalize($value, \Hearth\Generated\Admin\Model\V1ConsentEntry::class, 'json', $context);
             }
-            $object->setConsents($values);
-            unset($data['consents']);
+            $object->setItems($values);
+            unset($data['items']);
         }
-        elseif (\array_key_exists('consents', $data) && $data['consents'] === null) {
-            $object->setConsents(null);
-            unset($data['consents']);
+        elseif (\array_key_exists('items', $data) && $data['items'] === null) {
+            $object->setItems(null);
+            unset($data['items']);
         }
         foreach ($data as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {
@@ -59,13 +59,11 @@ class V1ListUserConsentsResponseNormalizer implements DenormalizerInterface, Nor
     public function normalize(mixed $data, ?string $format = null, array $context = []): array|string|int|float|bool|\ArrayObject|null
     {
         $dataArray = [];
-        if ($data->isInitialized('consents') && null !== $data->getConsents()) {
-            $values = [];
-            foreach ($data->getConsents() as $value) {
-                $values[] = $value === null ? null : new \Hearth\Generated\Admin\Runtime\JsonObject($this->normalizer->normalize($value, 'json', $context));
-            }
-            $dataArray['consents'] = $values;
+        $values = [];
+        foreach ($data->getItems() as $value) {
+            $values[] = $value === null ? null : new \Hearth\Generated\Admin\Runtime\JsonObject($this->normalizer->normalize($value, 'json', $context));
         }
+        $dataArray['items'] = $values;
         foreach ($data->additionalPropertyEntries() as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {
                 $dataArray[$key] = $value_1;

@@ -8,6 +8,7 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
+from ...models.rpc_status import RpcStatus
 from ...models.v1_realm import V1Realm
 from typing import cast
 
@@ -28,22 +29,25 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | V1Realm | None:
+) -> RpcStatus | V1Realm | None:
     if response.status_code == 200:
         response_200 = V1Realm.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if client.raise_on_unexpected_status:
@@ -54,7 +58,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any | V1Realm]:
+) -> Response[RpcStatus | V1Realm]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -66,8 +70,8 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[Any | V1Realm]:
+    client: AuthenticatedClient,
+) -> Response[RpcStatus | V1Realm]:
     """Suspend a realm (incident-response freeze)
 
      Every token of the realm stops validating, its sessions are revoked and no new session starts until
@@ -84,7 +88,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any | V1Realm]
+        Response[RpcStatus | V1Realm]
     """
 
     kwargs = _get_kwargs(
@@ -101,8 +105,8 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Any | V1Realm | None:
+    client: AuthenticatedClient,
+) -> RpcStatus | V1Realm | None:
     """Suspend a realm (incident-response freeze)
 
      Every token of the realm stops validating, its sessions are revoked and no new session starts until
@@ -119,7 +123,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Any | V1Realm
+        RpcStatus | V1Realm
     """
 
     return sync_detailed(
@@ -131,8 +135,8 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[Any | V1Realm]:
+    client: AuthenticatedClient,
+) -> Response[RpcStatus | V1Realm]:
     """Suspend a realm (incident-response freeze)
 
      Every token of the realm stops validating, its sessions are revoked and no new session starts until
@@ -149,7 +153,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any | V1Realm]
+        Response[RpcStatus | V1Realm]
     """
 
     kwargs = _get_kwargs(
@@ -164,8 +168,8 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Any | V1Realm | None:
+    client: AuthenticatedClient,
+) -> RpcStatus | V1Realm | None:
     """Suspend a realm (incident-response freeze)
 
      Every token of the realm stops validating, its sessions are revoked and no new session starts until
@@ -182,7 +186,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Any | V1Realm
+        RpcStatus | V1Realm
     """
 
     return (

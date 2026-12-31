@@ -37,6 +37,12 @@ class V1RegisterClientRequestNormalizer implements DenormalizerInterface, Normal
         if (isset($data['$recursiveRef'])) {
             return new Reference($data['$recursiveRef'], $context['document-origin']);
         }
+        if (\array_key_exists('dpop_bound_access_tokens', $data) && \is_int($data['dpop_bound_access_tokens'])) {
+            $data['dpop_bound_access_tokens'] = (bool) $data['dpop_bound_access_tokens'];
+        }
+        if (\array_key_exists('require_pkce', $data) && \is_int($data['require_pkce'])) {
+            $data['require_pkce'] = (bool) $data['require_pkce'];
+        }
         if (\array_key_exists('client_name', $data) && $data['client_name'] !== null) {
             $object->setClientName($data['client_name']);
             unset($data['client_name']);
@@ -109,9 +115,57 @@ class V1RegisterClientRequestNormalizer implements DenormalizerInterface, Normal
             $object->setTokenEndpointAuthMethod(null);
             unset($data['token_endpoint_auth_method']);
         }
-        foreach ($data as $key => $value_2) {
-            if (preg_match('/.*/', (string) $key)) {
-                $object[$key] = $value_2;
+        if (\array_key_exists('response_types', $data) && $data['response_types'] !== null) {
+            $values_2 = [];
+            foreach ($data['response_types'] as $value_2) {
+                $values_2[] = $value_2;
+            }
+            $object->setResponseTypes($values_2);
+            unset($data['response_types']);
+        }
+        elseif (\array_key_exists('response_types', $data) && $data['response_types'] === null) {
+            $object->setResponseTypes(null);
+            unset($data['response_types']);
+        }
+        if (\array_key_exists('jwks', $data) && $data['jwks'] !== null) {
+            $values_3 = new \Hearth\Generated\Admin\Runtime\JsonObject();
+            foreach ($data['jwks'] as $key => $value_3) {
+                $values_3[$key] = $value_3;
+            }
+            $object->setJwks($values_3);
+            unset($data['jwks']);
+        }
+        elseif (\array_key_exists('jwks', $data) && $data['jwks'] === null) {
+            $object->setJwks(null);
+            unset($data['jwks']);
+        }
+        if (\array_key_exists('jwks_uri', $data) && $data['jwks_uri'] !== null) {
+            $object->setJwksUri($data['jwks_uri']);
+            unset($data['jwks_uri']);
+        }
+        elseif (\array_key_exists('jwks_uri', $data) && $data['jwks_uri'] === null) {
+            $object->setJwksUri(null);
+            unset($data['jwks_uri']);
+        }
+        if (\array_key_exists('dpop_bound_access_tokens', $data) && $data['dpop_bound_access_tokens'] !== null) {
+            $object->setDpopBoundAccessTokens($data['dpop_bound_access_tokens']);
+            unset($data['dpop_bound_access_tokens']);
+        }
+        elseif (\array_key_exists('dpop_bound_access_tokens', $data) && $data['dpop_bound_access_tokens'] === null) {
+            $object->setDpopBoundAccessTokens(null);
+            unset($data['dpop_bound_access_tokens']);
+        }
+        if (\array_key_exists('require_pkce', $data) && $data['require_pkce'] !== null) {
+            $object->setRequirePkce($data['require_pkce']);
+            unset($data['require_pkce']);
+        }
+        elseif (\array_key_exists('require_pkce', $data) && $data['require_pkce'] === null) {
+            $object->setRequirePkce(null);
+            unset($data['require_pkce']);
+        }
+        foreach ($data as $key_1 => $value_4) {
+            if (preg_match('/.*/', (string) $key_1)) {
+                $object[$key_1] = $value_4;
             }
         }
         return $object;
@@ -151,9 +205,32 @@ class V1RegisterClientRequestNormalizer implements DenormalizerInterface, Normal
         if ($data->isInitialized('tokenEndpointAuthMethod') && null !== $data->getTokenEndpointAuthMethod()) {
             $dataArray['token_endpoint_auth_method'] = $data->getTokenEndpointAuthMethod();
         }
-        foreach ($data->additionalPropertyEntries() as $key => $value_2) {
-            if (preg_match('/.*/', (string) $key)) {
-                $dataArray[$key] = $value_2;
+        if ($data->isInitialized('responseTypes') && null !== $data->getResponseTypes()) {
+            $values_2 = [];
+            foreach ($data->getResponseTypes() as $value_2) {
+                $values_2[] = $value_2;
+            }
+            $dataArray['response_types'] = $values_2;
+        }
+        if ($data->isInitialized('jwks') && null !== $data->getJwks()) {
+            $values_3 = new \Hearth\Generated\Admin\Runtime\JsonObject();
+            foreach ($data->getJwks() as $key => $value_3) {
+                $values_3[$key] = $value_3;
+            }
+            $dataArray['jwks'] = $values_3;
+        }
+        if ($data->isInitialized('jwksUri') && null !== $data->getJwksUri()) {
+            $dataArray['jwks_uri'] = $data->getJwksUri();
+        }
+        if ($data->isInitialized('dpopBoundAccessTokens') && null !== $data->getDpopBoundAccessTokens()) {
+            $dataArray['dpop_bound_access_tokens'] = $data->getDpopBoundAccessTokens();
+        }
+        if ($data->isInitialized('requirePkce') && null !== $data->getRequirePkce()) {
+            $dataArray['require_pkce'] = $data->getRequirePkce();
+        }
+        foreach ($data->additionalPropertyEntries() as $key_1 => $value_4) {
+            if (preg_match('/.*/', (string) $key_1)) {
+                $dataArray[$key_1] = $value_4;
             }
         }
         return $dataArray;

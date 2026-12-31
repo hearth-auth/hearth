@@ -57,7 +57,7 @@ def sync_detailed(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[AdminRoleNameList]:
     """List a member's extra org roles
 
@@ -89,7 +89,7 @@ def sync(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> AdminRoleNameList | None:
     """List a member's extra org roles
 
@@ -116,7 +116,7 @@ async def asyncio_detailed(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> Response[AdminRoleNameList]:
     """List a member's extra org roles
 
@@ -146,7 +146,7 @@ async def asyncio(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
 ) -> AdminRoleNameList | None:
     """List a member's extra org roles
 

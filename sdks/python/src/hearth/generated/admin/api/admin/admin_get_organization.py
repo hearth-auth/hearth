@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_organization import AdminOrganization
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -28,14 +29,15 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminOrganization | Any | None:
+) -> AdminOrganization | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminOrganization.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if client.raise_on_unexpected_status:
@@ -46,7 +48,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminOrganization | Any]:
+) -> Response[AdminOrganization | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -58,8 +60,8 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminOrganization | Any]:
+    client: AuthenticatedClient,
+) -> Response[AdminOrganization | RpcStatus]:
     """Get an organization
 
     Args:
@@ -70,7 +72,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganization | Any]
+        Response[AdminOrganization | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -87,8 +89,8 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminOrganization | Any | None:
+    client: AuthenticatedClient,
+) -> AdminOrganization | RpcStatus | None:
     """Get an organization
 
     Args:
@@ -99,7 +101,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganization | Any
+        AdminOrganization | RpcStatus
     """
 
     return sync_detailed(
@@ -111,8 +113,8 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminOrganization | Any]:
+    client: AuthenticatedClient,
+) -> Response[AdminOrganization | RpcStatus]:
     """Get an organization
 
     Args:
@@ -123,7 +125,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganization | Any]
+        Response[AdminOrganization | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -138,8 +140,8 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminOrganization | Any | None:
+    client: AuthenticatedClient,
+) -> AdminOrganization | RpcStatus | None:
     """Get an organization
 
     Args:
@@ -150,7 +152,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganization | Any
+        AdminOrganization | RpcStatus
     """
 
     return (

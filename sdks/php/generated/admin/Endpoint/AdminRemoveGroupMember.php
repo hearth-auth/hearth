@@ -32,6 +32,10 @@ class AdminRemoveGroupMember extends \Hearth\Generated\Admin\Runtime\Client\Base
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     protected function getQueryOptionsResolver(): \Symfony\Component\OptionsResolver\OptionsResolver
     {
         $optionsResolver = parent::getQueryOptionsResolver();
@@ -55,12 +59,12 @@ class AdminRemoveGroupMember extends \Hearth\Generated\Admin\Runtime\Client\Base
         if (204 === $status) {
             return null;
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveGroupMemberBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

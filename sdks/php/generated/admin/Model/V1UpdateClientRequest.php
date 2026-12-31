@@ -57,6 +57,54 @@ class V1UpdateClientRequest implements AdditionalPropertiesInterface
      */
     protected $idTokenSignedResponseAlg;
     /**
+     * The public keys (JSON Web Key Set) for `private_key_jwt`
+     *
+     * @var array<string, mixed>|null
+     */
+    protected $jwks;
+    /**
+     * @var bool|null
+     */
+    protected $dpopBoundAccessTokens;
+    /**
+     * @var bool|null
+     */
+    protected $requirePkce;
+    /**
+     * @var bool|null
+     */
+    protected $requireConsent;
+    /**
+     * @var bool|null
+     */
+    protected $mfaRequired;
+    /**
+     * @var list<string>|null
+     */
+    protected $corsOrigins;
+    /**
+     * @var list<string>|null
+     */
+    protected $postLogoutRedirectUris;
+    /**
+     * @var string|null
+     */
+    protected $backchannelLogoutUri;
+    /**
+     * @var string|null
+     */
+    protected $frontchannelLogoutUri;
+    /**
+     * The clients that may exchange a token of this client
+     *
+     * @var list<string>|null
+     */
+    protected $tokenExchangeClients;
+    /**
+     * @var string|null
+     */
+    protected $assertionPublicKey;
+    /**
      * @return string|null
      */
     public function getClientName(): ?string
@@ -198,8 +246,214 @@ class V1UpdateClientRequest implements AdditionalPropertiesInterface
         $this->idTokenSignedResponseAlg = $idTokenSignedResponseAlg;
         return $this;
     }
+    /**
+     * The public keys (JSON Web Key Set) for `private_key_jwt`
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getJwks(): ?iterable
+    {
+        return $this->jwks;
+    }
+    /**
+     * The public keys (JSON Web Key Set) for `private_key_jwt`
+     *
+     * @param array<string, mixed>|null $jwks
+     *
+     * @return self
+     */
+    public function setJwks(?iterable $jwks): self
+    {
+        $this->initialized['jwks'] = true;
+        $this->jwks = $jwks;
+        return $this;
+    }
+    /**
+     * @return bool|null
+     */
+    public function getDpopBoundAccessTokens(): ?bool
+    {
+        return $this->dpopBoundAccessTokens;
+    }
+    /**
+     * @param bool|null $dpopBoundAccessTokens
+     *
+     * @return self
+     */
+    public function setDpopBoundAccessTokens(?bool $dpopBoundAccessTokens): self
+    {
+        $this->initialized['dpopBoundAccessTokens'] = true;
+        $this->dpopBoundAccessTokens = $dpopBoundAccessTokens;
+        return $this;
+    }
+    /**
+     * @return bool|null
+     */
+    public function getRequirePkce(): ?bool
+    {
+        return $this->requirePkce;
+    }
+    /**
+     * @param bool|null $requirePkce
+     *
+     * @return self
+     */
+    public function setRequirePkce(?bool $requirePkce): self
+    {
+        $this->initialized['requirePkce'] = true;
+        $this->requirePkce = $requirePkce;
+        return $this;
+    }
+    /**
+     * @return bool|null
+     */
+    public function getRequireConsent(): ?bool
+    {
+        return $this->requireConsent;
+    }
+    /**
+     * @param bool|null $requireConsent
+     *
+     * @return self
+     */
+    public function setRequireConsent(?bool $requireConsent): self
+    {
+        $this->initialized['requireConsent'] = true;
+        $this->requireConsent = $requireConsent;
+        return $this;
+    }
+    /**
+     * @return bool|null
+     */
+    public function getMfaRequired(): ?bool
+    {
+        return $this->mfaRequired;
+    }
+    /**
+     * @param bool|null $mfaRequired
+     *
+     * @return self
+     */
+    public function setMfaRequired(?bool $mfaRequired): self
+    {
+        $this->initialized['mfaRequired'] = true;
+        $this->mfaRequired = $mfaRequired;
+        return $this;
+    }
+    /**
+     * @return list<string>|null
+     */
+    public function getCorsOrigins(): ?array
+    {
+        return $this->corsOrigins;
+    }
+    /**
+     * @param list<string>|null $corsOrigins
+     *
+     * @return self
+     */
+    public function setCorsOrigins(?array $corsOrigins): self
+    {
+        $this->initialized['corsOrigins'] = true;
+        $this->corsOrigins = $corsOrigins;
+        return $this;
+    }
+    /**
+     * @return list<string>|null
+     */
+    public function getPostLogoutRedirectUris(): ?array
+    {
+        return $this->postLogoutRedirectUris;
+    }
+    /**
+     * @param list<string>|null $postLogoutRedirectUris
+     *
+     * @return self
+     */
+    public function setPostLogoutRedirectUris(?array $postLogoutRedirectUris): self
+    {
+        $this->initialized['postLogoutRedirectUris'] = true;
+        $this->postLogoutRedirectUris = $postLogoutRedirectUris;
+        return $this;
+    }
+    /**
+     * @return string|null
+     */
+    public function getBackchannelLogoutUri(): ?string
+    {
+        return $this->backchannelLogoutUri;
+    }
+    /**
+     * @param string|null $backchannelLogoutUri
+     *
+     * @return self
+     */
+    public function setBackchannelLogoutUri(?string $backchannelLogoutUri): self
+    {
+        $this->initialized['backchannelLogoutUri'] = true;
+        $this->backchannelLogoutUri = $backchannelLogoutUri;
+        return $this;
+    }
+    /**
+     * @return string|null
+     */
+    public function getFrontchannelLogoutUri(): ?string
+    {
+        return $this->frontchannelLogoutUri;
+    }
+    /**
+     * @param string|null $frontchannelLogoutUri
+     *
+     * @return self
+     */
+    public function setFrontchannelLogoutUri(?string $frontchannelLogoutUri): self
+    {
+        $this->initialized['frontchannelLogoutUri'] = true;
+        $this->frontchannelLogoutUri = $frontchannelLogoutUri;
+        return $this;
+    }
+    /**
+     * The clients that may exchange a token of this client
+     *
+     * @return list<string>|null
+     */
+    public function getTokenExchangeClients(): ?array
+    {
+        return $this->tokenExchangeClients;
+    }
+    /**
+     * The clients that may exchange a token of this client
+     *
+     * @param list<string>|null $tokenExchangeClients
+     *
+     * @return self
+     */
+    public function setTokenExchangeClients(?array $tokenExchangeClients): self
+    {
+        $this->initialized['tokenExchangeClients'] = true;
+        $this->tokenExchangeClients = $tokenExchangeClients;
+        return $this;
+    }
+    /**
+     * @return string|null
+     */
+    public function getAssertionPublicKey(): ?string
+    {
+        return $this->assertionPublicKey;
+    }
+    /**
+     * @param string|null $assertionPublicKey
+     *
+     * @return self
+     */
+    public function setAssertionPublicKey(?string $assertionPublicKey): self
+    {
+        $this->initialized['assertionPublicKey'] = true;
+        $this->assertionPublicKey = $assertionPublicKey;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['clientName' => ['client_name', 'getClientName', 'setClientName'], 'redirectUris' => ['redirect_uris', 'getRedirectUris', 'setRedirectUris'], 'grantTypes' => ['grant_types', 'getGrantTypes', 'setGrantTypes'], 'accessTokenAuthorization' => ['access_token_authorization', 'getAccessTokenAuthorization', 'setAccessTokenAuthorization'], 'trustLevel' => ['trust_level', 'getTrustLevel', 'setTrustLevel'], 'idTokenSignedResponseAlg' => ['id_token_signed_response_alg', 'getIdTokenSignedResponseAlg', 'setIdTokenSignedResponseAlg']];
+        return ['clientName' => ['client_name', 'getClientName', 'setClientName'], 'redirectUris' => ['redirect_uris', 'getRedirectUris', 'setRedirectUris'], 'grantTypes' => ['grant_types', 'getGrantTypes', 'setGrantTypes'], 'accessTokenAuthorization' => ['access_token_authorization', 'getAccessTokenAuthorization', 'setAccessTokenAuthorization'], 'trustLevel' => ['trust_level', 'getTrustLevel', 'setTrustLevel'], 'idTokenSignedResponseAlg' => ['id_token_signed_response_alg', 'getIdTokenSignedResponseAlg', 'setIdTokenSignedResponseAlg'], 'jwks' => ['jwks', 'getJwks', 'setJwks'], 'dpopBoundAccessTokens' => ['dpop_bound_access_tokens', 'getDpopBoundAccessTokens', 'setDpopBoundAccessTokens'], 'requirePkce' => ['require_pkce', 'getRequirePkce', 'setRequirePkce'], 'requireConsent' => ['require_consent', 'getRequireConsent', 'setRequireConsent'], 'mfaRequired' => ['mfa_required', 'getMfaRequired', 'setMfaRequired'], 'corsOrigins' => ['cors_origins', 'getCorsOrigins', 'setCorsOrigins'], 'postLogoutRedirectUris' => ['post_logout_redirect_uris', 'getPostLogoutRedirectUris', 'setPostLogoutRedirectUris'], 'backchannelLogoutUri' => ['backchannel_logout_uri', 'getBackchannelLogoutUri', 'setBackchannelLogoutUri'], 'frontchannelLogoutUri' => ['frontchannel_logout_uri', 'getFrontchannelLogoutUri', 'setFrontchannelLogoutUri'], 'tokenExchangeClients' => ['token_exchange_clients', 'getTokenExchangeClients', 'setTokenExchangeClients'], 'assertionPublicKey' => ['assertion_public_key', 'getAssertionPublicKey', 'setAssertionPublicKey']];
     }
 }

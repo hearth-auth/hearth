@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_group_member_page import AdminGroupMemberPage
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
 from typing import cast
 
@@ -41,14 +42,15 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminGroupMemberPage | Any | None:
+) -> AdminGroupMemberPage | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminGroupMemberPage.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if client.raise_on_unexpected_status:
@@ -59,7 +61,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminGroupMemberPage | Any]:
+) -> Response[AdminGroupMemberPage | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -71,10 +73,10 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminGroupMemberPage | Any]:
+) -> Response[AdminGroupMemberPage | RpcStatus]:
     """List a group's members
 
     Args:
@@ -87,7 +89,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminGroupMemberPage | Any]
+        Response[AdminGroupMemberPage | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -106,10 +108,10 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminGroupMemberPage | Any | None:
+) -> AdminGroupMemberPage | RpcStatus | None:
     """List a group's members
 
     Args:
@@ -122,7 +124,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminGroupMemberPage | Any
+        AdminGroupMemberPage | RpcStatus
     """
 
     return sync_detailed(
@@ -136,10 +138,10 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminGroupMemberPage | Any]:
+) -> Response[AdminGroupMemberPage | RpcStatus]:
     """List a group's members
 
     Args:
@@ -152,7 +154,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminGroupMemberPage | Any]
+        Response[AdminGroupMemberPage | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -169,10 +171,10 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminGroupMemberPage | Any | None:
+) -> AdminGroupMemberPage | RpcStatus | None:
     """List a group's members
 
     Args:
@@ -185,7 +187,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminGroupMemberPage | Any
+        AdminGroupMemberPage | RpcStatus
     """
 
     return (

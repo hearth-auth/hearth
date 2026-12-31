@@ -59,7 +59,7 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1CreateUserRequest,
 ) -> Response[RpcStatus | V1User]:
     """
@@ -87,7 +87,7 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1CreateUserRequest,
 ) -> RpcStatus | V1User | None:
     """
@@ -110,7 +110,7 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1CreateUserRequest,
 ) -> Response[RpcStatus | V1User]:
     """
@@ -136,7 +136,7 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: V1CreateUserRequest,
 ) -> RpcStatus | V1User | None:
     """

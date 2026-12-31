@@ -48,6 +48,6 @@ class ApplicationAdminServiceDeleteApplication extends \Hearth\Generated\Admin\R
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

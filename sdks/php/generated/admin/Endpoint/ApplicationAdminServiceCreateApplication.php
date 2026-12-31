@@ -50,6 +50,6 @@ class ApplicationAdminServiceCreateApplication extends \Hearth\Generated\Admin\R
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }
