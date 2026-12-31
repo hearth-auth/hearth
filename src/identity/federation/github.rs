@@ -3,7 +3,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
-use crate::identity::federation::http::{FedHttpRequest, FederationHttpTransport};
+use crate::identity::federation::http::{
+    bearer, get, post_form, request_json, FedHttpRequest, FederationHttpTransport,
+};
 use crate::identity::federation::state::pkce_s256_challenge;
 use crate::identity::federation::types::{ExternalIdentity, IdpConfig, IdpKind, StateBag};
 use crate::identity::IdentityError;
@@ -104,67 +106,23 @@ impl IdpConnector for GithubConnector {
             .append_pair("client_secret", self.config.client_secret.expose_secret())
             .append_pair("code_verifier", &state.pkce_verifier)
             .finish();
-        let resp = self.http.send(&FedHttpRequest {
-            method: "POST",
-            url: self.config.token_endpoint.clone(),
-            headers: vec![
-                ("Accept".to_string(), "application/json".to_string()),
-                ("User-Agent".to_string(), "Hearth".to_string()),
-            ],
-            body: body.into_bytes(),
-            content_type: Some("application/x-www-form-urlencoded".to_string()),
-        })?;
-        if resp.status < 200 || resp.status >= 300 {
-            return Err(IdentityError::FederationUpstreamError {
-                provider: IdpKind::GitHub.label().to_string(),
-                reason: format!("token endpoint returned {}", resp.status),
-            });
-        }
         #[derive(Deserialize)]
         struct TokenResp {
             access_token: String,
         }
-        let token: TokenResp = serde_json::from_str(&resp.body).map_err(|_| {
-            IdentityError::FederationUpstreamError {
-                provider: IdpKind::GitHub.label().to_string(),
-                reason: "invalid token response".to_string(),
-            }
-        })?;
+        let mut request = post_form(&self.config.token_endpoint, body);
+        request.headers.push(user_agent());
+        let token: TokenResp =
+            request_json(&*self.http, IdpKind::GitHub, "token endpoint", &request)?;
 
-        let userinfo_url = self
-            .config
-            .userinfo_endpoint
-            .clone()
-            .unwrap_or_else(|| "https://api.github.com/user".to_string());
-        let user_resp = self.http.send(&FedHttpRequest {
-            method: "GET",
-            url: userinfo_url,
-            headers: vec![
-                (
-                    "Authorization".to_string(),
-                    format!("Bearer {}", token.access_token),
-                ),
-                (
-                    "Accept".to_string(),
-                    "application/vnd.github+json".to_string(),
-                ),
-                ("User-Agent".to_string(), "Hearth".to_string()),
-            ],
-            body: Vec::new(),
-            content_type: None,
-        })?;
-        if user_resp.status < 200 || user_resp.status >= 300 {
-            return Err(IdentityError::FederationUpstreamError {
-                provider: IdpKind::GitHub.label().to_string(),
-                reason: format!("/user returned {}", user_resp.status),
-            });
-        }
-        let user: UserResp = serde_json::from_str(&user_resp.body).map_err(|_| {
-            IdentityError::FederationUpstreamError {
-                provider: IdpKind::GitHub.label().to_string(),
-                reason: "invalid /user response".to_string(),
-            }
-        })?;
+        let user_url = self.config.userinfo_endpoint.as_deref();
+        let user_url = user_url.unwrap_or("https://api.github.com/user");
+        let user: UserResp = request_json(
+            &*self.http,
+            IdpKind::GitHub,
+            "user endpoint",
+            &api_request(user_url, &token.access_token),
+        )?;
 
         let verified = fetch_verified_emails(&*self.http, &token.access_token);
         let (email, email_verified) = resolve_verified_email(user.email.as_deref(), &verified);
@@ -188,39 +146,38 @@ fn fetch_verified_emails(
     http: &dyn FederationHttpTransport,
     access_token: &str,
 ) -> Vec<(String, bool)> {
-    let Ok(resp) = http.send(&FedHttpRequest {
-        method: "GET",
-        url: "https://api.github.com/user/emails".to_string(),
-        headers: vec![
-            (
-                "Authorization".to_string(),
-                format!("Bearer {access_token}"),
-            ),
-            (
-                "Accept".to_string(),
-                "application/vnd.github+json".to_string(),
-            ),
-            ("User-Agent".to_string(), "Hearth".to_string()),
-        ],
-        body: Vec::new(),
-        content_type: None,
-    }) else {
-        return Vec::new();
-    };
-    if resp.status < 200 || resp.status >= 300 {
-        return Vec::new();
-    }
     #[derive(Deserialize)]
     struct EmailRow {
         email: String,
         primary: bool,
         verified: bool,
     }
-    let rows: Vec<EmailRow> = serde_json::from_str(&resp.body).unwrap_or_default();
+    let request = api_request("https://api.github.com/user/emails", access_token);
+    let rows: Vec<EmailRow> = request_json(http, IdpKind::GitHub, "emails endpoint", &request)
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "GitHub did not say which addresses are verified");
+            Vec::new()
+        });
     rows.into_iter()
         .filter(|r| r.verified)
         .map(|r| (r.email, r.primary))
         .collect()
+}
+
+fn user_agent() -> (String, String) {
+    ("User-Agent".to_string(), "Hearth".to_string())
+}
+
+fn api_request(url: &str, access_token: &str) -> FedHttpRequest {
+    let accept = "application/vnd.github+json".to_string();
+    FedHttpRequest {
+        headers: vec![
+            bearer(access_token),
+            ("Accept".to_string(), accept),
+            user_agent(),
+        ],
+        ..get(url)
+    }
 }
 
 fn resolve_verified_email(

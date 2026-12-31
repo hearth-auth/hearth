@@ -135,6 +135,7 @@ outside = [
     "src/identity/engine/passkeys.rs",
     "src/identity/engine/password_reset.rs",
     "src/identity/engine/passwords.rs",
+    "src/identity/engine/profile.rs",
     "src/identity/engine/prompt_none.rs",
     "src/identity/engine/protected_resources.rs",
     "src/identity/engine/rate_limit.rs",
@@ -631,6 +632,7 @@ files = [
     "src/config/durations.rs",
     "src/config/editor.rs",
     "src/config/logo.rs",
+    "src/config/provider_advice.rs",
     "src/config/restart.rs",
 ]
 lib_tests = ["config"]

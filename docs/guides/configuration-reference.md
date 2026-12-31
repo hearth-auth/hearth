@@ -1120,6 +1120,30 @@ security:
     ip_per_username_threshold: 20
 ```
 
+#### `security.login_providers`
+
+Which servers Hearth may call as a login provider (`token_endpoint`, `jwks_uri` and
+`userinfo_endpoint` of `realms.<name>.federation.providers`), besides public ones. Read at the start:
+a change needs a restart.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `allowed_networks` | list of strings | `[]` | Private networks (CIDR) or single addresses that Hearth may call. Only parts of `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7` are accepted. Loopback, link-local and cloud metadata addresses stay refused, whatever you name. |
+| `ca_file` | path | — | PEM file with the certificate of your company's own authority, or several. Hearth trusts them for these calls, besides the public authorities. An unreadable file fails `hearth config validate` and the start. |
+
+```yaml
+security:
+  login_providers:
+    allowed_networks: ["10.20.0.0/16"]
+    ca_file: /etc/hearth/company-ca.pem
+```
+
+`https` stays required, and Hearth follows no redirect. The setting counts for the providers of every
+realm. Providers are set in `hearth.yaml` only, so an administrator in the console or with the admin
+API cannot use it. **It does not count for webhooks and back-channel logout addresses**, which such an
+administrator can enter: those stay limited to public addresses. In a cluster, set the same values on
+every node.
+
 ##### `security.outbound_volume_shield` (A-4)
 
 Per-realm cap on the number of **distinct recipients** reached in a window.
@@ -1448,7 +1472,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 |-------|------|---------|-------------|
 | `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
 | `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. The effective `mfa_methods`, when set, must include `totp` or `webauthn`. |
-| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
+| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. Do not list `COMPLETE_PROFILE`: Hearth adds it to a new user who lacks a value with [`ask_user`](#ask-the-user-for-a-value). |
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
@@ -1682,13 +1706,11 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. **Required**, except for `type: saml`. |
 | `client_secret` | string | — | OAuth client secret. **Required**, except for `type: apple` and `type: saml`. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | preset default | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
-| `authorization_endpoint` | string | preset default | Where Hearth sends the browser. **Required** for `type: oidc`: Hearth does not read the provider's discovery document. |
-| `token_endpoint` | string | preset default | Where Hearth exchanges the code. **Required** for `type: oidc`. |
-| `jwks_uri` | string | preset default | The provider's keys, which check the ID token. **Required** for `type: oidc`. |
-| `userinfo_endpoint` | string | preset default | Used for `type: github` only: the address of the user's profile. |
+| `authorization_endpoint`, `token_endpoint`, `jwks_uri` | string | preset default | **Required** for `type: oidc`. Hearth calls the last two itself, over `https`; for a private address see [`security.login_providers`](#securitylogin_providers). |
+| `userinfo_endpoint` | string | preset default | Asked for details that the ID token leaves out: `email`, `email_verified`, `name`, and claims named in `claim_mappings`. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
-| `claim_mappings` | map | — | OIDC types only; for `type: saml`, see `attribute_map`. Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
+| `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. Used for `oidc` and `google` only. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
 | `apple_team_id` | string | — | **Required for `type: apple`.** Apple Developer Team ID (10 characters, e.g. `A1B2C3D4E5`). |
 | `apple_key_id` | string | — | **Required for `type: apple`.** Key ID of the Sign In with Apple key from the Apple Developer portal. |
@@ -1974,7 +1996,7 @@ Each entry in the list is a `SeedUserYamlConfig`:
 | `password` | string | — | Initial plaintext password. Hashed with Argon2id at startup before storage. **Required.** Use `${ENV_VAR}` substitution to avoid committing passwords. |
 | `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. The user gets them for the whole realm, so `hearth config validate` refuses a role with `scope_kind: organization`, such as `org.owner`. |
 | `email_verified` | bool | `true` | When `true`, the account is activated immediately with no email verification step. Set to `false` to leave the account in `PendingVerification`. |
-| `attributes` | map of strings | `{}` | Attributes of the account. Must hold every attribute that `attribute_definitions.users` marks as `required`; `hearth config validate` refuses the file otherwise. |
+| `attributes` | map of strings | `{}` | Attributes of the account. Must hold every attribute that `attribute_definitions.users` marks as `required`, except one with `ask_user`; `hearth config validate` refuses the file otherwise. |
 
 ```yaml
 realms:
@@ -2048,7 +2070,8 @@ Each list entry declares one attribute:
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
 | `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
-| `required` | bool | `false` | When `true`, the attribute must be present when a record is created, and each time its attributes are replaced or cleared. |
+| `required` | bool | `false` | When `true`, the attribute must be present when a record is created, and each time its attributes are replaced or cleared. For a value that the user can supply, see `ask_user`. |
+| `ask_user` | bool | `false` | Users only, and only with `required: true`. When a new user lacks the value, Hearth creates the account and asks the user for the value at the first sign-in. See [Ask the user for a value](#ask-the-user-for-a-value). |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
 | `enum_values` | list of strings | `[]` | Allowed values when `type: enum`. Ignored for other types. If you leave it out, every value is accepted. |
 
@@ -2073,6 +2096,32 @@ realms:
           enum_values: [free, pro, enterprise]
           required: true
 ```
+
+#### Ask the user for a value
+
+A person who signs up, accepts an invitation or comes from an identity provider cannot supply a `required` attribute, so Hearth creates no account. Set `ask_user: true` on the attributes that such a person may fill in:
+
+```yaml
+realms:
+  shop:
+    attribute_definitions:
+      users:
+        - key: phone
+          label: "Phone number"
+          description: "We call it when a delivery is late."
+          required: true
+          ask_user: true
+```
+
+Hearth then creates the account with the required action `COMPLETE_PROFILE`. At the first sign-in, the page `/required-action/COMPLETE_PROFILE` asks for each missing value and then continues to the application. See [Required actions](required-actions.md).
+
+- Set `ask_user` only on values that a user may choose freely. Hearth does not check that a phone number belongs to the user. An application that trusts the attribute, for example as a token claim, trusts what the user typed.
+- Hearth refuses the configuration when a user could not answer the question: a `key` that another attribute also has or that holds other characters than letters, digits, `.`, `_` and `-`, a `type: enum` without `enum_values`, an enum value that is empty or has spaces at its ends, or more than 50 attributes.
+- An empty value counts as missing. Nobody can empty the value later.
+- A required attribute without `ask_user` still stops the sign-up. The page never shows it, and a user cannot set it.
+- The action is added when an account is created, whichever way: sign-up, invitation, provider, mail link, SCIM, CSV, import or the admin API. Existing users are not asked. To ask one, assign `COMPLETE_PROFILE` to the user.
+- Until the user has filled in the page, the user gets no tokens. An application without a browser sign-in gets `required_actions_pending`.
+- In a cluster, set `ask_user` after every node runs a version that knows it. An older version cannot read a user who has the action. Before you go back to an older version, clear `COMPLETE_PROFILE` from the users who still have it.
 
 ---
 
@@ -2324,6 +2373,7 @@ Every field's default value at a glance.
 | `security.rate_limiting.login_per_account` | `lockout_seconds` | `300` |
 | `security.rate_limiting` | `admin_per_minute` | `100` |
 | `security.rate_limiting` | `token_per_minute` | `200` |
+| `security.login_providers` | `allowed_networks` / `ca_file` | `[]` / *(unset)*: public addresses and authorities only |
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |

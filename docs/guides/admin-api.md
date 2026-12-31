@@ -187,7 +187,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`status` is `USER_STATUS_ACTIVE`, `USER_STATUS_DISABLED` or `USER_STATUS_PENDING_VERIFICATION`. `created_at` and `updated_at` are microseconds since the Unix epoch. `first_name`, `last_name`, `required_actions` and `attributes` are omitted from the response when they are empty. Possible values of `required_actions`: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`status` is `USER_STATUS_ACTIVE`, `USER_STATUS_DISABLED` or `USER_STATUS_PENDING_VERIFICATION`. `created_at` and `updated_at` are microseconds since the Unix epoch. `first_name`, `last_name`, `required_actions` and `attributes` are omitted from the response when they are empty. Possible values of `required_actions`: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, `COMPLETE_PROFILE`.
 
 ---
 
@@ -361,7 +361,7 @@ Adds or removes required actions on a specific user. The body uses a diff model 
 }
 ```
 
-Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, and `ENROLL_EMAIL_OTP`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
+Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, and `COMPLETE_PROFILE`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
 
 **Response (200 OK):** The updated user object (same shape as `GET /admin/users/{id}`).
 
@@ -550,9 +550,9 @@ When no `attribute_definitions` are configured for the realm, any well-formed ke
 When `attribute_definitions.users` or `attribute_definitions.organizations` is declared in the realm YAML, the identity engine enforces additional rules:
 
 - **Unknown keys rejected** — any key not listed in `attribute_definitions` returns `400 Invalid attribute`.
-- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`.
-- **Values validated** — a `number` must be a number, a `boolean` must be `true` or `false`, and an `enum` rejects values not in `enum_values`.
-- **Update semantics** — an update replaces the whole map, so a map without a required key returns `400`. An update that sends no `attributes` changes and checks nothing.
+- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`. A user attribute that also has `ask_user: true` may be missing: the user is created with the required action `COMPLETE_PROFILE` and fills in the value at the first sign-in.
+- **Values checked against the type** — an `enum` rejects values not in `enum_values`, a `number` accepts only a number such as `3` or `-1.5` (not `1,000`), and a `boolean` accepts only `true` and `false`. The check covers every attribute in a create or update, so correct older values that do not fit before you change the attributes of that record.
+- **Update semantics** — an update replaces the whole map, so a map without a required key returns `400`. With `ask_user: true`, it does so only when the user has the value already. An update that sends no `attributes` changes and checks nothing.
 
 ### Configuring attribute schemas
 
@@ -602,15 +602,15 @@ realms:
 
 See `hearth.example.yaml` for a commented full example with all four type variants.
 
-### Type hints
+### Types
 
-All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and performs lightweight validation:
+All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and which values are accepted at create and update:
 
 | Type | Admin UI input | Extra validation |
 |---|---|---|
 | `string` | `<input type="text">` | None beyond length limit |
-| `number` | `<input type="number">` | Must be a number (stored as string) |
-| `boolean` | `<select>` | Must be `"true"` or `"false"` |
+| `number` | `<input type="number">` | Must be a number, such as `3` or `-1.5` |
+| `boolean` | `<select>` | Must be `true` or `false` |
 | `enum` | `<select>` | Value must be in `enum_values`. Without `enum_values`, every value is accepted |
 
 ---

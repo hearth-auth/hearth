@@ -75,13 +75,11 @@ connector is declared under, and `<name>` with its provider key.
 
 ### What Hearth must be able to reach
 
-With every type except `saml`, Hearth itself calls the provider: `token_endpoint` and `jwks_uri`, and
-for GitHub its API. These addresses must be `https`, must not resolve to a private or loopback
-address, and need a certificate from a public certificate authority. A provider inside your network,
-or one with a certificate of your company's own CA, does not work today, and
-`hearth config validate` does not tell you: the sign-in fails after the user comes back from the
-provider, and the server log says why. SAML is not affected, because there only the browser talks to the
-provider.
+With every type except `saml`, Hearth itself calls the provider: `token_endpoint`, `jwks_uri` and
+`userinfo_endpoint`, and for GitHub its API. These addresses must be `https`. Without a setting, they
+must also be public addresses with a certificate from a public certificate authority. For a provider
+in your own network, see [A provider inside your own network](#a-provider-inside-your-own-network).
+SAML is not affected, because there only the browser talks to the provider.
 
 Hearth reads no roles and no groups from a provider. A new account has no roles; an administrator
 assigns them, or [SCIM](scim-provisioning.md) puts the user into groups.
@@ -205,6 +203,12 @@ realms:
 Use the ID of your tenant, never `common`: Entra ID signs with the ID of the user's tenant as the
 issuer, and Hearth compares the issuer exactly.
 
+**Entra ID does not say that an address is verified.** It sends no `email_verified`, so with this
+set-up a new person has to confirm the address by email first, and a person who already has an
+account with that address (for example from SCIM) cannot sign in through Entra ID. If your tenant
+alone hands out the addresses, use a [SAML provider](#setting-up-saml-federation-hearth-as-sp) with
+`trust_asserted_email: true` instead: with it, both work.
+
 ---
 
 ## Setting up Apple Sign In
@@ -317,9 +321,55 @@ For **PingFederate**, substitute Ping's base URL for `your-domain.okta.com` abov
 > `token_endpoint`, `jwks_uri`). For presets (`google`, `apple`, `github`)
 > these are inferred and do not need to be supplied.
 
-> Hearth reads the user's claims from the ID token only. It accepts the field `userinfo_endpoint`, but
-> does not call that endpoint. If your IdP puts `email` or `name` only there, configure it to add
-> them to the ID token.
+**Details that the ID token leaves out.** Many providers send the address and the name only from
+their userinfo endpoint. Set `userinfo_endpoint`, and Hearth asks there when the ID token has no
+`email`, `email_verified`, `name`, or claim that `claim_mappings` names. An answer adds what is
+missing and never replaces what the signed ID token says. If the endpoint fails, or answers about
+another user (`sub`), Hearth does not use the answer. The sign-in is then refused if the address, or
+the claim that `claim_mappings` names for `email` or `sub`, is still missing, so that nobody gets a
+second account by accident. If only other details are missing, Hearth writes a warning to the server
+log and goes on with the ID token alone.
+
+**Signatures.** Hearth accepts ID tokens signed with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`,
+`PS512`, `ES256`, `ES384`, `ES512` or `EdDSA` (Ed25519). It refuses `none` and the shared-secret
+algorithms (`HS256` and similar). The key in `jwks_uri` has to fit the algorithm.
+
+### A provider inside your own network
+
+Hearth calls the provider's `token_endpoint`, `jwks_uri` and `userinfo_endpoint` itself. By default
+it calls public addresses only, and trusts public certificate authorities only. For a provider with
+a private address or a certificate of your company's own authority, name both:
+
+```yaml
+security:
+  login_providers:
+    allowed_networks: ["10.20.0.0/16"]
+    ca_file: /etc/hearth/company-ca.pem
+```
+
+`hearth config validate` warns about a provider address that Hearth would not call. See
+[`security.login_providers`](./configuration-reference.md#securitylogin_providers) for the limits. The `authorization_endpoint`, and a SAML provider, need no entry: only
+the user's browser goes there.
+
+### When an OIDC sign-in fails
+
+The user sees a general message. The server log has a line with the details, and the audit log has a
+`login_failed` event with the method `federation` and a `reason`:
+
+| `reason` | Meaning |
+|---|---|
+| `denied` | The user cancelled at the provider. |
+| `provider_refused` | The provider sent the user back with another error. The log line has its text. Look at the application's settings at the provider. |
+| `provider_error` | A call to the provider failed. The log line has the status and the provider's error, such as `invalid_client` for a wrong or expired client secret. |
+| `issuer` | The ID token's `iss` is not the configured `issuer`. The log line shows both: often it is only a `/` at the end. |
+| `audience`, `authorized_party` | The ID token is for another client. Compare `client_id`. |
+| `key` | `jwks_uri` does not list the key that signed the ID token. |
+| `algorithm`, `signature` | The signature uses an algorithm that Hearth refuses, or does not fit the key. |
+| `expired` | The ID token is too old or not valid yet. Compare the clocks of both servers, or raise `leeway_seconds` (300 at most). |
+| `nonce` | The ID token belongs to another sign-in. |
+| `parse` | Hearth cannot read the ID token, or a claim such as `sub` is missing. |
+| `browser` | The sign-in did not begin in this browser. |
+| `rejected` | The sign-in was already used, took longer than its time limit, or was refused for another cause that the log line names. |
 
 ---
 
@@ -401,8 +451,8 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 `Secure` cookie, so SAML sign-in needs HTTPS (or `localhost` in development).
 
 > **`attribute_map` vs `claim_mappings`:** for `type: saml` use `attribute_map` (maps Hearth
-> field names to SAML attribute URIs). The `claim_mappings` field is only meaningful for OIDC
-> providers (`oidc` and `google`) and is silently ignored for SAML.
+> field names to SAML attribute URIs). The `claim_mappings` field is only used for OIDC
+> providers. `hearth config validate` warns about a map, or a field name, that has no effect.
 
 ### SAML field reference
 
@@ -410,12 +460,12 @@ The sign-in finishes only in the browser that opened this address. Hearth checks
 |---|---|---|
 | `entity_id` | Yes | IdP SAML entity ID (`entityID` in IdP metadata) |
 | `sso_url` | Yes | IdP Single Sign-On Service URL (HTTP-Redirect binding) |
-| `slo_url` | No | IdP Single Logout Service URL. Accepted, but it has no effect: Hearth does not support SAML Single Logout, and a sign-out at Hearth does not reach the IdP |
+| `slo_url` | No | Not used. Signing out of Hearth does not sign the user out of the IdP; `hearth config validate` says so |
 | `idp_certificate_pem` | Yes | IdP signing certificate, PEM-encoded (inline). During an IdP key rollover, paste the outgoing and the incoming certificate one after the other: an assertion signed by either is accepted. Remove the old one once the IdP has switched. Every certificate is parsed when the configuration is loaded or reloaded: an unusable one refuses startup (and `hearth config validate` names the realm and connector) instead of failing the first login. |
 | `sign_authn_requests` | No | Sign outbound AuthnRequests with RSA-SHA256 (default: false). The certificate is in Hearth's SP metadata, which then says `AuthnRequestsSigned="true"`. Import it at the IdP before you require signed requests there. The certificate is valid for ten years and stays the same across restarts and upgrades. To replace it, see [Replace the signing key](#replace-the-signing-key). |
 | `portal_sign_in` | No | Let users start from the IdP's portal, such as an Okta or Google Workspace tile (default: false). See [Sign-in from the company portal](#sign-in-from-the-company-portal). |
 | `want_assertions_signed` | No | Reject assertions not individually signed (default: false; **strongly recommended `true` in production**) |
-| `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names; the value `NameID` takes the assertion's subject `NameID` instead of an attribute. If the IdP sends a transient `NameID`, which changes at each sign-in, map `external_sub` to an attribute that stays the same: Hearth refuses the sign-in otherwise |
+| `attribute_map` | No | Maps Hearth field names (`email`, `display_name`, `first_name`, `last_name`, `external_sub`) to SAML attribute names. Without `display_name`, Hearth uses the first and the last name; the value `NameID` takes the assertion's subject `NameID` instead of an attribute. If the IdP sends a transient `NameID`, which changes at each sign-in, map `external_sub` to an attribute that stays the same: Hearth refuses the sign-in otherwise |
 
 ### Replace the signing key
 
@@ -711,14 +761,19 @@ realms:
             name:  "display_name"   # optional: map Hearth's "name" to "display_name"
 ```
 
-The key is the **Hearth field name** (`email`, `name`); the value is the **upstream claim
-name** as it appears in the ID token.
+The key is the **Hearth field name**: `email`, `email_verified`, `name`, `given_name`,
+`family_name`, `picture` or `sub`. The value is the **upstream claim name** as it appears in the ID
+token or userinfo response. `hearth config validate` warns about another key, which has no effect.
 
 **A mapped address counts as unverified.** `email_verified` in the token speaks about the token's
 own `email`. When `claim_mappings` takes the address from another claim and the two differ, Hearth
 does not use it: the address is not linked to an existing account, and a new account has to verify
 it. If your provider guarantees the other claim too, say so by mapping `email_verified` as well, to
 the claim that proves it.
+
+**Map `sub` only to a claim that every user has.** Without a `userinfo_endpoint`, Hearth uses the
+plain `sub` for a user whose ID token lacks the mapped claim, and writes a warning to the server log.
+If that plain `sub` equals the mapped value of another user, Hearth takes the two for one person.
 
 Common remappings:
 
@@ -729,8 +784,8 @@ Common remappings:
 | Okta (custom app) | `email` | `email_address` |
 | PingFederate | `name` | `cn` |
 
-> `claim_mappings` applies only to `type: oidc` and `google`. `apple` and `github` providers ignore
-> it. For `type: saml`, use `attribute_map` instead (see the SAML section above).
+> `claim_mappings` applies only to `type: oidc` and `google` providers. For `type: saml`, use
+> `attribute_map` instead (see the SAML section above).
 
 ---
 
@@ -804,13 +859,13 @@ need to be specified unless you want to override a default.
 | `authorization_endpoint` | string | preset-inferred | Required for `type: oidc` |
 | `token_endpoint` | string | preset-inferred | Required for `type: oidc` |
 | `jwks_uri` | string | preset-inferred | Required for `type: oidc` |
-| `userinfo_endpoint` | string | preset-inferred | Used only for `type: github`. For the other types Hearth does not call it |
+| `userinfo_endpoint` | string | preset-inferred | Optional even for `type: oidc`. Asked for details that the ID token leaves out |
 | `scopes` | list of strings | preset-inferred | Defaults to `[openid, email, profile]` for OIDC types |
 | `claim_mappings` | map | — | `oidc` and `google` only. Renames upstream claims to Hearth field names |
 | `leeway_seconds` | integer | — | Clock difference that Hearth allows when it checks an ID token (default: 60, at most 300). Not used for SAML |
 | `entity_id` | string | — | **SAML only.** IdP entity ID |
 | `sso_url` | string | — | **SAML only.** IdP SSO URL (HTTP-Redirect binding) |
-| `slo_url` | string | — | **SAML only.** Accepted, but has no effect: Single Logout is not supported |
+| `slo_url` | string | — | **SAML only.** Not used: signing out of Hearth does not sign the user out of the IdP |
 | `idp_certificate_pem` | string | — | **SAML only.** IdP signing certificate, PEM inline; several concatenated certificates during a key rollover. Parsed at load and reload — an unusable certificate refuses startup |
 | `sign_authn_requests` | bool | — | **SAML only.** Sign outbound AuthnRequests (default: false) |
 | `portal_sign_in` | bool | — | **SAML only.** Let users start from the IdP's portal (default: false) |

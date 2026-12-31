@@ -29,6 +29,7 @@ const KNOWN_BROKEN_SNIPPETS: &[(&str, &str, &str)] = &[
 const LEFT_TO_THE_READER: &[&str] = &[
     "production mode requires a key-encryption key",
     "not found or not a regular file",
+    "cannot read /etc/hearth/",
     "is not a usable RSA signing certificate",
     "must decode to exactly 32 bytes",
     "must be 64 hex characters",

@@ -2,8 +2,9 @@ use sha2::{Digest, Sha256};
 
 use super::realm_settings::RealmFileSettings;
 use super::{
-    parse_duration_to_micros, AttributeTypeYaml, AuthConfig, DcrPolicyYaml, LinkModeYaml,
-    RealmAuthYaml, RealmYamlConfig, RegistrationPolicyYaml, WebAuthnAttestationYaml,
+    parse_duration_to_micros, AttributeDefinitionYaml, AttributeTypeYaml, AuthConfig,
+    DcrPolicyYaml, LinkModeYaml, RealmAuthYaml, RealmYamlConfig, RegistrationPolicyYaml,
+    WebAuthnAttestationYaml,
 };
 use crate::identity::email::EmailBranding;
 use crate::rbac::{
@@ -16,6 +17,25 @@ fn sha256_hex(input: &str) -> String {
     hasher.update(input.as_bytes());
     let digest = hasher.finalize();
     hex::encode(digest)
+}
+
+impl AttributeDefinitionYaml {
+    pub(in crate::config) fn to_domain(&self) -> crate::identity::AttributeDefinition {
+        crate::identity::AttributeDefinition {
+            key: self.key.clone(),
+            label: self.label.clone(),
+            type_: match self.type_ {
+                AttributeTypeYaml::String => crate::identity::AttributeType::String,
+                AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
+                AttributeTypeYaml::Boolean => crate::identity::AttributeType::Boolean,
+                AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
+            },
+            required: self.required,
+            ask_user: self.ask_user,
+            description: self.description.clone(),
+            enum_values: self.enum_values.clone(),
+        }
+    }
 }
 
 impl RealmYamlConfig {
@@ -521,44 +541,17 @@ impl RealmYamlConfig {
     }
 
     fn attribute_definitions_domain(&self) -> Option<crate::identity::AttributeDefinitions> {
-        self.attribute_definitions
-            .as_ref()
-            .map(|defs| crate::identity::AttributeDefinitions {
-                users: defs
-                    .users
-                    .iter()
-                    .map(|d| crate::identity::AttributeDefinition {
-                        key: d.key.clone(),
-                        label: d.label.clone(),
-                        type_: match d.type_ {
-                            AttributeTypeYaml::String => crate::identity::AttributeType::String,
-                            AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
-                            AttributeTypeYaml::Boolean => crate::identity::AttributeType::Boolean,
-                            AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
-                        },
-                        required: d.required,
-                        description: d.description.clone(),
-                        enum_values: d.enum_values.clone(),
-                    })
-                    .collect(),
-                organizations: defs
-                    .organizations
-                    .iter()
-                    .map(|d| crate::identity::AttributeDefinition {
-                        key: d.key.clone(),
-                        label: d.label.clone(),
-                        type_: match d.type_ {
-                            AttributeTypeYaml::String => crate::identity::AttributeType::String,
-                            AttributeTypeYaml::Number => crate::identity::AttributeType::Number,
-                            AttributeTypeYaml::Boolean => crate::identity::AttributeType::Boolean,
-                            AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
-                        },
-                        required: d.required,
-                        description: d.description.clone(),
-                        enum_values: d.enum_values.clone(),
-                    })
-                    .collect(),
-            })
+        let definitions = self.attribute_definitions.as_ref()?;
+        let to_domain = |attributes: &[AttributeDefinitionYaml]| {
+            attributes
+                .iter()
+                .map(AttributeDefinitionYaml::to_domain)
+                .collect()
+        };
+        Some(crate::identity::AttributeDefinitions {
+            users: to_domain(&definitions.users),
+            organizations: to_domain(&definitions.organizations),
+        })
     }
 
     fn cidr_policy_domain(&self) -> Option<crate::identity::CidrPolicy> {

@@ -157,7 +157,9 @@ Hearth's `email` field from the `upn` claim.
 
 - `type: oidc` requires all four endpoint fields (`issuer`, `authorization_endpoint`,
   `token_endpoint`, `jwks_uri`). For presets (`google`, `github`, etc.) these are inferred.
-- The optional `userinfo_endpoint` may be added for IdPs that return richer profile data there.
+- Add `userinfo_endpoint` for an IdP that sends the address or the name only from there.
+- For an IdP with a private address or a certificate of your company's own authority, see
+  [A provider inside your own network](../federation.md#a-provider-inside-your-own-network).
 
 ---
 

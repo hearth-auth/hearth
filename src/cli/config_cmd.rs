@@ -167,6 +167,9 @@ impl Reloader {
             "configuration reconciliation complete"
         );
         crate::cli::serve::reconcile::warn_about_unmet_mfa(self.engine.as_ref());
+        for warning in hearth::config::provider_warnings(config) {
+            tracing::warn!("{warning}");
+        }
         if report.left_out.is_empty() {
             Ok(())
         } else {
@@ -452,6 +455,11 @@ fn config_validate_print_summary(
     {
         writeln!(out)?;
         writeln!(out, "  ! cluster.join_existing: {warning}")?;
+    }
+
+    for warning in hearth::config::provider_warnings(config) {
+        writeln!(out)?;
+        writeln!(out, "  ! {warning}")?;
     }
     Ok(())
 }
