@@ -705,8 +705,9 @@ async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_l
     assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
 
     let reactivate = format!("/v1/agents/{}/reactivate", login.id);
+    let mut admin_pace = tokio::time::interval(std::time::Duration::from_millis(9));
     let (status, body) = loop {
-        pace.tick().await;
+        admin_pace.tick().await;
         let (status, body) = f.admin(Method::POST, &reactivate, None).await;
         if body["limiter"] != "shaper" {
             break (status, body);
