@@ -50,6 +50,7 @@ fn make_assertion(
         exp: now + exp_offset_secs,
         jti,
         iat: Some(now),
+        nbf: None,
     };
     key.issue_assertion_jwt(&claims).expect("sign assertion")
 }
@@ -403,6 +404,7 @@ async fn jwt_bearer_wrong_issuer_rejected() {
         exp: SystemClock.now().as_secs() + 60,
         jti: Some(uuid::Uuid::new_v4().to_string()),
         iat: None,
+        nbf: None,
     };
     let assertion = assertion_key.issue_assertion_jwt(&claims).expect("sign");
 
@@ -735,6 +737,7 @@ async fn jwt_bearer_sub_mismatch_rejected() {
         exp: now + 60,
         jti: Some(uuid::Uuid::new_v4().to_string()),
         iat: Some(now),
+        nbf: None,
     };
     let assertion = assertion_key.issue_assertion_jwt(&claims).expect("sign");
 
@@ -934,5 +937,75 @@ async fn jwt_bearer_grant_in_discovery() {
             .contains(&JWT_BEARER_GRANT.to_string()),
         "OIDC discovery must list jwt-bearer grant type; got: {:?}",
         discovery.grant_types_supported
+    );
+}
+
+#[tokio::test]
+async fn jwt_bearer_assertion_before_its_nbf_rejected() {
+    let harness = common::TestHarness::in_process()
+        .await
+        .expect("harness setup");
+    let realm = create_realm(&harness);
+    let assertion_key = SigningKey::generate().expect("generate key");
+    let client = harness
+        .identity()
+        .register_client(
+            &realm,
+            &RegisterClientRequest {
+                client_name: "Early Client".to_string(),
+                grant_types: vec![JWT_BEARER_GRANT.to_string()],
+                require_consent: false,
+                ..Default::default()
+            },
+        )
+        .expect("register client");
+    harness
+        .identity()
+        .update_client(
+            &realm,
+            client.client_id(),
+            &UpdateClientRequest {
+                assertion_public_key: Some(Some(
+                    URL_SAFE_NO_PAD.encode(assertion_key.public_key_bytes()),
+                )),
+                ..Default::default()
+            },
+        )
+        .expect("set assertion key");
+
+    let now = SystemClock.now().as_secs();
+    let id = client.client_id().as_uuid().to_string();
+    let grant = |nbf: i64| {
+        let assertion = assertion_key
+            .issue_assertion_jwt(&JwtAssertionClaims {
+                iss: id.clone(),
+                sub: id.clone(),
+                aud: Audience::single(realm_issuer(&harness, &realm)),
+                exp: now + 500,
+                jti: Some(uuid::Uuid::new_v4().to_string()),
+                iat: Some(now),
+                nbf: Some(nbf),
+            })
+            .expect("sign");
+        harness.identity().jwt_bearer_token(
+            &realm,
+            &JwtBearerRequest {
+                client_id: client.client_id().clone(),
+                assertion,
+                scope: Some("read".to_string()),
+                dpop_jkt: None,
+                resource: None,
+            },
+        )
+    };
+    grant(now).expect("valid from now on");
+    let refused = grant(now + 300).expect_err("not valid for five minutes");
+    assert!(
+        matches!(
+            &refused,
+            hearth::identity::IdentityError::JwtBearerAssertionInvalid { reason }
+                if reason.contains("nbf")
+        ),
+        "{refused:?}"
     );
 }

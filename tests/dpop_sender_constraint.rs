@@ -821,6 +821,7 @@ async fn a_push_keeps_the_key_for_the_browser_page() {
             &PushedAuthorizationRequest {
                 max_age: None,
                 id_token_hint: None,
+                login_hint: None,
                 client_id: env.public.clone(),
                 redirect_uri: REDIRECT.into(),
                 scope: "openid".into(),

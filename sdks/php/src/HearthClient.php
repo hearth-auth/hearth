@@ -497,6 +497,10 @@ final class HearthClient
             $params['client_id'] = $this->clientId;
         }
 
+        if ($this->clientSecret !== null) {
+            $params['client_secret'] = $this->clientSecret;
+        }
+
         $data = $this->postForm($endpoint, $params);
 
         return TokenResponse::fromArray($data);

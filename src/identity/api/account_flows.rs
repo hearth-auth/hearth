@@ -12,6 +12,12 @@ pub trait AccountFlowEngine: Send + Sync {
         email: &str,
     ) -> Result<MagicLinkResponse, IdentityError>;
 
+    fn magic_link_user(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Option<UserId>, IdentityError>;
+
     fn redeem_magic_link(
         &self,
         realm_id: &RealmId,

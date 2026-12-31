@@ -7,10 +7,13 @@ use axum::Json;
 use serde::Serialize;
 
 use crate::core::UserId;
+use crate::identity::client_metadata::parse_client_id;
 
+use super::super::auth::{invalid_token, token_refusal};
 use super::super::{
     extract_realm_id, identity_error_to_response, validate_user_token_with_dpop, AppState,
 };
+use super::cors::apply_cors_to_response;
 
 #[derive(Debug, Serialize)]
 struct MePermissionsResponse {
@@ -25,18 +28,38 @@ pub(super) async fn userinfo(
     method: axum::http::Method,
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
-) -> impl IntoResponse {
-    let realm_id = match extract_realm_id(&headers) {
+) -> Response {
+    let resp = userinfo_answer(&state, &method, &uri, &headers).await;
+    readable_by_its_app(resp, &state, &headers).await
+}
+
+async fn readable_by_its_app(
+    mut resp: Response,
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Response {
+    let app = super::auth::access_token(headers)
+        .and_then(|(_, token)| crate::identity::tokens::decode_claims_unverified(token).ok())
+        .and_then(|claims| parse_client_id(claims.client_id()?));
+    if let (Ok(realm_id), Some(app)) = (extract_realm_id(headers), app) {
+        apply_cors_to_response(&mut resp, state, &realm_id, &app, headers).await;
+    }
+    resp
+}
+
+async fn userinfo_answer(
+    state: &AppState,
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+) -> Response {
+    let realm_id = match extract_realm_id(headers) {
         Ok(t) => t,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(headers, e),
     };
 
-    let Some((_, token)) = super::auth::access_token(&headers) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        )
-            .into_response();
+    let Some((_, token)) = super::auth::access_token(headers) else {
+        return token_refusal(headers, invalid_token());
     };
 
     let htu = match super::auth::issuer(&state.identity).await {
@@ -44,15 +67,14 @@ pub(super) async fn userinfo(
         Err(response) => return response,
     };
     if let Err(e) =
-        validate_user_token_with_dpop(&headers, &state, &realm_id, token, method.as_str(), &htu)
-            .await
+        validate_user_token_with_dpop(headers, state, &realm_id, token, method.as_str(), &htu).await
     {
-        return e.into_response();
+        return token_refusal(headers, e);
     }
 
     match state.identity.userinfo(&realm_id, token).await {
         Ok(info) => (StatusCode::OK, Json(info)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => token_refusal(headers, identity_error_to_response(&e)),
     }
 }
 
@@ -62,18 +84,25 @@ pub(super) async fn me_permissions(
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
     headers: HeaderMap,
     Query(params): Query<std::collections::HashMap<String, String>>,
-) -> axum::response::Response {
-    let realm_id = match extract_realm_id(&headers) {
+) -> Response {
+    let resp = me_permissions_answer(&state, &method, &uri, &headers, &params).await;
+    readable_by_its_app(resp, &state, &headers).await
+}
+
+async fn me_permissions_answer(
+    state: &AppState,
+    method: &axum::http::Method,
+    uri: &axum::http::Uri,
+    headers: &HeaderMap,
+    params: &std::collections::HashMap<String, String>,
+) -> Response {
+    let realm_id = match extract_realm_id(headers) {
         Ok(r) => r,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(headers, e),
     };
 
-    let Some((_, token)) = super::auth::access_token(&headers) else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        )
-            .into_response();
+    let Some((_, token)) = super::auth::access_token(headers) else {
+        return token_refusal(headers, invalid_token());
     };
 
     let htu = match super::auth::issuer(&state.identity).await {
@@ -81,8 +110,8 @@ pub(super) async fn me_permissions(
         Err(response) => return response,
     };
     let claims = match validate_user_token_with_dpop(
-        &headers,
-        &state,
+        headers,
+        state,
         &realm_id,
         token,
         method.as_str(),
@@ -91,18 +120,14 @@ pub(super) async fn me_permissions(
     .await
     {
         Ok(c) => c,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(headers, e),
     };
 
     let Ok(user_id) = claims.sub.parse::<UserId>() else {
-        return (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        )
-            .into_response();
+        return token_refusal(headers, invalid_token());
     };
 
-    let requested = match requested_permissions_org(claims.oid.as_deref(), &params) {
+    let requested = match requested_permissions_org(claims.oid.as_deref(), params) {
         Ok(org) => org,
         Err(resp) => return resp,
     };
@@ -113,7 +138,7 @@ pub(super) async fn me_permissions(
         .await
     {
         Ok(org_id) => org_id,
-        Err(e) => return identity_error_to_response(&e).into_response(),
+        Err(e) => return token_refusal(headers, identity_error_to_response(&e)),
     };
     let scope = params.get("scope").cloned();
 
@@ -123,7 +148,7 @@ pub(super) async fn me_permissions(
         .await
     {
         Ok(a) => a,
-        Err(e) => return identity_error_to_response(&e).into_response(),
+        Err(e) => return token_refusal(headers, identity_error_to_response(&e)),
     };
 
     (
@@ -153,14 +178,7 @@ fn requested_permissions_org(
         None => Ok(token_oid),
         Some(raw) => {
             let Some(org) = parse_org_id(raw) else {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "org_id is not an organization ID",
-                    })),
-                )
-                    .into_response());
+                return Err(super::invalid_request("org_id is not an organization ID"));
             };
             if token_oid.as_ref() == Some(&org) {
                 Ok(token_oid)
@@ -170,6 +188,7 @@ fn requested_permissions_org(
                     Json(serde_json::json!({
                         "error": "forbidden",
                         "error_description": "permissions resolve only for the token's own organization context",
+                        "error_code": crate::protocol::error_codes::FORBIDDEN,
                     })),
                 )
                     .into_response())
@@ -186,7 +205,7 @@ pub(super) async fn self_list_consents(
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
         Ok(t) => t,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(&headers, e),
     };
     let htu = match super::auth::issuer(&state.identity).await {
         Ok(issuer) => format!("{issuer}{}", uri.path()),
@@ -202,7 +221,7 @@ pub(super) async fn self_list_consents(
     .await
     {
         Ok(u) => u,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(&headers, e),
     };
     match state
         .identity
@@ -242,7 +261,7 @@ pub(super) async fn self_revoke_consent(
 ) -> impl IntoResponse {
     let realm_id = match extract_realm_id(&headers) {
         Ok(t) => t,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(&headers, e),
     };
     let htu = match super::auth::issuer(&state.identity).await {
         Ok(issuer) => format!("{issuer}{}", uri.path()),
@@ -258,17 +277,13 @@ pub(super) async fn self_revoke_consent(
     .await
     {
         Ok(auth) => auth,
-        Err(e) => return e.into_response(),
+        Err(e) => return token_refusal(&headers, e),
     };
     if let Err(refused) = super::auth::refuse_delegated_token(&claims) {
         return refused.into_response();
     }
     let Ok(uuid) = client_id_str.parse::<uuid::Uuid>() else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "invalid client_id"})),
-        )
-            .into_response();
+        return super::invalid_request("invalid client_id");
     };
     let client_id = crate::core::ClientId::new(uuid);
     let own_consent = claims

@@ -1,256 +1,64 @@
 use super::*;
 
-fn setup_engine_with_nonce_enforcement(
-) -> (tempfile::TempDir, EmbeddedIdentityEngine, Arc<FakeClock>) {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let config = StorageConfig::dev(dir.path().to_path_buf());
-    let storage =
-        Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let identity_config = IdentityConfig {
-        credential: CredentialConfig::fast_for_testing(),
-        oidc: OidcConfig::default(),
-        ..IdentityConfig::default()
-    };
-    let audit = Arc::new(EmbeddedAuditEngine::new(
-        Arc::clone(&storage),
-        Arc::clone(&clock) as Arc<dyn Clock>,
-    ));
-    let engine = EmbeddedIdentityEngine::new(
-        Arc::clone(&storage),
-        Arc::clone(&clock) as Arc<dyn Clock>,
-        identity_config,
-        audit as Arc<dyn AuditEngine>,
-    )
-    .expect("engine creation")
-    .with_hibp_transport(Arc::new(NeverPwnedStub));
-    (dir, engine, clock)
-}
-
 #[test]
-fn nonce_reuse_in_authorization_request_rejected() {
-    let (_dir, engine, clock) = setup_engine_with_nonce_enforcement();
+fn a_nonce_can_be_sent_again_and_gives_a_new_code() {
+    let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
     let client = register_test_client(&engine, &realm);
     let user = create_test_user(&engine, &realm);
-    let authorize = |nonce: &str| {
-        engine.authorize(
-            &realm,
-            &AuthorizationRequest {
-                dpop_jkt: None,
-                organization: None,
-                client_id: client.client_id().clone(),
-                redirect_uri: "https://app.example.com/callback".to_string(),
-                scope: "openid".to_string(),
-                state: "state".to_string(),
-                response_type: "code".to_string(),
-                user_id: user.id().clone(),
-                code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-                code_challenge_method: Some(CodeChallengeMethod::S256),
-                nonce: Some(nonce.to_string()),
-                resource: None,
-                amr_values: Vec::new(),
-                response_mode: None,
-                request: None,
-            },
-        )
-    };
-    authorize("unique-nonce-abc").expect("first use of the nonce");
-    clock.advance(59 * 1_000_000);
-    let reused = authorize("unique-nonce-abc");
-    assert!(
-        matches!(reused, Err(IdentityError::InvalidGrant { .. })),
-        "reused nonce must be rejected, got: {reused:?}"
-    );
-    authorize("different-nonce-xyz").expect("a different nonce");
-    clock.advance(1_000_000);
-    authorize("unique-nonce-abc").expect("the code of the first use has expired");
-}
-
-#[test]
-fn nonce_reusable_after_ttl_expiry() {
-    let (_dir, engine, clock) = setup_engine_with_nonce_enforcement();
-    let realm = create_test_realm(&engine);
-    let client = register_test_client(&engine, &realm);
-    let user = create_test_user(&engine, &realm);
-
-    let make_request = |nonce: &str, state: &str| AuthorizationRequest {
+    let request = AuthorizationRequest {
         dpop_jkt: None,
         organization: None,
         client_id: client.client_id().clone(),
         redirect_uri: "https://app.example.com/callback".to_string(),
         scope: "openid".to_string(),
-        state: state.to_string(),
+        state: "state".to_string(),
         response_type: "code".to_string(),
         user_id: user.id().clone(),
         code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
         code_challenge_method: Some(CodeChallengeMethod::S256),
-        nonce: Some(nonce.to_string()),
+        nonce: Some("one-nonce".to_string()),
         resource: None,
         amr_values: Vec::new(),
         response_mode: None,
         request: None,
     };
-
-    assert!(
-        engine
-            .authorize(&realm, &make_request("expiry-nonce", "state-1"))
-            .is_ok(),
-        "first use must succeed"
-    );
-
-    assert!(
-        matches!(
-            engine.authorize(&realm, &make_request("expiry-nonce", "state-2")),
-            Err(IdentityError::InvalidGrant { .. })
-        ),
-        "same nonce reused before TTL must be rejected"
-    );
-
-    let ttl_micros = engine.config.oidc.authorization_code_ttl_secs * 1_000_000;
-    clock.advance(ttl_micros);
-
-    assert!(
-        engine
-            .authorize(&realm, &make_request("expiry-nonce", "state-3"))
-            .is_ok(),
-        "nonce must be accepted after TTL expiry"
-    );
+    let first = engine.authorize(&realm, &request).expect("first use");
+    let second = engine.authorize(&realm, &request).expect("second use");
+    assert_ne!(first.code(), second.code());
+    assert_eq!(nonce_rows(&engine, &realm), 0, "nothing is kept for it");
 }
 
 #[test]
-fn nonce_replay_set_is_scoped_per_client() {
-    let (_dir, engine, _clock) = setup_engine_with_nonce_enforcement();
+fn nonce_rows_of_an_earlier_version_go() {
+    let (_dir, engine, _clock) = setup_engine();
     let realm = create_test_realm(&engine);
-    let client_a = register_test_client(&engine, &realm);
-    let client_b = register_test_client(&engine, &realm);
-    let user = create_test_user(&engine, &realm);
-
-    let make_request = |client: &crate::core::ClientId, state: &str| AuthorizationRequest {
-        dpop_jkt: None,
-        organization: None,
-        client_id: client.clone(),
-        redirect_uri: "https://app.example.com/callback".to_string(),
-        scope: "openid".to_string(),
-        state: state.to_string(),
-        response_type: "code".to_string(),
-        user_id: user.id().clone(),
-        code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-        code_challenge_method: Some(CodeChallengeMethod::S256),
-        nonce: Some("shared-nonce".to_string()),
-        resource: None,
-        amr_values: Vec::new(),
-        response_mode: None,
-        request: None,
+    for (name, expires_at) in [("old", 10_i64), ("open", 20)] {
+        let mut key = keys::oidc_nonce_scan_prefix();
+        key.extend_from_slice(name.as_bytes());
+        engine
+            .storage
+            .put(&realm, &key, &expires_at.to_le_bytes())
+            .expect("an old row");
+    }
+    let sweep = |now_secs| {
+        let storage = engine.storage.as_ref();
+        crate::identity::cleanup::sweep_oidc_nonces(&realm, storage, now_secs, usize::MAX)
+            .expect("sweep")
     };
-
-    assert!(
-        engine
-            .authorize(&realm, &make_request(client_a.client_id(), "state-a"))
-            .is_ok(),
-        "client A first use of the nonce must succeed"
-    );
-
-    assert!(
-        engine
-            .authorize(&realm, &make_request(client_b.client_id(), "state-b"))
-            .is_ok(),
-        "identical nonce from a different client must not be treated as replay"
-    );
-
-    assert!(
-        matches!(
-            engine.authorize(&realm, &make_request(client_a.client_id(), "state-a2")),
-            Err(IdentityError::InvalidGrant { .. })
-        ),
-        "client A replaying its own nonce must still be rejected"
-    );
+    assert_eq!(sweep(10), 1);
+    assert_eq!(nonce_rows(&engine, &realm), 1);
+    assert_eq!(sweep(20), 1);
+    assert_eq!(nonce_rows(&engine, &realm), 0);
 }
 
-#[test]
-fn nonce_set_does_not_grow_unbounded() {
-    let (_dir, engine, clock) = setup_engine_with_nonce_enforcement();
-    let realm = create_test_realm(&engine);
-    let client = register_test_client(&engine, &realm);
-    let user = create_test_user(&engine, &realm);
-
-    let ttl_micros = engine.config.oidc.authorization_code_ttl_secs * 1_000_000;
-
-    for i in 0..5u32 {
-        let req = AuthorizationRequest {
-            dpop_jkt: None,
-            organization: None,
-            client_id: client.client_id().clone(),
-            redirect_uri: "https://app.example.com/callback".to_string(),
-            scope: "openid".to_string(),
-            state: format!("batch-a-state-{i}"),
-            response_type: "code".to_string(),
-            user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
-            nonce: Some(format!("batch-a-nonce-{i}")),
-            resource: None,
-            amr_values: Vec::new(),
-            response_mode: None,
-            request: None,
-        };
-        assert!(engine.authorize(&realm, &req).is_ok());
-    }
-
-    assert_eq!(count_nonce_sentinels(&engine, &realm), 5, "5 after batch A");
-
-    clock.advance(ttl_micros);
-
-    for i in 0..3u32 {
-        let req = AuthorizationRequest {
-            dpop_jkt: None,
-            organization: None,
-            client_id: client.client_id().clone(),
-            redirect_uri: "https://app.example.com/callback".to_string(),
-            scope: "openid".to_string(),
-            state: format!("batch-b-state-{i}"),
-            response_type: "code".to_string(),
-            user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
-            nonce: Some(format!("batch-b-nonce-{i}")),
-            resource: None,
-            amr_values: Vec::new(),
-            response_mode: None,
-            request: None,
-        };
-        assert!(engine.authorize(&realm, &req).is_ok());
-    }
-
-    assert_eq!(
-        count_nonce_sentinels(&engine, &realm),
-        8,
-        "authorize must not sweep the nonce store on the request path"
-    );
-
-    let now_secs = clock.now().as_micros() / 1_000_000;
-    let deleted = crate::identity::cleanup::sweep_oidc_nonces(
-        &realm,
-        engine.storage.as_ref(),
-        now_secs,
-        usize::MAX,
-    )
-    .expect("sweep");
-    assert_eq!(deleted, 5, "sweep must reclaim exactly the expired batch A");
-    assert_eq!(
-        count_nonce_sentinels(&engine, &realm),
-        3,
-        "only batch B nonces survive the sweep"
-    );
-}
-
-fn count_nonce_sentinels(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> usize {
+fn nonce_rows(engine: &EmbeddedIdentityEngine, realm: &RealmId) -> usize {
     let prefix = keys::oidc_nonce_scan_prefix();
     let end = keys::prefix_end(&prefix);
     engine
         .storage
         .scan(realm, &prefix, &end)
-        .expect("scan nonce sentinels")
+        .expect("scan nonce rows")
         .len()
 }
 
@@ -638,6 +446,7 @@ fn par_request(
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     }
 }
 
