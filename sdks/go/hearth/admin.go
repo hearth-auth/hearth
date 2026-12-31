@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/hearth-auth/hearth/sdks/go/v6/generated/admin"
 )
 
@@ -43,6 +44,33 @@ type UpdateOrganizationRequest = admin.AdminUpdateOrganizationRequest
 
 // UpdateOrganizationStatus is the status an UpdateOrganizationRequest may set.
 type UpdateOrganizationStatus = admin.AdminUpdateOrganizationRequestStatus
+
+// OrganizationMember is a member of an organization. Role is `owner`, `admin`
+// or `member`.
+type OrganizationMember = admin.AdminOrganizationMember
+
+// AddMemberRequest is the body of AddMember.
+type AddMemberRequest = admin.AdminAddOrganizationMemberRequest
+
+// UpdateMemberRequest is the body of UpdateMember.
+type UpdateMemberRequest = admin.AdminUpdateOrganizationMemberRequest
+
+// OrganizationInvitation is an invitation to an organization.
+type OrganizationInvitation = admin.AdminOrganizationInvitation
+
+// CreateInvitationRequest is the body of CreateInvitation.
+type CreateInvitationRequest = admin.AdminCreateOrganizationInvitationRequest
+
+// RoleAssignment is one role that a user or a group holds, for the whole realm
+// or inside one organization (Scope).
+type RoleAssignment = admin.AdminRoleAssignment
+
+// AssignUserRoleRequest is the body of AssignUserRole.
+type AssignUserRoleRequest struct {
+	RoleID string
+	// OrgID limits the role to one organization. Empty: the whole realm.
+	OrgID string
+}
 
 // api returns the generated client, authenticated for this AdminClient. ids are
 // the values the call puts in its path: the generated client resolves "." and
@@ -268,6 +296,7 @@ func (a *AdminClient) CreateRole(ctx context.Context, req CreateRoleRequest) (*R
 		Description: optString(req.Description),
 		Permissions: optSlice(req.Permissions),
 		ParentRoles: parents,
+		ScopeKind:   (*admin.AdminCreateRoleRequestScopeKind)(optString(req.ScopeKind)),
 	})
 	return decodeMapped(resp, err, roleFrom)
 }
@@ -289,6 +318,7 @@ func (a *AdminClient) UpdateRole(ctx context.Context, roleID string, req UpdateR
 		Description: req.Description,
 		Permissions: optSlice(req.Permissions),
 		ParentRoles: parents,
+		ScopeKind:   (*admin.AdminUpdateRoleRequestScopeKind)(req.ScopeKind),
 	})
 	return decodeMapped(resp, err, roleFrom)
 }
@@ -306,6 +336,46 @@ func (a *AdminClient) ListRoles(ctx context.Context, opts ListOptions) (*PageRes
 	return decodeMapped(resp, err, func(p admin.AdminRolePage) PageResponse[Role] {
 		return PageResponse[Role]{Items: mapAll(p.Items, roleFrom), NextCursor: p.NextCursor}
 	})
+}
+
+// ListUserRoles lists the roles assigned to the user directly, not through a
+// group.
+func (a *AdminClient) ListUserRoles(ctx context.Context, userID string) ([]RoleAssignment, error) {
+	var result admin.AdminRoleAssignmentList
+	resp, err := a.api(userID).AdminListUserAssignments(ctx, userID)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return result.Items, nil
+}
+
+// AssignUserRole gives a user a role. The server refuses a role with
+// permissions that the caller does not hold (403).
+func (a *AdminClient) AssignUserRole(ctx context.Context, userID string, req AssignUserRoleRequest) (*RoleAssignment, error) {
+	role, err := uuid.Parse(req.RoleID)
+	if err != nil {
+		return nil, &ConfigurationError{Field: "RoleID", Message: fmt.Sprintf("%q is not a UUID", req.RoleID)}
+	}
+	body := admin.AdminAssignRoleRequest{RoleId: role}
+	if req.OrgID != "" {
+		org, err := uuid.Parse(req.OrgID)
+		if err != nil {
+			return nil, &ConfigurationError{Field: "OrgID", Message: fmt.Sprintf("%q is not a UUID", req.OrgID)}
+		}
+		body.OrgId = &org
+	}
+	var result RoleAssignment
+	resp, err := a.api(userID).AdminAssignUserRole(ctx, userID, body)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// UnassignRole takes a role away, by the Id of its assignment.
+func (a *AdminClient) UnassignRole(ctx context.Context, assignmentID string) error {
+	resp, err := a.api(assignmentID).AdminUnassignRole(ctx, assignmentID)
+	return decodeResponse(resp, err, nil)
 }
 
 // ─── Groups ───────────────────────────────────────────────────────────────────
@@ -400,6 +470,78 @@ func (a *AdminClient) UpdateOrganization(ctx context.Context, orgID string, req 
 // member holds admin authority the caller lacks.
 func (a *AdminClient) DeleteOrganization(ctx context.Context, orgID string) error {
 	resp, err := a.api(orgID).AdminDeleteOrganization(ctx, orgID)
+	return decodeResponse(resp, err, nil)
+}
+
+// ListMembers lists the members of an organization with cursor-based pagination.
+func (a *AdminClient) ListMembers(ctx context.Context, orgID string, opts ListOptions) (*PageResponse[OrganizationMember], error) {
+	cursor, limit := intListParams(opts)
+	var result PageResponse[OrganizationMember]
+	resp, err := a.api(orgID).AdminListOrganizationMembers(ctx, orgID, &admin.AdminListOrganizationMembersParams{Cursor: cursor, Limit: limit})
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// AddMember makes a user of the realm a member at once, without an email.
+// CreateInvitation asks the person first.
+func (a *AdminClient) AddMember(ctx context.Context, orgID string, req AddMemberRequest) (*OrganizationMember, error) {
+	var result OrganizationMember
+	resp, err := a.api(orgID).AdminAddOrganizationMember(ctx, orgID, req)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// UpdateMember changes a member's organization role.
+func (a *AdminClient) UpdateMember(ctx context.Context, orgID, userID string, req UpdateMemberRequest) (*OrganizationMember, error) {
+	var result OrganizationMember
+	resp, err := a.api(orgID, userID).AdminUpdateOrganizationMember(ctx, orgID, userID, req)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// RemoveMember removes a member, and the roles that the user held in the
+// organization. The last owner stays (409).
+func (a *AdminClient) RemoveMember(ctx context.Context, orgID, userID string) error {
+	resp, err := a.api(orgID, userID).AdminRemoveOrganizationMember(ctx, orgID, userID)
+	return decodeResponse(resp, err, nil)
+}
+
+// ListInvitations lists the invitations of an organization with cursor-based
+// pagination.
+func (a *AdminClient) ListInvitations(ctx context.Context, orgID string, opts ListOptions) (*PageResponse[OrganizationInvitation], error) {
+	cursor, limit := intListParams(opts)
+	var result PageResponse[OrganizationInvitation]
+	resp, err := a.api(orgID).AdminListOrganizationInvitations(ctx, orgID, &admin.AdminListOrganizationInvitationsParams{Cursor: cursor, Limit: limit})
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// CreateInvitation invites a person by email. The link is only in the email;
+// EmailSent says whether the email went out.
+func (a *AdminClient) CreateInvitation(ctx context.Context, orgID string, req CreateInvitationRequest) (*OrganizationInvitation, error) {
+	var result OrganizationInvitation
+	resp, err := a.api(orgID).AdminCreateOrganizationInvitation(ctx, orgID, req)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// RevokeInvitation revokes an invitation.
+func (a *AdminClient) RevokeInvitation(ctx context.Context, orgID, invitationID string) error {
+	id, err := uuid.Parse(invitationID)
+	if err != nil {
+		return &ConfigurationError{Field: "invitationID", Message: fmt.Sprintf("%q is not a UUID", invitationID)}
+	}
+	resp, err := a.api(orgID).AdminRevokeOrganizationInvitation(ctx, orgID, id)
 	return decodeResponse(resp, err, nil)
 }
 
