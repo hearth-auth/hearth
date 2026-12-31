@@ -6,6 +6,7 @@ class AdminCreateCrossRealmPolicy extends \Hearth\Generated\Admin\Runtime\Client
 {
     protected $realm_id;
     /**
+     * Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
      * @param string $realmId
      * @param null|\Hearth\Generated\Admin\Model\CreateCrossRealmPolicyRequest $requestBody
      */

@@ -1,15 +1,20 @@
 use super::*;
-use crate::identity::{ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, IdentityError};
+use crate::identity::{
+    ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, IdentityError, ToolCaller,
+};
 use crate::protocol::web::approval_view::{
-    detail, status_badge_class, status_label, visible, ApprovalDetail,
+    caller_id, caller_name, detail, status_badge_class, status_label, visible, ApprovalDetail,
 };
 
 pub struct ApprovalRow {
     pub request_id: String,
     pub agent_id: String,
+    pub agent_name: Option<String>,
+    pub agent_href: Option<String>,
     pub tool: String,
     pub action: String,
     pub user_id: Option<String>,
+    pub user_email: Option<String>,
     pub delegation_depth: usize,
     pub status: &'static str,
     pub status_badge_class: &'static str,
@@ -79,13 +84,42 @@ pub struct DenyForm {
     pub reason: Option<String>,
 }
 
-fn to_row(req: &ApprovalRequest, now: crate::core::Timestamp) -> ApprovalRow {
+struct Named {
+    agent_name: Option<String>,
+    agent_href: Option<String>,
+    user_email: Option<String>,
+}
+
+async fn names_of(state: &WebState, target: &TargetRealm, req: &ApprovalRequest) -> Named {
+    let (identity, realm_id) = (&state.identity, target.id());
+    let agent_name = caller_name(identity, realm_id, req).await.ok().flatten();
+    let agent_href = match req.asked_by() {
+        ToolCaller::Agent(id) if state.agent_identity_enabled && agent_name.is_some() => {
+            Some(super::agents::agent_url(target, &id))
+        }
+        _ => None,
+    };
+    let user = match &req.user_id {
+        Some(id) => identity.get_user(realm_id, id).ok().flatten(),
+        None => None,
+    };
+    Named {
+        agent_name,
+        agent_href,
+        user_email: user.map(|user| user.email().to_string()),
+    }
+}
+
+fn to_row(req: &ApprovalRequest, named: Named, now: crate::core::Timestamp) -> ApprovalRow {
     ApprovalRow {
         request_id: req.request_id.clone(),
-        agent_id: req.agent_id.to_string(),
+        agent_id: caller_id(req),
+        agent_name: named.agent_name,
+        agent_href: named.agent_href,
         tool: visible(&req.tool),
         action: visible(&req.action),
         user_id: req.user_id.as_ref().map(ToString::to_string),
+        user_email: named.user_email,
         delegation_depth: req.delegation_chain.len(),
         status: status_label(req.status),
         status_badge_class: status_badge_class(req.status),
@@ -134,7 +168,10 @@ pub async fn admin_approvals_queue(
         .await
     {
         Ok(page) => {
-            let rows: Vec<ApprovalRow> = page.items.iter().map(|req| to_row(req, now)).collect();
+            let mut rows = Vec::with_capacity(page.items.len());
+            for req in &page.items {
+                rows.push(to_row(req, names_of(&state, &target, req).await, now));
+            }
             (rows, page.next_cursor)
         }
         _ => (vec![], None),
@@ -184,15 +221,14 @@ pub async fn admin_approval_detail(
         }
     };
 
-    let agent = identity
-        .get_agent(&realm_id, &req.agent_id)
-        .await
-        .ok()
-        .flatten();
+    let named = names_of(&state, &target, &req).await;
+    let mut req = detail(&req, named.agent_name, now);
+    req.agent_href = named.agent_href;
+    req.user_email = named.user_email;
 
     render(&ApprovalDetailTemplate {
         realm_name,
-        req: detail(&req, agent.as_ref(), now),
+        req,
         flash: None,
         chrome: true,
         active: "approvals",

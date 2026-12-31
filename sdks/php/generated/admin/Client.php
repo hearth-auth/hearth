@@ -806,7 +806,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\IdentityAdminServiceUnsuspendRealm($id), $fetch);
     }
     /**
-     * A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+     * A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
      * @param string $realmId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListCrossRealmPoliciesUnauthorizedException
@@ -818,6 +818,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListCrossRealmPolicies($realmId), $fetch);
     }
     /**
+     * Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
      * @param string $realmId
      * @param null|\Hearth\Generated\Admin\Model\CreateCrossRealmPolicyRequest $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
@@ -832,9 +833,11 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminCreateCrossRealmPolicy($realmId, $requestBody), $fetch);
     }
     /**
+     * An operator needs a token from `hearth admin token`, made on the stopped server.
      * @param string $realmId
      * @param string $policyId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyUnauthorizedException
      *

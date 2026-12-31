@@ -199,7 +199,7 @@ async fn post_cross_realm_policy(
 
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn tenant_realm_cannot_author_a_system_source_cross_realm_policy() {
+async fn tenant_realm_authors_a_system_source_cross_realm_policy() {
     let f = xrealm_write_fixture("xrealm-write-deny").await;
 
     let status =
@@ -207,9 +207,9 @@ async fn tenant_realm_cannot_author_a_system_source_cross_realm_policy() {
 
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
-        "a tenant-realm admin must not author a cross-realm policy naming the \
-         reserved system realm as its source"
+        StatusCode::CREATED,
+        "an administrator of the realm must be able to limit the operators of the \
+         reserved system realm"
     );
 }
 
@@ -319,9 +319,17 @@ async fn admin_request(
     (status, json)
 }
 
+fn subject_of(state: &Arc<AppState>, system_token: &str) -> crate::core::UserId {
+    let system = crate::identity::keys::system_realm_id();
+    let claims = state.identity.validate_token(&system, system_token);
+    let subject = claims.expect("claims").sub.clone();
+    let id = subject.strip_prefix("user_").unwrap_or(&subject);
+    crate::core::UserId::new(id.parse().expect("user id"))
+}
+
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
+async fn operator_recovers_from_a_locking_policy_with_a_token_of_the_server() {
     const BODY: &str = r#"{"add":["VERIFY_EMAIL"],"remove":[]}"#;
 
     let f = cross_realm_fixture("xrealm-valve").await;
@@ -364,15 +372,28 @@ async fn operator_recovers_from_a_locking_policy_through_the_admin_route() {
         .expect("policy_id in listing")
         .to_string();
 
-    let (status, _) = admin_request(
-        &f.state,
-        "DELETE",
-        &format!("{list_uri}/{policy_id}"),
-        &f.system_token,
-        &f.system_realm_id,
-        None,
-    )
-    .await;
+    let uri = format!("{list_uri}/{policy_id}");
+    let system = &f.system_realm_id;
+    let (status, _) = admin_request(&f.state, "DELETE", &uri, &f.system_token, system, None).await;
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "a token from the network must not lift the limit of the realm"
+    );
+
+    let operator = subject_of(&f.state, &f.system_token);
+    let token = f
+        .state
+        .identity
+        .issue_operator_token(
+            &operator,
+            std::time::Duration::from_secs(600),
+            &crate::identity::OperatorTokenIssuer::HostCli,
+        )
+        .await
+        .expect("token made on the server");
+    let (status, _) =
+        admin_request(&f.state, "DELETE", &uri, token.access_token(), system, None).await;
     assert_eq!(
         status,
         StatusCode::NO_CONTENT,
@@ -469,7 +490,7 @@ async fn tenant_admin_cannot_reach_a_peer_realms_cross_realm_policies() {
 
 #[cfg(feature = "dev-endpoints")]
 #[tokio::test]
-async fn tenant_admin_cannot_author_a_system_source_policy_on_the_admin_route() {
+async fn tenant_admin_authors_a_system_source_policy_on_the_admin_route() {
     let f = cross_realm_fixture("xrealm-own-realm").await;
     let list_uri = format!("/admin/realms/{}/cross-realm-policies", f.dev_realm_id);
 
@@ -487,7 +508,7 @@ async fn tenant_admin_cannot_author_a_system_source_policy_on_the_admin_route() 
     .await;
     assert_eq!(
         status,
-        StatusCode::FORBIDDEN,
-        "the 25.11 system-source rule must hold on the admin route too"
+        StatusCode::CREATED,
+        "the admin route must take the realm's own policy too"
     );
 }

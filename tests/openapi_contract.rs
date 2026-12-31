@@ -982,16 +982,19 @@ async fn agents_match_the_spec() {
     }
     f.delete(&agent).await;
 
-    f.act_as_admin_of(&system_realm());
     let policy = json!({
         "source_realm_id": system_realm().as_uuid(),
         "allowed_capabilities": ["realm.read"],
         "expires_in_secs": 600
     });
-    for policies in [
-        "/v1/cross-realm-policies".to_string(),
-        format!("/admin/realms/{}/cross-realm-policies", realm.as_uuid()),
+    for (caller, policies) in [
+        (system_realm(), "/v1/cross-realm-policies".to_string()),
+        (
+            realm.clone(),
+            format!("/admin/realms/{}/cross-realm-policies", realm.as_uuid()),
+        ),
     ] {
+        f.act_as_admin_of(&caller);
         let made = f.post(&policies, policy.clone(), 201).await;
         f.get(&policies).await;
         let one = format!("{policies}/{}", s(&made, "policy_id"));

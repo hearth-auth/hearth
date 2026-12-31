@@ -11,6 +11,7 @@ use crate::identity::types::{
     OrganizationInvitation, OrganizationMembership, RevocationExport, ScimMappingExport,
     ScimMappingKind,
 };
+use crate::identity::CrossRealmTrustPolicy;
 use crate::storage::write_pipeline::WritePipeline;
 
 use super::control::{self, ControlOp};
@@ -428,6 +429,29 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
+    fn stage_trust_policy(
+        &self,
+        realm_id: &RealmId,
+        policy: &CrossRealmTrustPolicy,
+        overwrite: bool,
+    ) -> Result<Staged, IdentityError> {
+        let now = self.clock.now();
+        let present = self.load_cross_realm_policies(realm_id)?;
+        let exists = present.iter().any(|p| p.policy_id == policy.policy_id);
+        if exists && !overwrite {
+            return Ok(Staged::Skipped);
+        }
+        let has_a_policy = present.iter().any(CrossRealmTrustPolicy::is_of_operators);
+        if has_a_policy && policy.permits_operators(now) {
+            return Ok(Staged::Skipped);
+        }
+        let policy = CrossRealmTrustPolicy {
+            target_realm_id: realm_id.clone(),
+            ..policy.clone()
+        };
+        Ok(Staged::rows(Self::trust_policy_rows(&policy)?, exists))
+    }
+
     fn stage_revocation(
         &self,
         pipeline: &mut ImportPipeline<'_>,
@@ -449,6 +473,9 @@ impl EmbeddedIdentityEngine {
                 hash,
                 expires_at,
             } => return self.stage_ra_consumed(marker, hash, *expires_at),
+            RevocationExport::TrustPolicy { policy } => {
+                return self.stage_trust_policy(realm_id, policy, overwrite)
+            }
         };
         if id.is_empty() || id.len() > MAX_ID_LEN {
             return Err(IdentityError::InvalidInput {
@@ -476,7 +503,9 @@ impl EmbeddedIdentityEngine {
                 (Vec::new(), Some(ControlOp::BlockJkt(jkt.clone())))
             }
             RevocationExport::AatJti { .. } => (b"1".to_vec(), None),
-            RevocationExport::RaGeneration { .. } | RevocationExport::RaConsumed { .. } => {
+            RevocationExport::RaGeneration { .. }
+            | RevocationExport::RaConsumed { .. }
+            | RevocationExport::TrustPolicy { .. } => {
                 return Err(IdentityError::Internal {
                     reason: "required-action revocation staged twice".to_string(),
                 })

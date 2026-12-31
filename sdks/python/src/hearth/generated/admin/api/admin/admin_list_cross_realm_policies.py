@@ -64,8 +64,8 @@ def sync_detailed(
 ) -> Response[CrossRealmPolicyList | RpcStatus]:
     """List the trust policies of a realm
 
-     A policy says what an administrator of the system realm may do in this realm. A realm without a
-    policy allows everything.
+     A policy says what the operators of the server may do in this realm. A realm without a policy allows
+    everything.
 
     Args:
         realm_id (str):
@@ -96,8 +96,8 @@ def sync(
 ) -> CrossRealmPolicyList | RpcStatus | None:
     """List the trust policies of a realm
 
-     A policy says what an administrator of the system realm may do in this realm. A realm without a
-    policy allows everything.
+     A policy says what the operators of the server may do in this realm. A realm without a policy allows
+    everything.
 
     Args:
         realm_id (str):
@@ -123,8 +123,8 @@ async def asyncio_detailed(
 ) -> Response[CrossRealmPolicyList | RpcStatus]:
     """List the trust policies of a realm
 
-     A policy says what an administrator of the system realm may do in this realm. A realm without a
-    policy allows everything.
+     A policy says what the operators of the server may do in this realm. A realm without a policy allows
+    everything.
 
     Args:
         realm_id (str):
@@ -153,8 +153,8 @@ async def asyncio(
 ) -> CrossRealmPolicyList | RpcStatus | None:
     """List the trust policies of a realm
 
-     A policy says what an administrator of the system realm may do in this realm. A realm without a
-    policy allows everything.
+     A policy says what the operators of the server may do in this realm. A realm without a policy allows
+    everything.
 
     Args:
         realm_id (str):

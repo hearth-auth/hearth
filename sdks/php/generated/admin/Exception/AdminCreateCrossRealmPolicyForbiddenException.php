@@ -14,7 +14,7 @@ class AdminCreateCrossRealmPolicyForbiddenException extends ForbiddenException
     private $response;
     public function __construct(\Hearth\Generated\Admin\Model\RpcStatus $rpcStatus, \Psr\Http\Message\ResponseInterface $response)
     {
-        parent::__construct('The caller is not an administrator of the system realm');
+        parent::__construct('Not permitted, or `realm_limits_operators`');
         $this->rpcStatus = $rpcStatus;
         $this->response = $response;
     }

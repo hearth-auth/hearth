@@ -1,5 +1,8 @@
+use crate::core::RealmId;
 use crate::core::Timestamp;
-use crate::identity::{Agent, ApprovalRequest, ApprovalRequestStatus};
+use crate::identity::{
+    ApprovalRequest, ApprovalRequestStatus, IdentityError, IdentityFacade, ToolCaller,
+};
 
 use super::{format_ts, format_ts_iso, format_ts_relative};
 
@@ -20,7 +23,9 @@ pub struct ApprovalDetail {
     pub request_id: String,
     pub agent_id: String,
     pub agent_name: Option<String>,
+    pub agent_href: Option<String>,
     pub user_id: Option<String>,
+    pub user_email: Option<String>,
     pub tool: String,
     pub action: String,
     pub parameters: Vec<ParameterRow>,
@@ -83,12 +88,38 @@ fn parameter_row(name: &str, value: String) -> ParameterRow {
     }
 }
 
-pub fn detail(req: &ApprovalRequest, agent: Option<&Agent>, now: Timestamp) -> ApprovalDetail {
+pub async fn caller_name(
+    identity: &IdentityFacade,
+    realm_id: &RealmId,
+    req: &ApprovalRequest,
+) -> Result<Option<String>, IdentityError> {
+    Ok(match req.asked_by() {
+        ToolCaller::Agent(id) => identity
+            .get_agent(realm_id, &id)
+            .await?
+            .map(|agent| visible(agent.display_name())),
+        ToolCaller::App(id) => identity
+            .get_client(realm_id, &id)
+            .await?
+            .map(|client| visible(client.client_name())),
+    })
+}
+
+pub fn caller_id(req: &ApprovalRequest) -> String {
+    match req.asked_by() {
+        ToolCaller::Agent(id) => id.to_string(),
+        ToolCaller::App(id) => id.as_uuid().to_string(),
+    }
+}
+
+pub fn detail(req: &ApprovalRequest, agent_name: Option<String>, now: Timestamp) -> ApprovalDetail {
     ApprovalDetail {
         request_id: req.request_id.clone(),
-        agent_id: req.agent_id.to_string(),
-        agent_name: agent.map(|a| visible(a.display_name())),
+        agent_id: caller_id(req),
+        agent_name,
+        agent_href: None,
         user_id: req.user_id.as_ref().map(ToString::to_string),
+        user_email: None,
         tool: visible(&req.tool),
         action: visible(&req.action),
         parameters: req

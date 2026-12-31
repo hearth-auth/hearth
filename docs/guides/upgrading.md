@@ -694,6 +694,23 @@ These changes concern you if you use `agent_auth.capabilities.approval`.
   the agent asks again.
 - The internal approval webhook is gone. No setting could switch it on. To be told about a new
   request, subscribe a webhook to the event `approval_requested`.
+- With a mail server configured, the user gets a mail when a request waits, at most one in five minutes.
+
+### Trust policies
+
+This concerns you if a realm has a policy at `/v1/cross-realm-policies`.
+
+- The console now obeys the policy as the admin API does. An operator that the policy does not permit
+  gets `403` on the pages of the realm.
+- An operator can no longer add or delete a policy of a realm that has one. The administrators of the
+  realm can, or a token made on the server with `hearth admin token`.
+- To add or delete a policy, an administrator of the realm needs `hearth.realm.admin`.
+  `hearth.agents.admin` alone is no longer enough.
+- An operator can restore an archive into a realm that has a policy only with a token made on the
+  server, or with `hearth backup restore` while the server is stopped. Otherwise the answer is
+  `403 realm_limits_operators`.
+- Backups now contain the policies. An archive from an earlier version has none: after you restore one,
+  add the policies again.
 
 ### Realm names
 
@@ -701,6 +718,8 @@ These changes concern you if you use `agent_auth.capabilities.approval`.
 URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, such as `login`. If
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
 name.
+
+`agents` is such a word since the version after 6.0.0, because the console has pages for agents.
 
 For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
 of the data directory first. Nobody can sign in to the old realm from step 2 until their account has

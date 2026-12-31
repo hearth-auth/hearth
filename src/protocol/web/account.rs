@@ -62,6 +62,9 @@ struct AccountIndexTemplate {
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
     step_up: step_up::StepUpView,
+    show_delegations: bool,
+    show_approvals: bool,
+    waiting_approvals: Option<String>,
 }
 
 struct PasskeyRow {
@@ -107,6 +110,14 @@ async fn account_page(
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
         step_up: step_up::StepUpView::load(state, session, "/ui/account").await,
+        show_delegations: state.agent_identity_enabled
+            || has_live_delegations(state, session).await,
+        show_approvals: state.agent_approval_enabled,
+        waiting_approvals: if state.agent_approval_enabled {
+            super::account_approvals::waiting(state, session).await
+        } else {
+            None
+        },
     })
 }
 
@@ -278,6 +289,14 @@ async fn render_with_password_error(
     msg: &str,
 ) -> Response {
     account_page(state, session, Some(msg)).await
+}
+
+async fn has_live_delegations(state: &WebState, session: &UiSession) -> bool {
+    let user = session.user_id.to_string();
+    let grants = state
+        .identity
+        .list_delegation_grants(&session.realm_id, &user);
+    grants.await.map_or(true, |grants| !grants.is_empty())
 }
 
 pub(super) async fn sign_in_again(state: &WebState, session: &UiSession, notice: &str) -> Response {

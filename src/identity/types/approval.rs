@@ -1,6 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::core::{AgentId, ClaimValue, Timestamp, UserId};
+use crate::core::{AgentId, ClaimValue, ClientId, Timestamp, UserId};
 
 use super::call_parameters::CallParameters;
 
@@ -24,6 +24,12 @@ pub struct ToolCall {
     pub tool: String,
     pub action: String,
     pub parameters: CallParameters,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ToolCaller {
+    Agent(AgentId),
+    App(ClientId),
 }
 
 #[derive(Clone, Debug)]
@@ -52,6 +58,8 @@ impl ApprovalDecider {
 pub struct ApprovalRequest {
     pub request_id: String,
     pub agent_id: AgentId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<ClientId>,
     #[serde(default)]
     pub user_id: Option<UserId>,
     pub tool: String,
@@ -73,6 +81,13 @@ pub struct ApprovalRequest {
 }
 
 impl ApprovalRequest {
+    #[must_use]
+    pub fn asked_by(&self) -> ToolCaller {
+        self.client_id
+            .clone()
+            .map_or_else(|| ToolCaller::Agent(self.agent_id.clone()), ToolCaller::App)
+    }
+
     #[must_use]
     pub fn covers(&self, call: &ToolCall) -> bool {
         self.tool == call.tool && self.action == call.action && self.parameters == call.parameters
@@ -99,6 +114,7 @@ mod tests {
         let json = r#"{"request_id":"r","agent_id":"5f0c1d3e-0000-4000-8000-000000000001","tool":"t","action":"invoke","context":{"why":"x"},"delegation_chain":[],"status":"denied","requested_at":1,"expires_at":2,"resolved_at":null,"denial_reason":null}"#;
         let request: ApprovalRequest = serde_json::from_str(json).unwrap();
         assert_eq!(request.user_id, None);
+        assert_eq!(request.client_id, None);
         assert_eq!(request.context.as_deref(), Some(r#"{"why":"x"}"#));
         assert_eq!(request.parameters, CallParameters::default());
     }

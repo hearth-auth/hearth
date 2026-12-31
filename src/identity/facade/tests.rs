@@ -160,7 +160,7 @@ fn audited_engine() -> (
 
 #[test]
 fn the_facade_lists_every_engine_method_once() {
-    let listed: Vec<&str> = FACADE_METHODS.to_vec();
+    let listed = [FACADE_METHODS, super::agents::FACADE_METHODS].concat();
     let unique: BTreeSet<String> = listed.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(unique.len(), listed.len(), "a method is listed twice");
     let mut expected = trait_methods();

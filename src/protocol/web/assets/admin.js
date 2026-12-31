@@ -59,6 +59,7 @@ class RealmNav {
       { key: 'identity_providers', label: 'Identity Providers', href: '/ui/admin/realms/{realm}/identity-providers' },
       { key: 'sessions',           label: 'Sessions',           href: '/ui/admin/realms/{realm}/sessions' },
       { key: 'webhooks',           label: 'Webhooks',           href: '/ui/admin/realms/{realm}/webhooks' },
+      { key: 'agents',             label: 'Agents',             href: '/ui/admin/realms/{realm}/agents' },
       { key: 'approvals',          label: 'Approvals',          href: '/ui/admin/realms/{realm}/approvals' },
       { key: 'audit',              label: 'Audit Log',          href: '/ui/admin/realms/{realm}/audit' },
       { key: 'rbac_permissions',   label: 'Permissions',        href: '/ui/admin/realms/{realm}/rbac/permissions' },
@@ -74,6 +75,7 @@ class RealmNav {
       const res = await fetch('/ui/admin/api/nav/realms', { credentials: 'same-origin' });
       if (!res.ok) throw new Error('nav fetch failed');
       const data = await res.json();
+      this.subPages = this.subPages.filter((page) => data[page.key] !== false);
       this._render(data.realms || []);
     } catch {
       this.loading?.remove();

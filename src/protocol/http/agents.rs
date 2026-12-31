@@ -15,7 +15,7 @@ use crate::identity::{
 
 use super::admin::deserialize_nullable_jwks;
 use super::admin::gate::{Admin, AgentsAdmin};
-use super::{identity_error_to_response, AppState};
+use super::{auth::refusal_with_reason, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
     use axum::routing::{get, post};
@@ -95,7 +95,7 @@ async fn agent_answer(
             let reason = reasons.into_iter().next().flatten();
             Json(agent_to_wire(&agent, reason)).into_response()
         }
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -177,7 +177,7 @@ async fn agent_card(
             Json(serde_json::json!({"error": "agent not found"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -199,6 +199,8 @@ struct CreateAgentBody {
     scopes: Vec<String>,
     #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
     jwks: Option<Option<String>>,
+    #[serde(default)]
+    dpop_bound_access_tokens: bool,
 }
 
 #[derive(Serialize)]
@@ -239,6 +241,7 @@ async fn create_agent(
     let login = AgentLoginRequest {
         scopes: body.scopes,
         jwks: body.jwks.flatten(),
+        dpop_bound_access_tokens: body.dpop_bound_access_tokens,
     };
 
     let caller = Some(auth.user_id.clone());
@@ -333,7 +336,7 @@ async fn list_agents(
         Ok(page) => {
             let items = match agents_to_wire(&state, &realm_id, &page.items).await {
                 Ok(items) => items,
-                Err(e) => return identity_error_to_response(&e).into_response(),
+                Err(e) => return refusal_with_reason(&e).into_response(),
             };
             (
                 StatusCode::OK,
@@ -341,7 +344,7 @@ async fn list_agents(
             )
                 .into_response()
         }
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -368,7 +371,7 @@ async fn get_agent(
             Json(serde_json::json!({"error": "agent not found"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -431,7 +434,7 @@ async fn update_agent(
 
     match result {
         Ok(agent) => agent_answer(&state, &realm_id, agent).await,
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -456,7 +459,7 @@ async fn delete_agent(
 
     match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -504,7 +507,7 @@ async fn agent_lifecycle_transition(
 
     match result {
         Ok(agent) => agent_answer(state, realm_id, agent).await,
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -538,13 +541,14 @@ struct LoginResponse {
     authentication: &'static str,
     scopes: Vec<String>,
     token_exchange_clients: Vec<ClientId>,
+    dpop_bound_access_tokens: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     client_secret: Option<String>,
 }
 
 fn login_refusal(e: &IdentityError) -> axum::response::Response {
     let IdentityError::InvalidScope { reason } = e else {
-        return identity_error_to_response(e).into_response();
+        return refusal_with_reason(e).into_response();
     };
     (
         StatusCode::BAD_REQUEST,
@@ -566,6 +570,7 @@ fn login_to_wire(
         },
         scopes: login.declared_scopes().to_vec(),
         token_exchange_clients: login.token_exchange_clients().to_vec(),
+        dpop_bound_access_tokens: login.dpop_bound_access_tokens(),
         client_secret: client_secret.map(|s| s.expose().to_string()),
     }
 }
@@ -589,8 +594,8 @@ async fn get_login(
     let client_id = ClientId::new(*agent_id.as_uuid());
     match state.identity.get_client(&realm_id, &client_id).await {
         Ok(Some(login)) if login.is_agent() => Json(login_to_wire(&login, None)).into_response(),
-        Ok(_) => identity_error_to_response(&IdentityError::ClientNotFound).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Ok(_) => refusal_with_reason(&IdentityError::ClientNotFound).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -601,6 +606,7 @@ struct UpdateLoginBody {
     token_exchange_clients: Option<Vec<ClientId>>,
     #[serde(default, deserialize_with = "deserialize_nullable_jwks")]
     jwks: Option<Option<String>>,
+    dpop_bound_access_tokens: Option<bool>,
 }
 
 async fn update_login(
@@ -625,6 +631,7 @@ async fn update_login(
         scopes: body.scopes,
         token_exchange_clients: body.token_exchange_clients,
         jwks: body.jwks.flatten(),
+        dpop_bound_access_tokens: body.dpop_bound_access_tokens,
     };
     match state
         .identity
@@ -654,7 +661,7 @@ async fn issue_secret(
             Json(login_to_wire(&login, Some(&secret))),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 

@@ -700,8 +700,8 @@ paths:
       summary: Read an agent's login
       description: >-
         `POST /v1/agents` creates the login with the agent. Its body also takes
-        `scopes` and `jwks`, and its answer carries `login`, with
-        `client_secret` unless the body has `jwks`.
+        `scopes`, `jwks` and `dpop_bound_access_tokens`, and its answer carries
+        `login`, with `client_secret` unless the body has `jwks`.
       operationId: getAgentLogin
       tags: [Agents]
       security:
@@ -720,7 +720,8 @@ paths:
         `scopes` lists what the agent may ask for on its own; an empty list
         means none. `token_exchange_clients` lists the clients that may exchange
         a delegated token of this agent. `jwks` switches the login to
-        `private_key_jwt` and ends its client secret.
+        `private_key_jwt` and ends its client secret. With
+        `dpop_bound_access_tokens` the agent gets a token only with a DPoP proof.
       operationId: updateAgentLogin
       tags: [Agents]
       security:
@@ -735,6 +736,7 @@ paths:
                 scopes: {type: array, items: {type: string}}
                 token_exchange_clients: {type: array, items: {type: string, format: uuid}}
                 jwks: {type: object}
+                dpop_bound_access_tokens: {type: boolean}
       responses:
         "200":
           description: The changed login
@@ -2413,8 +2415,8 @@ paths:
     get:
       summary: List the trust policies of a realm
       description: >-
-        A policy says what an administrator of the system realm may do in this
-        realm. A realm without a policy allows everything.
+        A policy says what the operators of the server may do in this realm. A
+        realm without a policy allows everything.
       operationId: adminListCrossRealmPolicies
       tags: [Admin]
       responses:
@@ -2424,6 +2426,9 @@ paths:
             application/json: {schema: {$ref: '#/components/schemas/CrossRealmPolicyList'}}
     post:
       summary: Add a trust policy to a realm
+      description: >-
+        Limits what the operators of the server may do in the realm. When the
+        realm has a policy, an operator needs a token from `hearth admin token`.
       operationId: adminCreateCrossRealmPolicy
       tags: [Admin]
       requestBody:
@@ -2438,11 +2443,14 @@ paths:
         "400":
           description: "`source_realm_id` is not the system realm, or `expires_in_secs` is too large"
         "403":
-          description: The caller is not an administrator of the system realm
+          description: Not permitted, or `realm_limits_operators`
 
   /admin/realms/{realm_id}/cross-realm-policies/{policy_id}:
     delete:
       summary: Remove a trust policy from a realm
+      description: >-
+        An operator needs a token from `hearth admin token`, made on the
+        stopped server.
       operationId: adminDeleteCrossRealmPolicy
       tags: [Admin]
       parameters:
@@ -2451,6 +2459,8 @@ paths:
       responses:
         "204":
           description: Removed
+        "403":
+          description: Not permitted, or `realm_limits_operators`
         "404":
           description: The policy does not exist
 
@@ -4571,12 +4581,13 @@ components:
               value: {description: Any JSON value}
     AgentLogin:
       type: object
-      required: [client_id, authentication, scopes, token_exchange_clients]
+      required: [client_id, authentication, scopes, token_exchange_clients, dpop_bound_access_tokens]
       properties:
         client_id: {type: string}
         authentication: {type: string, enum: [client_secret, private_key_jwt]}
         scopes: {type: array, items: {type: string}}
         token_exchange_clients: {type: array, items: {type: string, format: uuid}}
+        dpop_bound_access_tokens: {type: boolean}
         client_secret:
           type: string
           description: Only in the answer that creates the secret

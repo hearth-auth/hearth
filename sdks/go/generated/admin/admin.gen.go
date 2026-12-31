@@ -2577,12 +2577,14 @@ type ClientInterface interface {
 
 	// AdminListCrossRealmPolicies List the trust policies of a realm
 	//
-	// A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+	// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
 	//
 	// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListCrossRealmPolicies` operationId).
 	AdminListCrossRealmPolicies(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminCreateCrossRealmPolicyWithBody Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
 	//
 	// Takes any type of body and a specified content type.
 	//
@@ -2591,12 +2593,16 @@ type ClientInterface interface {
 
 	// AdminCreateCrossRealmPolicy Add a trust policy to a realm
 	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
 	// Takes a body of the `application/json` content type.
 	//
 	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
 	AdminCreateCrossRealmPolicy(ctx context.Context, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminDeleteCrossRealmPolicy Remove a trust policy from a realm
+	//
+	// An operator needs a token from `hearth admin token`, made on the stopped server.
 	//
 	// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteCrossRealmPolicy` operationId).
 	AdminDeleteCrossRealmPolicy(ctx context.Context, realmId string, policyId string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4090,7 +4096,7 @@ func (c *Client) IdentityAdminServiceUnsuspendRealm(ctx context.Context, id stri
 
 // AdminListCrossRealmPolicies List the trust policies of a realm
 //
-// A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
 //
 // Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListCrossRealmPolicies` operationId).
 func (c *Client) AdminListCrossRealmPolicies(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -4106,6 +4112,8 @@ func (c *Client) AdminListCrossRealmPolicies(ctx context.Context, realmId string
 }
 
 // AdminCreateCrossRealmPolicyWithBody Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
 //
 // Takes any type of body and a specified content type.
 //
@@ -4124,6 +4132,8 @@ func (c *Client) AdminCreateCrossRealmPolicyWithBody(ctx context.Context, realmI
 
 // AdminCreateCrossRealmPolicy Add a trust policy to a realm
 //
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
 // Takes a body of the `application/json` content type.
 //
 // Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
@@ -4140,6 +4150,8 @@ func (c *Client) AdminCreateCrossRealmPolicy(ctx context.Context, realmId string
 }
 
 // AdminDeleteCrossRealmPolicy Remove a trust policy from a realm
+//
+// An operator needs a token from `hearth admin token`, made on the stopped server.
 //
 // Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteCrossRealmPolicy` operationId).
 func (c *Client) AdminDeleteCrossRealmPolicy(ctx context.Context, realmId string, policyId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -9883,7 +9895,7 @@ type ClientWithResponsesInterface interface {
 
 	// AdminListCrossRealmPoliciesWithResponse List the trust policies of a realm
 	//
-	// A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+	// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -9892,6 +9904,8 @@ type ClientWithResponsesInterface interface {
 
 	// AdminCreateCrossRealmPolicyWithBodyWithResponse Add a trust policy to a realm
 	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
@@ -9899,12 +9913,16 @@ type ClientWithResponsesInterface interface {
 
 	// AdminCreateCrossRealmPolicyWithResponse Add a trust policy to a realm
 	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
 	AdminCreateCrossRealmPolicyWithResponse(ctx context.Context, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateCrossRealmPolicyResponse, error)
 
 	// AdminDeleteCrossRealmPolicyWithResponse Remove a trust policy from a realm
+	//
+	// An operator needs a token from `hearth admin token`, made on the stopped server.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -13866,6 +13884,8 @@ type AdminDeleteCrossRealmPolicyResponse struct {
 	HTTPResponse *http.Response
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 	// JSON404 the response for an HTTP 404 `application/json` response
 	JSON404 *RpcStatus
 }
@@ -13873,6 +13893,11 @@ type AdminDeleteCrossRealmPolicyResponse struct {
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
 func (r AdminDeleteCrossRealmPolicyResponse) GetJSON401() *RpcStatus {
 	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminDeleteCrossRealmPolicyResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetJSON404 returns the response for an HTTP 404 `application/json` response
@@ -16738,7 +16763,7 @@ func (c *ClientWithResponses) IdentityAdminServiceUnsuspendRealmWithResponse(ctx
 
 // AdminListCrossRealmPoliciesWithResponse List the trust policies of a realm
 //
-// A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -16753,6 +16778,8 @@ func (c *ClientWithResponses) AdminListCrossRealmPoliciesWithResponse(ctx contex
 
 // AdminCreateCrossRealmPolicyWithBodyWithResponse Add a trust policy to a realm
 //
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
@@ -16766,6 +16793,8 @@ func (c *ClientWithResponses) AdminCreateCrossRealmPolicyWithBodyWithResponse(ct
 
 // AdminCreateCrossRealmPolicyWithResponse Add a trust policy to a realm
 //
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
@@ -16778,6 +16807,8 @@ func (c *ClientWithResponses) AdminCreateCrossRealmPolicyWithResponse(ctx contex
 }
 
 // AdminDeleteCrossRealmPolicyWithResponse Remove a trust policy from a realm
+//
+// An operator needs a token from `hearth admin token`, made on the stopped server.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -20132,6 +20163,13 @@ func ParseAdminDeleteCrossRealmPolicyResponse(rsp *http.Response) (*AdminDeleteC
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
 		var dest RpcStatus

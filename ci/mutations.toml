@@ -104,13 +104,11 @@ test = "system_realm_user_without_admin_permission_gets_403"
 cargo_args = "--test web_ui_admin"
 why = "RequireAdmin must 403 a system-realm session without the hearth.admin permission."
 find = '''
-        if super::handlers::is_admin(&web_state, &session) {
-            Ok(RequireAdmin(session))
-'''
+        if !super::handlers::is_admin(&web_state, &session) {
+            return Err(render_status('''
 replace = '''
-        if super::handlers::is_admin(&web_state, &session) || true {
-            Ok(RequireAdmin(session))
-'''
+        if false {
+            return Err(render_status('''
 
 # ── 4. Realm isolation in the storage engine (CLAUDE.md storage rule) ────────
 #

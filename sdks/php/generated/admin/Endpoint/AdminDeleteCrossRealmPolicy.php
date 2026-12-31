@@ -7,6 +7,7 @@ class AdminDeleteCrossRealmPolicy extends \Hearth\Generated\Admin\Runtime\Client
     protected $realm_id;
     protected $policy_id;
     /**
+     * An operator needs a token from `hearth admin token`, made on the stopped server.
      * @param string $realmId
      * @param string $policyId
      */
@@ -35,6 +36,7 @@ class AdminDeleteCrossRealmPolicy extends \Hearth\Generated\Admin\Runtime\Client
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyUnauthorizedException
      *
@@ -46,6 +48,9 @@ class AdminDeleteCrossRealmPolicy extends \Hearth\Generated\Admin\Runtime\Client
         $body = (string) $response->getBody();
         if (204 === $status) {
             return null;
+        }
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminDeleteCrossRealmPolicyNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);

@@ -831,11 +831,14 @@ export interface paths {
         };
         /**
          * List the trust policies of a realm
-         * @description A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+         * @description A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
          */
         get: operations["adminListCrossRealmPolicies"];
         put?: never;
-        /** Add a trust policy to a realm */
+        /**
+         * Add a trust policy to a realm
+         * @description Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+         */
         post: operations["adminCreateCrossRealmPolicy"];
         delete?: never;
         options?: never;
@@ -853,7 +856,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Remove a trust policy from a realm */
+        /**
+         * Remove a trust policy from a realm
+         * @description An operator needs a token from `hearth admin token`, made on the stopped server.
+         */
         delete: operations["adminDeleteCrossRealmPolicy"];
         options?: never;
         head?: never;
@@ -5142,7 +5148,7 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
-            /** @description The caller is not an administrator of the system realm */
+            /** @description Not permitted, or `realm_limits_operators` */
             403: {
                 headers: {
                     [name: string]: unknown;
@@ -5174,6 +5180,15 @@ export interface operations {
             };
             /** @description The token is missing or not valid */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description Not permitted, or `realm_limits_operators` */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };

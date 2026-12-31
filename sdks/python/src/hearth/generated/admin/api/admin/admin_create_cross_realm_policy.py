@@ -84,6 +84,9 @@ def sync_detailed(
 ) -> Response[CrossRealmPolicy | RpcStatus]:
     """Add a trust policy to a realm
 
+     Limits what the operators of the server may do in the realm. When the realm has a policy, an
+    operator needs a token from `hearth admin token`.
+
     Args:
         realm_id (str):
         body (CreateCrossRealmPolicyRequest):
@@ -116,6 +119,9 @@ def sync(
 ) -> CrossRealmPolicy | RpcStatus | None:
     """Add a trust policy to a realm
 
+     Limits what the operators of the server may do in the realm. When the realm has a policy, an
+    operator needs a token from `hearth admin token`.
+
     Args:
         realm_id (str):
         body (CreateCrossRealmPolicyRequest):
@@ -142,6 +148,9 @@ async def asyncio_detailed(
     body: CreateCrossRealmPolicyRequest,
 ) -> Response[CrossRealmPolicy | RpcStatus]:
     """Add a trust policy to a realm
+
+     Limits what the operators of the server may do in the realm. When the realm has a policy, an
+    operator needs a token from `hearth admin token`.
 
     Args:
         realm_id (str):
@@ -172,6 +181,9 @@ async def asyncio(
     body: CreateCrossRealmPolicyRequest,
 ) -> CrossRealmPolicy | RpcStatus | None:
     """Add a trust policy to a realm
+
+     Limits what the operators of the server may do in the realm. When the realm has a policy, an
+    operator needs a token from `hearth admin token`.
 
     Args:
         realm_id (str):

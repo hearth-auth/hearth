@@ -70,7 +70,7 @@ A standard MCP client knows only the address of your server, so it registers its
 
 - **`dcr.mode: open`**, as above. Anybody can register a client. The user still sees a consent page that names the client and the tools, and such a client never gets more than the user agreed to.
 - **Client ID Metadata Documents**, for clients that support them: see the [API reference](api-reference.md#client-id-metadata-documents).
-- **Register each client yourself** and enter its client ID in the client's settings. Give the exact redirect address, with the port.
+- **Register each client yourself** and enter its client ID in the client's settings. Give the exact redirect address. For `http://127.0.0.1` or `http://[::1]`, any port is accepted; for `http://localhost`, the port counts too.
 
 `dcr.mode: authenticated` needs a token at the registration, which standard MCP clients do not send.
 
@@ -182,7 +182,7 @@ The browser opens, the user signs in at Hearth and approves "Read your mail", an
 | The client says that registration is not allowed, or `/register` answers `403` | `auth.dcr.mode` is not `open` (step 2) |
 | `invalid_scope` after the sign-in | The user does not hold every permission of the scopes, or `protected_resources` does not declare a scope that the client asks for |
 | `invalid_target` | The `resource` of the client is not a `resource_uri` of the realm |
-| `invalid_grant` after the sign-in, for a client that you registered | The port of the redirect address is not the registered one |
+| Hearth's own error page about the redirect address, for a client that you registered | The address is not the registered one. With `localhost`, compare the port too |
 | Your server answers `401` to a fresh token | The introspection says `active: false`: your server does not use the login of the `introspection_client` |
 | `/v1/tools/invoke` answers `404` | `agent_auth.capabilities.approval` is not on |
 | `403 tool_access_denied` | The token does not carry the tool, or the user lost the permission |
@@ -199,7 +199,7 @@ An agent acts **only through a user**. It exchanges the user's access token for 
 
 ### Step 1: Create the agent
 
-You need `agent_auth.capabilities.identity: true` and the access token of an administrator of the realm (see [Admin API](admin-api.md)):
+You need `agent_auth.capabilities.identity: true`. Create the agent in the console under **Realm → Agents**, or with the access token of an administrator of the realm (see [Admin API](admin-api.md)):
 
 ```bash
 curl -s -X POST https://auth.example.com/v1/agents \
@@ -208,7 +208,7 @@ curl -s -X POST https://auth.example.com/v1/agents \
   -d "{\"display_name\": \"Mail assistant\", \"owner_type\": \"user\", \"owner_id\": \"$OWNER_ID\"}"
 ```
 
-The answer has the `id` of the agent, `login.client_id` and, only this once, `login.client_secret`.
+The answer, or the console, shows the `id` of the agent, `login.client_id` and, only this once, `login.client_secret`.
 
 ### Step 2: Let it act for the users of an app
 
@@ -265,7 +265,7 @@ A tool that the user holds as `invoke_with_approval` answers `403 tool_approval_
      -d '{"tool": "delete_mail", "parameters": {"id": 1}, "context": "Clean-up you asked for"}'
    ```
 
-2. The user decides at `https://auth.example.com/ui/account/approvals`. Send the user there from your app. The request ends after one hour.
+2. The user decides at `https://auth.example.com/ui/account/approvals`. Send the user there from your app. If Hearth can send mail, the user also gets a mail that a request waits, at most one in five minutes. The request ends after one hour.
 3. The agent reads the answer at `GET /v1/approval-requests/{id}` with its own token (`grant_type=client_credentials`) and the same `X-Realm-ID`. After the approval it has `capability_token.token`.
 4. The call to `/v1/tools/invoke` with this token in the header `X-Capability-Token`, and the same tool and parameters, answers `200` once. If your MCP server makes that call, the agent must hand it the capability token.
 
@@ -275,10 +275,11 @@ A tool that the user holds as `invoke_with_approval` answers `403 tool_approval_
 
 | Who | How | Effect |
 |---|---|---|
-| Administrator of the realm | `POST /v1/agents/{id}/suspend` | Its tokens, delegated ones too, are refused at the next check. `POST /v1/agents/{id}/reactivate` allows new ones after about a minute; the old ones stay refused |
+| Administrator of the realm | **Realm → Agents** in the console, or `POST /v1/agents/{id}/suspend` | Its tokens, delegated ones too, are refused at the next check. `POST /v1/agents/{id}/reactivate` allows new ones after about a minute; the old ones stay refused |
 | Administrator of the realm | `POST /v1/agents/{id}/revoke` | The same, for good. `DELETE /v1/agents/{id}` removes the agent |
 | Administrator of the realm | Disable the owner | Hearth [does not serve the agent](api-reference.md#the-owner-of-an-agent) while its owner is disabled |
 | Operator | Take the agent out of `token_exchange_clients` | It gets no new delegated token for users of that app |
-| The user | `https://auth.example.com/ui/consent/delegations` | Ends the delegated tokens listed there. The agent can get a new one as soon as the app has a new token of the user |
+| The user | **Account → Manage delegations** (`https://auth.example.com/ui/consent/delegations`) | Ends the delegated tokens of the agent. It gets no new one until the user signs in to the app again |
+| Hearth | More than 1,000 requests of the agent in 60 seconds on one node | Hearth suspends the agent. See [The request limit of an agent](api-reference.md#the-request-limit-of-an-agent) |
 
 An API that checks only the signature of a token accepts it until it expires. Use introspection where an agent must stop at once.

@@ -85,5 +85,6 @@ record_names! {
             format!("refresh tokens of user {user_id}")
         }
         RevocationExport::RaConsumed { marker, .. } => format!("used refresh token {marker}"),
+        RevocationExport::TrustPolicy { policy } => format!("trust policy {}", policy.policy_id),
     };
 }

@@ -887,3 +887,5 @@ onboarding:
 #                      # requires: identity = true
 #     advanced: true   # enables Phase D: AATs, transaction tokens, cross-realm trust
 #                      # requires: identity = true
+#   requests_per_minute: 1000   # requests of one agent in 60 seconds, on one node;
+#                               # above it, the agent is suspended

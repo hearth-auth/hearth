@@ -518,6 +518,7 @@ pub(crate) fn run_backup_restore(
         allow_missing_signing_key,
         accept_broken_audit_chain,
         allowed_realm: None,
+        obey_operator_limits: false,
         replace_live_system_signing_key: replace_system_signing_key,
     };
 

@@ -6,7 +6,7 @@ class AdminListCrossRealmPolicies extends \Hearth\Generated\Admin\Runtime\Client
 {
     protected $realm_id;
     /**
-     * A policy says what an administrator of the system realm may do in this realm. A realm without a policy allows everything.
+     * A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
      * @param string $realmId
      */
     public function __construct(string $realmId)

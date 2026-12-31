@@ -40,6 +40,11 @@ def _parse_response(
 
         return response_401
 
+    if response.status_code == 403:
+        response_403 = RpcStatus.from_dict(response.json())
+
+        return response_403
+
     if response.status_code == 404:
         response_404 = RpcStatus.from_dict(response.json())
 
@@ -69,6 +74,8 @@ def sync_detailed(
     client: AuthenticatedClient,
 ) -> Response[Any | RpcStatus]:
     """Remove a trust policy from a realm
+
+     An operator needs a token from `hearth admin token`, made on the stopped server.
 
     Args:
         realm_id (str):
@@ -102,6 +109,8 @@ def sync(
 ) -> Any | RpcStatus | None:
     """Remove a trust policy from a realm
 
+     An operator needs a token from `hearth admin token`, made on the stopped server.
+
     Args:
         realm_id (str):
         policy_id (str):
@@ -128,6 +137,8 @@ async def asyncio_detailed(
     client: AuthenticatedClient,
 ) -> Response[Any | RpcStatus]:
     """Remove a trust policy from a realm
+
+     An operator needs a token from `hearth admin token`, made on the stopped server.
 
     Args:
         realm_id (str):
@@ -158,6 +169,8 @@ async def asyncio(
     client: AuthenticatedClient,
 ) -> Any | RpcStatus | None:
     """Remove a trust policy from a realm
+
+     An operator needs a token from `hearth admin token`, made on the stopped server.
 
     Args:
         realm_id (str):
