@@ -21,7 +21,7 @@ Every RBAC admin endpoint SHALL require, in the caller's access token, either th
 - **AND** the same caller gets `403` from `POST /admin/groups`
 
 ### Requirement: Every RBAC endpoint has a realm context
-Every RBAC endpoint SHALL take its realm from the `X-Realm-ID` header. A request to `/admin/*` without `X-Realm-ID` SHALL be answered `400` with `{"error": "missing X-Realm-ID header"}`, before any authentication result. The bearer token SHALL belong to the realm the header names.
+Every RBAC endpoint SHALL take its realm from the `X-Realm-ID` header. A request to an `/admin/*` route without `X-Realm-ID` SHALL be answered `400` with `{"error": "missing X-Realm-ID header"}`, before any authentication result. The one exception is `POST /admin/backup` with a backup token (`abuse-prevention`, "Backup-only token"). An unknown path answers `404` and an unknown method `405`, with or without the header. The bearer token SHALL belong to the realm the header names.
 
 #### Scenario: An admin call without the header
 - **WHEN** an admin calls `GET /admin/roles` with a valid token and no `X-Realm-ID`
@@ -37,13 +37,13 @@ Hearth SHALL serve role administration over HTTP:
 | Method and path | Effect |
 |-----------------|--------|
 | `GET /admin/roles?cursor=...&limit=...` | List the realm's roles, cursor-paginated. |
-| `POST /admin/roles` | Create a role from `name`, `description`, `permissions` and `parent_roles`. |
+| `POST /admin/roles` | Create a role from `name`, `description`, `permissions`, `parent_roles` and `scope_kind`. |
 | `GET /admin/roles/{id}` | Fetch a role. |
-| `PATCH /admin/roles/{id}` | Update the name, description, permissions or parents. |
+| `PATCH /admin/roles/{id}` | Update the name, description, permissions, parents or `scope_kind`. |
 | `DELETE /admin/roles/{id}` | Delete a role. |
 
 #### Scenario: Create a role
-- **WHEN** an admin posts `{ "name": "docs.editor", "description": "Edit docs.", "permissions": ["docs.view", "docs.edit"], "parent_roles": ["docs.viewer"] }` to `POST /admin/roles`
+- **WHEN** an admin posts `{ "name": "docs.editor", "description": "Edit docs.", "permissions": ["docs.view", "docs.edit"], "parent_roles": ["role_<uuid of docs.viewer>"] }` to `POST /admin/roles`
 - **THEN** the role is created in the caller's realm
 
 #### Scenario: Paginate roles
@@ -118,10 +118,10 @@ Hearth SHALL serve role assignment over HTTP:
 | `DELETE /admin/assignments/{assignment_id}` | Remove an assignment, whether its subject is a user or a group. |
 | `GET /admin/roles/{role_id}/members?cursor=...&limit=...` | List the subjects (users and groups) assigned the role. |
 
-The assignment body SHALL be `{ "role_id": "role_..." }` for a realm-scoped assignment, or `{ "role_id": "role_...", "org_id": "<org_uuid>" }` for an organization-scoped one. A successful assignment SHALL answer `201`. A body with any other field SHALL be refused with `422`, and no assignment SHALL be created.
+The assignment body SHALL be `{ "role_id": "role_..." }` for a realm-scoped assignment, or `{ "role_id": "role_...", "org_id": "<org_uuid>" }` for an organization-scoped one. A successful assignment SHALL answer `201`. An assignment that does not fit the role's `scope_kind` SHALL be refused with `400`. A body with any other field SHALL be refused with `422`, and no assignment SHALL be created.
 
 #### Scenario: An organization-scoped assignment
-- **WHEN** an admin posts `{ "role_id": "role_...", "org_id": "<org_uuid>" }` to `POST /admin/users/{user_id}/roles`
+- **WHEN** an admin posts `{ "role_id": "role_...", "org_id": "<org_uuid>" }` to `POST /admin/users/{user_id}/roles`, for a role of kind `organization` or `any`
 - **THEN** the response is `201`
 - **AND** the assignment applies only to tokens issued with that organization as `oid`
 
@@ -219,7 +219,7 @@ A ceiling check that affects several users SHALL resolve only the affected users
 - **THEN** the response is `503` and the group remains
 
 ### Requirement: RBAC errors use the shared envelope
-Every RBAC endpoint SHALL return errors as `{ "error": "<code>", "error_description": "<human message>", ...extra }`. Extra fields MAY include `limit`, `limit_value`, `actual_value` and `remediation` for size errors, and `entity` and `path` for cycle errors.
+Every RBAC endpoint SHALL return errors as a JSON object with `error`, and with `error_description` where `error` alone does not say what is wrong. Extra fields MAY include `limit`, `limit_value`, `actual_value` and `remediation` for size errors, and `entity` and `path` for cycle errors.
 
 #### Scenario: A cycle error
 - **WHEN** an admin's role update would create a parent cycle
@@ -261,7 +261,7 @@ On realm creation Hearth SHALL write these roles:
 | `org.admin` | `org.write`, `org.admin` | `org.member` | `org.read`, `org.write`, `org.admin` | Organization-scoped: one organization per assignment. |
 | `org.owner` | `org.billing` | `org.admin` | `org.read`, `org.write`, `org.admin`, `org.billing` | Organization-scoped: one organization per assignment. |
 
-The parent links SHALL be explicit in the seed data, so operators can see the full chain. Seeding SHALL be idempotent: re-running it on a realm that already holds seed state adds nothing and changes nothing, except that it restores a seed role's assignment scope (realm or organization) when that has drifted. Operators assign one of the `hearth.*.admin` roles instead of `realm.admin` to limit a service account or an operator to the endpoints it needs.
+The parent links SHALL be explicit in the seed data, so operators can see the full chain. Seeding SHALL be idempotent: re-running it on a realm that already holds seed state adds nothing and changes nothing, except that it restores a seed role's assignment scope (realm or organization) when that has drifted, and gives a seed role that an earlier `hearth.yaml` had taken over its built-in permissions, parents and active state back. Operators assign one of the `hearth.*.admin` roles instead of `realm.admin` to limit a service account or an operator to the endpoints it needs.
 
 #### Scenario: Seeding twice
 - **WHEN** the seed runs again on a realm that already has its seed roles
@@ -547,4 +547,139 @@ This SHALL apply to the admin API, to SCIM requests with an admin token, to dyna
 #### Scenario: The rights cannot be read
 - **WHEN** the caller's permissions cannot be read from storage
 - **THEN** the response is `503`
+
+### Requirement: Built-in roles keep what they were made with
+Hearth SHALL refuse to delete a seed role, to rename it, to change its `scope_kind`, and to take away a permission or a parent that the seed gave it, with `409` and the code `built_in_role`. The role SHALL stay unchanged. Adding permissions or parents and changing the description SHALL be allowed.
+
+#### Scenario: Emptying the administrator role
+- **WHEN** an admin sends `PATCH /admin/roles/{id}` for `realm.admin` with `"permissions": []`
+- **THEN** the response is `409` with `built_in_role`
+- **AND** the administrators of the realm keep their permissions
+
+#### Scenario: Adding to a built-in role
+- **WHEN** an admin adds a permission of the application to `realm.member`
+- **THEN** the role holds it
+
+### Requirement: The kind of a role over HTTP
+`POST /admin/roles` and `PATCH /admin/roles/{id}` SHALL take an optional `scope_kind`: `realm`, `organization` or `any`. A role made without it SHALL be of kind `realm`.
+
+#### Scenario: A role for organizations
+- **WHEN** an admin creates a role with `"scope_kind": "organization"`
+- **THEN** the role can be assigned with an `org_id`, and not without one
+
+### Requirement: Roles and groups hold only subjects that exist
+Assigning a role to a user, and adding a user or a group to a group, SHALL answer `404` when that user or group is not in the realm. Nothing SHALL be stored.
+
+#### Scenario: A mistyped user ID
+- **WHEN** an admin assigns a role to a user ID that is not in the realm
+- **THEN** the response is `404` and no assignment is made
+
+### Requirement: Organization members and invitations over HTTP
+Hearth SHALL serve the members and the invitations of an organization over HTTP, for a caller with `hearth.realm.admin` or `hearth.admin`:
+
+| Method and path | Effect |
+|-----------------|--------|
+| `GET /admin/organizations/{id}/members` | List the members with their organization role, cursor-paginated. |
+| `POST /admin/organizations/{id}/members` | Add an existing user. The body is `user_id` and `role`. |
+| `PATCH /admin/organizations/{id}/members/{user_id}` | Change the organization role. |
+| `DELETE /admin/organizations/{id}/members/{user_id}` | Remove the member. |
+| `GET /admin/organizations/{id}/invitations` | List the invitations, cursor-paginated. |
+| `POST /admin/organizations/{id}/invitations` | Invite an address. The body is `email` and `role`. The answer says with `email_sent` whether the mail went out. |
+| `DELETE /admin/organizations/{id}/invitations/{invitation_id}` | Revoke a pending invitation. |
+
+A caller SHALL NOT change the membership of a user who holds an admin permission that the caller lacks. No answer SHALL hold the token of an invitation. An invitation past its time SHALL be listed as `expired`. An invitation mail, from this route or from the console, SHALL count against the outbound mail limits of the realm; over a hard limit, Hearth SHALL make no invitation; the route SHALL answer `429`, and the console SHALL say that the limit is reached.
+
+#### Scenario: Add a member and give a role
+- **WHEN** an admin adds a user to an organization and then assigns a role with that `org_id`
+- **THEN** both requests answer `201`
+
+#### Scenario: The last owner
+- **WHEN** an admin removes the only owner of an organization
+- **THEN** the request is refused and the owner stays
+
+#### Scenario: An invitation of another organization
+- **WHEN** an admin revokes an invitation under the path of an organization that it does not belong to
+- **THEN** the response is `404` and the invitation stays pending
+
+#### Scenario: Too many invitations
+- **WHEN** an admin invites an address after the realm has reached its hard limit for outbound mail
+- **THEN** the response is `429`, no invitation is made and no mail goes out
+
+### Requirement: Errors of the admin API are JSON
+Every refusal below `/admin` SHALL have a JSON body with `error`: also for an unknown path, a method that a path does not have, and a body or a query that cannot be read. For an invalid value, the body SHALL say what is wrong: in `error_description`, or in `error` itself for an ID, a filter or an operation that cannot be read.
+
+#### Scenario: An unknown field
+- **WHEN** an admin sends a field that the route does not know
+- **THEN** the response is `422` with a JSON body that names the field
+
+#### Scenario: An unknown path
+- **WHEN** a caller asks for a path below `/admin` that does not exist
+- **THEN** the response is `404` with a JSON body
+
+### Requirement: Realm settings are written in hearth.yaml only
+Hearth SHALL refuse `PATCH /admin/realms/{id}/config`, `PATCH /admin/realms/{id}/branding`, `PUT /admin/realms/{id}/email-templates/{kind}` and `DELETE /admin/realms/{id}/email-templates/{kind}` with `405` and `{"error": "method_not_allowed"}`, whose `message` SHALL name `hearth.yaml`. The console SHALL refuse its realm settings write in the same way. A refused write SHALL change nothing. The authentication, permission and realm checks SHALL run before the refusal. The reads of branding and email templates SHALL stay available.
+
+#### Scenario: An admin writes a realm setting through the API
+- **WHEN** a caller with `hearth.realm.admin` sends `PATCH /admin/realms/{id}/config` for its own realm
+- **THEN** the answer is `405`, its message names `hearth.yaml`, and the stored realm is unchanged
+
+#### Scenario: An admin aims the write at another realm
+- **WHEN** a realm-scoped admin sends the same request for a realm that is not its own
+- **THEN** the answer is `403`
+
+### Requirement: Organizations are not in hearth.yaml
+Hearth SHALL refuse a `hearth.yaml` that holds `realms.<name>.organizations`, and the error SHALL name the key and `/admin/organizations`. An upgrade SHALL NOT archive or change an organization that an earlier version created from the file.
+
+#### Scenario: A file from an earlier version
+- **WHEN** Hearth starts with a file that holds `realms.acme.organizations`
+- **THEN** it does not start, and the error says that organizations are managed through the console and `/admin/organizations`
+
+### Requirement: A declared application changes in hearth.yaml only
+Hearth SHALL refuse a change or a deletion of an application that `hearth.yaml` declares, and SHALL change nothing: the admin API with `409`, the console with a message that names `hearth.yaml`. A request that names only values which the application already has SHALL NOT be refused. Every reconcile SHALL apply each declared field, and SHALL apply the default of a field that the file no longer holds. This includes `client_secret` and `confidential`: Hearth SHALL refuse to generate a secret for a declared application. When the file leaves a confidential application without a secret and without `jwks`, and does not say `confidential: false`, Hearth SHALL change nothing of that application, its old secret included, and the file SHALL NOT count as applied until it names a secret, `jwks` or `confidential: false`. An application is declared when the reconcile stored it as declared, not because of the form of its identifier.
+
+#### Scenario: An admin changes a declared application
+- **WHEN** an admin sends `PATCH /admin/applications/{id}` for a declared application
+- **THEN** the answer is `409` and the application is unchanged
+
+#### Scenario: The operator removes a key
+- **WHEN** the operator removes `cors_origins` from a declared application and Hearth reconciles again
+- **THEN** the application has no allowed origins
+
+#### Scenario: The operator changes the secret
+- **WHEN** the operator changes `client_secret` of a declared application and Hearth reconciles again
+- **THEN** the new secret authenticates the application and the old secret does not
+
+#### Scenario: The operator removes an application or the whole block
+- **WHEN** `hearth.yaml` no longer names an application that it declared
+- **THEN** the application is archived, and an authorization code issued before is refused, also after the application returns to the file
+
+#### Scenario: A suspended realm
+- **WHEN** a realm that declares applications is suspended and Hearth reconciles
+- **THEN** the settings of the file are stored and the reconcile continues with the other realms
+
+#### Scenario: A declared application whose change is refused
+- **WHEN** Hearth refuses a change because it would remove the last credential of a declared application
+- **THEN** the application still counts as declared, and a change or deletion through the admin API answers `409`
+
+### Requirement: Consent of a declared application
+An application without `trust_level` SHALL be third party, unless it says `require_consent: false`, which makes it first party. Hearth SHALL refuse a file in which `trust_level` and `require_consent` contradict each other.
+
+#### Scenario: No trust level
+- **WHEN** `hearth.yaml` declares an application without `trust_level` and without `require_consent`
+- **THEN** the user approves the application on the consent screen
+
+### Requirement: The state of one realm does not stop the server
+Hearth SHALL refuse everything that the file alone shows to be wrong before the first write. It SHALL then apply the file to every realm, also after one realm failed, and SHALL report every realm and part that failed in one message. A suspended realm SHALL take the whole file and stay suspended. A realm whose deletion did not finish, and a declared realm whose name is in the cooldown after its deletion, SHALL be skipped with a log entry and SHALL NOT stop the start.
+
+#### Scenario: A suspended realm
+- **WHEN** a realm is suspended and the file changes its applications, providers and protected resources
+- **THEN** the server starts, the realm has the new settings, and it is still suspended
+
+#### Scenario: A deleted realm that the file still declares
+- **WHEN** an admin deletes a realm that `hearth.yaml` declares, and the server starts within the cooldown
+- **THEN** the server starts, the realm does not exist, and the other realms have the settings of the file
+
+#### Scenario: Two realms fail
+- **WHEN** the file cannot be applied to two realms because of damaged records
+- **THEN** the server starts, one log message names both realms and the parts that failed, `/readyz` answers `200` with `"config": "not_applied"`, and the other realms have the settings of the file
 

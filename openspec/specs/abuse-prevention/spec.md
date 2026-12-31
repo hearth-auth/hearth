@@ -108,7 +108,7 @@ When its lock is poisoned, the shield SHALL recover the lock and keep counting.
 - **THEN** the send proceeds, and an audit event and a security webhook are emitted
 
 ### Requirement: A-5 Reserved slugs and post-delete cooldown
-The server SHALL reject a realm name or an organization slug that matches an entry of `security.reserved_slugs`, and SHALL reject a realm name or organization slug that was deleted within the cooldown window with `HEARTH_SLUG_IN_COOLDOWN`. The cooldown SHALL be 30 days (`security.slug_cooldown_days`, default `30`). Built-in URL-routing keywords SHALL always be reserved, whatever the list says. Expired cooldown entries SHALL be cleaned up automatically, with no operator action. The check SHALL fail closed: a match is always rejected.
+The server SHALL reject a realm name or an organization slug that matches an entry of `security.reserved_slugs`, and SHALL reject an organization slug that was deleted within the cooldown window with `HEARTH_SLUG_IN_COOLDOWN`. A realm of `hearth.yaml` whose name is in the cooldown SHALL be skipped with a log entry (see `rbac-admin-api`). The cooldown SHALL be 30 days (`security.slug_cooldown_days`, default `30`). Built-in URL-routing keywords SHALL always be reserved, whatever the list says. Expired cooldown entries SHALL be cleaned up automatically, with no operator action. The check SHALL fail closed: a match is always rejected.
 
 #### Scenario: A reserved slug is requested
 - **WHEN** an operator creates an organization with a slug listed in `security.reserved_slugs`
@@ -652,7 +652,7 @@ Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GE
 - **THEN** the response is `400` with `error` = `missing_manifest_signature`
 
 ### Requirement: A-31 Federation JWT leeway
-The clock-skew leeway applied to an upstream OIDC ID token's `exp` and `nbf` SHALL be configurable per identity provider as `federation.<idp>.leeway_seconds`, SHALL default to 60 seconds, and SHALL be capped at 300 seconds: a larger configured value SHALL be clamped to 300.
+The clock-skew leeway applied to an upstream OIDC ID token's `exp` and `nbf` SHALL be configurable per identity provider as `realms.<name>.federation.providers.<name>.leeway_seconds`, SHALL default to 60 seconds, and SHALL be capped at 300 seconds: a larger configured value SHALL be clamped to 300.
 
 #### Scenario: Default leeway
 - **WHEN** an upstream ID token expired 61 seconds ago and the connector sets no leeway
@@ -1387,4 +1387,63 @@ When no connection can make room, the server SHALL close the new connection, cou
 #### Scenario: Many new connections from one address
 - **WHEN** one address keeps opening connections
 - **THEN** no connection of another address is closed for them
+
+### Requirement: Backup-only token
+Besides the tokens that A-30 allows, `POST /admin/backup` SHALL accept a backup token whose SHA-256 `security.backup.tokens.<name>` holds.
+
+- **Reach.** A backup token SHALL open `POST /admin/backup` only. Every other route SHALL refuse it as an invalid credential. It covers every realm, or the realm that `?realm=` names. A request whose `X-Realm-ID` names a realm other than the system realm SHALL answer `403`.
+- **Lifetime.** A backup token SHALL have no end date. It SHALL end when a start or a reload loads a `hearth.yaml` without its hash, also when another part of that file cannot be applied. In a cluster this holds for each node by itself: a node SHALL take the token until that node loads the file. A file that is not loaded SHALL change nothing. A new token SHALL need no restart.
+- **Storage.** Hearth SHALL keep only the SHA-256, SHALL compare it in constant time, and SHALL NOT write the token or its hash to the store, to an archive or to the log.
+- **Creation.** `hearth backup token` SHALL make the token from 128 random bits or more and write it to a new file with mode `0600`. The configuration check SHALL refuse a value that is not a SHA-256. A backup token that stands anywhere in `hearth.yaml` SHALL NOT appear in an error, in the log, in the answer to a reload or in the console.
+- **Limits and records.** Each backup token SHALL have its own export quota (`security.backup.export_rate_limit`). Each call that is not refused SHALL emit the watermark of A-30 with the actor `backup_token:<name>`, before any data is produced.
+
+#### Scenario: A scheduled backup
+- **WHEN** a job calls `POST /admin/backup` with a configured backup token and no `X-Realm-ID`
+- **THEN** the response is an archive of every realm, and the audit log names the token
+
+#### Scenario: The token on another route
+- **WHEN** a request with a valid `X-Realm-ID` to `POST /admin/backup/restore` or to any other admin route carries a backup token
+- **THEN** the response is `401`
+
+#### Scenario: Revocation
+- **WHEN** the line of a token is taken out of `hearth.yaml` and the file is reloaded
+- **THEN** the next call with that token answers `401`
+
+### Requirement: Realm names in hearth.yaml
+Hearth SHALL refuse a file that declares a realm with a reserved name, or with a name in `security.reserved_slugs`, and SHALL name the realm.
+
+#### Scenario: A reserved realm name
+- **WHEN** `hearth.yaml` declares a realm named `login`
+- **THEN** `hearth config validate` and the start refuse the file, and nothing is written
+
+### Requirement: Refused returns from a provider are recorded
+Every return from an outside sign-in provider that Hearth refuses SHALL write one audit event with the reason and the client's address, also when Hearth refuses it before it reads the provider's answer. For SAML the event SHALL be `saml_login_failed`, for other providers `login_failed` with the method `federation`. A refusal by the realm's network list SHALL be recorded as that refusal, without the method `federation`. A request that carries none of the fields of a provider's answer (no `state`, no `SAMLResponse`) SHALL write no event. A fault of the server itself SHALL NOT be recorded as a refusal of the provider's answer.
+
+#### Scenario: A SAML answer arrives in another browser
+- **WHEN** a SAML answer arrives without the cookie of the browser that began the sign-in, and no connector accepts it as a portal entry
+- **THEN** the realm's audit log holds one `saml_login_failed` event with the reason `browser` and the client's address
+
+#### Scenario: The user cancels at the provider
+- **WHEN** a provider returns the user with the error `access_denied`
+- **THEN** the realm's audit log holds one `login_failed` event with the method `federation` and the reason `denied`
+
+#### Scenario: The provider refuses for another cause
+- **WHEN** a provider returns the user with another error, such as `invalid_scope`
+- **THEN** the realm's audit log holds one `login_failed` event with the method `federation` and the reason `provider_refused`
+
+### Requirement: Records of provider sign-ins are limited per realm
+A server SHALL record at most 600 begun provider sign-ins of a realm in 10 minutes, all providers together. The ones left out SHALL be counted, and the next recorded one SHALL hold their number in `not_recorded`. `saml_login_failed` events SHALL share the limit of failed sign-ins. The two limits SHALL be counted apart.
+
+#### Scenario: A flood of begun sign-ins
+- **WHEN** a realm has recorded 600 begun provider sign-ins in the current window
+- **THEN** a further begun sign-in works and writes no event
+- **AND** a failed sign-in is still recorded
+
+### Requirement: A provider sign-in that the realm or the account forbids returns to the login page
+A provider sign-in into a realm that is not active, or into a disabled account, SHALL be refused with a return to the login page. It SHALL NOT write a completed sign-in.
+
+#### Scenario: The realm is suspended
+- **WHEN** a provider confirms a user for a suspended realm
+- **THEN** the browser returns to the login page with an error and gets no session
+- **AND** the audit log holds a failed sign-in with the reason `realm_suspended` and no completed one
 
