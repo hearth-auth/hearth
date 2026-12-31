@@ -1,6 +1,7 @@
 pub(crate) mod admin_create;
 pub(crate) mod admin_token;
 pub(crate) mod alloc;
+pub(crate) mod app_create;
 pub(crate) mod args;
 pub(crate) mod backup;
 pub(crate) mod config_cmd;

@@ -65,6 +65,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "security.backup.export_rate_limit",
         "src/cli/serve/guards.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
     ),
+    key(
+        "security.backup.tokens",
+        "src/cli/serve/router.rs and src/cli/config_cmd.rs (BackupTokens), src/protocol/http/admin/backup.rs",
+    ),
     secret(
         "security.backup.verify_key",
         "src/cli/serve/guards.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
@@ -332,12 +336,19 @@ pub(crate) fn registered_paths() -> impl Iterator<Item = &'static str> {
     SECURITY_KEYS.iter().chain(AUTH_KEYS.iter()).map(|k| k.path)
 }
 
+const MAPS_WITH_OWN_NAMES: &[&str] = &["security.backup.tokens"];
+
 fn lookup_any(path: &str) -> Option<&'static SecurityKey> {
     lookup_in(SECURITY_KEYS, path).or_else(|| lookup_in(AUTH_KEYS, path))
 }
 
 fn lookup_in<'a>(registry: &'a [SecurityKey], path: &str) -> Option<&'a SecurityKey> {
-    registry.iter().find(|k| k.path == path)
+    registry.iter().find(|k| {
+        let rest = path.strip_prefix(k.path);
+        rest.is_some_and(|rest| {
+            rest.is_empty() || MAPS_WITH_OWN_NAMES.contains(&k.path) && rest.starts_with('.')
+        })
+    })
 }
 
 fn collect_leaves(prefix: &str, value: &serde_norway::Value, out: &mut Vec<(String, String)>) {

@@ -396,7 +396,7 @@ hearth realm delete <name> --url <url> --token-env <var>
 hearth realm rotate-signing-key <name> --grace-period <7d|0s> --url <url> --token-env <var>
 hearth realm move-users <source> --to <realm> [--without-organizations] [--skip-existing] --url <url> --token-env <var>
 hearth realm copy-users <source> --to <realm> [--without-organizations] [--skip-existing] --url <url> --token-env <var>
-hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token <admin-bearer-token>
+hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token-env <VAR> [--ca-cert <pem>]
 hearth migrate keycloak --file <export.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate auth0 --file <bundle.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate rotate-pepper --data-dir <path> --config <path> [--summary-only]
@@ -413,6 +413,7 @@ hearth backup verify  -i <archive>
 hearth backup inspect -i <archive>
 hearth backup sign    -i <archive> --key-file <key.pem> [-o <archive>]
 hearth backup keygen  -o <key.pem>
+hearth backup token   --name <name> -o <file>   # a token that only makes backups of a running server
 hearth rbac orphans list  [--realm <name|uuid>] [--data-dir <path>]
 hearth rbac orphans purge [--realm <name|uuid>] [--data-dir <path>] [--dry-run]
 hearth admin create --user <email> [--name <name>] [--data-dir <path>] [--config <hearth.yaml>]
@@ -433,7 +434,7 @@ Run `hearth <command> --help` for the authoritative flag list; the block above i
 - **`serve`** starts the HTTP(S) server. `--dev` implies a throwaway data directory, relaxed validation, and the bootstrap endpoint.
 - **`realm create`** creates no realm: it prints `{"realm_id": "<uuid>"}` with a random UUID on stdout. To create a realm, declare it under `realms:` in `hearth.yaml` and reload.
 - **`realm delete` / `rotate-signing-key` / `move-users` / `copy-users`** and **`cluster members`** call the admin API of the running server at `--url`. `--token-env` names the environment variable that holds a system-realm token (see `admin token` below). See [Config-Driven Data Migration](docs/guides/config-migration.md) and [Clustering](docs/guides/clustering.md).
-- **`app create`** registers an OAuth 2.0 client by POSTing to `/clients` on a running Hearth server. The server URL must be reachable over HTTP. `--token` is **mandatory** — client registration is a privileged operation, so pass an admin bearer token carrying `hearth.clients.admin` (or `hearth.admin`); in dev mode, the `access_token` from `POST /admin/bootstrap`.
+- **`app create`** registers an OAuth 2.0 client by POSTing to `/clients` on a running Hearth server. Client registration is a privileged operation: put an admin bearer token of the realm that carries `hearth.clients.admin` (or `hearth.admin`) in an environment variable and name the variable with `--token-env`. `--ca-cert` names the CA of a server certificate that the Mozilla root CAs do not cover. A failure is printed on stderr with exit code 1.
 - **`migrate keycloak` / `migrate auth0`** import a realm export directly into the embedded store. Both operate on the data directory offline (no running server needed) — see [Migrating from Keycloak or Auth0](#migrating-from-keycloak-or-auth0).
 - **`config validate`** parses the YAML and validates every realm's permission registry without starting the server; exits 1 on any error. It passes with a warning when `HEARTH_MASTER_KEY` is not set, but `serve` refuses to start a production data directory without it.
 - **`admin create`** creates an operator-console account and prints a link to set its password: the way back in when no operator is left. See [Disaster Recovery](docs/guides/disaster-recovery.md).

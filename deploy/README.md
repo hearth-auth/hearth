@@ -157,8 +157,8 @@ sudo install -m 755 hearth /usr/local/bin/hearth
 sudo useradd --system --no-create-home --shell /usr/sbin/nologin hearth
 
 # 3. Create directories
-sudo mkdir -p /var/lib/hearth /etc/hearth
-sudo chown -R hearth:hearth /var/lib/hearth /etc/hearth
+#    Only the hearth user may read them.
+sudo install -d -m 0700 -o hearth -g hearth /var/lib/hearth /etc/hearth
 
 # 4. Install the config, then edit it: production start-up needs an HTTPS
 #    posture (see TLS below, or trust_forwarded_proto + trusted_proxies behind

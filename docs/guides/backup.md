@@ -791,6 +791,21 @@ hearth backup sign --input <archive> --key-file <key.pem> [--output <archive>]
 
 ---
 
+### `hearth backup token`
+
+Creates a token that can only make backups of a running server, through
+`POST /admin/backup`. Writes it to a new file (mode `0600`; refuses to overwrite an
+existing file) and prints the lines to add under `security.backup.tokens`. Talks to no
+server. See [Scheduled backups](#scheduled-backups).
+
+```
+hearth backup token --name <name> --output <file>
+```
+
+**Exit codes:** `0` written · `2` error (bad name, or the file cannot be created).
+
+---
+
 ### `hearth backup keygen`
 
 Generates an Ed25519 key pair for signing archives. Writes the private key
@@ -957,30 +972,48 @@ moment of one backup. There is no WAL archiving and no incremental backup.
 > only — a stopped node, or a copy of one.
 
 To back up a **live** server, use the admin HTTP endpoint, which runs inside the
-server process and needs no lock:
+server process and needs no lock. Give the job a token that can only make backups:
 
 ```bash
-read -rs HEARTH_ADMIN_TOKEN   # paste the token from the console page API Tokens
-curl -fsS -X POST \
-  -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
-  -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-  "https://auth.example.com/admin/backup" \
-  -o /backups/hearth-$(date +%FT%H).hearth-backup
+sudo hearth backup token --name nightly --output /etc/hearth/backup-token
 ```
 
-:::warning An unattended job cannot use this endpoint
-It needs a [system-realm token](./clustering.md#system-realm-tokens). Such a token lives for at
-most 60 minutes, and a person must create it with a password and a second factor. So a cron job
-cannot keep a valid one. For a schedule without a person, use the CLI with a short stop of the
-server (below).
-:::
+The command writes the token to a file that only its owner can read, and prints
+the lines for `hearth.yaml`. They hold a hash of the token, not the token:
 
-The endpoint requires the `hearth.export` capability in addition to an admin
-permission — `hearth.admin` itself for a system-realm caller, whose export
-covers every realm — and is rate-limited to **10 calls per hour per user**, which
-caps how often you can call it. The server encrypts the archive with the
-`HEARTH_BACKUP_PASSPHRASE` from its own environment, and answers `503` when that
-variable is not set.
+```yaml
+security:
+  backup:
+    tokens:
+      nightly: "0000000000000000000000000000000000000000000000000000000000000000"
+```
+
+Add them on every node, run `hearth config reload` on every node, and let a job call a script like this.
+It runs as `root`, who owns the file. `printf` hands the token to `curl` outside the command
+line, where other users of the host could read it:
+
+```bash
+#!/bin/sh
+# /usr/local/sbin/hearth-backup, with this line in /etc/cron.d/hearth-backup:
+# 0 * * * * root /usr/local/sbin/hearth-backup >> /var/log/hearth/backup.log 2>&1
+printf 'header = "Authorization: Bearer %s"' "$(cat /etc/hearth/backup-token)" |
+  curl -fsS -X POST --config - "http://127.0.0.1:8420/admin/backup" \
+    -o "/backups/hearth-$(date +%FT%H).hearth-backup"
+```
+
+The token has no end date, so the job does not need a new one. It opens this one
+endpoint: it cannot restore a backup, read a user or change a setting. The archive that
+it makes holds every realm and is encrypted with the server's
+`HEARTH_BACKUP_PASSPHRASE`, so whoever steals the token still needs the passphrase
+to read a backup. Keep the two in different places. To revoke the token, remove its line from
+`hearth.yaml` on every node and run `hearth config reload` on every node. The token is revoked
+on a node only when its reload answers `hearth.yaml is applied`. A file with an error is not
+loaded: the old settings stay, and the token keeps working. The audit log names it as `backup_token:nightly`.
+
+An administrator's token works too. It needs the `hearth.export` permission in addition to
+an admin permission: `hearth.admin` itself for a system-realm caller, whose export covers
+every realm. Either way the endpoint allows **10 calls per hour** for each user and for each
+backup token, which caps how tight a cadence you can schedule.
 
 The server holds no signing key, so these archives are **unsigned**, and a
 production restore refuses them until they are signed. Sign each one on the
@@ -1039,9 +1072,8 @@ STAGE=$(mktemp -d) || exit 1
 trap 'rm -rf "$STAGE"' EXIT
 ARCHIVE="$STAGE/hearth-$(date +%F-%H%M%S).hearth-backup"
 
-curl -fsS -X POST -H "Authorization: Bearer $HEARTH_ADMIN_TOKEN" \
-  -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-  "https://auth.example.com/admin/backup" -o "$ARCHIVE" \
+printf 'header = "Authorization: Bearer %s"' "$(cat /etc/hearth/backup-token)" \
+  | curl -fsS -X POST --config - "http://127.0.0.1:8420/admin/backup" -o "$ARCHIVE" \
   && hearth backup verify --input "$ARCHIVE" \
   && hearth backup sign --input "$ARCHIVE" \
        --key-file /etc/hearth/backup-signing.pem \

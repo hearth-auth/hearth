@@ -163,6 +163,8 @@ security:
   backup:
     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"   # base64url Ed25519 public key
     export_rate_limit: 5                    # backup exports per hour per admin
+    tokens:                                 # tokens that only make backups
+      nightly: "0000000000000000000000000000000000000000000000000000000000000000"
 
   rate_limiting:
     login_per_ip:

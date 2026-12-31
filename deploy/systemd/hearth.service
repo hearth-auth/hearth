@@ -32,6 +32,9 @@ WorkingDirectory=/var/lib/hearth
 # start with a message naming the missing key.
 EnvironmentFile=-/etc/hearth/hearth.env
 ExecStart=/usr/local/bin/hearth serve -c /etc/hearth/hearth.yaml
+# `systemctl reload hearth` applies a changed hearth.yaml. The journal says whether
+# it was applied; `hearth config reload` says it on the terminal.
+ExecReload=/bin/kill -HUP $MAINPID
 
 # Restart policy — restart on any unexpected exit (crashes, OOMs, etc.),
 # but not when systemd stops the service intentionally (e.g. systemctl stop).
@@ -85,8 +88,12 @@ ProtectClock=true
 # Isolate the hostname/domainname namespace.
 ProtectHostname=true
 
-# Block access to /proc/<pid> entries of other processes.
-ProcSubset=pid
+# Hide the /proc/<pid> entries of other users' processes. Not ProcSubset=pid: it
+# hides /proc/meminfo too, and Hearth reads it to size its in-memory cache.
+ProtectProc=invisible
+
+# Files that Hearth creates are for its own user only.
+UMask=0077
 
 # Restrict the set of address families the process can use.
 # AF_INET + AF_INET6 for HTTP; AF_UNIX for local sockets (e.g. admin API).

@@ -76,11 +76,11 @@ yourself about to break one, stop and escalate before continuing.
 
 ### Failure shape
 
-On startup, Hearth opens every SST file in the data directory, decrypts it and
-verifies its contents. A damaged file stops the start with:
+On startup, Hearth opens every SST file in the data directory and verifies the
+CRC32 of its decrypted contents. Damage stops the start with an error that names the file, such as:
 
 ```
-ERROR hearth: error: storage error: cryptographic operation failed: data decryption failed — wrong DEK or corrupted data
+error: cryptographic error: SST file 000042.sst cannot be read: a block is damaged, or was written with another key
 ```
 
 This usually indicates one of:
@@ -101,17 +101,8 @@ This usually indicates one of:
    cp -a /var/lib/hearth/data /var/lib/hearth/data.pre-recovery.$(date +%s)
    ```
 
-2. **Identify the affected SST.** The error does not name the file. List the
-   files by running:
-
-   ```bash
-   ls -la /var/lib/hearth/data/*.sst
-   # Compare mtimes against the time the error first appeared
-   ```
-
-   When in doubt, cross-reference each SST file's mtime against the
-   timestamp the error first appeared in your logs — the last file written
-   before the crash is typically the torn one.
+2. **Identify the affected SST.** The error names it. It is in the data
+   directory, for example `/var/lib/hearth/data/000042.sst`.
 
 3. **Restore the affected SST from backup.** Hearth SSTs are immutable
    once written, so the bytes in your last `.hearth-backup` archive are
