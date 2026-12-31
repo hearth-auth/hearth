@@ -1145,7 +1145,7 @@ fn importable_hash_accepts_each_algorithm_at_the_import_limit() {
     for hash in [
         argon2_hash_of_cost(19_456, 16, 1),
         argon2_hash_of_cost(65_536, 4, 4),
-        argon2_hash_of_cost(311_296, 1, 1),
+        argon2_hash_of_cost(155_648, 2, 1),
         argon2_hash_of_cost(4_864, 64, 16),
         bcrypt_hash_of_cost(13),
         scrypt_hash_of_cost(17, 8, 1),
@@ -1166,8 +1166,8 @@ fn importable_hash_refuses_each_algorithm_just_above_the_import_limit() {
             ["m=19456, t=17", "limit of 311296"],
         ),
         (
-            argon2_hash_of_cost(311_297, 1, 1),
-            ["m=311297, t=1", "limit of 311296"],
+            argon2_hash_of_cost(155_649, 1, 1),
+            ["memory m=155649 KiB", "limit of 155648"],
         ),
         (
             argon2_hash_of_cost(1_048_576, 64, 16),
@@ -1176,6 +1176,10 @@ fn importable_hash_refuses_each_algorithm_just_above_the_import_limit() {
         (
             argon2_hash_of_cost(19_456, 2, 17),
             ["argon2 parameter p=17", "(16)"],
+        ),
+        (
+            argon2_hash_of_cost(19_456, 2, u32::MAX),
+            ["argon2 parameter p=4294967295", "(16)"],
         ),
         (
             bcrypt_hash_of_cost(14),
@@ -1199,7 +1203,15 @@ fn importable_hash_refuses_each_algorithm_just_above_the_import_limit() {
         ),
         (
             pbkdf2_hash_of_cost(1_000, 48_000),
-            ["48000-byte digest", "limit of 1200000"],
+            ["digest of 48000 bytes", "limit of 64"],
+        ),
+        (
+            pbkdf2_hash_of_cost(1, 65),
+            ["digest of 65 bytes", "limit of 64"],
+        ),
+        (
+            build_pbkdf2_phc(b"import-pw", 1, &[7; 65]),
+            ["salt of 65 bytes", "limit of 64"],
         ),
     ] {
         let short = &hash[..40];
@@ -1219,24 +1231,46 @@ fn importable_hash_refuses_each_algorithm_just_above_the_import_limit() {
 
 #[test]
 fn importable_hash_accepts_argon2_up_to_a_higher_configured_cost() {
-    let configured = CredentialConfig {
-        memory_cost_kib: 131_072,
-        time_cost: 4,
-        ..CredentialConfig::default()
-    };
-    for (memory_kib, time, accepted) in [
-        (131_072, 4, true),
-        (131_072, 5, false),
-        (131_073, 4, false),
-        (311_296, 1, true),
-        (311_297, 1, false),
+    for (configured, memory_kib, time, accepted) in [
+        ((131_072, 4), 131_072, 4, true),
+        ((131_072, 4), 131_072, 5, false),
+        ((131_072, 4), 155_648, 3, true),
+        ((131_072, 4), 155_649, 1, false),
+        ((262_144, 1), 262_144, 1, true),
+        ((262_144, 1), 262_145, 1, false),
     ] {
         let hash = argon2_hash_of_cost(memory_kib, time, 1);
-        let answer = check_importable_hash(&hash, &configured);
+        let config = CredentialConfig {
+            memory_cost_kib: configured.0,
+            time_cost: configured.1,
+            ..CredentialConfig::default()
+        };
+        let answer = check_importable_hash(&hash, &config);
         assert_eq!(
             answer.is_ok(),
             accepted,
-            "m={memory_kib} t={time}: {answer:?}"
+            "m={memory_kib} t={time} for {configured:?}: {answer:?}"
         );
+    }
+}
+
+#[test]
+fn pbkdf2_sign_in_bounds_the_salt_the_digest_and_their_rounds() {
+    let pw = CleartextPassword::from_string("import-pw".to_string());
+    let long_salt = build_pbkdf2_phc(b"import-pw", 1, &[7; 1024]);
+    assert!(verify_hash(&pw, &long_salt).expect("a salt of 1024 bytes verifies"));
+    let long_digest = verify_hash(&pw, &pbkdf2_hash_of_cost(1, 1024));
+    assert!(!long_digest.expect("a digest of 1024 bytes is checked"));
+
+    for (hash, reason) in [
+        (
+            build_pbkdf2_phc(b"import-pw", 1, &[7; 1025]),
+            "salt of 1025 bytes",
+        ),
+        (pbkdf2_hash_of_cost(1, 1025), "digest of 1025 bytes"),
+        (pbkdf2_hash_of_cost(1_400_000, 65), "4200000 rounds"),
+    ] {
+        let err = verify_hash(&pw, &hash).expect_err(reason).to_string();
+        assert!(err.contains(reason), "no '{reason}' in: {err}");
     }
 }

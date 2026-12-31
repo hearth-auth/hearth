@@ -458,20 +458,26 @@ fn an_imported_password_with_an_impossible_date_still_gets_too_old() {
     assert!(expired(&future));
 }
 
+fn request_with_hash(email: &str, phc_string: &str) -> ImportUserRequest {
+    ImportUserRequest {
+        credential: Some(crate::identity::RawCredential {
+            phc_string: phc_string.to_string(),
+            created_at_micros: None,
+            pepper_version: None,
+        }),
+        ..import_request(email)
+    }
+}
+
 #[test]
 fn a_restore_keeps_a_password_hash_above_the_import_limit() {
     let (_dir, engine, _storage, _audit) = durable_engine();
     let realm = create_test_realm(&engine);
-    let mut request = import_request("costly@example.com");
     let hash = format!(
         "$argon2id$v=19$m=1048576,t=64,p=16$c2FsdHNhbHQ${}",
         "A".repeat(43)
     );
-    request.credential = Some(crate::identity::RawCredential {
-        phc_string: hash,
-        created_at_micros: None,
-        pepper_version: None,
-    });
+    let request = request_with_hash("costly@example.com", &hash);
 
     let live = engine.import_users(&realm, std::slice::from_ref(&request), &import_context());
     let refused = live[0].as_ref().map(|_| ()).map_err(ToString::to_string);
@@ -486,7 +492,45 @@ fn a_restore_keeps_a_password_hash_above_the_import_limit() {
 
     let restored = engine.restore_users(&realm, std::slice::from_ref(&request));
     let user = restored[0].as_ref().expect("a restore loses no user");
-    assert!(engine
-        .has_password_credential(&realm, user.id())
-        .expect("credential lookup"));
+    let mut stored = Vec::new();
+    engine
+        .export_all_credentials(&realm, &mut |credential| {
+            stored.push((credential.user_id, credential.phc_string));
+            std::ops::ControlFlow::Continue(())
+        })
+        .expect("read the credentials");
+    assert_eq!(stored, [(user.id().clone(), hash)]);
+}
+
+#[test]
+fn a_stored_password_hash_above_the_import_limit_still_signs_in() {
+    use base64::engine::general_purpose::STANDARD_NO_PAD;
+    let (_dir, engine, _storage, _audit) = durable_engine();
+    let realm = create_test_realm(&engine);
+    let mut digest = [0_u8; 128];
+    pbkdf2::pbkdf2::<hmac::Hmac<sha2::Sha256>>(
+        b"Stored-Pass-1",
+        b"stored-salt",
+        1_000,
+        &mut digest,
+    )
+    .expect("pbkdf2");
+    let hash = format!(
+        "$pbkdf2-sha256$i=1000${}${}",
+        STANDARD_NO_PAD.encode(b"stored-salt"),
+        STANDARD_NO_PAD.encode(digest)
+    );
+    let request = request_with_hash("stored@example.com", &hash);
+    let live = engine.import_users(&realm, std::slice::from_ref(&request), &import_context());
+    let refused = live[0].as_ref().map(|_| ()).map_err(ToString::to_string);
+    let refused = refused.expect_err("a live import has a limit");
+    assert!(refused.contains("above the import limit"), "{refused}");
+
+    let restored = engine.restore_users(&realm, std::slice::from_ref(&request));
+    let user = restored[0].as_ref().expect("a restore loses no user");
+    for (password, matches) in [("Wrong-Pass-1", false), ("Stored-Pass-1", true)] {
+        let password = CleartextPassword::from_string(password.to_string());
+        let answer = engine.verify_password(&realm, user.id(), &password);
+        assert_eq!(answer.expect("verify"), matches);
+    }
 }

@@ -161,41 +161,103 @@ fn an_import_leaves_out_a_password_hash_above_the_import_limit() {
             "custom_password_hash": {"algorithm": "argon2", "hash": {"value": argon2}}}],
     });
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("hearth.yaml");
-    std::fs::write(
-        &config,
-        "auth:\n  password_memory_cost: 131072\n  password_time_cost: 4\n",
-    )
-    .expect("write config");
+    let global = "auth:\n  password_memory_cost: 131072\n  password_time_cost: 4\n";
+    let of_realm =
+        "realms:\n  acme:\n    password_memory_cost: 131072\n    password_time_cost: 4\n";
+    let of_other =
+        "realms:\n  other:\n    password_memory_cost: 131072\n    password_time_cost: 4\n";
 
-    for (source, export, with_config, left_out) in [
-        ("keycloak", &keycloak, false, true),
-        ("auth0", &auth0, false, true),
-        ("auth0", &auth0, true, false),
-    ] {
-        let file = temp.path().join("export.json");
-        std::fs::write(&file, export.to_string()).expect("write export");
-        let mut run = command(source, &file, &temp.path().join("data"));
-        run.arg("--dry-run");
-        if with_config {
-            run.arg("--config").arg(&config);
-        }
-        let output = run.output().expect("run hearth");
-        let text = String::from_utf8_lossy(&output.stdout).into_owned()
-            + &String::from_utf8_lossy(&output.stderr);
-        assert!(output.status.success(), "{source}: {text}");
-        let line = text
-            .lines()
-            .find(|line| line.contains("credential skipped"));
-        assert_eq!(line.is_some(), left_out, "{source}, {with_config}: {text}");
-        if let Some(line) = line {
+    for (case, (source, export, config, left_out)) in [
+        ("keycloak", &keycloak, None, true),
+        ("auth0", &auth0, None, true),
+        ("auth0", &auth0, Some(of_other), true),
+        ("auth0", &auth0, Some(global), false),
+        ("auth0", &auth0, Some(of_realm), false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for dry_run in [true, false] {
+            let data_dir = temp.path().join(format!("data-{case}"));
+            let text = import_one_user(source, export, &data_dir, config, dry_run);
+            let line = text
+                .lines()
+                .find(|line| line.contains("credential skipped"));
+            assert_eq!(line.is_some(), left_out, "case {case}: {text}");
             for part in [
                 "alice@acme.test",
                 "above the import limit",
                 "password email",
             ] {
-                assert!(line.contains(part), "{source}: no '{part}' in: {line}");
+                let named = line.is_none_or(|line| line.contains(part));
+                assert!(named, "case {case}: no '{part}' in: {text}");
             }
+            assert_eq!(data_dir.exists(), !dry_run, "case {case}");
         }
+    }
+}
+
+fn import_one_user(
+    source: &str,
+    export: &serde_json::Value,
+    data_dir: &Path,
+    config: Option<&str>,
+    dry_run: bool,
+) -> String {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = temp.path().join("export.json");
+    std::fs::write(&file, export.to_string()).expect("write export");
+    let mut run = command(source, &file, data_dir);
+    if dry_run {
+        run.arg("--dry-run");
+    }
+    if let Some(yaml) = config {
+        let path = temp.path().join("hearth.yaml");
+        std::fs::write(&path, yaml).expect("write config");
+        run.arg("--config").arg(path);
+    }
+    let output = run.output().expect("run hearth");
+    let text = String::from_utf8_lossy(&output.stdout).into_owned()
+        + &String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{source}: {text}");
+    text
+}
+
+#[test]
+fn an_import_refuses_a_config_with_an_invalid_password_cost() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let file = temp.path().join("export.json");
+    std::fs::write(&file, r#"{"tenant": {"name": "acme"}}"#).expect("write export");
+    let config = temp.path().join("hearth.yaml");
+    for (yaml, setting) in [
+        (
+            "auth:\n  password_time_cost: 0\n",
+            "auth.password_time_cost",
+        ),
+        (
+            "auth:\n  password_memory_cost: 2097152\n",
+            "auth.password_memory_cost",
+        ),
+        (
+            "realms:\n  acme:\n    password_memory_cost: 1024\n",
+            "realms.acme.password_memory_cost",
+        ),
+        (
+            "dev_mode: true\nrealms:\n  acme:\n    password_memory_cost: 1\n",
+            "password_memory_cost",
+        ),
+    ] {
+        std::fs::write(&config, yaml).expect("write config");
+        let data_dir = temp.path().join("data");
+        let output = command("auth0", &file, &data_dir)
+            .arg("--config")
+            .arg(&config)
+            .output()
+            .expect("run hearth");
+        let text = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(1), "{yaml}: {text}");
+        assert!(text.contains(setting), "{yaml}: {text}");
+        assert!(!text.contains("panicked"), "{yaml}: {text}");
+        assert!(!data_dir.exists(), "{yaml}: nothing may be written");
     }
 }
