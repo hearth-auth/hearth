@@ -602,7 +602,8 @@ fn undocumented_tree(path: &str) -> bool {
 
 async fn served_routes(app: &axum::Router, realm: &str) -> BTreeSet<Route> {
     let mut routes = BTreeSet::new();
-    for (path, client) in router_paths(app).into_iter().zip(0x7f00_0001_u32..) {
+    let paths = router_paths(app);
+    for (path, client) in paths.clone().into_iter().zip(0x7f00_0001_u32..) {
         if undocumented_tree(&path) {
             continue;
         }
@@ -614,7 +615,9 @@ async fn served_routes(app: &axum::Router, realm: &str) -> BTreeSet<Route> {
             .body(Body::empty())
             .expect("request");
         let resp = app.clone().oneshot(probe).await.expect("oneshot");
-        if ["/", "/admin"].contains(&path.as_str()) && resp.status().as_u16() == 404 {
+        let below = format!("{}/", path.trim_end_matches('/'));
+        let is_a_tree = paths.iter().any(|p| *p != path && p.starts_with(&below));
+        if is_a_tree && resp.status().as_u16() == 404 {
             continue;
         }
         assert_eq!(resp.status().as_u16(), 405, "TRACE {path}");
