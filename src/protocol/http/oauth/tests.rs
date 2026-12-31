@@ -131,3 +131,20 @@ fn resolve_client_credentials_checks_the_body_secret_against_basic() {
         assert_eq!(err.status(), StatusCode::BAD_REQUEST, "wrong = {wrong}");
     }
 }
+
+#[test]
+fn an_administrator_may_write_the_permission_mode_in_lower_case() {
+    for (written, stored) in [
+        ("decision", "Decision"),
+        ("INTROSPECTION", "Introspection"),
+        ("embedded", "Embedded"),
+    ] {
+        let request = admin_registration_request(serde_json::json!({
+            "client_name": "App",
+            "redirect_uris": ["https://app.example.com/cb"],
+            "access_token_authorization": written,
+        }));
+        let mode = request.map(|r| format!("{:?}", r.access_token_authorization));
+        assert_eq!(mode.ok().as_deref(), Some(stored), "{written}");
+    }
+}

@@ -292,6 +292,50 @@ async fn an_imported_application_is_third_party_unless_the_bundle_says_first_par
 }
 
 #[tokio::test]
+async fn an_application_keeps_the_exact_callbacks_and_the_report_names_the_others() {
+    let (identity, authz, _temp) = build_engines();
+    let mut bundle: serde_json::Value =
+        serde_json::from_slice(&build_bundle_bytes()).expect("fixture json");
+    bundle["clients"] = serde_json::json!([
+        {"client_id": "a", "name": "shop", "app_type": "spa",
+         "callbacks": ["https://shop.acme.test/cb", "https://*.acme.test/cb"]},
+        {"client_id": "b", "name": "bare", "app_type": "spa", "callbacks": []},
+        {"client_id": "c", "name": "job", "app_type": "non_interactive",
+         "client_secret": "s3cret-value", "grant_types": ["client_credentials"]}
+    ]);
+    let bundle = Auth0Importer::parse(bundle.to_string().as_bytes()).expect("parse bundle");
+
+    let report = Auth0Importer::new(Arc::clone(&identity), authz)
+        .import_bundle(&bundle, None)
+        .expect("import");
+
+    assert_eq!(
+        (report.clients_imported, report.failures),
+        (3, 0),
+        "{report:?}"
+    );
+    let realm = report.realm_id.clone().expect("realm");
+    let shop = identity
+        .get_client(&realm, &report.applications[0].client_id)
+        .expect("read")
+        .expect("client");
+    assert_eq!(shop.redirect_uris(), ["https://shop.acme.test/cb"]);
+    for (parts, expected) in [
+        (["'shop'", "'https://*.acme.test/cb'"], true),
+        (["'shop'", "has no redirect URI"], false),
+        (["'bare'", "has no redirect URI"], true),
+        (["'job'", "has no redirect URI"], false),
+    ] {
+        let found = |w: &String| parts.iter().all(|part| w.contains(part));
+        assert_eq!(
+            report.warnings.iter().any(found),
+            expected,
+            "{parts:?}: {report:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn unsupported_password_algorithm_imports_user_without_credential() {
     let (identity, authz, _tmp) = build_engines();
     let importer = Auth0Importer::new(Arc::clone(&identity), Arc::clone(&authz));

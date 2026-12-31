@@ -2289,6 +2289,7 @@ fn only_an_account_that_was_never_active_is_joined_without_asking() {
             status: UserStatus::PendingVerification,
             external_id: None,
             reuse_reserved_email: false,
+            audit: None,
         };
         let user = rig.identity.create_scim_user(&rig.realm_id, &request);
         let user = user.expect("a waiting account").id().clone();

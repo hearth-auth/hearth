@@ -92,6 +92,11 @@ pub(super) struct InvitationAccepted {
 }
 
 #[derive(Serialize)]
+pub(super) struct OfOrganization {
+    pub org_id: String,
+}
+
+#[derive(Serialize)]
 pub(super) struct InvitationRole {
     pub org_id: String,
     pub role: String,
