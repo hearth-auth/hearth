@@ -44,34 +44,18 @@
         {% endif %}
       </dd>
     </div>
+    {% for (label, value) in idp.addresses %}
     <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Issuer</dt>
-      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ idp.issuer }}</code></dd>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">{{ label }}</dt>
+      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ value }}</code></dd>
     </div>
+    {% endfor %}
+    {% for (label, value) in idp.settings %}
     <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Authorization endpoint</dt>
-      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ idp.authorization_endpoint }}</code></dd>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">{{ label }}</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary">{{ value }}</dd>
     </div>
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Token endpoint</dt>
-      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ idp.token_endpoint }}</code></dd>
-    </div>
-    {% if !idp.userinfo_endpoint.is_empty() %}
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">UserInfo endpoint</dt>
-      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ idp.userinfo_endpoint }}</code></dd>
-    </div>
-    {% endif %}
-    {% if !idp.jwks_uri.is_empty() %}
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">JWKS URI</dt>
-      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ idp.jwks_uri }}</code></dd>
-    </div>
-    {% endif %}
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Client ID</dt>
-      <dd class="mt-1"><code class="rounded-sm bg-ht-bg-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ idp.client_id }}</code></dd>
-    </div>
+    {% endfor %}
     {% if !idp.scopes.is_empty() %}
     <div>
       <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Scopes</dt>
@@ -85,9 +69,12 @@
   </dl>
 </div>
 
-{% if let Some(url) = callback_url %}
-<div class="mt-6 rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-  <p class="text-xs text-ht-content-muted">{% if idp.kind == "saml" %}ACS URL{% else %}Callback URL{% endif %} for this provider: <code class="font-mono">{{ url }}</code></p>
+{% if !setup.is_empty() %}
+<div class="mt-6 space-y-2 rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
+  <h2 class="text-sm font-medium text-ht-content-primary">Enter at the provider</h2>
+  {% for (label, value) in setup %}
+  <p class="text-xs text-ht-content-muted">{{ label }}: <code class="font-mono">{{ value }}</code></p>
+  {% endfor %}
 </div>
 {% endif %}
 {% endblock %}

@@ -183,8 +183,11 @@ pub enum IdentityError {
     FederationInvalidState,
     #[error("federation upstream error ({provider}): {reason}")]
     FederationUpstreamError { provider: String, reason: String },
-    #[error("federation token verification failed")]
-    FederationTokenVerificationFailed,
+    #[error("federation token verification failed ({reason}): {detail}")]
+    FederationTokenVerificationFailed {
+        reason: &'static str,
+        detail: String,
+    },
     #[error("federation IdP-mixup: iss parameter mismatch")]
     FederationIdpMixup,
     #[error("upstream email is not verified")]

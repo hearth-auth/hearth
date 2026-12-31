@@ -437,10 +437,12 @@ fn display_federation_variants() {
         }
     )
     .contains("google"));
-    assert!(
-        format!("{}", IdentityError::FederationTokenVerificationFailed)
-            .contains("token verification failed")
-    );
+    assert!(IdentityError::FederationTokenVerificationFailed {
+        reason: "issuer",
+        detail: "other".to_string(),
+    }
+    .to_string()
+    .contains("token verification failed (issuer): other"));
     assert!(
         format!("{}", IdentityError::FederationEmailNotVerified).contains("email is not verified")
     );
@@ -466,9 +468,12 @@ fn federation_errors_have_no_source() {
     })
     .source()
     .is_none());
-    assert!(IdentityError::FederationTokenVerificationFailed
-        .source()
-        .is_none());
+    assert!(IdentityError::FederationTokenVerificationFailed {
+        reason: "issuer",
+        detail: String::new(),
+    }
+    .source()
+    .is_none());
     assert!(IdentityError::FederationEmailNotVerified.source().is_none());
     assert!((IdentityError::FederationLinkConfirmationRequired {
         ticket: "t".to_string()

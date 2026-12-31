@@ -215,6 +215,17 @@ pub fn validate_idp_certificate_bundle(pem: &str) -> Result<usize, IdentityError
     Ok(total)
 }
 
+#[must_use]
+pub fn certificate_ends(pem: &str) -> Vec<String> {
+    let end = |block: &String| {
+        let der = decode_pem(block)?;
+        let (_, certificate) = x509_parser::parse_x509_certificate(&der).ok()?;
+        let end = certificate.validity().not_after.to_datetime();
+        Some(end.date().to_string())
+    };
+    split_pem_certificates(pem).iter().filter_map(end).collect()
+}
+
 const EXPIRY_NOTICE_SECS: i64 = 30 * 86_400;
 
 #[must_use]
