@@ -89,6 +89,13 @@ pub trait RbacRecordEngine: Send + Sync {
         overwrite: bool,
     ) -> Result<ImportOutcome, RbacError>;
 
+    fn preview_records(
+        &self,
+        realm_id: &RealmId,
+        records: RbacImportRecords<'_>,
+        overwrite: bool,
+    ) -> Vec<Result<ImportOutcome, RbacError>>;
+
     fn import_records(
         &self,
         realm_id: &RealmId,

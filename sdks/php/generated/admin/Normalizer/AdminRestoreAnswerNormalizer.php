@@ -96,6 +96,18 @@ class AdminRestoreAnswerNormalizer implements DenormalizerInterface, NormalizerI
             $object->setErrors(null);
             unset($data['errors']);
         }
+        if (\array_key_exists('errors_not_listed', $data) && $data['errors_not_listed'] !== null) {
+            $values_4 = [];
+            foreach ($data['errors_not_listed'] as $value_4) {
+                $values_4[] = $this->denormalizer->denormalize($value_4, \Hearth\Generated\Admin\Model\AdminRestoreAnswerErrorsNotListedItem::class, 'json', $context);
+            }
+            $object->setErrorsNotListed($values_4);
+            unset($data['errors_not_listed']);
+        }
+        elseif (\array_key_exists('errors_not_listed', $data) && $data['errors_not_listed'] === null) {
+            $object->setErrorsNotListed(null);
+            unset($data['errors_not_listed']);
+        }
         if (\array_key_exists('dry_run', $data) && $data['dry_run'] !== null) {
             $object->setDryRun($data['dry_run']);
             unset($data['dry_run']);
@@ -104,9 +116,9 @@ class AdminRestoreAnswerNormalizer implements DenormalizerInterface, NormalizerI
             $object->setDryRun(null);
             unset($data['dry_run']);
         }
-        foreach ($data as $key_2 => $value_4) {
+        foreach ($data as $key_2 => $value_5) {
             if (preg_match('/.*/', (string) $key_2)) {
-                $object[$key_2] = $value_4;
+                $object[$key_2] = $value_5;
             }
         }
         return $object;
@@ -135,10 +147,15 @@ class AdminRestoreAnswerNormalizer implements DenormalizerInterface, NormalizerI
             $values_3[] = $value_3 === null ? null : new \Hearth\Generated\Admin\Runtime\JsonObject($this->normalizer->normalize($value_3, 'json', $context));
         }
         $dataArray['errors'] = $values_3;
+        $values_4 = [];
+        foreach ($data->getErrorsNotListed() as $value_4) {
+            $values_4[] = $value_4 === null ? null : new \Hearth\Generated\Admin\Runtime\JsonObject($this->normalizer->normalize($value_4, 'json', $context));
+        }
+        $dataArray['errors_not_listed'] = $values_4;
         $dataArray['dry_run'] = $data->getDryRun();
-        foreach ($data->additionalPropertyEntries() as $key_2 => $value_4) {
+        foreach ($data->additionalPropertyEntries() as $key_2 => $value_5) {
             if (preg_match('/.*/', (string) $key_2)) {
-                $dataArray[$key_2] = $value_4;
+                $dataArray[$key_2] = $value_5;
             }
         }
         return $dataArray;

@@ -1,6 +1,8 @@
 use super::*;
 
 use crate::core::AgentId;
+use crate::identity::clock_guard::ClockGuard;
+use crate::identity::realm_rounds::sweep_all_approvals;
 use crate::identity::{
     AgentOwner, ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, CreateAgentRequest,
     CreateApprovalRequestInput, RegisterProtectedResourceRequest,
@@ -220,6 +222,54 @@ fn the_cleanup_removes_index_rows_of_requests_that_do_not_wait() {
     assert!(has(&keys::encode_approval_request_pending(&waiting)));
     assert!(!has(&keys::encode_approval_request_pending(&ended)));
     assert!(!has(&outbox));
+}
+
+#[test]
+fn a_waiting_request_is_listed_again_after_a_clock_ahead_is_corrected() {
+    const DAY: i64 = 86_400 * 1_000_000;
+    let (_dir, engine, clock, audit) = setup_engine_with_audit();
+    let engine = Arc::new(engine);
+    let realm = create_test_realm(&engine);
+    let user = deployer(&engine, &realm);
+    let request = CreateAgentRequest {
+        display_name: "agent".to_string(),
+        description: None,
+        owner: AgentOwner::User(user.clone()),
+        capabilities: vec![],
+        max_delegation_depth: 1,
+        endpoint_url: None,
+    };
+    let agent = engine.create_agent(&realm, &request, None).expect("agent");
+    let now = clock.now().as_micros() / 1_000_000;
+    let claims = delegated_claims(&realm, &user, agent.id(), now);
+    let input = CreateApprovalRequestInput {
+        call: deploy_call(),
+        context: None,
+        expires_in_secs: None,
+    };
+    let asked = engine.create_approval_request(&realm, &claims, &input);
+    let id = asked.expect("approval request").request_id;
+    let guard = ClockGuard::new(
+        Arc::clone(&engine.storage),
+        Arc::clone(&engine) as Arc<dyn IdentityEngine>,
+        audit as Arc<dyn AuditEngine>,
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    );
+    assert!(guard.may_delete_by_age());
+
+    clock.advance(100 * DAY);
+    sweep_all_approvals(engine.as_ref(), &guard);
+    clock.advance(-100 * DAY);
+
+    let waiting = Some(ApprovalRequestStatus::Pending);
+    let listed = engine.list_approval_requests(&realm, Some(&user), waiting, None, 10);
+    let listed: Vec<_> = listed
+        .expect("list")
+        .items
+        .into_iter()
+        .map(|request| request.request_id)
+        .collect();
+    assert_eq!(listed, [id]);
 }
 
 #[test]

@@ -1,3 +1,4 @@
+use super::held_events::RESTORE_MARKER;
 use super::*;
 
 fn archived_events(realm_id: &RealmId, from: i64, n: i64) -> Vec<AuditEvent> {
@@ -261,4 +262,100 @@ fn an_import_chunk_reaches_the_leader_with_every_event() {
     assert_eq!(fields(&received.events), fields(&events));
     assert!(received.restamp);
     assert_eq!(received.our_seq, Some(7));
+}
+
+fn rows_of_restored_events(engine: &EmbeddedAuditEngine, realm_id: &RealmId) -> Vec<Vec<u8>> {
+    let prefix = keys::restored_event_prefix();
+    let rows = engine
+        .storage
+        .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+        .expect("scan");
+    rows.into_iter().map(|row| row.key).collect()
+}
+
+#[test]
+fn events_that_an_older_version_restored_are_recognised_too() {
+    let (engine, realm_id, clock) = setup_with_clock();
+    clock.set(Timestamp::from_micros(5_000_000));
+    append_n(&engine, &realm_id, 2);
+    let n = i64::try_from(IMPORT_CHUNK + 3).expect("small");
+    let archived = archived_events(&realm_id, 1_000, n);
+    engine
+        .import_events(&realm_id, &archived)
+        .expect("first import");
+    let rows = rows_of_restored_events(&engine, &realm_id);
+    assert_eq!(rows.len(), archived.len(), "each restored event has a row");
+    engine
+        .storage
+        .write_batch(&realm_id, &[], &rows)
+        .expect("a store of an older version has no such rows");
+
+    let again = engine
+        .import_events(&realm_id, &archived)
+        .expect("second import");
+
+    assert_eq!(
+        (again.imported, again.duplicates),
+        (0, archived.len() as u64)
+    );
+    assert_eq!(rows_of_restored_events(&engine, &realm_id), rows);
+}
+
+#[test]
+fn an_event_of_the_realm_itself_is_not_imported_again_from_its_backup() {
+    let (engine, realm_id, clock) = setup_with_clock();
+    clock.set(Timestamp::from_micros(5_000_000));
+    append_n(&engine, &realm_id, 3);
+    let own = all_events(&engine, &realm_id);
+
+    let outcome = engine.import_events(&realm_id, &own).expect("import");
+
+    assert_eq!((outcome.imported, outcome.duplicates), (0, 3));
+}
+
+#[test]
+fn an_event_that_moved_twice_is_recognised_where_it_came_from() {
+    let (engine, home, clock) = setup_with_clock();
+    clock.set(Timestamp::from_micros(5_000_000));
+    append_n(&engine, &home, 2);
+    let own = all_events(&engine, &home);
+    let mut moved = own.clone();
+    for (hop, time) in [(1, 6_000_000), (2, 7_000_000)] {
+        clock.set(Timestamp::from_micros(time));
+        let place = RealmId::generate();
+        append_n(&engine, &place, 1);
+        engine.import_events(&place, &moved).expect("import");
+        moved = all_events(&engine, &place);
+        moved.retain(|event| own.iter().any(|first| first.id == event.id));
+        assert_eq!(moved.len(), 2, "hop {hop}");
+    }
+
+    let back = engine.import_events(&home, &moved).expect("import");
+
+    assert_eq!((back.imported, back.duplicates), (0, 2));
+    let marker = &moved[0].metadata.as_ref().expect("metadata")[RESTORE_MARKER];
+    assert_eq!(
+        marker["original_timestamp"],
+        serde_json::json!(own[0].timestamp),
+        "the marker keeps the time at which the event happened"
+    );
+}
+
+#[test]
+fn a_pruned_restored_event_leaves_no_row_and_can_be_restored_again() {
+    let (engine, realm_id, clock) = setup_with_clock();
+    clock.set(Timestamp::from_micros(5_000_000));
+    append_n(&engine, &realm_id, 1);
+    let archived = archived_events(&realm_id, 1_000, 3);
+    engine.import_events(&realm_id, &archived).expect("import");
+    assert_eq!(rows_of_restored_events(&engine, &realm_id).len(), 3);
+
+    assert_eq!(engine.prune_oldest(&realm_id, 4).expect("prune"), 4);
+
+    assert_eq!(
+        rows_of_restored_events(&engine, &realm_id),
+        Vec::<Vec<u8>>::new()
+    );
+    let again = engine.import_events(&realm_id, &archived).expect("import");
+    assert_eq!((again.imported, again.duplicates), (3, 0));
 }

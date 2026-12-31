@@ -1038,6 +1038,11 @@ type AdminRestoreAnswer struct {
 		Realm      *string `json:"realm,omitempty"`
 		Reason     *string `json:"reason,omitempty"`
 	} `json:"errors"`
+	ErrorsNotListed []struct {
+		Count      int    `json:"count"`
+		EntityType string `json:"entity_type"`
+		Realm      string `json:"realm"`
+	} `json:"errors_not_listed"`
 	RealmsRestored     int `json:"realms_restored"`
 	RecordsNotRestored int `json:"records_not_restored"`
 	Returned           []struct {

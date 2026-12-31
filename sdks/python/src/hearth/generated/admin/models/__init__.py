@@ -96,6 +96,9 @@ from .admin_restore_answer_counts_additional_property_additional_property import
     AdminRestoreAnswerCountsAdditionalPropertyAdditionalProperty,
 )
 from .admin_restore_answer_errors_item import AdminRestoreAnswerErrorsItem
+from .admin_restore_answer_errors_not_listed_item import (
+    AdminRestoreAnswerErrorsNotListedItem,
+)
 from .admin_restore_answer_returned_item import AdminRestoreAnswerReturnedItem
 from .admin_role import AdminRole
 from .admin_role_assignment import AdminRoleAssignment
@@ -258,6 +261,7 @@ __all__ = (
     "AdminRestoreAnswerCountsAdditionalProperty",
     "AdminRestoreAnswerCountsAdditionalPropertyAdditionalProperty",
     "AdminRestoreAnswerErrorsItem",
+    "AdminRestoreAnswerErrorsNotListedItem",
     "AdminRestoreAnswerReturnedItem",
     "AdminRole",
     "AdminRoleAssignment",

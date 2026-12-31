@@ -38,6 +38,10 @@ class AdminRestoreAnswer implements AdditionalPropertiesInterface
      */
     protected $errors;
     /**
+     * @var list<AdminRestoreAnswerErrorsNotListedItem>|null
+     */
+    protected $errorsNotListed;
+    /**
      * @var bool|null
      */
     protected $dryRun;
@@ -136,6 +140,24 @@ class AdminRestoreAnswer implements AdditionalPropertiesInterface
         return $this;
     }
     /**
+     * @return list<AdminRestoreAnswerErrorsNotListedItem>|null
+     */
+    public function getErrorsNotListed(): ?array
+    {
+        return $this->errorsNotListed;
+    }
+    /**
+     * @param list<AdminRestoreAnswerErrorsNotListedItem>|null $errorsNotListed
+     *
+     * @return self
+     */
+    public function setErrorsNotListed(?array $errorsNotListed): self
+    {
+        $this->initialized['errorsNotListed'] = true;
+        $this->errorsNotListed = $errorsNotListed;
+        return $this;
+    }
+    /**
      * @return bool|null
      */
     public function getDryRun(): ?bool
@@ -155,6 +177,6 @@ class AdminRestoreAnswer implements AdditionalPropertiesInterface
     }
     public function definedProperties(): array
     {
-        return ['realmsRestored' => ['realms_restored', 'getRealmsRestored', 'setRealmsRestored'], 'recordsNotRestored' => ['records_not_restored', 'getRecordsNotRestored', 'setRecordsNotRestored'], 'counts' => ['counts', 'getCounts', 'setCounts'], 'returned' => ['returned', 'getReturned', 'setReturned'], 'errors' => ['errors', 'getErrors', 'setErrors'], 'dryRun' => ['dry_run', 'getDryRun', 'setDryRun']];
+        return ['realmsRestored' => ['realms_restored', 'getRealmsRestored', 'setRealmsRestored'], 'recordsNotRestored' => ['records_not_restored', 'getRecordsNotRestored', 'setRecordsNotRestored'], 'counts' => ['counts', 'getCounts', 'setCounts'], 'returned' => ['returned', 'getReturned', 'setReturned'], 'errors' => ['errors', 'getErrors', 'setErrors'], 'errorsNotListed' => ['errors_not_listed', 'getErrorsNotListed', 'setErrorsNotListed'], 'dryRun' => ['dry_run', 'getDryRun', 'setDryRun']];
     }
 }

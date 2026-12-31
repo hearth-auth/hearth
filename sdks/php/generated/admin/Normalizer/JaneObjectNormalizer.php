@@ -106,6 +106,8 @@ class JaneObjectNormalizer implements DenormalizerInterface, NormalizerInterface
         
         \Hearth\Generated\Admin\Model\AdminRestoreAnswerErrorsItem::class => \Hearth\Generated\Admin\Normalizer\AdminRestoreAnswerErrorsItemNormalizer::class,
         
+        \Hearth\Generated\Admin\Model\AdminRestoreAnswerErrorsNotListedItem::class => \Hearth\Generated\Admin\Normalizer\AdminRestoreAnswerErrorsNotListedItemNormalizer::class,
+        
         \Hearth\Generated\Admin\Model\AdminRole::class => \Hearth\Generated\Admin\Normalizer\AdminRoleNormalizer::class,
         
         \Hearth\Generated\Admin\Model\AdminRoleAssignment::class => \Hearth\Generated\Admin\Normalizer\AdminRoleAssignmentNormalizer::class,

@@ -1656,6 +1656,11 @@ export interface components {
                 identifier?: string;
                 reason?: string;
             }[];
+            errors_not_listed: {
+                realm: string;
+                entity_type: string;
+                count: number;
+            }[];
             dry_run: boolean;
         };
         AdminRole: {
@@ -2656,7 +2661,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. A realm with refused records stays suspended when this restore created it. */
+            /** @description The restore ran. counts holds the created, skipped, overwritten and errored records of each realm, records_not_restored the number that was refused, returned the users and rights that the live realm did not have, and errors the reasons. errors lists at most 1,000 records of one kind for each realm; errors_not_listed holds the number of the others. A realm with refused records stays suspended when this restore created it. With dry_run=true nothing is written, and the fields say what the restore would do; audit events are only counted. */
             200: {
                 headers: {
                     [name: string]: unknown;

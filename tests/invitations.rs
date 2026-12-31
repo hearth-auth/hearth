@@ -431,7 +431,7 @@ async fn a_second_invitation_after_an_unfinished_registration_leaves_the_account
 }
 
 #[tokio::test]
-async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
+async fn deleting_a_user_removes_the_invitations_to_their_address() {
     let rig = Rig::new(RegistrationPolicy::InviteOnly).await;
     let identity = rig.h.identity();
     let invitee = rig.active_user(INVITEE);
@@ -454,17 +454,13 @@ async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
         "{withdrawn:?}"
     );
     let page = identity.list_invitations(&rig.realm, &rig.org, None, 10);
-    let mut listed: Vec<(String, InvitationStatus)> = page
+    let listed: Vec<(String, InvitationStatus)> = page
         .expect("list the invitations")
         .items
         .iter()
         .map(|invitation| (invitation.email().to_string(), invitation.status()))
         .collect();
-    listed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let expected = [
-        ("friend@example.com".to_string(), InvitationStatus::Pending),
-        (INVITEE.to_string(), InvitationStatus::Revoked),
-    ];
+    let expected = [("friend@example.com".to_string(), InvitationStatus::Pending)];
     assert_eq!(listed, expected);
     identity
         .invitation_details(&rig.realm, &sent)

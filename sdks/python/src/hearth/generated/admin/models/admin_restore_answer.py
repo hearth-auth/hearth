@@ -13,6 +13,9 @@ from typing import cast
 if TYPE_CHECKING:
     from ..models.admin_restore_answer_counts import AdminRestoreAnswerCounts
     from ..models.admin_restore_answer_errors_item import AdminRestoreAnswerErrorsItem
+    from ..models.admin_restore_answer_errors_not_listed_item import (
+        AdminRestoreAnswerErrorsNotListedItem,
+    )
     from ..models.admin_restore_answer_returned_item import (
         AdminRestoreAnswerReturnedItem,
     )
@@ -30,6 +33,7 @@ class AdminRestoreAnswer:
         counts (AdminRestoreAnswerCounts): By the name of the realm, then by the kind of record.
         returned (list[AdminRestoreAnswerReturnedItem]):
         errors (list[AdminRestoreAnswerErrorsItem]):
+        errors_not_listed (list[AdminRestoreAnswerErrorsNotListedItem]):
         dry_run (bool):
     """
 
@@ -38,6 +42,7 @@ class AdminRestoreAnswer:
     counts: AdminRestoreAnswerCounts
     returned: list[AdminRestoreAnswerReturnedItem]
     errors: list[AdminRestoreAnswerErrorsItem]
+    errors_not_listed: list[AdminRestoreAnswerErrorsNotListedItem]
     dry_run: bool
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
@@ -45,6 +50,9 @@ class AdminRestoreAnswer:
         from ..models.admin_restore_answer_counts import AdminRestoreAnswerCounts  # noqa: PLC0415
         from ..models.admin_restore_answer_errors_item import (
             AdminRestoreAnswerErrorsItem,
+        )  # noqa: PLC0415
+        from ..models.admin_restore_answer_errors_not_listed_item import (
+            AdminRestoreAnswerErrorsNotListedItem,
         )  # noqa: PLC0415
         from ..models.admin_restore_answer_returned_item import (
             AdminRestoreAnswerReturnedItem,
@@ -66,6 +74,11 @@ class AdminRestoreAnswer:
             errors_item = errors_item_data.to_dict()
             errors.append(errors_item)
 
+        errors_not_listed = []
+        for errors_not_listed_item_data in self.errors_not_listed:
+            errors_not_listed_item = errors_not_listed_item_data.to_dict()
+            errors_not_listed.append(errors_not_listed_item)
+
         dry_run = self.dry_run
 
         field_dict: dict[str, Any] = {}
@@ -77,6 +90,7 @@ class AdminRestoreAnswer:
                 "counts": counts,
                 "returned": returned,
                 "errors": errors,
+                "errors_not_listed": errors_not_listed,
                 "dry_run": dry_run,
             }
         )
@@ -88,6 +102,9 @@ class AdminRestoreAnswer:
         from ..models.admin_restore_answer_counts import AdminRestoreAnswerCounts  # noqa: PLC0415
         from ..models.admin_restore_answer_errors_item import (
             AdminRestoreAnswerErrorsItem,
+        )  # noqa: PLC0415
+        from ..models.admin_restore_answer_errors_not_listed_item import (
+            AdminRestoreAnswerErrorsNotListedItem,
         )  # noqa: PLC0415
         from ..models.admin_restore_answer_returned_item import (
             AdminRestoreAnswerReturnedItem,
@@ -114,6 +131,15 @@ class AdminRestoreAnswer:
 
             errors.append(errors_item)
 
+        errors_not_listed = []
+        _errors_not_listed = d.pop("errors_not_listed")
+        for errors_not_listed_item_data in _errors_not_listed:
+            errors_not_listed_item = AdminRestoreAnswerErrorsNotListedItem.from_dict(
+                errors_not_listed_item_data
+            )
+
+            errors_not_listed.append(errors_not_listed_item)
+
         dry_run = d.pop("dry_run")
 
         admin_restore_answer = cls(
@@ -122,6 +148,7 @@ class AdminRestoreAnswer:
             counts=counts,
             returned=returned,
             errors=errors,
+            errors_not_listed=errors_not_listed,
             dry_run=dry_run,
         )
 
