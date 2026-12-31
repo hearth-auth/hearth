@@ -266,8 +266,6 @@ impl EmbeddedStorageEngine {
         let key_registry = Arc::new(key_registry);
 
         let open_started = std::time::Instant::now();
-        // INVARIANT: the SSTs are opened first. Opening the log writes it again, and a start that
-        // is refused must leave every file as it was.
         let files = Arc::new(SstFiles::open(
             Arc::clone(&manifest),
             &config,

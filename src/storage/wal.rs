@@ -642,6 +642,7 @@ impl Wal {
 
             let record_data = &data[V1_RECORD_START..];
             let scan = scan_records(record_data, &current.dek, 0, &mut |_, _, _| Ok(()))?;
+            segment::settle(listed, &current, first)?;
 
             if scan.valid_len == record_data.len() {
                 if migrate {
@@ -650,8 +651,6 @@ impl Wal {
                     file.write_all(&data)?;
                     file.sync_all()?;
                 }
-                // INVARIANT: every start writes the log under a data key of its own. The nonce is
-                // the record number, and a copy of the data directory counts on from the same one.
                 let fresh = NewSegment::generate(&kek)?;
                 let flushed = segment::flushed_records(listed, first, scan.count)?;
                 let kept = KeptRecords {
