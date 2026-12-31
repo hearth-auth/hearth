@@ -224,6 +224,8 @@ def check_python():
             + ["--disable-error-code=assignment", "--disable-error-code=has-type"]
             # `Admin = require_permission(...)` is a type only when the program runs.
             + ["--disable-error-code=valid-type"]
+            # The reference in the Python README lists signatures with `...` as the body.
+            + ["--disable-error-code=empty-body"]
             + ["--scripts-are-modules", "--follow-imports=silent", f"--cache-dir={tmp}/cache"]
             + [f"{tmp}/{name}" for name in origin],
             sdk,
