@@ -292,6 +292,7 @@ fn a_member_removed_during_a_role_grant_does_not_get_the_role() {
     let roles = rbac(&nodes.storage);
     let editor = CreateRoleRequest {
         name: "editor".to_string(),
+        scope_kind: hearth::rbac::RoleScopeKind::Any,
         ..CreateRoleRequest::default()
     };
     roles.create_role(&realm, &editor).unwrap();
@@ -454,6 +455,7 @@ fn whole_file() -> Config {
         password: "a seed password of these tests, 7f3c".to_string(),
         roles: vec!["service.client".to_string()],
         email_verified: true,
+        attributes: std::collections::BTreeMap::default(),
     }]);
     config
 }

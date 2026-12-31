@@ -72,7 +72,7 @@ fn grant_permission(h: &common::TestHarness, realm: &RealmId, user: &UserId, per
                 description: None,
                 permissions: vec![perm_obj],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create role");
@@ -259,7 +259,7 @@ async fn org_scoping_no_cross_org_bleed() {
                 description: None,
                 permissions: vec![perm_obj],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create role");
@@ -551,7 +551,7 @@ async fn decision_endpoint_org_scoping() {
                 description: None,
                 permissions: vec![perm_obj],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create role");

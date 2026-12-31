@@ -307,26 +307,10 @@ pub struct AuditFilterParams {
 }
 
 fn parse_date_to_timestamp(date_str: &str) -> Option<crate::core::Timestamp> {
-    let parts: Vec<&str> = date_str.split('-').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let year: i64 = parts[0].parse().ok()?;
-    let month: i64 = parts[1].parse().ok()?;
-    let day: i64 = parts[2].parse().ok()?;
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let mut m = month;
-    let mut y = year;
-    if m <= 2 {
-        m += 12;
-        y -= 1;
-    }
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + day - 719_469;
-    Some(crate::core::Timestamp::from_micros(
-        days * 86_400 * 1_000_000,
-    ))
+    use time::format_description::well_known::Iso8601;
+    let day = time::Date::parse(date_str, &Iso8601::DATE).ok()?;
+    let seconds = day.midnight().assume_utc().unix_timestamp();
+    (seconds >= 0).then(|| crate::core::Timestamp::from_micros(seconds * 1_000_000))
 }
 
 #[derive(Template)]
@@ -369,7 +353,10 @@ pub async fn admin_audit_list(
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
     let limit = params.limit.unwrap_or(50).min(200);
-    let query = audit_filter_query(target.id(), &params, limit);
+    let query = match audit_filter_query(&state, target.id(), &params, limit) {
+        Ok(query) => query,
+        Err(reason) => return super::handlers_common::bad_request(&reason),
+    };
 
     match state.audit.recent(&query) {
         Ok(events) => {
@@ -412,34 +399,44 @@ pub async fn admin_audit_list(
 }
 
 fn audit_filter_query(
+    state: &WebState,
     realm_id: &RealmId,
     params: &AuditFilterParams,
     limit: usize,
-) -> crate::audit::AuditQuery {
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
-    let start_time = params
-        .start_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(parse_date_to_timestamp);
-    let end_time = params
-        .end_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
-    crate::audit::AuditQuery {
+) -> Result<crate::audit::AuditQuery, String> {
+    let date = |name: &str, value: &Option<String>| {
+        let value = value.as_deref().filter(|s| !s.is_empty());
+        value
+            .map(|day| {
+                parse_date_to_timestamp(day)
+                    .ok_or_else(|| format!("{name} must be a date such as 2026-05-01, not '{day}'"))
+            })
+            .transpose()
+    };
+    let action = params.action.as_deref().filter(|s| !s.is_empty());
+    let actor = params.actor.as_deref().map(str::trim);
+    let operators = RealmId::new(uuid::Uuid::nil());
+    Ok(crate::audit::AuditQuery {
         realm_id: realm_id.clone(),
-        start_time,
-        end_time,
-        actor: params.actor.clone().filter(|s| !s.is_empty()),
-        action,
+        start_time: date("start_date", &params.start_date)?,
+        end_time: date("end_date", &params.end_date)?.map(|t| t.add_micros(86_400 * 1_000_000)),
+        actor: actor
+            .filter(|s| !s.is_empty())
+            .map(|actor| {
+                let realms = [realm_id, &operators];
+                crate::protocol::audit_log::actor_named(&state.identity, &realms, actor)
+            })
+            .transpose()?,
+        action: action.map(str::parse).transpose()?,
         limit: Some(limit),
         agent_id: None,
         tool: None,
-    }
+    })
+}
+
+fn refused_filter(reason: &str) -> Response {
+    let body = serde_json::json!({ "error": "invalid_request", "error_description": reason });
+    (StatusCode::BAD_REQUEST, axum::response::Json(body)).into_response()
 }
 
 pub async fn admin_audit_verify_integrity(
@@ -521,31 +518,10 @@ pub async fn admin_api_audit_events(
     AxumPath(_realm_name): AxumPath<String>,
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
-    let start_time = params
-        .start_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(parse_date_to_timestamp);
-    let end_time = params
-        .end_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
-
     let limit = params.limit.unwrap_or(200).min(1000);
-    let query = crate::audit::AuditQuery {
-        realm_id: target.id().clone(),
-        start_time,
-        end_time,
-        actor: params.actor.filter(|s| !s.is_empty()),
-        action,
-        limit: Some(limit),
-        agent_id: None,
-        tool: None,
+    let query = match audit_filter_query(&state, target.id(), &params, limit) {
+        Ok(query) => query,
+        Err(reason) => return refused_filter(&reason),
     };
 
     let result = if query.start_time.is_none() {
@@ -577,25 +553,14 @@ pub async fn admin_audit_export(
     AxumPath(_realm_name): AxumPath<String>,
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
-    let export_id = uuid::Uuid::new_v4().to_string();
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &crate::audit::CreateAuditEvent {
-            realm_id: target.id().clone(),
-            actor: session.user_id.as_uuid().to_string(),
-            action: crate::audit::AuditAction::RealmExportWatermarked,
-            resource_type: "export".to_string(),
-            resource_id: export_id.clone(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "export_id": export_id,
-                "export_type": "audit",
-            }))),
-        },
-    );
+    let mut query = match audit_filter_query(&state, target.id(), &params, 0) {
+        Ok(query) => query,
+        Err(reason) => return refused_filter(&reason),
+    };
+    query.limit = params.limit;
+    record_export(&state, &session, target.id(), "audit");
 
     let use_csv = params.format.as_deref() == Some("csv");
-    let mut query = audit_filter_query(target.id(), &params, 0);
-    query.limit = params.limit;
     let mut pages = crate::audit::off_thread::export(&state.audit, query);
     let first = match pages.next().await {
         Some(Ok(page)) => page,
@@ -632,6 +597,29 @@ pub async fn admin_audit_export(
         .header("Content-Disposition", disposition)
         .body(axum::body::Body::from_stream(body))
         .unwrap_or_else(|_| super::handlers_common::server_error())
+}
+
+pub(in crate::protocol::web::admin) fn record_export(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    realm_id: &RealmId,
+    export_type: &str,
+) {
+    let export_id = uuid::Uuid::new_v4().to_string();
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &crate::audit::CreateAuditEvent {
+            realm_id: realm_id.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: crate::audit::AuditAction::RealmExportWatermarked,
+            resource_type: "export".to_string(),
+            resource_id: export_id.clone(),
+            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
+                "export_id": export_id,
+                "export_type": export_type,
+            }))),
+        },
+    );
 }
 
 const CSV_HEAD: &str = "id,timestamp,action,actor,resource_type,resource_id,metadata\n";
@@ -747,7 +735,7 @@ struct PruneEvent {
     complete: bool,
 }
 
-fn csv_append_field(out: &mut String, value: &str) {
+pub(in crate::protocol::web::admin) fn csv_append_field(out: &mut String, value: &str) {
     if value.contains([',', '"', '\n', '\r']) {
         out.push('"');
         for ch in value.chars() {

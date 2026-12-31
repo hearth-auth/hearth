@@ -79,6 +79,7 @@ impl AssignmentEngine for EmbeddedRbacEngine {
             if role.status != RoleStatus::Active {
                 return Err(RbacError::RoleArchived);
             }
+            Self::refuse_other_scope_kind(&role, &req.scope)?;
             let [primary, subject_idx, role_idx] = Self::assignment_keys(&assignment);
             let row = self.row_as_read(realm_id, primary.clone())?;
             if let Some(bytes) = &row.expected {

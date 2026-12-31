@@ -98,6 +98,17 @@ fn other_faults() -> Vec<(String, &'static str)> {
             "seed_users[0].roles",
         ),
         (
+            user("email: a@example.com, roles: [org.owner]"),
+            "seed_users[0].roles",
+        ),
+        (
+            format!(
+                "roles: [{{ name: clerk, scope_kind: organization }}]\n    {}",
+                user("email: a@example.com, roles: [clerk]")
+            ),
+            "seed_users[0].roles",
+        ),
+        (
             "seed_users: [{ email: a@example.com, display_name: '', password: 'long enough 1' }]"
                 .into(),
             "seed_users[0].display_name",
@@ -112,6 +123,16 @@ fn other_faults() -> Vec<(String, &'static str)> {
                 user("email: a@example.com")
             ),
             "seed_users[0].password",
+        ),
+        (
+            attributes(&user("email: a@example.com")),
+            "seed_users[0].attributes",
+        ),
+        (
+            attributes(&user(
+                "email: a@example.com, attributes: { staff: '7', level: high }",
+            )),
+            "seed_users[0].attributes",
         ),
         (
             app("redirect_uris: ['app.example.com/cb']"),
@@ -151,8 +172,19 @@ fn other_faults() -> Vec<(String, &'static str)> {
     ]
 }
 
+fn attributes(seed_users: &str) -> String {
+    format!(
+        "attribute_definitions: {{ users: [{{ key: staff, required: true }}, \
+         {{ key: level, type: number }}] }}\n    {seed_users}"
+    )
+}
+
 fn accepted() -> Vec<String> {
     vec![
+        attributes(
+            "seed_users: [{ email: a@example.com, display_name: Ann, password: 'long enough 1', \
+             attributes: { staff: '7', level: '3' } }]",
+        ),
         "roles: [{ name: a, parents: [b, realm.member] }, { name: b }]".to_string(),
         roles(11, ""),
         roles(7, "org.owner"),

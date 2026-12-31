@@ -133,10 +133,12 @@ async fn user_list_page(
 #[template(path = "ui/admin/users/list.html")]
 struct UserListTemplate {
     users: Vec<User>,
+    roles: Vec<AvailableRole>,
     pagination: PrevNextPager,
     search_query: String,
     realm_name: String,
     list_url: String,
+    bulk_url: String,
     user_base_url: String,
     sort_field: String,
     sort_dir: String,
@@ -170,8 +172,10 @@ pub async fn admin_users_list(
             let sort_dir_str = params.dir.clone().unwrap_or_default();
             let page = render(&UserListTemplate {
                 users,
+                roles: assignable_roles(&state, target.id(), &AssignableIn::Realm),
                 pagination,
                 search_query,
+                bulk_url: format!("{user_base_url}/bulk-action"),
                 list_url: user_base_url.clone(),
                 user_base_url,
                 sort_field: sort_field_str,
@@ -216,9 +220,15 @@ pub async fn admin_admin_users_list(
             let sort_dir_str = params.dir.clone().unwrap_or_default();
             let page = render(&UserListTemplate {
                 users,
+                roles: assignable_roles(
+                    &state,
+                    &RealmId::new(uuid::Uuid::nil()),
+                    &AssignableIn::Realm,
+                ),
                 pagination,
                 search_query,
                 realm_name: String::new(),
+                bulk_url: "/ui/admin/realms/system/users/bulk-action".to_string(),
                 list_url: "/ui/admin/admin-users".to_string(),
                 user_base_url: "/ui/admin/realms/system/users".to_string(),
                 sort_field: sort_field_str,

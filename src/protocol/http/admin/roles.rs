@@ -9,8 +9,8 @@ use serde::Deserialize;
 use crate::audit::AuditAction;
 use crate::core::UserId;
 use crate::rbac::{
-    AssignRoleRequest, CreateRoleRequest, Permission, RbacError, Role, RoleId, Scope, Subject,
-    UpdateRoleRequest,
+    AssignRoleRequest, CreateRoleRequest, Permission, RbacError, Role, RoleId, RoleScopeKind,
+    Scope, Subject, UpdateRoleRequest,
 };
 
 use super::super::{
@@ -30,6 +30,8 @@ pub(super) struct CreateRoleBody {
     permissions: Vec<String>,
     #[serde(default)]
     parent_roles: Vec<String>,
+    #[serde(default)]
+    scope_kind: RoleScopeKind,
 }
 
 #[derive(Debug, Deserialize)]
@@ -43,6 +45,8 @@ pub(super) struct UpdateRoleBody {
     permissions: Option<Vec<String>>,
     #[serde(default)]
     parent_roles: Option<Vec<String>>,
+    #[serde(default)]
+    scope_kind: Option<RoleScopeKind>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -166,7 +170,7 @@ pub(super) async fn admin_create_role(
             description: body.description,
             permissions,
             parent_roles,
-            scope_kind: crate::rbac::RoleScopeKind::Realm,
+            scope_kind: body.scope_kind,
         },
     ) {
         Ok(role) => {
@@ -230,7 +234,7 @@ pub(super) async fn admin_update_role(
         description: body.description,
         permissions,
         parent_roles,
-        scope_kind: None,
+        scope_kind: body.scope_kind,
         status: None,
     };
     let grants = definition_grants(
@@ -326,6 +330,9 @@ pub(super) async fn admin_assign_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
+    if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
+        return resp;
+    }
     if let Err(refusal) = auth
         .may_grant(
             &state,

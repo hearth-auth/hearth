@@ -21,6 +21,9 @@ using `xml-crypto` + `node-forge` to sign and verify SAML XML.
 - **SP metadata**: Hearth serves `SPSSODescriptor` at
   `/ui/realms/{realm}/federation/saml/metadata?idp=…`. The demo fetches it
   and reads the ACS URL from it.
+- **One browser from start to end**: `begin` sets a cookie, and Hearth
+  refuses an assertion that comes back without it. The script sends the
+  cookie back, as a browser does.
 - **Assertion Consumer Service (ACS)**: the script generates a fresh
   RSA-2048 keypair + self-signed cert for the fake IdP, inlines the
   cert into `hearth.yaml` before boot, then signs an `<Assertion>` with
@@ -38,8 +41,11 @@ using `xml-crypto` + `node-forge` to sign and verify SAML XML.
 ## Prerequisites
 
 - Rust toolchain (for `cargo build --release`).
-- Node.js 18+.
+- Node.js 20+.
 - `python3` (used by `run.sh` to parse `cargo metadata` output).
+
+Set `HEARTH_BIN` to use a Hearth binary that you already have, for example a
+downloaded release. `run.sh` then skips the build.
 
 The demo binds to `localhost:8420`. If that port is taken, edit
 `hearth.yaml` and the port references in `demo.mjs`.
@@ -64,15 +70,19 @@ On success you'll see both acts complete:
   RelayState token: …
   Expected InResponseTo: _h…
 ✔ ACS accepted signed assertion (HTTP 303)
-  Redirect target: /ui/account
+  Redirect target: /ui/realms/demo/register/sent
 ✔ replay rejected (HTTP 400)
 
 Both acts completed successfully.
 ```
 
+Hearth sends the new user to the page that asks them to confirm their email
+address. That is the default for an account that an identity provider brings
+in.
+
 After the demo exits, Hearth is torn down automatically. Audit events
 for both acts are visible if you boot Hearth manually against
-`./hearth.yaml.rendered` and browse to `/ui/admin/audit`.
+`./hearth.yaml.rendered` and browse to `/ui/admin/realms/demo/audit`.
 
 ## Interop note
 
@@ -82,9 +92,7 @@ exclusive-C14N implementation differed from `xml-crypto`'s in two
 specific ways: (1) which namespace decls got emitted at element
 boundaries, and (2) how an extracted subtree should be canonicalized
 when the relevant xmlns decl lives on an ancestor OUTSIDE the subtree.
-Both issues were fixed as part of shipping this example — tracked in
-the "known limitations" section of gap #6 and in
-[`memory/saml.md`](../../memory/saml.md). The working round-trip with
+Both issues were fixed as part of shipping this example. The working round-trip with
 `xml-crypto` is a real-world interop signal, not just Hearth
 round-tripping its own output.
 
@@ -103,8 +111,7 @@ round-tripping its own output.
 
 ## Known shortcuts (phase-1 scope)
 
-This demo reflects the known limitations of the phase-1 SAML
-implementation (see `docs/gaps/FEATURE_GAPS.md` gap #6):
+This demo reflects the known limitations of the SAML implementation:
 
 - **No SLO.** Single Logout is not supported: no SLO endpoint is
   registered, so a logout at the upstream IdP does not end the Hearth
@@ -116,5 +123,5 @@ implementation (see `docs/gaps/FEATURE_GAPS.md` gap #6):
   validator.** Cert chains, extensions, and revocation are out of scope;
   Hearth trusts the operator-supplied cert PEM verbatim.
 
-For a checklist of what's still to do before enterprise GA, see
-[`memory/saml.md`](../../memory/saml.md) (project-internal notes).
+The [federation guide](../../docs/guides/federation.md) describes SAML
+connectors for production.

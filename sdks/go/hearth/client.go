@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -621,13 +620,39 @@ func requireSecureURL(u *url.URL) error {
 	}
 }
 
+// readAnswer reads the body of resp, up to maxAnswerBody. When a larger body
+// comes with an error status, the *APIError keeps that status.
+func readAnswer(resp *http.Response) ([]byte, error) {
+	body, err := readLimited(resp.Body, maxAnswerBody)
+	if errors.Is(err, errBodyTooLarge) && resp.StatusCode >= 400 {
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("HTTP %d: %v", resp.StatusCode, err),
+		}
+	}
+	return body, err
+}
+
 func doRequest(client *http.Client, req *http.Request, result any) error {
 	resp, err := client.Do(req)
 	return decodeResponse(resp, err, result)
 }
 
+// answerError is the error for an error answer: a *RequiredActionError when the
+// user has pending actions, an *APIError otherwise.
+func answerError(status int, body []byte) error {
+	var answer struct {
+		Error   string   `json:"error"`
+		Actions []string `json:"actions"`
+	}
+	if json.Unmarshal(body, &answer) == nil && answer.Error == "required_actions_pending" {
+		return &RequiredActionError{RequiredActions: answer.Actions}
+	}
+	return &APIError{StatusCode: status, Message: fmt.Sprintf("HTTP %d: %s", status, body)}
+}
+
 // decodeResponse maps an HTTP response onto the SDK error taxonomy (any
-// status >= 400 is an *APIError) and decodes a JSON body into result.
+// status >= 400 is an error, see answerError) and decodes a JSON body into result.
 // It closes the body.
 func decodeResponse(resp *http.Response, err error, result any) error {
 	if err != nil {
@@ -635,16 +660,13 @@ func decodeResponse(resp *http.Response, err error, result any) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readAnswer(resp)
 	if err != nil {
 		return err
 	}
 
 	if resp.StatusCode >= 400 {
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body)),
-		}
+		return answerError(resp.StatusCode, body)
 	}
 
 	if result != nil {

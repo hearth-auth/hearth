@@ -2,9 +2,7 @@
 
 ## Purpose
 What a client of a multi-node Hearth cluster may rely on for writes, reads, revocations and clocks. Cluster mode is experimental; `docs/dev/CONSISTENCY.md` keeps the target model and the open items.
-
 ## Requirements
-
 ### Requirement: Scope and terms
 This capability SHALL apply in cluster mode only. Cluster mode is on when `hearth.yaml` has a `cluster:` section. Single-node mode has one copy of the data, and every read there sees every acknowledged write.
 
@@ -130,16 +128,15 @@ A node SHALL log a warning when its clock differs from the leader's by more than
 - **THEN** the follower logs no clock-offset warning
 
 ### Requirement: Node-local state is per node
-Attempt trackers (user login, IP login, MFA, magic link, password reset, registration), rate limiters and the KDF admission gate SHALL be per node. A client MUST NOT expect lockout counts or rate limits to agree between nodes. When `hearth.yaml` does not configure the session-cookie secret or the DPoP nonce secret, each process SHALL generate its own, so a cookie or nonce from one node fails on another.
+Attempt trackers (user login, IP login, magic link, password reset, registration), rate limiters and the KDF admission gate SHALL be per node. A client MUST NOT expect lockout counts or rate limits to agree between nodes, except for the count of wrong second-factor codes, which SHALL be one count for all nodes.
 
 #### Scenario: Failed logins spread over two nodes
 - **WHEN** a client fails a login three times on node A and three times on node B
 - **THEN** each node counts three failures, not six
 
 #### Scenario: A session cookie from another node
-- **WHEN** the session-cookie secret is not configured
-- **AND** a browser sends a session cookie issued by node A to node B
-- **THEN** node B does not accept the cookie
+- **WHEN** a browser sends a session cookie issued by node A to node B
+- **THEN** node B accepts the cookie, because the secret that signs it is not per node
 
 ### Requirement: S1 A snapshot holds one point in time
 A Raft snapshot that declares last log index N SHALL hold the effects of every entry up to N and of no entry after N. It SHALL hold this while the building node keeps applying entries.
@@ -192,7 +189,7 @@ A node SHALL make a built or installed snapshot durable before it reports it: th
 - **AND** the node reports the snapshot it had before the build, or none
 
 ### Requirement: R2 Bounded staleness
-A node SHALL serve a read only while it is in contact. A node that is not in contact SHALL answer the read with `503` and `HEARTH_CLUSTER_UNAVAILABLE`. A read served in contact SHALL show every write acknowledged over `read_lag_threshold_ms` before it began. A leader SHALL count as in contact only while a quorum acknowledged it within the threshold. A follower SHALL count a leader message as contact only if a quorum acknowledged that leader under `2000 ms` before it was sent.
+A node SHALL serve a read only while it is in contact. A node that is not in contact SHALL answer the read with `503` and `HEARTH_CLUSTER_UNAVAILABLE`. A read served in contact SHALL show every write acknowledged over `read_lag_threshold_ms` before it began. A leader SHALL count as in contact only while a quorum acknowledged it within the threshold. A follower SHALL count a leader message as contact only if a quorum acknowledged that leader under `2000 ms` before it was sent. A follower SHALL date a contact no later than the leader sent the message, by its own clock as the leader echoes it.
 
 #### Scenario: A follower is cut off from the leader
 - **WHEN** a follower has not heard from the leader for longer than `read_lag_threshold_ms`
@@ -212,8 +209,12 @@ A node SHALL serve a read only while it is in contact. A node that is not in con
 - **AND** a read begins on a follower in contact more than `read_lag_threshold_ms` later
 - **THEN** the read shows the write
 
+#### Scenario: A leader message delayed on the wire
+- **WHEN** a leader message reaches a follower more than `read_lag_threshold_ms` after the leader sent it
+- **THEN** that message gives the follower no contact
+
 #### Scenario: A threshold below the heartbeat floor
-- **WHEN** `cluster.read_lag_threshold_ms` is less than `2 ×` the Raft heartbeat interval of `250 ms`, that is less than `500 ms`
+- **WHEN** `cluster.read_lag_threshold_ms` is less than three Raft ticks of `375 ms` (openraft 0.9 ticks, and sends heartbeats, at `1.5 ×` the `250 ms` heartbeat interval) plus a `125 ms` margin, that is less than `1250 ms`
 - **THEN** `hearth config validate` exits with `1` and names `cluster.read_lag_threshold_ms`
 
 ### Requirement: R3 Monotonic reads on one node
@@ -303,3 +304,176 @@ When the Raft core of a node stops while a write waits for it, the write SHALL a
 #### Scenario: The leader stops with writes waiting
 - **WHEN** a leader stops while followers wait for writes that they forwarded
 - **THEN** none of these writes answers `500`
+
+### Requirement: W7 The audit chain stays one linear chain
+Each realm's audit chain SHALL stay one linear chain when any number of nodes record audit events at the same time, also while the leader changes. Every node that has applied the same log SHALL hold the same chain. An event that cannot join the chain SHALL leave none of its rows in the chain. A request that writes its event before or together with its change SHALL then be refused with `503`. An event of a change that was already made is kept and written later, as far as "A change that was made gets its audit event" says. An event with an unknown outcome SHALL be in the chain at most once.
+
+#### Scenario: Concurrent audited changes on different nodes
+- **WHEN** users sign in to one realm on every node at the same time
+- **AND** every node has applied the last of those sign-ins
+- **THEN** no sign-in was refused because of the audit chain
+- **AND** `POST /admin/audit/verify` answers `"ok": true` on every node
+- **AND** every node holds one event for each sign-in
+
+#### Scenario: The leader dies with events waiting
+- **WHEN** the leader dies while followers record audit events
+- **AND** a new leader is elected
+- **THEN** each event that was acknowledged is in the chain once
+- **AND** each event with an unknown outcome is in the chain once or not at all
+- **AND** the chain verifies on every node that is left
+
+#### Scenario: The leader cannot continue the chain
+- **WHEN** a follower serves a request that writes its audit event before or together with its change, and its leader cannot continue the chain
+- **THEN** the request answers `503` with `HEARTH_CLUSTER_UNAVAILABLE`
+- **AND** no node holds the event
+
+#### Scenario: Retention and import on any node under load
+- **WHEN** a node prunes or imports audit events while every node records events in the same realm
+- **THEN** the prune and the import succeed on every node
+- **AND** the chain verifies on every node
+
+### Requirement: W9 A conditional write is decided at its place in the log
+A conditional write SHALL take effect only if each row it names has the stated value, or is absent where that is the condition, at the write's own place in the log. The check and the write SHALL be one step on every node. A conditional write that is refused SHALL change nothing.
+
+#### Scenario: Two nodes update the same row
+- **WHEN** two nodes read the same row and each sends a conditional write that depends on the value it read
+- **THEN** one write takes effect
+- **AND** the other is refused and changes nothing
+
+### Requirement: V4 A refresh never undoes a revocation
+After a session is revoked, or ended by a realm suspension or a user deletion, a refresh that was already under way on any node SHALL NOT make the session live again and SHALL NOT return tokens. A refresh SHALL spend the presented token and store its successor in one log entry.
+
+#### Scenario: A revoke during a refresh on another node
+- **WHEN** a refresh on a follower has read a live session
+- **AND** a revocation of that session is acknowledged on the leader before the refresh writes
+- **THEN** the refresh is refused and the session stays revoked on every node
+
+#### Scenario: A refresh is refused as unavailable
+- **WHEN** a refresh is answered `503` with `HEARTH_CLUSTER_UNAVAILABLE`
+- **THEN** the same refresh token still works when the cluster is available again
+
+### Requirement: Requests cannot stop a cluster node
+A cluster node SHALL go on taking part in Raft, and SHALL go on answering `/readyz`, however many requests wait for a write at the same moment. A request that finds the queue full SHALL be answered `503` with `Retry-After`.
+
+#### Scenario: A burst of writes on one node
+- **WHEN** more write requests than the node has threads reach one node of a healthy cluster at the same moment
+- **THEN** `/readyz` answers during the burst
+- **AND** the node serves writes again after the burst without a restart
+- **AND** every node holds every write that was acknowledged
+
+#### Scenario: A request body that arrives slowly
+- **WHEN** a client sends a write request, other than one under `/admin/backup` or `/admin/cluster`, and then its body slowly
+- **THEN** the request takes no place among the running ones until its body, or the first 1 MiB of it, has arrived
+
+### Requirement: Writes in flight do not close the read gate
+The leader SHALL have fewer writes in flight than the number that closes its read gate. A further write SHALL wait for a place, and one that gets none within `cluster.write_timeout_ms` SHALL be answered as not written. The leader SHALL check the deadline of a forwarded write after this wait.
+
+#### Scenario: More writes than the gate allows
+- **WHEN** 600 writes reach a healthy leader at the same moment
+- **THEN** its read gate stays open and every write completes
+
+#### Scenario: A forwarded write waits past its deadline
+- **WHEN** a forwarded write gets its place after its deadline
+- **THEN** the leader does not write it
+
+### Requirement: Only the leader applies hearth.yaml
+In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the last 100 files that it applied. Without a reload on the leader it SHALL NOT apply one of these files again when a later file replaced it. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL say so in its log, with the way out. `realms.<name>.web` and all other settings are not stored in the cluster and SHALL NOT be a part of this comparison.
+
+#### Scenario: Nodes start together with a new realm
+- **WHEN** three nodes start or reload at the same time with a realm that the store does not have
+- **THEN** the realm is created once, and every node becomes ready
+
+#### Scenario: A node restarts with an older file
+- **WHEN** a node restarts with a file that lacks a realm of the applied file
+- **THEN** the realm stays active, and the node reports `config_differs` until it has the applied file
+
+#### Scenario: The leader stops while it applies a file
+- **WHEN** the leader dies after it has stored a part of a new file
+- **THEN** the file does not count as applied, and the next leader that has it applies it completely
+
+#### Scenario: The leader changes during a rollout
+- **WHEN** a node with a file that the cluster never applied becomes the leader
+- **THEN** it applies that file, and a node that still has the earlier file changes nothing
+
+### Requirement: A part that could not be applied is never silent
+A start and a reload SHALL apply every part of `hearth.yaml` that they can. When a part cannot be applied, the server SHALL keep running with what is stored for that part, and the file SHALL NOT count as applied. This SHALL hold for a single server, for the leader of a cluster, for a start and for a reload. Only a file that the check refuses, a store that cannot be read, or a `server.default_realm` that neither the file nor the store has, SHALL stop the start of a single server.
+
+Until every part is applied, Hearth SHALL answer `/readyz` with `200` and `"config": "not_applied"`, SHALL set the metric `hearth_config_not_applied` to `1`, and SHALL name each realm and part in its log and in `/admin/cluster/status`. `/readyz` SHALL NOT name them. In a cluster the leader SHALL try again by itself. `hearth config reload` SHALL wait for the result, print it, and fail when the file was not loaded or a part was not applied. On a node that does not lead, it SHALL say whether the cluster has applied the file. It SHALL NOT fail because the cluster has not taken this file. It SHALL fail when the cluster took this file and a part is not applied, or the leader is not done with it.
+
+#### Scenario: A role of the file meets a role made by hand
+- **WHEN** the file declares a role that Hearth does not take over, and no longer names the realm `old`
+- **THEN** `old` is switched off, every node answers `"config": "not_applied"`, and `hearth config reload` fails and names the role
+
+#### Scenario: The cause is gone
+- **WHEN** the role made by hand is deleted
+- **THEN** the leader applies the rest of the file without a command
+
+### Requirement: Nodes compare the settings that they must share
+A cluster node SHALL compare its settings with the other nodes when it starts, when the leader changes, and at least once a minute. It SHALL send only digests that are keyed with the cluster ID, and only over the peer connection. It SHALL never send, log or show a value.
+
+A node SHALL answer `503` on `/readyz` with the reason `config_differs` and the name of the setting when its issuer differs, or when it and the other side cannot both check the passwords that the other one stores. The value of the majority of the voters is the right one. Without a majority it is the value of the leader. A voter that does not answer keeps the values that it had when it answered last. A node SHALL NOT be ready before it compared its values, and a node that has not sent its values yet does not count as one that answered. The process SHALL keep running. When all nodes have the same values, every node SHALL be ready.
+
+Every other setting SHALL be named in the log and in `/admin/cluster/status` when it differs from the leader's file, except the settings that belong to a node, the key-encryption key, and `realms`, `auth` and `email.branding` (see "Only the leader applies hearth.yaml"). `realms.<name>.web` SHALL be compared here. The node SHALL stay ready.
+
+#### Scenario: The issuer changes on one node after the other
+- **WHEN** the first of three nodes restarts with a new issuer
+- **THEN** only that node is not ready
+- **WHEN** the second node restarts with it
+- **THEN** only the third node is not ready, until it restarts with it too
+
+#### Scenario: The cluster has no cluster ID
+- **WHEN** the nodes of a cluster that a release before 4.16.0 formed start with the same settings
+- **THEN** they compare digests that are keyed with the all-zero ID, and every node is ready
+
+#### Scenario: All nodes start together, one with another pepper
+- **WHEN** three nodes start at the same time and one of them has another pepper
+- **THEN** that node is never ready, whether it leads or not
+
+#### Scenario: A node with another pepper leads while a correct node restarts
+- **WHEN** the node with another pepper becomes the leader and one of the two other nodes is down
+- **THEN** the leader stays not ready, and the third node stays ready
+
+#### Scenario: The pepper is rotated in three steps
+- **WHEN** every node first learns to check the new pepper, then stores with it, then forgets the old one
+- **THEN** every node stays ready in every step
+
+#### Scenario: A token lifetime differs
+- **WHEN** a follower has another `token.access_token_ttl` than the leader
+- **THEN** its log and the cluster status name the setting, and it stays ready
+
+### Requirement: All nodes share the browser and nonce secrets
+The secret that signs browser cookies and the DPoP nonce secret of a realm SHALL be stored and replicated. A node SHALL make one only if none is stored, and that check and the write SHALL be one step. A secret SHALL be sealed with the storage key when one is set. It SHALL stay the same after a restart.
+
+#### Scenario: A restart
+- **WHEN** a node restarts while a browser holds a session cookie
+- **THEN** the browser is still signed in
+
+#### Scenario: Two nodes start at the same moment on an empty store
+- **WHEN** both find no cookie secret
+- **THEN** both use the one that was stored first
+
+### Requirement: A passkey ceremony can end on another node
+A node SHALL accept the answer to a passkey challenge that another node handed out. A challenge SHALL be bound to its realm, to its user when it was made for one, and to its purpose (add a passkey, or sign in). It SHALL expire after five minutes.
+
+#### Scenario: Another node gets the answer
+- **WHEN** node A hands out a sign-in challenge and the browser sends the correct answer to node B
+- **THEN** node B signs the user in
+
+#### Scenario: A challenge from another realm
+- **WHEN** an answer to a challenge of one realm is sent to another realm
+- **THEN** the node refuses it
+
+### Requirement: A passkey challenge is used once in the whole cluster
+An answer of a registered passkey SHALL use the challenge up on all nodes, also when the answer is refused.
+
+#### Scenario: One answer reaches two nodes at once
+- **WHEN** the same correct answer reaches node A and node B at the same moment
+- **THEN** exactly one of them signs the user in
+
+### Requirement: A stranger's passkey requests store no challenge data
+Handing out a challenge SHALL NOT write to the store. An answer of a passkey that is not registered SHALL NOT store that the challenge was used.
+
+#### Scenario: Many challenges
+- **WHEN** a client asks for many sign-in challenges and answers none
+- **THEN** the store does not grow
+

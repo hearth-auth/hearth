@@ -132,7 +132,7 @@ async fn assignment_crud_happy_path() {
                     description: None,
                     permissions: vec![Permission::new("docs.view").expect("valid")],
                     parent_roles: vec![],
-                    ..Default::default()
+                    scope_kind: hearth::rbac::RoleScopeKind::Any,
                 },
             )
             .expect("role");
@@ -205,7 +205,7 @@ async fn invalid_org_id_returns_400() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![],
-                    ..Default::default()
+                    scope_kind: hearth::rbac::RoleScopeKind::Any,
                 },
             )
             .expect("role");
@@ -231,7 +231,7 @@ async fn assigning_a_role_to_an_unknown_org_is_refused() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![],
-                    ..Default::default()
+                    scope_kind: hearth::rbac::RoleScopeKind::Any,
                 },
             )
             .expect("role");
