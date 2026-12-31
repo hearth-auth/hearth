@@ -18,7 +18,7 @@ pub use response::{
     BearerConfirmation, ResponseBuilder, SamlResponse,
 };
 pub use signature::{
-    certificate_expiry_notices, sign_element, split_pem_certificates,
+    certificate_ends, certificate_expiry_notices, sign_element, split_pem_certificates,
     validate_idp_certificate_bundle, validate_signing_cert_pem, verify_signed_element,
     verify_signed_element_with_any, SignedElement,
 };
