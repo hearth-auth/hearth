@@ -635,6 +635,30 @@ fn a_refused_password_leaves_setup_open_for_the_same_address() {
 }
 
 #[test]
+fn a_setup_that_is_switched_off_makes_no_administrator() {
+    let env = TestEnv::new();
+    let token = env.start(env.data_dir()).expect("token");
+    for dev_mode in [false, true] {
+        let off = env
+            .node(env.data_dir())
+            .with_dev_mode(dev_mode)
+            .with_enabled(false);
+        let page = off.verify_setup_token(&token);
+        assert!(
+            matches!(page, Err(OnboardingError::AlreadyConfigured)),
+            "{page:?}"
+        );
+        let made = submit(&env, &off, "admin@example.com");
+        assert!(
+            matches!(made, Err(OnboardingError::AlreadyConfigured)),
+            "{made:?}"
+        );
+    }
+    assert_eq!(system_users(&env), Vec::<String>::new());
+    submit(&env, &env.service, "admin@example.com").expect("switched on");
+}
+
+#[test]
 fn setup_is_closed_once_an_administrator_is_active() {
     let env = TestEnv::new();
     let ensure = || {

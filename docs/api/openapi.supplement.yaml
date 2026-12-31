@@ -117,6 +117,8 @@ x-hearth-realm-forms:
   /scim/v2/ServiceProviderConfig: {get: scimRealmServiceProviderConfig}
   /scim/v2/ResourceTypes: {get: scimRealmResourceTypes}
   /scim/v2/Schemas: {get: scimRealmSchemas}
+  /scim/v2/ResourceTypes/{id}: {get: scimRealmResourceType}
+  /scim/v2/Schemas/{id}: {get: scimRealmSchema}
 
 # Paths that need a bearer token, each with the paths below it and the realm
 # forms, where the operation does not say so itself.
@@ -3867,7 +3869,7 @@ paths:
         "200":
           description: SCIM resource types
           content:
-            application/json: {schema: {type: array, items: {type: object, additionalProperties: true}}}
+            application/json: {schema: {$ref: '#/components/schemas/ScimDefinitionList'}}
 
   /scim/v2/Schemas:
     get:
@@ -3878,7 +3880,43 @@ paths:
         "200":
           description: SCIM schema definitions
           content:
-            application/json: {schema: {type: array, items: {type: object, additionalProperties: true}}}
+            application/json: {schema: {$ref: '#/components/schemas/ScimDefinitionList'}}
+
+  /scim/v2/ResourceTypes/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: One SCIM resource type
+      operationId: scimResourceType
+      tags: [SCIM]
+      responses:
+        "200":
+          description: One SCIM resource type
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
+        "404":
+          description: No definition has this id
+
+  /scim/v2/Schemas/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        schema: { type: string }
+    get:
+      summary: One SCIM schema definition
+      operationId: scimSchema
+      tags: [SCIM]
+      responses:
+        "200":
+          description: One SCIM schema definition
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
+        "404":
+          description: No definition has this id
 
   # ── OpenAPI / docs ────────────────────────────────────────────────────────
   /openapi.json:
@@ -4494,6 +4532,12 @@ components:
       properties:
         <<: *scim_list
         Resources: {type: array, items: {$ref: '#/components/schemas/ScimGroup'}}
+    ScimDefinitionList:
+      type: object
+      required: [schemas, totalResults, itemsPerPage, startIndex, Resources]
+      properties:
+        <<: *scim_list
+        Resources: {type: array, items: {type: object, additionalProperties: true}}
     ScimPatchRequest:
       type: object
       required: [Operations]

@@ -27,7 +27,7 @@ realms:
 openssl rand -hex 32
 ```
 
-After editing `hearth.yaml`, restart Hearth. Once a realm has a bearer token, SCIM accepts only that token for the realm; admin JWTs are rejected with `401`.
+After editing `hearth.yaml`, run `hearth config reload` or restart Hearth. To change the token, set the new value and reload: the old token stops working at once. Once a realm has a bearer token, SCIM accepts only that token for the realm; admin JWTs are rejected with `401`.
 
 ### Admin-JWT fallback (no bearer token configured)
 
@@ -83,15 +83,17 @@ curl -X GET "$SCIM_BASE/Users" \
 
 A token of one realm does not work on another realm's base URL (`401`).
 
-Rate limit: 100 requests per minute per realm, applied to both the SCIM bearer-token path and the admin-JWT fallback path.
+Rate limit: 100 requests per minute per realm, for the provisioning token and for admin tokens. `security.rate_limiting.admin_per_minute` in `hearth.yaml` changes it (`0` switches it off); the same key also limits each user of the admin API. For the first import of a large directory, raise it: 10,000 users take about 100 minutes at the default. An answer `429` has a `Retry-After` header with the seconds to wait.
 
 ## What Hearth does with a request it cannot carry out
 
-Hearth carries out a request in full or answers a SCIM error (RFC 7644 §3.12) and changes nothing. The error names the reason in `scimType` and `detail`. This includes a body that is not valid JSON, an empty or misspelled `Operations` list (`400 invalidSyntax`), and a PATCH path that Hearth does not support (`400 invalidPath`).
+Hearth carries out a request in full or answers a SCIM error (RFC 7644 §3.12) and changes nothing. The error names the reason in `scimType` and `detail`. This includes a body that is not valid JSON, an empty or misspelled `Operations` list (`400 invalidSyntax`), and a PATCH path that Hearth does not support (`400 invalidPath`). An address below the base URL that does not exist answers a SCIM error with `404`, and a method that a resource does not take answers `405`.
 
 There is one exception: a group request that adds and removes more than 1,000 members together is stored in steps of 1,000. If a later step fails, the error says that a part is stored. Send the same request again to finish it. A request with `If-Match` first needs the current `ETag`, because the stored part changed it: read the group, then send the request with the new value (see [Group provisioning](#group-provisioning)). After a `500`, read the group before you send the request again.
 
-`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes.
+`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes. A PATCH ignores the profile attributes that Hearth does not store: `title`, `nickName`, `profileUrl`, `userType`, `preferredLanguage`, `locale`, `timezone`, `phoneNumbers`, `ims`, `photos`, `addresses`, `x509Certificates`, `name.formatted`, `name.middleName`, `name.honorificPrefix`, `name.honorificSuffix`, and the attributes of the enterprise user extension (`employeeNumber`, `costCenter`, `organization`, `division`, `department`, `manager`). So a request that changes a job title and disables the user disables the user. A PATCH of `password`, `groups`, `roles` or `entitlements`, of a second address, or of a name that SCIM does not define still answers `400 invalidPath`, because ignoring it would hide that Hearth did not do it.
+
+A realm can require attributes for its users. SCIM cannot set them, so a create in such a realm answers `400 invalidValue` with the name of the missing attribute.
 
 Attribute names are read in any letter case, with or without the schema URN in front, for example `urn:ietf:params:scim:schemas:core:2.0:User:active`. A request that names one attribute twice in different spellings answers `400 invalidSyntax`.
 
@@ -102,8 +104,8 @@ All paths are relative to the base URL.
 | Method | Path | Purpose |
 |--------|------|---------|
 | `GET` | `/ServiceProviderConfig` | Capability advertisement (RFC 7643 §5) |
-| `GET` | `/ResourceTypes` | Supported resource types |
-| `GET` | `/Schemas` | Schema definitions |
+| `GET` | `/ResourceTypes`, `/ResourceTypes/{id}` | Supported resource types, as a list or one by one |
+| `GET` | `/Schemas`, `/Schemas/{id}` | Schema definitions, as a list or one by one |
 | `GET` `POST` | `/Users` | List / create users |
 | `GET` `PUT` `PATCH` `DELETE` | `/Users/{id}` | Read / replace / update / delete a user |
 | `GET` `POST` | `/Groups` | List / create groups |
@@ -252,13 +254,13 @@ Any name works, in any script. Hearth makes the slug of the organization from th
 | `name.givenName` | First name | |
 | `name.familyName` | Last name | |
 | `displayName` | Display name | Falls back to the first and last name, then to `userName` |
-| `emails[primary=true].value` | Primary email | Only the primary address is persisted |
+| `emails[primary=true].value` | Primary email | Only the primary address is persisted; answers name its `type` as `work` |
 | `active` | Account status | `true` → Active; `false` → Disabled; absent → no change (`PUT`, `PATCH`) or Active (`POST`) |
 | `meta.created` | Created timestamp | ISO 8601, read-only |
 | `meta.lastModified` | Updated timestamp | ISO 8601, read-only |
 | `meta.version` | ETag (`W/"<micros>"`) | Weak ETag for optimistic concurrency |
 
-`POST` and `PUT` ignore unknown attributes. A PATCH that names one answers `400 invalidPath`.
+`POST` and `PUT` ignore other attributes. A PATCH ignores the profile attributes that [Hearth does not store](#what-hearth-does-with-a-request-it-cannot-carry-out) and answers `400 invalidPath` for the rest.
 
 ## Filtering
 
@@ -271,6 +273,17 @@ GET /realms/my-realm/scim/v2/Users?filter=userName eq "alice@example.com"
 GET /realms/my-realm/scim/v2/Users?filter=active eq true
 ```
 
+A filter can name these attributes, with or without the schema URN in front:
+
+| Resource | Attributes |
+|----------|------------|
+| `/Users` | `id`, `externalId`, `userName`, `displayName`, `name.formatted`, `name.givenName`, `name.familyName`, `emails`, `emails.value`, `emails.primary`, `emails.type`, `active`, `meta.resourceType` |
+| `/Groups` | `id`, `externalId`, `displayName`, `members`, `members.value`, `meta.resourceType` |
+
+Any other attribute answers `400 invalidFilter`. `members` takes `eq` and `ne` with a user id, so
+`id eq "<group>" and members eq "<user>"` tells whether a user is in a group. The answer lists the
+whole group.
+
 Text in a filter is a JSON string: write `\"` for a quotation mark and `\\` for a backslash.
 
 On `/Users`, an `eq` on `userName`, `emails.value`, `externalId` or `id` reads an index, alone
@@ -278,9 +291,10 @@ or as one side of an `and`. It costs the same in a realm of any size. `externalI
 case-exact (RFC 7643); the other three ignore case.
 
 Any other `/Users` filter, for example `active eq true` or `displayName co "Smith"`, reads every
-user of the realm. In a realm with more than 10,000 users, such a filter gets `400` with
-`"scimType": "tooMany"` (RFC 7644 §3.12), not the matches of part of the realm. Use an indexed
-`eq` there, or page through all users without a filter.
+user of the realm. On `/Groups`, an `eq` on `id`, `externalId` or `members` reads an index; any
+other filter reads every group. In a realm with more than 10,000 users (or groups), such a
+filter gets `400` with `"scimType": "tooMany"` (RFC 7644 §3.12), not the matches of part of the
+realm. Use an indexed `eq` there, or page through the list without a filter.
 
 ## Pagination
 
@@ -310,7 +324,8 @@ ended, so the next page in sequence starts there: it reads only its own users, a
 from an earlier page does not make the client skip a user. Another `startIndex` (a jump) also
 works, but it reads the user keys up to that position.
 
-`/Groups` pages in memory over at most 1,000 groups per request.
+`/Groups` pages in the same way, and lists every group of the realm. A `startIndex` below 1 is read as 1, and a
+`count` below 0 as 0.
 
 ## Configuring Okta
 
@@ -348,13 +363,21 @@ If the resource was modified by another request between your read and your write
 
 `If-Match` is optional. Requests without it are accepted unconditionally.
 
+## Audit log
+
+Each SCIM write leaves an event whose actor is the administrator, or `scim_token:<realm id>` for the provisioning token. `scim_user_updated` and `scim_group_updated` name the attributes that changed in `changed`, without their values. `external_id` is the exception: it is the directory's key for the entry, and the event has it; `scim_user_updated` also has the status after the change in `active`. `group_member_added` and `group_member_removed` name the user as the resource and the group in `org_id`.
+
+```json
+{"via": "scim", "external_id": "okta-user-abc123", "changed": ["active"], "active": false}
+```
+
 ## Known limitations
 
 The following SCIM features are deferred to a future hardening release:
 
 - PATCH filter paths other than the ones listed above.
 - `/Bulk`, `/Me`, sorting (`sortBy`, `sortOrder`), and attribute projection (`attributes`, `excludedAttributes`).
-- Enterprise User Schema extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`).
+- Enterprise User Schema extension (`urn:ietf:params:scim:schemas:extension:enterprise:2.0:User`): Hearth accepts and ignores its attributes.
 
 ## Troubleshooting
 
@@ -370,5 +393,5 @@ The following SCIM features are deferred to a future hardening release:
 | `412 Precondition Failed` | Stale `If-Match` validator — the resource was modified after your last read. Re-fetch the resource, capture the new `ETag`, and retry. |
 | `403 Forbidden` on a group `PUT` / `PATCH` that names an owner or administrator | SCIM cannot remove an owner or administrator of the organization. Change the member's role in Hearth, then retry. |
 | `400 Bad Request` / `invalidValue` that names `userName` | The IdP sends a `userName` that is not the primary email. Map both to the same attribute. |
-| `429 Too Many Requests` | Rate limit exceeded (100 req/min per realm). Back off and retry. |
+| `429 Too Many Requests` | Rate limit exceeded (100 requests per minute and realm by default). Wait for the seconds in `Retry-After`, or raise `security.rate_limiting.admin_per_minute`. |
 | User created but cannot log in | `active` was `false` on provisioning. Send a PATCH to set `active: true`. |

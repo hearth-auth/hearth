@@ -1,7 +1,10 @@
-use axum::http::StatusCode;
+use axum::http::{header, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
+
+use crate::protocol::admin_auth::ADMIN_RATE_WINDOW_MICROS;
+use crate::protocol::scim::types::MEDIA_TYPE;
 
 pub const SCIM_ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 
@@ -100,12 +103,28 @@ impl IntoResponse for ScimError {
             detail: &self.detail,
         };
         let mut resp = (self.status, Json(body)).into_response();
-        if let Ok(ct) = axum::http::HeaderValue::from_str("application/scim+json") {
-            resp.headers_mut()
-                .insert(axum::http::header::CONTENT_TYPE, ct);
+        let headers = resp.headers_mut();
+        headers.insert(header::CONTENT_TYPE, MEDIA_TYPE);
+        if self.status == StatusCode::UNAUTHORIZED {
+            headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if self.status == StatusCode::TOO_MANY_REQUESTS {
+            let window = ADMIN_RATE_WINDOW_MICROS / 1_000_000;
+            headers.insert(header::RETRY_AFTER, HeaderValue::from(window));
         }
         resp
     }
+}
+
+pub async fn unknown_address() -> ScimError {
+    ScimError::not_found("there is no SCIM resource at this address")
+}
+
+pub async fn unknown_method() -> ScimError {
+    ScimError::new(
+        StatusCode::METHOD_NOT_ALLOWED,
+        "this SCIM resource does not take this method",
+    )
 }
 
 pub fn from_ceiling_error(
@@ -148,7 +167,9 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         | IdentityError::LastOwner
         | IdentityError::OrganizationAdministrator { .. }
         | IdentityError::QuotaExceeded { .. } => ScimError::forbidden(err.to_string()),
-        IdentityError::InvalidInput { reason } => ScimError::invalid_value(reason.clone()),
+        IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } => {
+            ScimError::invalid_value(reason.clone())
+        }
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {
             ScimError::forbidden("realm unavailable")
         }

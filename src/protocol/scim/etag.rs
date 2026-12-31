@@ -1,10 +1,10 @@
 use axum::http::{header, HeaderMap, HeaderValue};
-use axum::response::{IntoResponse, Response};
-use axum::Json;
+use axum::response::Response;
 use serde::Serialize;
 
 use crate::core::Timestamp;
 use crate::protocol::scim::error::ScimError;
+use crate::protocol::scim::types::scim_json;
 
 fn normalize(tag: &str) -> &str {
     let t = tag.trim();
@@ -44,14 +44,10 @@ pub fn check_if_match(
 }
 
 pub fn resource_response<T: Serialize>(body: &T, version: &str) -> Response {
-    let mut resp = Json(body).into_response();
+    let mut resp = scim_json(body);
     if let Ok(v) = HeaderValue::from_str(version) {
         resp.headers_mut().insert(header::ETAG, v);
     }
-    resp.headers_mut().insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/scim+json"),
-    );
     resp
 }
 
