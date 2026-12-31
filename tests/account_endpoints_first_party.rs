@@ -550,13 +550,15 @@ async fn dcr_initial_access_refuses_a_third_party_clients_token() {
 #[tokio::test]
 async fn passkey_enrolment_refuses_a_third_party_clients_token() {
     let f = setup().await;
+    let first_party = f.token_after(None, MfaProof::EmailOtp);
+    let third_party = f.token_after(Some(&f.third_party_client), MfaProof::EmailOtp);
     let proof = serde_json::json!({"password": PASSWORD});
 
     let (status, body) = f
         .call(
             "POST",
             "/webauthn/register/begin",
-            &f.first_party,
+            &first_party,
             Some(proof.clone()),
         )
         .await;
@@ -570,7 +572,7 @@ async fn passkey_enrolment_refuses_a_third_party_clients_token() {
         .call(
             "POST",
             "/webauthn/register/begin",
-            &f.third_party,
+            &third_party,
             Some(proof),
         )
         .await;
@@ -580,7 +582,7 @@ async fn passkey_enrolment_refuses_a_third_party_clients_token() {
         .call(
             "POST",
             "/webauthn/register/complete",
-            &f.third_party,
+            &third_party,
             Some(serde_json::json!({
                 "client_data_json": "e30",
                 "attestation_object": "oA",

@@ -729,10 +729,16 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         self.enforce_ip_login_limit(realm_id, ip)
     }
 
-    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str) {
+    fn record_failed_sign_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: Option<&UserId>,
+        method: &str,
+        reason: &str,
+    ) {
         self.audit_failed_sign_in(
             realm_id,
-            Account::Unknown,
+            user_id.map_or(Account::Unknown, Account::Known),
             Step::First(method),
             reason,
             None,

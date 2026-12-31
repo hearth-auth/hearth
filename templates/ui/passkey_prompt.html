@@ -7,7 +7,8 @@
 <div class="rounded-md bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle"
      id="passkey-prompt-root"
      data-ticket="{{ ticket.expose() }}"
-     data-retry-url="{{ retry_url }}">
+     data-retry-url="{{ retry_url }}"
+     {% if let Some(url) = code_url %}data-code-url="{{ url }}"{% endif %}>
   <div class="mb-6 flex items-center justify-center gap-2.5">
     <img src="{{ logo_url }}" alt="{{ product_name }}" class="brand-logo w-24">
   </div>
@@ -26,6 +27,11 @@
   <div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">
     No passkey was created. Try again, or choose “Not now”.
   </div>
+  {% endif %}
+  {% if code_url.is_some() %}
+  <p id="passkey-prompt-code-note" class="mb-4 text-center text-sm text-ht-content-muted" hidden>
+    “Create a passkey” first sends a code to your email address.
+  </p>
   {% endif %}
   <p id="passkey-prompt-unsupported" class="mb-4 text-center text-sm text-ht-content-muted" hidden>
     This browser cannot create a passkey. You can add one later from a browser that can.

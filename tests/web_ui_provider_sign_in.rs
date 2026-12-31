@@ -19,8 +19,9 @@ use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::{
     CleartextPassword, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
     CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
-    OAuthClient, OidcTokenResponse, PushedAuthorizationRequest, RealmConfig, RegisterClientRequest,
-    TokenExchangeRequest, UpdateClientRequest, UpdateUserRequest, UserStatus,
+    OAuthClient, OidcTokenResponse, PushedAuthorizationRequest, RealmConfig, RealmQuotaConfig,
+    RegisterClientRequest, TokenExchangeRequest, UpdateClientRequest, UpdateRealmRequest,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -891,4 +892,49 @@ async fn a_made_up_address_is_shown_to_nobody_as_the_persons_own() {
     }
     let page = body_text(browser.get("/ui/account").await).await;
     assert!(page.contains("Add an email address"), "{page}");
+}
+
+#[tokio::test]
+async fn a_full_realm_says_so_after_the_provider_too() {
+    let rig = rig();
+    rig.saml_connector();
+    let sign_in_at_corp = async |browser: &mut Browser| {
+        let begun = begin_from_app(&rig, browser, "", "corp").await;
+        rig.answer_with(
+            &begun,
+            &serde_json::json!({ "email": "bob@example.com", "email_verified": true }),
+        );
+        browser.get(&begun.callback()).await
+    };
+    let first = sign_in_at_corp(&mut rig.browser()).await;
+    assert!(first.status().is_redirection(), "{first:?}");
+    let full = UpdateRealmRequest {
+        config: Some(RealmConfig {
+            quotas: Some(RealmQuotaConfig {
+                max_sessions: Some(1),
+                ..RealmQuotaConfig::default()
+            }),
+            ..RealmConfig::default()
+        }),
+        ..UpdateRealmRequest::default()
+    };
+    rig.identity.update_realm(&rig.realm, &full).expect("quota");
+
+    let mut browser = rig.browser();
+    let oidc = sign_in_at_corp(&mut browser).await;
+    assert!(!browser.has_cookie(SESSION_COOKIE));
+
+    let mut browser = rig.browser();
+    let begun = begin_from_app(&rig, &mut browser, "", "saml").await;
+    let answer = rig.saml_answer(&begun, Some(rig.secs_ago(0)));
+    let saml = acs(&mut browser, &answer).await;
+    assert!(!browser.has_cookie(SESSION_COOKIE));
+    assert_eq!(saml_failures(&rig), ["session"]);
+
+    for refused in [oidc, saml] {
+        assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+        let page = body_text(refused).await;
+        assert!(page.contains("limit of sessions"), "{page}");
+        assert!(page.contains(LOGIN), "the way back keeps the realm: {page}");
+    }
 }

@@ -14,15 +14,16 @@ use crate::identity::ra_token;
 use crate::identity::{FactorEnrolment, RequiredAction, SecondFactor};
 use crate::identity::{RecoveryCodes, SessionContext, TotpEnrollment};
 use crate::protocol::client_info::PeerAddr;
+use crate::protocol::step_up::needs_mailed_code;
 
 use super::super::handlers_common;
 use super::super::WebState;
 
 use super::passkey::render_enroll_passkey_page;
 use super::{
-    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, no_open_sign_in,
-    ra_claims_user_id, ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie,
-    skip_satisfied_action, unless_pending, validated_ra_session_at,
+    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, ra_claims_user_id,
+    ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
+    unless_pending, validated_ra_session_at,
 };
 
 const WRONG_CODE: &str =
@@ -64,6 +65,7 @@ pub(super) enum EnrollMfaStatus {
     NeedsTotp { or_passkey: bool },
     ReplacesTotp,
     ProveOld(SecondFactor),
+    MailedCode,
     NothingOffered { required: bool },
 }
 
@@ -164,6 +166,13 @@ pub(super) async fn enroll_mfa_status(
             return Ok(EnrollMfaStatus::ProveOld(factor));
         }
     }
+    let sets_up = matches!(
+        factors.enrolment(),
+        Some(FactorEnrolment::Totp | FactorEnrolment::Passkey)
+    );
+    if sets_up && mailed_code_owed(state, realm, user_id, claims).await? {
+        return Ok(EnrollMfaStatus::MailedCode);
+    }
     match factors.enrolment() {
         Some(FactorEnrolment::Totp) => Ok(EnrollMfaStatus::NeedsTotp {
             or_passkey: factors.passkey_instead_of_new_app(),
@@ -177,6 +186,21 @@ pub(super) async fn enroll_mfa_status(
             })
         }
     }
+}
+
+async fn mailed_code_owed(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    user_id: &UserId,
+    claims: &ra_token::RaClaims,
+) -> Result<bool, ()> {
+    let mail = state.email.as_ref();
+    let (sign_in, proof) = (claims.opened_by(), claims.proof());
+    needs_mailed_code(&state.identity, mail, realm, user_id, sign_in, proof)
+        .await
+        .map_err(|e| {
+            tracing::warn!(error = %e, "enroll_mfa_status: factor lookup failed");
+        })
 }
 
 fn nothing_offered_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
@@ -277,6 +301,9 @@ async fn enroll_mfa_gate(
             };
             return Err(Redirect::to(page).into_response());
         }
+        Ok(EnrollMfaStatus::MailedCode) => {
+            return Err(Redirect::to(super::mailed_code::page_for(&claims)).into_response());
+        }
         Ok(EnrollMfaStatus::NeedsPasskey) => {
             return Err(render_enroll_passkey_page(state, headers, false));
         }
@@ -312,37 +339,15 @@ pub async fn enroll_mfa_page(
     headers: HeaderMap,
     Query(query): Query<EnrollMfaQuery>,
 ) -> Response {
-    let Some(token_str) = read_ra_cookie(&headers) else {
-        return no_open_sign_in();
-    };
-
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token_str) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
-
     let now = state.clock.now();
-    let claims = match state
-        .identity
-        .validate_ra_token(&realm, &token_str, now)
-        .await
-    {
-        Ok(c) => c,
-        Err(ra_token::RaTokenError::Expired) => {
-            return handlers_common::bad_request("Required-action session has expired");
-        }
-        Err(_) => {
-            return handlers_common::bad_request("Invalid required-action session token");
-        }
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     if let Some(next) = unless_pending(&claims, RequiredAction::EnrollMfa) {
         return next;
     }
@@ -454,7 +459,7 @@ pub async fn enroll_mfa_submit(
         return next;
     }
     let status = match enroll_mfa_status(&state, &realm, &user_id, &claims).await {
-        Ok(EnrollMfaStatus::ProveOld(_)) => {
+        Ok(EnrollMfaStatus::ProveOld(_) | EnrollMfaStatus::MailedCode) => {
             return Redirect::to("/required-action/enroll-mfa").into_response();
         }
         Ok(status) => status,

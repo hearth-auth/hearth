@@ -193,6 +193,12 @@ impl Rig {
         self.mailbox.0.lock().expect("mailbox").clone()
     }
 
+    fn sign_in_link(&self) -> String {
+        let link = self.h.identity().request_magic_link(&self.realm, ANA);
+        let link = link.expect("link");
+        format!("/ui/realms/acme/magic-link?token={}", link.token())
+    }
+
     async fn mailed_link(&self) -> String {
         let mail = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
@@ -785,10 +791,9 @@ async fn a_first_set_up_offers_an_app_and_a_passkey() {
         mfa_required: Some(true).into(),
         ..RealmConfig::default()
     };
-    let (rig, user) = Rig::with_user(config.clone()).await;
-    rig.set_password(&user);
+    let (rig, _) = Rig::with_user(config.clone()).await;
     let mut browser = rig.browser();
-    let next = rig.sign_in(&mut browser, PASSWORD).await;
+    let next = follow(&mut browser, &rig.sign_in_link()).await;
     let set_up = "/ui/mfa-enroll-required";
     assert_eq!(location(&next).as_deref(), Some(set_up));
     let page = body_text(browser.get(set_up).await).await;
@@ -808,10 +813,9 @@ async fn a_first_set_up_offers_an_app_and_a_passkey() {
         mfa_methods: Some(vec!["totp".to_string()]),
         ..config
     };
-    let (rig, user) = Rig::with_user(only_app).await;
-    rig.set_password(&user);
+    let (rig, _) = Rig::with_user(only_app).await;
     let mut browser = rig.browser();
-    rig.sign_in(&mut browser, PASSWORD).await;
+    follow(&mut browser, &rig.sign_in_link()).await;
     let page = browser.get(&format!("{set_up}?with=passkey")).await;
     let page = body_text(page).await;
     assert!(page.contains("Scan this QR code"), "{page}");
@@ -844,13 +848,7 @@ async fn a_full_realm_says_so_only_after_the_right_password() {
     let page = body_text(full).await;
     assert!(page.contains(limit), "{page}");
 
-    let link = rig
-        .h
-        .identity()
-        .request_magic_link(&rig.realm, ANA)
-        .expect("link");
-    let link = format!("/ui/realms/acme/magic-link?token={}", link.token());
-    let full = follow(&mut rig.browser(), &link).await;
+    let full = follow(&mut rig.browser(), &rig.sign_in_link()).await;
     assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
     let page = body_text(full).await;
     assert!(page.contains(limit), "{page}");
@@ -947,6 +945,58 @@ async fn an_open_realm_signs_up_by_mailed_link_as_before() {
     let mut browser = rig.browser();
     let done = follow(&mut browser, &rig.mailed_link().await).await;
     assert_eq!(location(&done).as_deref(), Some("/ui"));
+}
+
+#[tokio::test]
+async fn the_right_password_of_an_unverified_account_is_one_refused_sign_in() {
+    let (rig, user) = Rig::with_user(RealmConfig::default()).await;
+    rig.set_password(&user);
+    let waiting = UpdateUserRequest {
+        status: Some(UserStatus::PendingVerification),
+        ..Default::default()
+    };
+    rig.h
+        .identity()
+        .update_user(&rig.realm, &user, &waiting)
+        .expect("the address waits for its proof");
+    let answer = rig.sign_in(&mut rig.browser(), PASSWORD).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+
+    let mut query = hearth::audit::AuditQuery::for_realm(rig.realm.clone());
+    query.action = Some(hearth::audit::AuditAction::LoginFailed);
+    let events = rig.h.audit_arc().query(&query).expect("audit log");
+    assert_eq!(events.len(), 1, "got: {events:?}");
+    assert_eq!(events[0].resource_id, user.as_uuid().to_string());
+    let details = events[0].metadata.as_ref().expect("details");
+    assert_eq!(details["method"], "password");
+    assert_eq!(details["reason"], "account_unverified");
+    assert!(details["ip"].is_string(), "got: {details:?}");
+}
+
+#[tokio::test]
+async fn too_many_registrations_answer_429() {
+    const PAGE: &str = "/ui/realms/acme/register";
+    let config = RealmConfig {
+        registration_policy: Some(RegistrationPolicy::Open),
+        ..ways(&["magic_link"])
+    };
+    let rig = Rig::new(config).await;
+    let register = async |email: String| {
+        let mut browser = rig.browser();
+        let mut fields = open_form(&mut browser, PAGE, PAGE).await;
+        fields.push(("email".to_string(), email));
+        fields.push(("first_name".to_string(), "Ana".to_string()));
+        fields.push(("last_name".to_string(), "Owner".to_string()));
+        browser.post_form(PAGE, &fields).await
+    };
+    for n in 0..10 {
+        let accepted = register(format!("new-{n}@example.com")).await;
+        assert!(!accepted.status().is_client_error(), "{n}: {accepted:?}");
+    }
+    let refused = register("eleventh@example.com".to_string()).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let page = body_text(refused).await;
+    assert!(page.contains("Too many registration attempts"), "{page}");
 }
 
 #[tokio::test]

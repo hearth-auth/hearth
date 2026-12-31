@@ -58,7 +58,13 @@ pub trait CredentialEngine: Send + Sync {
 
     fn record_ip_login_attempt(&self, realm_id: &RealmId, ip: &str);
 
-    fn record_failed_sign_in(&self, realm_id: &RealmId, method: &str, reason: &str);
+    fn record_failed_sign_in(
+        &self,
+        realm_id: &RealmId,
+        user_id: Option<&UserId>,
+        method: &str,
+        reason: &str,
+    );
 
     fn record_provider_sign_in(&self, event: &CreateAuditEvent);
 
