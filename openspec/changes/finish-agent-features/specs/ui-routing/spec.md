@@ -28,20 +28,20 @@ The console SHALL list the agents of a realm at `/ui/admin/realms/{realm_name}/a
 ## MODIFIED Requirements
 
 ### Requirement: R-4 Realm names exclude admin route keywords
-A realm name MUST NOT collide with any first-segment sub-resource keyword used under `/ui/admin/realms/{name}/...`. Realm-name validation SHALL reject these names at realm-create time:
+A realm name MUST NOT collide with any first-segment sub-resource keyword used under `/ui/admin/realms/{name}/...`. Realm-name validation SHALL reject these names when `hearth.yaml` is checked:
 
 `abuse`, `admins`, `agents`, `api`, `applications`, `approvals`, `audit`, `claims`, `config`, `delete`, `groups`, `identity-providers`, `new`, `organizations`, `permissions`, `rbac`, `sessions`, `settings`, `status`, `test-email`, `users`, `webhooks`
 
 The set SHALL be closed. Adding a new sub-resource keyword to the route map MUST also add it to this set.
 
 #### Scenario: A reserved name
-- **WHEN** an operator creates a realm named `users` or `agents`
-- **THEN** the request is rejected because the name is reserved
+- **WHEN** `hearth.yaml` declares a realm named `users` or `agents`
+- **THEN** `hearth config validate` and the start refuse the file because the name is reserved
 
 #### Scenario: Every route keyword is reserved
 - **WHEN** a route exists whose first segment under `/ui/admin/realms/{name}/` is a literal keyword
 - **THEN** that keyword is in the reserved set
 
 #### Scenario: Regression — route keywords missing from the reserved set
-- **WHEN** an operator creates a realm named `webhooks`, `config`, `identity-providers`, `abuse` or `approvals`
-- **THEN** the request is rejected because the name is reserved
+- **WHEN** `hearth.yaml` declares a realm named `webhooks`, `config`, `identity-providers`, `abuse` or `approvals`
+- **THEN** `hearth config validate` and the start refuse the file because the name is reserved
