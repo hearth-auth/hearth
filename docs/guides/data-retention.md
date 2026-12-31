@@ -224,7 +224,8 @@ their discoverable index, sessions and the session index, organization
 memberships (both directions), OAuth consent records, federated identity links
 (both directions), the SCIM `externalId` mapping (both directions), RBAC role
 assignments and group memberships, and any agent the user owns. The links that
-were mailed to the user and the open invitations to the address go too.
+were mailed to the user and every invitation to the address, open or ended, go
+too. Audit events that name the address stay until their retention ends.
 
 The cascade is not one atomic transaction. Only its last step is: the primary
 record, the email index and the 90-day email tombstone (§5) are written

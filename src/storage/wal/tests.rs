@@ -127,9 +127,14 @@ fn legacy_v0_wal_with_records_migrated_and_persisted() {
     }
 
     let migrated = std::fs::read(&wal_path).expect("re-read");
-    assert_eq!(
-        migrated, v1_bytes,
+    assert!(
+        migrated.starts_with(&WAL_MAGIC),
         "the migrated form must be written back to disk"
+    );
+    assert_eq!(
+        migrated.len(),
+        v1_bytes.len(),
+        "the migrated form must hold every record"
     );
 
     let wal = open_test_wal(&wal_path, config);

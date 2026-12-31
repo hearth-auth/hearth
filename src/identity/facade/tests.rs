@@ -28,6 +28,7 @@ const NOT_ON_FACADE: &[&str] = &[
     "export_revocations",
     "export_totp_factor",
     "import_records",
+    "preview_records",
     "read_snapshot",
     "read_view",
     "remove_client_for_import",
