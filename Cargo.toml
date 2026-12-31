@@ -298,6 +298,10 @@ panic = "unwind"
 lto = "thin"
 strip = "symbols"
 
+[profile.release.package.argon2]
+overflow-checks = false
+codegen-units = 1
+
 [lints]
 workspace = true
 

@@ -1,12 +1,12 @@
 ## ADDED Requirements
 
 ### Requirement: Password hashing runs behind a bounded admission gate
-Every Argon2id operation SHALL take a permit from a KDF admission gate before it runs. This includes hashing and verifying user passwords, re-hashing a stale or legacy credential, and verifying an Argon2id client secret. A request that waits for a permit SHALL hold no request-handling thread while it waits.
+Every Argon2id operation that a request causes SHALL take a permit from a KDF admission gate before it runs. This includes hashing and verifying user passwords and recovery codes, re-hashing a stale or legacy credential, and verifying an Argon2id client secret. A request that waits for its first permit SHALL hold no request-handling thread while it waits. A request that released its permit and hashes again SHALL wait for a new permit for at most 10 seconds, on a thread that handles no other request.
 
 The server SHALL have two gates:
 
-- The **shared** gate serves every Argon2id operation except admin console login. It has `max_in_flight` permits.
-- The **admin** gate serves `/ui/admin/login` only. It has `admin_max_in_flight` permits. Admin console login SHALL NOT take a permit from the shared gate.
+- The **shared** gate serves the Argon2id operations of the accounts and clients of tenant realms. It has `max_in_flight` permits.
+- The **admin** gate serves the accounts of the system realm: admin console login, their recovery codes, their proofs of identity and their password changes. It has `admin_max_in_flight` permits. Admin console login SHALL NOT take a permit from the shared gate.
 
 A request that gets no permit within its queue wait SHALL be shed: it SHALL get `503 Service Unavailable` with `Retry-After` set to `retry_after_seconds`, and its Argon2id operation SHALL NOT run. Each gate SHALL count its sheds.
 
@@ -21,7 +21,7 @@ A request that gets no permit within its queue wait SHALL be shed: it SHALL get 
 | `pressure_window_secs` | `10` | How long the shared gate stays under pressure after an untrusted shed |
 | `nice` | `5` | CPU priority offset of Argon2id work; `0` disables it |
 
-An explicit `0` for `max_in_flight`, `admin_max_in_flight`, `max_queue_wait_ms`, `trusted_max_queue_wait_ms` or `admin_max_queue_wait_ms` SHALL be refused at startup. A `nice` value outside `0` to `19` SHALL be refused at startup.
+An explicit `0` for `max_in_flight`, `admin_max_in_flight`, `max_queue_wait_ms`, `trusted_max_queue_wait_ms` or `admin_max_queue_wait_ms` SHALL be refused at startup. So SHALL a `pressure_window_secs` of `0`, a `max_in_flight` or `admin_max_in_flight` above `1024`, and a `nice` value outside `0` to `19`.
 
 #### Scenario: Concurrent hashing is bounded
 - **WHEN** more password sign-ins arrive at once than the shared gate has permits
@@ -53,11 +53,15 @@ The shared gate SHALL classify each waiter as trusted or untrusted. A login-form
 - **THEN** the trusted attempt is not shed before `trusted_max_queue_wait_ms`
 
 ### Requirement: A permit covers the Argon2id work only
-A request SHALL hold its KDF permit only while its Argon2id work runs. For a password sign-in, the permit SHALL cover the credential verify and, when the credential needs one, its re-hash. The request SHALL release the permit before it runs the second-factor check, the required-action check, session issuance or audit writes. The `hearth_kdf_compute_seconds` histogram SHALL measure only the time a permit is held.
+A request SHALL release its KDF permit when its Argon2id work ends. Between the admission and that work it MAY read the records that the work needs and claim the one attempt that the work decides. For a password sign-in, the permit SHALL cover the credential verify and, when the credential needs one, the computation of its re-hash. The request SHALL release the permit before it stores a new hash, runs the second-factor check or the required-action check, issues a session or writes the audit event of the sign-in. The `hearth_kdf_compute_seconds` histogram SHALL measure only the Argon2id work.
 
 #### Scenario: Session issuance runs after the permit is released
 - **WHEN** a password sign-in verifies and then creates a session
 - **THEN** the shared gate counts the permit as free before the session is written
+
+#### Scenario: A new password is stored without a permit
+- **WHEN** a user changes a password, resets it with an emailed link, or registers with one
+- **THEN** the shared gate counts the permit as free before the credential is written
 
 #### Scenario: The compute metric measures the hash
 - **WHEN** a password sign-in completes

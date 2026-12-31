@@ -1697,3 +1697,51 @@ async fn webauthn_required_realm_issues_a_session_for_a_passkey_login() {
          cookies={cookies:?} body={body_text}"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_passkey_signs_in_while_the_password_queue_sheds() {
+    use hearth::identity::{gate, init_gate, KdfGateConfig};
+    use std::time::Duration;
+
+    assert!(
+        init_gate(KdfGateConfig {
+            max_in_flight: 1,
+            max_queue_wait: Duration::from_millis(20),
+            ..KdfGateConfig::default()
+        }),
+        "init_gate must win the OnceLock"
+    );
+    let harness = common::TestHarness::in_process()
+        .await
+        .expect("harness setup");
+    let (realm_id, user, authenticator) =
+        realm_requiring_webauthn_with_enrolled_user(&harness, Some(true));
+    let realm = harness
+        .identity()
+        .get_realm(&realm_id)
+        .expect("get realm")
+        .expect("realm exists");
+    let app = build_web_app(&harness);
+    let (held, holds) = tokio::sync::oneshot::channel();
+    let (release, released) = std::sync::mpsc::channel::<()>();
+    let flood = tokio::spawn(gate().run(move || {
+        let _ = held.send(());
+        let _ = released.recv();
+    }));
+    holds.await.expect("the flood holds the only permit");
+    let shed = gate().run(|| ()).await;
+    assert!(
+        matches!(shed, Err(hearth::identity::KdfGateError::Overloaded { .. })),
+        "{shed:?}"
+    );
+
+    let (cookies, body) = passkey_browser_login(&app, realm.name(), &user, &authenticator).await;
+
+    let session = cookies
+        .iter()
+        .find(|cookie| cookie.starts_with("hearth_ui_session="));
+    assert!(session.is_some(), "cookies={cookies:?} body={body}");
+    assert_eq!(gate().available_permits(), 0, "the flood ended too soon");
+    drop(release);
+    flood.await.expect("join").expect("flood");
+}

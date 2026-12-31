@@ -438,3 +438,43 @@ fn config_from_yaml_parses_and_validates_pepper() {
         "zero-key pepper must be rejected at Config::validate"
     );
 }
+
+#[test]
+fn kdf_trusted_wait_pressure_window_and_nice_have_defaults() {
+    let sec = SecurityYaml::default();
+    let resolved = sec.resolve_kdf_gate();
+    assert_eq!(
+        resolved.trusted_max_queue_wait,
+        std::time::Duration::from_millis(2_500)
+    );
+    assert_eq!(resolved.pressure_window, std::time::Duration::from_secs(10));
+    assert_eq!(resolved.nice, 5);
+    assert_eq!(sec.resolve_admin_kdf_gate().nice, 5);
+}
+
+#[test]
+fn kdf_trusted_wait_pressure_window_and_nice_are_checked_at_startup() {
+    type Break = fn(&mut SecurityYaml);
+    let cases: [(&str, Break); 4] = [
+        ("trusted_max_queue_wait_ms", |sec| {
+            sec.password.kdf.trusted_max_queue_wait_ms = 0;
+        }),
+        ("pressure_window_secs", |sec| {
+            sec.password.kdf.pressure_window_secs = 0;
+        }),
+        ("nice", |sec| sec.password.kdf.nice = 20),
+        ("max_in_flight", |sec| {
+            sec.password.kdf.max_in_flight = Some(1_025);
+        }),
+    ];
+    for (key, break_it) in cases {
+        let mut sec = SecurityYaml::default();
+        break_it(&mut sec);
+        let refused = sec.validate_kdf_admission().expect_err(key).to_string();
+        assert!(refused.contains(key), "{key}: {refused}");
+    }
+    let mut widest = SecurityYaml::default();
+    widest.password.kdf.nice = 19;
+    widest.password.kdf.max_in_flight = Some(1_024);
+    widest.validate_kdf_admission().expect("19 and 1024 are valid");
+}
