@@ -44,6 +44,7 @@ const sidebars = {
         'rbac',
         'permission-delivery',
         'client-scoped-roles',
+        'mcp-and-agents',
         'organizations',
         'required-actions',
         'webhooks',
@@ -56,6 +57,7 @@ const sidebars = {
       label: 'Security',
       items: [
         'security-model',
+        'browser-spa-tokens',
       ],
     },
     {
@@ -63,6 +65,7 @@ const sidebars = {
       label: 'Operations',
       items: [
         'admin-api',
+        'admin-table-search',
         'api-reference',
         'auditing',
         'backup',
@@ -72,6 +75,7 @@ const sidebars = {
         'data-retention',
         'privacy',
         'troubleshooting',
+        'upgrading',
         'disaster-recovery',
         'verify-release',
       ],

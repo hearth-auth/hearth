@@ -17,11 +17,17 @@ Hearth has no first-class client-role namespace. To deliver one client a subset 
 
 1. Name the roles with a per-client prefix (e.g., `my-app.admin`, `my-app.viewer`).
 2. Add a `role_subset` claim mapping to the realm's `claims.mappings`, gated on `allowed_clients`.
-3. Other clients fall through to the default `roles` mapping (which emits **all** realm roles assigned to the user).
+3. Other first-party clients fall through to the default `roles` mapping (which emits **all** realm roles assigned to the user). A third-party client gets no `roles` claim.
 
 ```yaml
 realms:
   prod:
+    applications:
+      my-app:
+        name: "My App"
+        trust_level: first_party
+        redirect_uris:
+          - https://my-app.example.com/oauth/callback
     claims:
       mappings:
         - claim: roles
@@ -34,7 +40,7 @@ realms:
           include_in_userinfo: false
 ```
 
-Verified with `hearth config validate <file>`; see [§6](#6-verifying-your-configuration).
+Add this to your `hearth.yaml` and check the file with `hearth config validate <file>`; see [§6](#6-verifying-your-configuration).
 
 The full recipe, behavior breakdown, Keycloak-importer gap, and known limitations are below.
 
@@ -88,22 +94,27 @@ Append the override to `realms.<realm>.claims.mappings`. The default profile is 
 ```yaml
 realms:
   prod:
-    rbac:
-      roles:
-        - name: my-app.admin
-          scope_kind: realm
-          permissions: [my-app.docs.read, my-app.docs.write]
-          description: "Full admin for the my-app client"
-        - name: my-app.viewer
-          scope_kind: realm
-          permissions: [my-app.docs.read]
-          description: "Read-only access for the my-app client"
+    permissions:
+      - name: my-app.docs.read
+        display_name: "Read documents"
+      - name: my-app.docs.write
+        display_name: "Change documents"
+
+    roles:
+      - name: my-app.admin
+        scope_kind: realm
+        permissions: [my-app.docs.read, my-app.docs.write]
+        description: "Full admin for the my-app client"
+      - name: my-app.viewer
+        scope_kind: realm
+        permissions: [my-app.docs.read]
+        description: "Read-only access for the my-app client"
 
     applications:
       my-app:
         name: "My App"
-        slug: my-app                # used by allowed_clients below
-        trust_level: first_party    # tighter default; see §3 note on third-party clients
+        slug: my-app                # used by allowed_clients below; the default is the key above
+        trust_level: first_party    # the default is third_party, which gets no roles; see the note below
         redirect_uris:
           - https://my-app.example.com/oauth/callback
         grant_types: [authorization_code]
@@ -120,13 +131,13 @@ realms:
           include_in_id_token: false
           include_in_userinfo: false
           # Optional release gates (omit unless you need them):
-          # first_party_only: false
+          # first_party_only: false    # default: true
           # required_scopes: [openid]
 ```
 
 The `source` block carries the variant discriminator (`source: role_subset`) plus that variant's payload fields (`prefix:`). Other variants follow the same shape — see the [Source variants](#source-variants) table below.
 
-**About `first_party_only` on the override.** The example above does not set `first_party_only`, so it defaults to `false` (see [`ClaimMapping`](../../src/identity/claims_config.rs) defaults). That means if the gated client `my-app` were registered as third-party, the override would still emit. The default `roles` mapping in the built-in profile is `first_party_only: true`, so without an override third-party clients receive no `roles` claim by default. If you want to preserve that posture for clients **other than** the gated one, you don't need to do anything — the override is gated by `allowed_clients`, so non-allowed clients fall back to the default. If you want to additionally restrict the override to first-party clients, set `first_party_only: true` on the override.
+**About `first_party_only` on the override.** The example does not set `first_party_only`. An override of `roles` then takes the value of the built-in `roles` mapping, which is `true`. So a third-party client gets no `roles` claim, also when `allowed_clients` names it. An application without `trust_level` is third-party. To give a third-party client the filtered roles, set `first_party_only: false` on the override. Other clients are not affected: the override is gated by `allowed_clients`.
 
 ### What this does, claim by claim
 
@@ -136,7 +147,7 @@ When user `alice` (assigned `my-app.admin` and `internal.observer`) authenticate
 | -------------- | --------- | ------------------------------ | ------------------------------ |
 | Access token   | `roles`   | YAML override (gate passes)    | `["my-app.admin"]`             |
 | ID token       | `roles`   | Default (override has `include_in_id_token: false`) | `["my-app.admin", "internal.observer"]` |
-| `/userinfo`    | `roles`   | Default (override has `include_in_userinfo: false`) | omitted (default is `first_party_only` only) |
+| `/userinfo`    | `roles`   | Default (override has `include_in_userinfo: false`) | omitted (the default mapping does not write to `/userinfo`) |
 
 When the same user authenticates against a different first-party client `internal-tools`:
 
@@ -148,7 +159,7 @@ If you want `internal-tools` to also see a filtered view, add a second mapping w
 
 ### Source variants
 
-The full set of `source.source` discriminators (see [`ClaimSource`](../../src/identity/claims_config.rs)):
+The full set of `source.source` discriminators (see [`ClaimSource`](../../src/core/claim_profile.rs)):
 
 | `source.source`            | Extra payload                     | Output                                                              |
 | -------------------------- | --------------------------------- | ------------------------------------------------------------------- |
@@ -162,30 +173,32 @@ The full set of `source.source` discriminators (see [`ClaimSource`](../../src/id
 | `constant`                 | `value: <JSON value>`             | The literal JSON value                                              |
 | `omit`                     | —                                 | Emits nothing (use to suppress a default mapping for a target)      |
 
+For the claim `roles`, Hearth accepts only `roles_from_assignments`, `role_subset` and `omit`; for `groups`, only `groups_from_memberships` and `omit`.
+
 ### Filter behavior, exactly
 
 The `RoleSubset` source **filters** the user's effective role list by `starts_with(prefix)` and emits matches **unchanged**. It does NOT strip the prefix.
 
-Source: [`src/identity/claims_config.rs:151-160`](../../src/identity/claims_config.rs).
+Source: `ClaimMapping::evaluate` in [`src/identity/claims_config.rs`](../../src/identity/claims_config.rs).
 
-So in the example above, the access token's `roles` claim is `["my-app.admin"]`, not `["admin"]`. If your client code wants to compare against `"admin"` rather than `"my-app.admin"`, strip the prefix on the client side or post-process with a custom mapper in a follow-up release.
+So in the example above, the access token's `roles` claim is `["my-app.admin"]`, not `["admin"]`. If your client code wants to compare against `"admin"` rather than `"my-app.admin"`, strip the prefix on the client side.
 
 ### Slug ≠ client_id
 
-`allowed_clients` matches the OAuth client's **slug** (a stable, realm-unique handle declared in YAML), not its `client_id` UUID. The slug is the `slug:` field on the `oauth_clients` entry. Hearth resolves the slug to a `ClientId` at YAML load and compares the resolved id at evaluation time — see [`src/identity/claims_config.rs:124`](../../src/identity/claims_config.rs).
+`allowed_clients` matches the OAuth client's **slug** (a stable, realm-unique handle declared in YAML), not its `client_id` UUID. The slug is the `slug:` field of the entry under `applications`; without it, the key of the entry. Hearth resolves the slug to a `ClientId` when it loads the YAML and compares the resolved ID when it issues a token.
 
-**Managed clients only.** Dynamic-client-registration (DCR) slugs are auto-generated and ephemeral; the config validator rejects DCR slugs in `allowed_clients` at load time. If you need to gate on a runtime-registered client, file a feature request — the current model expects allowlists to be admin-authored.
+**YAML clients only.** `allowed_clients` can name only applications of the same realm in `hearth.yaml`. The configuration check refuses every other value, so you cannot gate on a client that was made at runtime, by dynamic client registration, the admin API or the console.
 
 ---
 
 ## 4. Keycloak migration: client roles are dropped
 
-The Keycloak realm-export importer at [`src/identity/migration/keycloak.rs`](../../src/identity/migration/keycloak.rs) imports **realm roles only**. Client roles, composite-role parent links, groups, and required-actions are silently skipped (see the comment at `keycloak.rs:265`).
+The Keycloak realm-export importer at [`src/identity/migration/keycloak.rs`](../../src/identity/migration/keycloak.rs) imports **realm roles only**. Client roles, links between composite roles, and groups are left out. The report of the import counts what it left out, for example `client roles` and `client roles of users`, but it does not name each one.
 
 What this means in practice for an operator carrying a Keycloak export across:
 
-1. **Re-create client roles as prefixed realm roles** in Hearth YAML (or via the admin API) before importing assignments. A Keycloak client role `admin` on client `my-app` becomes a Hearth realm role `my-app.admin`.
-2. **Re-assign users to the renamed roles.** The importer reconstructs only assignments to roles that exist in the Keycloak `roles.realm` block; client-role assignments are dropped on the floor.
+1. **Re-create client roles as prefixed realm roles** in Hearth YAML (or via the admin API). A Keycloak client role `admin` on client `my-app` becomes a Hearth realm role `my-app.admin`.
+2. **Re-assign users to the renamed roles.** The importer reconstructs only assignments to roles that exist in the Keycloak `roles.realm` block; client-role assignments are left out.
 3. **Add the `role_subset` claim mapping** described in [§3](#3-claimprofile-recipe-yaml) so the client sees the filtered view in its access tokens.
 
 Worked example. Keycloak realm export contains:
@@ -219,9 +232,9 @@ To complete the migration manually:
 
 1. Create realm roles `my-app.admin` and `my-app.viewer` in Hearth.
 2. Re-assign alice to `my-app.admin`.
-3. Add the `role_subset` mapping for `my-app` per [§3](#3-claimprofile-recipe-yaml).
+3. Declare `my-app` under `applications` in `hearth.yaml` and add the `role_subset` mapping for it per [§3](#3-claimprofile-recipe-yaml). A client that exists only through the import cannot be named in `allowed_clients`.
 
-The importer's `MigrationReport.warnings` currently does NOT call out dropped client-role assignments. Operators are responsible for diffing the Keycloak export against the Hearth realm after import. A follow-up enhancement to surface a warning per dropped client-role assignment is tracked separately.
+The warnings of the import report say how many client roles and client-role assignments were left out. Take the names from the Keycloak export.
 
 ---
 
@@ -238,8 +251,6 @@ These are intentional trade-offs of the convention-based approach. None of them 
 4. **No client-scoped permission grammar.** A permission like `my-app.docs.write` is still a flat string in Hearth's vocabulary. Two apps that want disjoint permission namespaces must apply the same prefix discipline at the permission tier — Hearth will not stop them from accidentally sharing names.
 
 5. **Effective-roles resolution still walks the whole realm.** Adding many prefixed roles to a realm increases the per-issue resolution cost slightly. This is a constant factor — within the depth bounds in [openspec/specs/rbac-model/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) — but worth noting for realms with thousands of roles.
-
-6. **First-class client-scoped roles are tracked as a post-1.0 enhancement.** If operator feedback indicates the convention-based pattern is too painful, Hearth may add a `RoleScopeKind::Client` variant in a follow-up. Until then, the recipe above is the supported path.
 
 ---
 
@@ -260,15 +271,15 @@ End-to-end check with a real token:
 ```bash
 # 1. Issue a token through the my-app OAuth flow (or use the dev bootstrap).
 # 2. Decode the access token's payload:
-TOKEN=$(... your access token ...)
-echo "$TOKEN" | cut -d. -f2 | base64 -d 2>/dev/null | jq '.roles'
+TOKEN="<access-token>"
+echo "$TOKEN" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null | jq '.roles'
 # Expected: only roles starting with "my-app."
 ```
 
-If the `roles` claim contains roles outside your prefix, the override's release gates probably failed. Common causes:
+If the `roles` claim is missing or contains roles outside your prefix, the override's release gates probably failed. Common causes:
 
-- Slug mismatch: `allowed_clients: ["my-app"]` but the client's `slug:` is `MyApp` or empty.
-- Client is third-party and you forgot to set `first_party_only: false`. The default profile gates `roles` on `first_party_only: true`; an override that fails its gates falls back to the default, which then also rejects third-party clients.
+- Roles outside the prefix: `allowed_clients` names another client than the one that got the token.
+- No `roles` claim: the client is third-party and the override does not set `first_party_only: false`. An override that fails its gates falls back to the default, which also rejects third-party clients.
 - Required scope missing: if you added `required_scopes`, the **granted** scope set (post-resolution, not requested) must include at least one entry.
 
 The release-gate logic is covered by the unit tests at [`tests/claims_config.rs`](../../tests/claims_config.rs); read those for ground truth on edge cases.
