@@ -65,7 +65,8 @@ An empty `WithAudience` value is ignored and keeps the default. The client ID is
 PKCE is the secure default for every OAuth authorization code flow — required for public clients, recommended for confidential clients.
 
 ```go
-var client = hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>",
+var client = hearth.NewClient(
+    "https://hearth.example.com/realms/<your-realm>", "<your-realm>",
     hearth.WithClientCredentials("<client-id>", "<client-secret>"), // "" for a public client
 )
 

@@ -17,6 +17,14 @@ import type {
   WebAuthnAuthenticationCompleteRequest,
   WebAuthnAuthenticationCompleteResponse,
 } from "./types.js";
+import {
+  failureReason,
+  HearthSdkError,
+  redactTokens,
+  requiredActionError,
+  type RequiredActionError,
+} from "./errors.js";
+import { brokenLists, hasAccessToken, readJsonCapped } from "./read-capped.js";
 import { requireSecureUrl } from "./secure-url.js";
 import { splitBase } from "./hearth-client.js";
 
@@ -32,13 +40,16 @@ export interface HandleCallbackParams {
   codeVerifier?: string;
 }
 
-/** Error thrown when the Hearth API returns an error. */
+/**
+ * Error thrown when the Hearth API returns an error. JWT-shaped strings in the
+ * message are replaced with `[redacted]`; `body` is the answer as it came.
+ */
 export class HearthError extends Error {
   constructor(
     public readonly status: number,
     public readonly body: unknown,
   ) {
-    super(`Hearth API error ${status}: ${JSON.stringify(body)}`);
+    super(redactTokens(`Hearth API error ${status}: ${JSON.stringify(body)}`));
     this.name = "HearthError";
   }
 }
@@ -59,9 +70,42 @@ export interface HearthApiClientConfig {
 /** Time limit of each HTTP request when the caller sets none. */
 export const DEFAULT_HTTP_TIMEOUT_MS = 10_000;
 
+/**
+ * `fetch` with a time limit. A failure stays a `TypeError`, as callers of the
+ * lower-level clients know it; its message also gives the reason that Node.js
+ * keeps in `cause`, and `cause` stays that error.
+ *
+ * @internal
+ */
+export async function fetchOrExplain(
+  url: string,
+  init: RequestInit | undefined,
+  httpTimeout: number,
+): Promise<Response> {
+  try {
+    return await globalThis.fetch(url, {
+      ...init,
+      redirect: "error",
+      signal: AbortSignal.timeout(httpTimeout),
+    });
+  } catch (err) {
+    const cause = (err as { cause?: unknown } | null)?.cause;
+    if (!(err instanceof TypeError) || cause === undefined) throw err;
+    throw Object.assign(new TypeError(failureReason(err)), { cause });
+  }
+}
+
+/** The body of a token answer; without an access token, nobody is signed in. */
+async function tokens(answer: Promise<unknown>): Promise<TokenResponse> {
+  const body = await answer;
+  if (!hasAccessToken(body)) throw new HearthSdkError("the token answer has no access_token");
+  return body;
+}
+
 /** The error of a non-2xx response; a proxy's answer may not be JSON. */
-async function hearthError(resp: Response): Promise<HearthError> {
-  return new HearthError(resp.status, await resp.json().catch(() => null));
+async function hearthError(resp: Response): Promise<HearthError | RequiredActionError> {
+  const body = await readJsonCapped(resp).catch(() => null);
+  return requiredActionError(body) ?? new HearthError(resp.status, body);
 }
 
 /**
@@ -90,15 +134,11 @@ export class HearthApiClient {
   static async bootstrap(baseUrl: string): Promise<BootstrapResponse> {
     requireSecureUrl(baseUrl, "baseUrl");
     const url = `${baseUrl.replace(/\/$/, "")}/admin/bootstrap`;
-    const resp = await fetch(url, {
-      method: "POST",
-      redirect: "error",
-      signal: AbortSignal.timeout(DEFAULT_HTTP_TIMEOUT_MS),
-    });
+    const resp = await fetchOrExplain(url, { method: "POST" }, DEFAULT_HTTP_TIMEOUT_MS);
     if (!resp.ok) {
       throw await hearthError(resp);
     }
-    return resp.json() as Promise<BootstrapResponse>;
+    return readJsonCapped(resp) as Promise<BootstrapResponse>;
   }
 
   /**
@@ -157,12 +197,14 @@ export class HearthApiClient {
 
   /** POST /token — exchange an authorization code for tokens. */
   async exchangeCode(params: TokenExchangeParams): Promise<TokenResponse> {
-    return this.post("/token", {
-      client_id: params.clientId,
-      code: params.code,
-      redirect_uri: params.redirectUri,
-      code_verifier: params.codeVerifier,
-    });
+    return tokens(
+      this.post("/token", {
+        client_id: params.clientId,
+        code: params.code,
+        redirect_uri: params.redirectUri,
+        code_verifier: params.codeVerifier,
+      }),
+    );
   }
 
   /**
@@ -191,11 +233,13 @@ export class HearthApiClient {
 
   /** POST /token — refresh tokens using a refresh token. */
   async refreshTokens(clientId: string, refreshToken: string): Promise<TokenResponse> {
-    return this.post("/token", {
-      client_id: clientId,
-      grant_type: "refresh_token",
-      refresh_token: refreshToken,
-    });
+    return tokens(
+      this.post("/token", {
+        client_id: clientId,
+        grant_type: "refresh_token",
+        refresh_token: refreshToken,
+      }),
+    );
   }
 
   /**
@@ -215,7 +259,12 @@ export class HearthApiClient {
     if (!resp.ok) {
       throw await hearthError(resp);
     }
-    return resp.json() as Promise<MePermissionsResponse>;
+    const answer = await readJsonCapped(resp);
+    const broken = brokenLists(answer);
+    if (broken.length > 0) {
+      throw new HearthSdkError(`the permissions answer has no list of ${broken.join(", ")}`);
+    }
+    return answer as MePermissionsResponse;
   }
 
   /** GET /userinfo — retrieve user claims using an access token. */
@@ -228,7 +277,7 @@ export class HearthApiClient {
     if (!resp.ok) {
       throw await hearthError(resp);
     }
-    return resp.json() as Promise<UserInfoResponse>;
+    return readJsonCapped(resp) as Promise<UserInfoResponse>;
   }
 
   /** GET /jwks — retrieve the JWKS document. */
@@ -237,7 +286,7 @@ export class HearthApiClient {
     if (!resp.ok) {
       throw await hearthError(resp);
     }
-    return resp.json() as Promise<JwksDocument>;
+    return readJsonCapped(resp) as Promise<JwksDocument>;
   }
 
   /** GET /.well-known/openid-configuration — OIDC discovery document. */
@@ -246,7 +295,7 @@ export class HearthApiClient {
     if (!resp.ok) {
       throw await hearthError(resp);
     }
-    return resp.json() as Promise<Record<string, unknown>>;
+    return readJsonCapped(resp) as Promise<Record<string, unknown>>;
   }
 
   /**
@@ -317,11 +366,7 @@ export class HearthApiClient {
   }
 
   private send(url: string, init?: RequestInit): Promise<Response> {
-    return fetch(url, {
-      ...init,
-      redirect: "error",
-      signal: AbortSignal.timeout(this.httpTimeout),
-    });
+    return fetchOrExplain(url, init, this.httpTimeout);
   }
 
   private async post<T>(path: string, body: unknown, accessToken?: string): Promise<T> {
@@ -337,7 +382,7 @@ export class HearthApiClient {
     if (!resp.ok) {
       throw await hearthError(resp);
     }
-    return resp.json() as Promise<T>;
+    return readJsonCapped(resp) as Promise<T>;
   }
 }
 

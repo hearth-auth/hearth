@@ -61,7 +61,8 @@ import (
     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
-var client = hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
+var client = hearth.NewClient(
+    "http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<client_id>", "<client_secret>"),
 )
 

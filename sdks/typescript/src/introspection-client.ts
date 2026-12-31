@@ -1,4 +1,5 @@
-import { IntrospectionError } from "./errors.js";
+import { failureReason, IntrospectionError } from "./errors.js";
+import { brokenLists, readJsonCapped, ResponseTooLargeError } from "./read-capped.js";
 import { requireSecureUrl } from "./secure-url.js";
 
 /** RFC 7662 §2.2 — result of a token introspection request. */
@@ -100,16 +101,20 @@ export class IntrospectionClient {
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {
-      throw new IntrospectionError("Introspection request failed", err);
+      throw new IntrospectionError(`Introspection request failed: ${failureReason(err)}`, err);
     }
     if (!resp.ok) {
       throw new IntrospectionError(`Introspection endpoint returned HTTP ${resp.status}`);
     }
     try {
-      const result = (await resp.json()) as IntrospectionResult;
+      const result = { ...((await readJsonCapped(resp)) as IntrospectionResult) };
+      for (const name of brokenLists(result)) delete result[name];
       // Only the JSON boolean counts: the string "false" is truthy too.
       return { ...result, active: result.active === true };
     } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw new IntrospectionError(`Introspection response too large: ${err.message}`, err);
+      }
       throw new IntrospectionError("Introspection response is not valid JSON", err);
     }
   }
