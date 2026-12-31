@@ -113,7 +113,7 @@ fn grant(h: &common::TestHarness, realm: &RealmId, user: &UserId, role: &str, pe
                 description: None,
                 permissions: vec![Permission::new(permission).unwrap()],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create role");
@@ -672,7 +672,7 @@ async fn decide_answers_only_for_the_tokens_organization() {
                         description: None,
                         permissions: vec![Permission::new("team.manage").unwrap()],
                         parent_roles: vec![],
-                        ..Default::default()
+                        scope_kind: hearth::rbac::RoleScopeKind::Any,
                     },
                 )
                 .expect("create role");

@@ -105,7 +105,7 @@
               {% when Some with (delivery) %}
                 <div class="flex flex-col gap-0.5">
                   <span class="{% if delivery.success %}text-success-fg{% else %}text-danger-fg{% endif %} font-medium text-xs">
-                    {% if delivery.success %}200 OK{% else %}{{ delivery.status_code }}{% endif %}
+                    {{ delivery.status_code }}
                   </span>
                   <span class="text-ht-content-muted text-xs">{{ delivery.timestamp_display }}</span>
                 </div>

@@ -458,7 +458,7 @@ pub async fn admin_group_detail(
     }
     let role_count = role_assignments.len();
 
-    let available_roles = build_realm_available_roles(&state, target.id());
+    let available_roles = assignable_roles(&state, target.id(), &AssignableIn::Either);
     let available_orgs: Vec<AvailableOrg> = state
         .identity
         .list_organizations(target.id(), &crate::core::PageRequest::new(0, 200))
@@ -1212,29 +1212,4 @@ fn audit_group_event(
         ("group", group_id.as_uuid()),
         &extra_metadata,
     );
-}
-
-fn build_realm_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
-    state
-        .rbac
-        .list_roles(realm_id, None, usize::MAX)
-        .map(|p| p.items)
-        .unwrap_or_default()
-        .into_iter()
-        .map(|r| {
-            let mut perms: Vec<String> = r
-                .permissions
-                .iter()
-                .map(|p| p.as_str().to_string())
-                .collect();
-            perms.sort_unstable();
-            AvailableRole {
-                id: r.id.as_uuid().to_string(),
-                name: r.name,
-                description: r.description.unwrap_or_default(),
-                scope_kind: format!("{:?}", r.scope_kind),
-                permissions: perms,
-            }
-        })
-        .collect()
 }

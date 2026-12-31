@@ -10,7 +10,7 @@ use crate::rbac::resolve::{self, Resolver, ScopeLookup};
 use crate::rbac::seed::StoredScope;
 use crate::rbac::types::{
     AssignmentId, CycleKind, Group, GroupId, GroupMember, Permission, Role, RoleAssignment, RoleId,
-    RoleStatus, Subject, TraversalKind, UserPermissionGrant,
+    RoleStatus, Scope, Subject, TraversalKind, UserPermissionGrant,
 };
 
 use crate::storage::ScanEntry;
@@ -130,7 +130,19 @@ impl EmbeddedRbacEngine {
         }
     }
 
-    pub(super) fn validate_permissions_for_operator(perms: &[Permission]) -> Result<(), RbacError> {
+    pub(super) fn refuse_other_scope_kind(role: &Role, scope: &Scope) -> Result<(), RbacError> {
+        if role.scope_kind.allows(scope) {
+            return Ok(());
+        }
+        Err(RbacError::RoleScopeKind {
+            role: role.name.clone(),
+            kind: role.scope_kind,
+        })
+    }
+
+    pub(super) fn validate_permissions_for_operator<'a>(
+        perms: impl IntoIterator<Item = &'a Permission>,
+    ) -> Result<(), RbacError> {
         for p in perms {
             if p.is_reserved() {
                 return Err(RbacError::ReservedNamespace {

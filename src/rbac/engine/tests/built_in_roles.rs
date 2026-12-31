@@ -54,3 +54,101 @@ fn seeding_leaves_a_built_in_role_that_was_changed_by_hand() {
         .expect("read");
     assert_eq!(stored, Some(changed));
 }
+
+fn seeded_role(engine: &EmbeddedRbacEngine, realm: &RealmId, name: &str) -> Role {
+    let role = engine.get_role_by_name(realm, name).expect("read");
+    role.expect("a built-in role")
+}
+
+#[test]
+fn a_built_in_role_keeps_its_name_its_permissions_and_its_place() {
+    let (engine, realm) = mk_engine();
+    engine.seed_realm(&realm).expect("seed");
+    let admin = seeded_role(&engine, &realm, "realm.admin");
+    let owner = seeded_role(&engine, &realm, "org.owner");
+    let renamed = UpdateRoleRequest {
+        name: Some("boss".to_string()),
+        ..Default::default()
+    };
+    let emptied = UpdateRoleRequest {
+        permissions: Some(vec![perm("docs.view")]),
+        ..Default::default()
+    };
+    let archived = UpdateRoleRequest {
+        status: Some(RoleStatus::Archived),
+        ..Default::default()
+    };
+    let moved = UpdateRoleRequest {
+        scope_kind: Some(RoleScopeKind::Any),
+        ..Default::default()
+    };
+    let orphaned = UpdateRoleRequest {
+        parent_roles: Some(Vec::new()),
+        ..Default::default()
+    };
+    for (role, change) in [
+        (&admin, renamed),
+        (&admin, emptied),
+        (&admin, archived),
+        (&admin, moved),
+        (&owner, orphaned),
+    ] {
+        let refused = engine.update_role(&realm, &role.id, &change);
+        assert!(
+            matches!(&refused, Err(RbacError::BuiltInRole { name }) if *name == role.name),
+            "{change:?}: {refused:?}"
+        );
+    }
+    let deleted = engine.delete_role(&realm, &admin.id, true);
+    assert!(
+        matches!(&deleted, Err(RbacError::BuiltInRole { name }) if name == "realm.admin"),
+        "{deleted:?}"
+    );
+    assert_eq!(seeded_role(&engine, &realm, "realm.admin"), admin);
+    assert_eq!(seeded_role(&engine, &realm, "org.owner"), owner);
+}
+
+#[test]
+fn a_built_in_role_takes_a_new_description_and_more_permissions() {
+    let (engine, realm) = mk_engine();
+    engine.seed_realm(&realm).expect("seed");
+    let admin = seeded_role(&engine, &realm, "realm.admin");
+    let wider = UpdateRoleRequest {
+        description: Some(Some("Runs this realm".to_string())),
+        permissions: Some([admin.permissions.clone(), vec![perm("docs.view")]].concat()),
+        ..Default::default()
+    };
+
+    let changed = engine
+        .update_role(&realm, &admin.id, &wider)
+        .expect("update");
+
+    assert_eq!(changed.description.as_deref(), Some("Runs this realm"));
+    assert_eq!(changed.permissions.len(), admin.permissions.len() + 1);
+}
+
+#[test]
+fn a_built_in_role_that_was_emptied_before_can_be_filled_again_but_with_its_own_only() {
+    let (engine, realm) = mk_engine();
+    engine.seed_realm(&realm).expect("seed");
+    let clients = seeded_role(&engine, &realm, "hearth.clients.admin");
+    engine
+        .modify_role(&realm, &clients.id, None, |role| {
+            role.permissions = Vec::new();
+            Ok(())
+        })
+        .expect("what earlier versions allowed");
+    let with = |name: &str| UpdateRoleRequest {
+        permissions: Some(vec![perm(name)]),
+        ..Default::default()
+    };
+
+    let foreign = engine.update_role(&realm, &clients.id, &with("hearth.admin"));
+    let own = engine.update_role(&realm, &clients.id, &with("hearth.clients.admin"));
+
+    assert!(
+        matches!(foreign, Err(RbacError::ReservedNamespace { .. })),
+        "{foreign:?}"
+    );
+    assert_eq!(own.expect("own").permissions, clients.permissions);
+}
