@@ -164,7 +164,7 @@ per request by presenting any secret at `/token`, `/as/par`, `/introspect`, `/re
 travel in browser authorization requests, and a `hearth.yaml` application's id is a UUID v5 that
 anyone can compute from the realm and the application key. Every such verification therefore runs
 behind the same process-wide admission gate as password hashing
-(`security.password.kdf.max_in_flight`), on the blocking pool; when the gate is saturated the
+(`security.password.kdf.max_in_flight`), on its own threads; when the gate is saturated the
 request is shed with `503` and `Retry-After`, exactly like a login. The gate
 caps the CPU and memory this can consume, but under such a flood legitimate Argon2id clients and
 password logins share the shed; a client whose secret has verified since the last start does not

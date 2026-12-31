@@ -459,7 +459,8 @@ oidc:
 # lock operators out of the admin console.
 #
 # Observability: hearth_kdf_in_flight, hearth_kdf_permits, hearth_kdf_shed_total,
-# hearth_kdf_queue_wait_seconds (see /metrics).
+# hearth_kdf_queue_wait_seconds, hearth_kdf_trusted_admitted_total,
+# hearth_kdf_pressure (see /metrics).
 #
 # Tuning:
 #   max_in_flight — start at the host core count (the default). Raise only if
@@ -474,7 +475,10 @@ oidc:
 #       admin_max_in_flight: 2         # default: 2 — reserved pool for /ui/admin/login
 #       max_queue_wait_ms: 250         # default: 250 ms — shared pool shed threshold (>= 1)
 #       admin_max_queue_wait_ms: 2500  # default: 2500 ms — admin prefers queueing over shedding
+#       trusted_max_queue_wait_ms: 2500 # default: 2500 ms — wait of a sign-in from a known device (>= 1)
 #       retry_after_seconds: 1         # default: 1 s — Retry-After header on shed 503 responses
+#       pressure_window_secs: 10       # default: 10 s — a shed login counts as pressure this long (>= 1)
+#       nice: 5                        # default: 5 — lower CPU priority of hashing threads, 0 to 19 (Linux)
 
 # --- Auth defaults (global) -------------------------------------------------
 # These apply to all realms unless overridden per-realm below.

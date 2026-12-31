@@ -127,13 +127,14 @@ async fn try_run_sheds_at_once_when_no_permit_is_free() {
     held_rx.await.expect("holder admitted");
 
     let started = Instant::now();
-    let mut ran = false;
-    let outcome = gate.try_run(|| ran = true);
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let runs = Arc::clone(&ran);
+    let outcome = gate.try_run(move || runs.store(true, Ordering::SeqCst));
     assert!(
         matches!(outcome, Err(KdfGateError::Overloaded { retry_after }) if retry_after == Duration::from_secs(4)),
         "no free permit must shed, got {outcome:?}"
     );
-    assert!(!ran, "a shed op must not run");
+    assert!(!ran.load(Ordering::SeqCst), "a shed op must not run");
     assert!(
         started.elapsed() < Duration::from_secs(1),
         "the synchronous path must not wait out the 30 s queue budget"

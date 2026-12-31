@@ -376,10 +376,10 @@ impl SecurityYaml {
             ("max_in_flight", self.password.kdf.max_in_flight),
             ("admin_max_in_flight", self.password.kdf.admin_max_in_flight),
         ] {
-            if bound.is_some_and(|bound| bound > tokio::sync::Semaphore::MAX_PERMITS) {
+            if bound.is_some_and(|bound| bound > crate::identity::MAX_KDF_IN_FLIGHT) {
                 return Err(invalid(
                     &format!("security.password.kdf.{field}"),
-                    "is larger than the server can count",
+                    "must be <= 1024: each of them is one thread",
                 ));
             }
         }

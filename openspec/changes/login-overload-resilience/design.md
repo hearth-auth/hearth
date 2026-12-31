@@ -97,6 +97,8 @@ The same rule applies to the other gated callers: password reset, change passwor
 
 `hearth_kdf_compute_seconds` then measures Argon2id work only.
 
+As built, a request is admitted at the edge as before, and its permit travels with the request. The engine runs each Argon2id operation through the gate, which takes the permit, runs the operation on a gate worker and frees the permit at once. So no caller needs splitting by hand, and a caller that someone adds later follows the rule too. Operations that belong together (the verify and its re-hash, a set of recovery codes) keep one permit. A request that hashes again after it gave its permit back waits for a new one for at most 10 seconds. No lock that a permit holder needs is held during that wait.
+
 The expected gain is small, about 10% or less, because the gated part is already mostly hash CPU. The main value is a correct metric and a correct gate.
 
 ### D4. A dedicated KDF worker pool with one reused buffer per worker
@@ -106,6 +108,8 @@ The shared gate runs its work on a dedicated pool of `max_in_flight` OS threads,
 Each worker owns one Argon2 block buffer, sized for the default parameters (19 MiB), allocated once at start. A hash uses `Argon2::hash_password_into_with_memory` with that buffer. A verify parses the PHC string, computes the raw output into the buffer, and compares it in constant time.
 
 A realm with a raised cost (`password_memory_cost`) may need a larger buffer. The worker then grows its buffer to that size and keeps it. The pool's memory bound becomes `workers × largest configured memory cost`. This bound is fixed, and startup logs it.
+
+As built, the buffers come from the store that `main` already had when this change was built (`src/identity/argon2_pool.rs`): it keeps at most `max_in_flight + admin_max_in_flight` buffers of the configured size, clears each one after use, and logs its size at startup. With one worker per permit, that is one buffer per worker. A hash with other parameters allocates its own memory for that one run, so no worker keeps a larger buffer.
 
 This removes a 19 MiB allocation, its page faults and its zeroing from each hash. It also removes one source of the glibc arena retention found in round 2. The `M_ARENA_MAX` fix stays.
 
@@ -169,6 +173,6 @@ Hearth has no deployed users. The change ships in one release:
 ## Open Questions
 
 1. **The root of `k_realm`.** Answered in D1: the cookie secret of the browser sessions.
-2. **The thread-priority call.** Use the `thread-priority` crate, or a `libc::setpriority` wrapper in a layer that permits `unsafe`?
+2. **The thread-priority call.** Resolved: `rustix` (`getpriority_process` and `setpriority_process`), a safe API of a crate that the server already depends on. No new crate, no `unsafe`. On Linux the call with no process id sets the priority of the calling thread alone.
 3. **Default `ttl_days`.** Answered in D1: `90`.
 4. **Should A-54 also cover the JSON sign-in endpoints?** Answered in D6: no.

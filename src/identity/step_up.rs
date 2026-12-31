@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::tokens::CLOCK_SKEW_SECS;
 use crate::identity::webauthn::CompleteAuthenticationParams;

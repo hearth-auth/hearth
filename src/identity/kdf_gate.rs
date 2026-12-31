@@ -32,6 +32,8 @@ pub const DEFAULT_KDF_NICE: u8 = 5;
 
 pub const MAX_KDF_NICE: u8 = 19;
 
+pub const MAX_KDF_IN_FLIGHT: usize = 1_024;
+
 impl Default for KdfGateConfig {
     fn default() -> Self {
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
