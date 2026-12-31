@@ -6,12 +6,17 @@ const DAY_MICROS: i64 = 86_400 * 1_000_000;
 pub(crate) fn prompt_due(
     config: &RealmConfig,
     factors: SecondFactors,
+    has_password: bool,
     signed_in: SignedIn,
     dismissed: Option<Timestamp>,
     now: Timestamp,
 ) -> bool {
     let can_enrol = config.allows_auth_method("passkey") && factors.passkey_offered();
-    let proved_all_it_holds = !factors.holds_totp() || signed_in.proof.satisfies_mfa_required();
+    let proved_all_it_holds = if factors.holds_totp() {
+        signed_in.proof.satisfies_mfa_required()
+    } else {
+        signed_in.sign_in == SignInMethod::Password || !has_password
+    };
     can_enrol
         && proved_all_it_holds
         && !factors.passkey_is_required()
@@ -41,6 +46,7 @@ mod tests {
     struct Case {
         config: RealmConfig,
         factors: SecondFactors,
+        has_password: bool,
         signed_in: SignedIn,
         dismissed: Option<Timestamp>,
     }
@@ -56,6 +62,7 @@ mod tests {
                     offered: OfferedMethods::from_list(None),
                     ..SecondFactors::default()
                 },
+                has_password: true,
                 signed_in: SignedIn {
                     at: Timestamp::from_micros(NOW),
                     proof: MfaProof::None,
@@ -71,6 +78,7 @@ mod tests {
             prompt_due(
                 &case.config,
                 case.factors,
+                case.has_password,
                 case.signed_in,
                 case.dismissed,
                 Timestamp::from_micros(NOW),
@@ -129,6 +137,25 @@ mod tests {
         assert!(Case::with(|c| {
             c.factors.totp_enrolled = true;
             c.signed_in.proof = MfaProof::Proved;
+        }));
+    }
+
+    #[test]
+    fn a_sign_in_without_the_password_of_the_account_sees_none() {
+        for sign_in in [SignInMethod::Inbox, SignInMethod::Federated] {
+            assert!(!Case::with(|c| c.signed_in.sign_in = sign_in));
+            assert!(Case::with(|c| {
+                c.signed_in.sign_in = sign_in;
+                c.has_password = false;
+            }));
+        }
+    }
+
+    #[test]
+    fn a_sign_in_of_unknown_kind_sees_none() {
+        assert!(!Case::with(|c| {
+            c.signed_in.sign_in = SignInMethod::Unknown;
+            c.has_password = false;
         }));
     }
 

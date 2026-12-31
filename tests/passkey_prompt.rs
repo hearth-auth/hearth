@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
@@ -17,7 +18,9 @@ use hearth::identity::{
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
-use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth::storage::{
+    EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
+};
 use hearth_test_support::webauthn_helper::TestAuthenticator;
 use tower::ServiceExt as _;
 
@@ -96,6 +99,54 @@ impl Page {
     }
 }
 
+struct TicketRowFails {
+    inner: EmbeddedStorageEngine,
+    broken: Arc<AtomicBool>,
+}
+
+impl StorageEngine for TicketRowFails {
+    fn write_window(&self) -> std::time::Duration {
+        self.inner.write_window()
+    }
+
+    fn get(&self, realm: &RealmId, key: &[u8]) -> Result<Option<Vec<u8>>, StorageError> {
+        let is_ticket = String::from_utf8_lossy(key).contains("passkey-ticket:");
+        if is_ticket && self.broken.load(Ordering::SeqCst) {
+            return Err(StorageError::Io(std::io::Error::other("injected fault")));
+        }
+        self.inner.get(realm, key)
+    }
+
+    fn put(&self, realm: &RealmId, key: &[u8], value: &[u8]) -> Result<(), StorageError> {
+        self.inner.put(realm, key, value)
+    }
+
+    fn delete(&self, realm: &RealmId, key: &[u8]) -> Result<(), StorageError> {
+        self.inner.delete(realm, key)
+    }
+
+    fn scan(
+        &self,
+        realm: &RealmId,
+        start: &[u8],
+        end: &[u8],
+    ) -> Result<Vec<ScanEntry>, StorageError> {
+        self.inner.scan(realm, start, end)
+    }
+
+    fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
+        self.inner.list_realms()
+    }
+
+    fn begin_snapshot_restore(&self, id: &str) -> Result<(), StorageError> {
+        self.inner.begin_snapshot_restore(id)
+    }
+
+    fn complete_snapshot_restore(&self) -> Result<(), StorageError> {
+        self.inner.complete_snapshot_restore()
+    }
+}
+
 struct Rig {
     _dir: tempfile::TempDir,
     app: axum::Router,
@@ -103,6 +154,8 @@ struct Rig {
     clock: Arc<FakeClock>,
     realm: RealmId,
     user: UserId,
+    ticket_row_fails: Arc<AtomicBool>,
+    audit: Arc<dyn AuditEngine>,
 }
 
 impl Rig {
@@ -115,10 +168,12 @@ impl Rig {
 
     fn with(config: RealmConfig) -> Self {
         let dir = tempfile::tempdir().expect("tempdir");
-        let storage: Arc<dyn StorageEngine> = Arc::new(
-            EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
+        let ticket_row_fails = Arc::new(AtomicBool::new(false));
+        let storage: Arc<dyn StorageEngine> = Arc::new(TicketRowFails {
+            inner: EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
                 .expect("storage"),
-        );
+            broken: Arc::clone(&ticket_row_fails),
+        });
         let fake = Arc::new(FakeClock::new(SystemClock.now()));
         let clock = Arc::clone(&fake) as Arc<dyn Clock>;
         let audit: Arc<dyn AuditEngine> = Arc::new(EmbeddedAuditEngine::new(
@@ -190,7 +245,7 @@ impl Rig {
         let state = WebState::new(
             Arc::clone(&identity),
             rbac,
-            audit,
+            Arc::clone(&audit),
             onboarding,
             CookieSecret::from_bytes([29u8; 32]),
             None,
@@ -204,6 +259,8 @@ impl Rig {
             clock: fake,
             realm,
             user,
+            ticket_row_fails,
+            audit,
         }
     }
 
@@ -267,6 +324,48 @@ impl Rig {
         let uri = format!("/ui/realms/{REALM}/login");
         let page = self.post(&mut browser, &uri, &fields).await;
         (browser, page)
+    }
+
+    async fn sign_in_by_mail_link(&self, email: &str) -> (Browser, Page) {
+        let mut browser = Browser::default();
+        let link = self
+            .identity
+            .request_magic_link(&self.realm, email)
+            .expect("link");
+        let uri = format!("/ui/realms/{REALM}/magic-link");
+        let opened = format!("{uri}?token={}", link.token());
+        let next = self.get(&mut browser, &opened).await.next();
+        let page = self.get(&mut browser, &next).await;
+        let field = |name: &str| {
+            let start = format!("name=\"{name}\" value=\"");
+            let (_, rest) = page.body.split_once(&start).expect("hidden field");
+            rest.split('"').next().expect("closing quote").to_string()
+        };
+        let (csrf, binding) = (field("_csrf"), field("link_binding"));
+        let fields = [("_csrf", csrf.as_str()), ("link_binding", binding.as_str())];
+        let signed_in = self.post(&mut browser, &uri, &fields).await;
+        assert!(browser.cookies.contains_key("hearth_ui_session"));
+        (browser, signed_in)
+    }
+
+    fn add_user(&self, email: &str) -> UserId {
+        let request = CreateUserRequest {
+            email: email.to_string(),
+            display_name: "Bea".to_string(),
+            first_name: String::new(),
+            last_name: String::new(),
+            attributes: BTreeMap::new(),
+        };
+        let user = self.identity.create_user(&self.realm, &request);
+        let user = user.expect("user").id().clone();
+        let active = UpdateUserRequest {
+            status: Some(UserStatus::Active),
+            ..UpdateUserRequest::default()
+        };
+        self.identity
+            .update_user(&self.realm, &user, &active)
+            .expect("activate");
+        user
     }
 
     async fn prompted(&self) -> (Browser, Page) {
@@ -633,4 +732,90 @@ async fn a_change_of_the_realm_setting_counts_at_the_next_sign_in() {
     rig.identity.update_realm(&rig.realm, &off).expect("update");
     let (_, signed_in) = rig.sign_in("/ui/account").await;
     assert_eq!(signed_in.next(), "/ui/account");
+}
+
+#[tokio::test]
+async fn a_mail_link_offers_no_passkey_to_an_account_with_a_password() {
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    let (_, signed_in) = rig.sign_in_by_mail_link(EMAIL).await;
+    let next = signed_in.next();
+    assert!(
+        !next.is_empty() && !next.contains("passkey-prompt"),
+        "{next}"
+    );
+}
+
+#[tokio::test]
+async fn a_mail_link_offers_a_passkey_to_an_account_without_a_password() {
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    rig.add_user("bea@prompt.test");
+    let (mut browser, signed_in) = rig.sign_in_by_mail_link("bea@prompt.test").await;
+    let next = signed_in.next();
+    assert!(next.starts_with("/ui/passkey-prompt"), "{next}");
+    let ticket = rig.get(&mut browser, &next).await.ticket();
+    let begun = rig.begin(&mut browser, Some(&ticket)).await;
+    assert_eq!(begun.status, StatusCode::OK, "{}", begun.body);
+}
+
+#[tokio::test]
+async fn a_ticket_that_cannot_be_marked_as_used_is_no_proof() {
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    let (mut browser, page) = rig.prompted().await;
+    rig.ticket_row_fails.store(true, Ordering::SeqCst);
+    let refused = rig.begin(&mut browser, Some(&page.ticket())).await;
+    assert_step_up_required(&refused);
+}
+
+#[tokio::test]
+async fn the_prompt_keeps_every_cookie_of_the_sign_in() {
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    let names = |browser: &Browser| browser.cookies.keys().cloned().collect::<Vec<_>>();
+    let (prompted, _) = rig.sign_in("/ui/account").await;
+    let off = Rig::new(PasskeyPrompt::Off);
+    let (straight_on, _) = off.sign_in("/ui/account").await;
+    let mut wanted = names(&straight_on);
+    for name in [
+        "hearth_ui_session",
+        "hearth_ui_csrf",
+        "hearth_ui_last_realm",
+    ] {
+        assert!(wanted.iter().any(|n| n == name), "{name}: {wanted:?}");
+    }
+    wanted.push("hearth_ui_passkey_prompt".to_string());
+    wanted.sort();
+    assert_eq!(names(&prompted), wanted);
+}
+
+#[tokio::test]
+async fn the_mark_of_one_sign_in_opens_no_page_in_another() {
+    const MARK: &str = "hearth_ui_passkey_prompt";
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    let (first, signed_in) = rig.sign_in("/ui/account").await;
+    let (mut second, _) = rig.sign_in("/ui/account").await;
+    let mark = first.cookies.get(MARK).expect("mark").clone();
+    assert_ne!(second.cookies.get(MARK), Some(&mark));
+    second.cookies.insert(MARK.to_string(), mark);
+    let page = rig.get(&mut second, &signed_in.next()).await;
+    assert_eq!(page.next(), "/ui/account");
+}
+
+#[tokio::test]
+async fn the_page_names_the_account() {
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    let (_, page) = rig.prompted().await;
+    assert!(page.body.contains(EMAIL), "{}", page.body);
+}
+
+#[tokio::test]
+async fn the_audit_log_names_the_ticket_as_the_proof() {
+    let rig = Rig::new(PasskeyPrompt::EveryLogin);
+    let (mut browser, page) = rig.prompted().await;
+    rig.begin(&mut browser, Some(&page.ticket())).await;
+    let query = hearth::audit::AuditQuery::for_realm(rig.realm.clone());
+    let events = rig.audit.query(&query).expect("audit");
+    let named = events.iter().any(|event| {
+        let metadata = serde_json::to_string(&event.metadata).expect("json");
+        metadata.contains("passkey_register_start") && metadata.contains("sign_in_ticket")
+    });
+    assert!(named, "{events:?}");
 }

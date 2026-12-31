@@ -41,10 +41,10 @@ All of these conditions must be true:
 5. The account has no passkey.
 6. For `interval`: the account has no "Not now" inside the last `passkey_prompt_interval_days` days.
 7. The realm's `mfa_methods` is absent, or it contains `webauthn`. Otherwise enrolment is refused.
-8. An account with an authenticator app proved it (or a recovery code) in this sign-in. Otherwise the ticket would let a password alone enrol a strong factor.
+8. An account with an authenticator app proved it (or a recovery code) in this sign-in. Otherwise the ticket would let a password alone enrol a strong factor. An account without an authenticator app used its password, or has none. Otherwise a magic link or a provider alone would enrol a lasting passkey, which needs the password today.
 9. The application does not still need a second factor from this user. That mandatory step comes first, and it replaces the session. The prompt waits for a later sign-in.
 
-The prompt applies to every hosted sign-in that ends in a session, including the admin console. The system realm has no entry in `hearth.yaml`, so it follows the server-wide `auth.passkey_prompt`.
+The prompt applies to every hosted sign-in that ends in a session, including the admin console. The system realm has no entry in `hearth.yaml`, so it follows the server-wide `auth.passkey_prompt`. So does the `default` realm of a file without `realms`.
 
 One place makes every hosted session cookie (`IssuedCookies`). It marks the response, and one layer around the web router sees the mark and puts the prompt in front of the next page. Thus a new way to sign in gets the prompt without its own code. A sign-in that answers with JSON is a passkey sign-in, so it never needs the prompt.
 

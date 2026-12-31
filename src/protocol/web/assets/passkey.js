@@ -713,10 +713,16 @@
     var leave = document.getElementById('passkey-prompt-leave');
     var outcome = document.getElementById('passkey-prompt-outcome');
 
-    if (!window.PublicKeyCredential) {
-      document.getElementById('passkey-prompt-unsupported').hidden = false;
+    function onlyContinue(reason) {
+      document.getElementById(reason).hidden = false;
+      create.hidden = true;
+      leave.disabled = false;
       leave.textContent = 'Continue';
       outcome.value = 'unsupported';
+    }
+
+    if (!window.PublicKeyCredential) {
+      onlyContinue('passkey-prompt-unsupported');
       return;
     }
     create.hidden = false;
@@ -731,8 +737,8 @@
         ),
         body: JSON.stringify(body),
       }).then(function (resp) {
-        if (!resp.ok) throw new Error('refused');
-        return resp;
+        if (resp.ok) return resp;
+        throw new Error(resp.status === 403 ? 'too late' : 'refused');
       });
     }
 
@@ -759,7 +765,11 @@
           outcome.value = 'enrolled';
           document.getElementById('passkey-prompt-form').submit();
         })
-        .catch(function () {
+        .catch(function (err) {
+          if (err.message === 'too late') {
+            onlyContinue('passkey-prompt-ended');
+            return;
+          }
           window.location.replace(root.dataset.retryUrl);
         });
     });

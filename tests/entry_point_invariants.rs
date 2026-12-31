@@ -576,6 +576,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/totp/disable totp_disable",
             "GET /account/totp/recovery-codes.txt totp_download_recovery_codes",
             "POST /account/totp/regenerate-codes totp_regenerate_codes",
+            "GET /passkey-prompt page",
+            "POST /passkey-prompt submit",
             "POST /account/passkeys/step-up-begin passkey_step_up_begin",
             "POST /account/passkeys/register-begin passkey_register_begin",
             "POST /account/passkeys/register-complete passkey_register_complete",

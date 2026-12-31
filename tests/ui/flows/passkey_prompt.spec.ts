@@ -30,6 +30,7 @@ test.describe.serial('passkey prompt', () => {
     await signIn(page, BASE_URL);
     await expect(page.getByRole('button', { name: 'Create a passkey' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Continue' })).toBeHidden();
+    await expect(page.getByText('Signed in as prompted@ui-passkey.example')).toBeVisible();
     const { violations } = await new AxeBuilder({ page }).analyze();
     expect(violations.map(({ id, impact }) => ({ id, impact }))).toEqual([]);
     await page.getByRole('button', { name: 'Not now' }).click();
@@ -44,6 +45,19 @@ test.describe.serial('passkey prompt', () => {
     await signIn(page, BASE_URL);
     await expect(page.getByRole('button', { name: 'Create a passkey' })).toBeHidden();
     await expect(page.getByRole('button', { name: 'Not now' })).toBeHidden();
+    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.waitForURL(/\/ui\/account$/);
+  });
+
+  test('a try after the time is over says so and offers "Continue"', async ({ page, browserName }) => {
+    test.skip(browserName === 'webkit', 'WebKit on Linux cannot create a passkey');
+    await page.route('**/passkeys/register-begin', (route) =>
+      route.fulfill({ status: 403, json: { error: 'step_up_required' } }),
+    );
+    await signIn(page, BASE_URL);
+    await page.getByRole('button', { name: 'Create a passkey' }).click();
+    await expect(page.getByRole('alert')).toContainText('The time to create a passkey');
+    await expect(page.getByRole('button', { name: 'Create a passkey' })).toBeHidden();
     await page.getByRole('button', { name: 'Continue' }).click();
     await page.waitForURL(/\/ui\/account$/);
   });

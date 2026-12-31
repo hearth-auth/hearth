@@ -26,8 +26,11 @@ pub trait RealmEngine: Send + Sync {
 
     fn apply_system_realm_mfa_required(&self, required: bool) -> Result<bool, IdentityError>;
 
-    fn apply_system_realm_passkey_prompt(&self, prompt: PasskeyPrompt)
-        -> Result<(), IdentityError>;
+    fn apply_passkey_prompt(
+        &self,
+        realm_id: &RealmId,
+        prompt: PasskeyPrompt,
+    ) -> Result<(), IdentityError>;
 
     fn set_realm_suspended(
         &self,

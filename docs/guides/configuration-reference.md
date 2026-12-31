@@ -380,7 +380,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 |--------|------|--------|-------------|
 | `hearth_http_request_duration_seconds` | histogram | `method`, `route`, `status` | HTTP request latency |
 | `hearth_auth_attempts_total` | counter | `realm`, `outcome` | Sign-ins and `client_credentials` requests by outcome (`success`/`failure`). A wrong password, second factor or SAML answer is a failure; a sign-in succeeds when its session starts |
-| `hearth_passkey_prompt_total` | counter | `outcome` | Pages that offer a passkey after a sign-in: `shown`, and what the user chose: `enrolled`, `dismissed` ("Not now") or `unsupported` (the browser cannot create a passkey) |
+| `hearth_passkey_prompt_total` | counter | `outcome` | Pages that offer a passkey after a sign-in: `shown`, and what the user chose: `enrolled`, `dismissed` ("Not now") or `unsupported` (the page could not create a passkey: the browser cannot, or the time was over) |
 | `hearth_tokens_issued_total` | counter | `realm`, `grant_type` | Tokens issued by OAuth 2.0 grant type |
 | `hearth_active_sessions` | gauge | — | Stored sessions of all realms that have not ended, counted at each scrape. In a cluster every node reports the same total |
 | `hearth_storage_operation_duration_seconds` | histogram | `operation` | Storage write/scan latency |
@@ -1463,6 +1463,8 @@ The page does not appear when:
 - `allowed_auth_methods` is set and has no `passkey`, or `mfa_methods` is set and has no `webauthn`;
 - the realm sets `webauthn_required: true`, because its users must create a passkey anyway;
 - the account has an authenticator app and the sign-in did not use it;
+- the account has a password and the sign-in did not use it, for example a magic link or an outside
+  provider;
 - the application asks for a second factor that the sign-in did not prove. The user sets that up
   first, and sees the page after a later sign-in.
 
@@ -1471,7 +1473,9 @@ A request with `prompt=none` never shows it, because it never shows a sign-in.
 Creating a passkey from this page needs no second password entry. The page carries a ticket for one
 passkey, for this session only, that ends 300 seconds after the sign-in. The ticket allows nothing
 else: removing a passkey still needs the usual proof. A browser that cannot create a passkey shows
-"Continue" in place of "Not now", and that does not start the interval.
+"Continue" in place of "Not now", and that does not start the interval. The audit log records the use
+of a ticket as `credential_changed` with the operation `passkey_register_start` and the proof
+`sign_in_ticket`.
 
 The counter `hearth_passkey_prompt_total` shows how users answer.
 

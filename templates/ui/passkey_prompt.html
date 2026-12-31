@@ -18,6 +18,10 @@
     There is no password to type, and a fake site cannot steal it.
   </p>
 
+  {% if let Some(email) = user_email %}
+  <p class="mb-6 break-words text-center text-sm text-ht-content-secondary">Signed in as {{ email }}</p>
+  {% endif %}
+
   {% if failed %}
   <div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">
     No passkey was created. Try again, or choose “Not now”.
@@ -25,6 +29,9 @@
   {% endif %}
   <p id="passkey-prompt-unsupported" class="mb-4 text-center text-sm text-ht-content-muted" hidden>
     This browser cannot create a passkey. You can add one later from a browser that can.
+  </p>
+  <p id="passkey-prompt-ended" class="mb-4 text-center text-sm text-ht-content-muted" role="alert" hidden>
+    The time to create a passkey on this page is over. You can add one later on your account page.
   </p>
 
   <button type="button" id="passkey-prompt-create" hidden

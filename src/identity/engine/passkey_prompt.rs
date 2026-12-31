@@ -29,10 +29,12 @@ impl EmbeddedIdentityEngine {
             .and_then(|row| <[u8; 8]>::try_from(row.as_slice()).ok())
             .map(|micros| Timestamp::from_micros(i64::from_le_bytes(micros)));
         let factors = self.second_factors(realm_id, user_id)?;
+        let has_password = self.has_password_credential(realm_id, user_id)?;
         let now = self.clock.now();
         Ok(prompt_due(
             realm.config(),
             factors,
+            has_password,
             signed_in,
             dismissed,
             now,

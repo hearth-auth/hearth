@@ -439,13 +439,14 @@ impl RealmEngine for EmbeddedIdentityEngine {
         Ok(true)
     }
 
-    fn apply_system_realm_passkey_prompt(
+    fn apply_passkey_prompt(
         &self,
+        realm_id: &RealmId,
         prompt: PasskeyPrompt,
     ) -> Result<(), IdentityError> {
         let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
         let now = self.clock.now();
-        self.modify_realm(&keys::system_realm_id(), |realm| {
+        self.modify_realm(realm_id, |realm| {
             if realm.config().passkey_prompt != Some(prompt) {
                 let mut config = realm.config().clone();
                 config.passkey_prompt = Some(prompt);

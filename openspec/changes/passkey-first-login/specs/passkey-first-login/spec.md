@@ -9,6 +9,7 @@ After a sign-in on the hosted pages completes, and after every required action, 
 - The sign-in did not use a passkey.
 - The account has no passkey.
 - The account has no authenticator app, or the sign-in used it or a recovery code.
+- The account has an authenticator app or no password, or the sign-in used the password.
 - The sign-in ended at most 300 seconds ago.
 - When the sign-in goes on to an application that requires a second factor, the sign-in proved one.
 - When `passkey_prompt` is `interval`, the account chose "Not now" no less than `passkey_prompt_interval_days` days ago, or never.
@@ -26,6 +27,10 @@ Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the autho
 #### Scenario: A user who already has a passkey
 - **WHEN** a user who has a passkey signs in with a password
 - **THEN** Hearth shows no passkey prompt
+
+#### Scenario: A sign-in that skipped the password
+- **WHEN** a user whose account has a password signs in with a magic link or through an outside provider
+- **THEN** Hearth shows no passkey prompt, and gives the session no enrolment ticket
 
 #### Scenario: Required actions come first
 - **WHEN** a user with no passkey signs in with a password and has a pending `UPDATE_PASSWORD` action
@@ -46,7 +51,7 @@ Otherwise Hearth SHALL continue without the prompt. Hearth SHALL issue the autho
 - **THEN** its users never see the passkey prompt
 
 ### Requirement: The realm controls how often the prompt appears
-Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, `interval` and `off`. The default SHALL be `every_login`. Each realm SHALL have a `passkey_prompt_interval_days` setting, used only by `interval`, with the default `7`. A value of `passkey_prompt_interval_days` below `1` SHALL be refused by `hearth.yaml` at startup. `hearth.yaml` SHALL accept both settings for the server (`auth`) and for a realm (`realms.<name>.auth`); a realm without its own value SHALL use the server's value, and so SHALL the admin console's sign-in. The settings page of the admin console SHALL offer the server's values. The admin API SHALL NOT change them, as it changes no other realm setting that `hearth.yaml` holds.
+Each realm SHALL have a `passkey_prompt` setting with the values `every_login`, `interval` and `off`. The default SHALL be `every_login`. Each realm SHALL have a `passkey_prompt_interval_days` setting, used only by `interval`, with the default `7`. A value of `passkey_prompt_interval_days` below `1` SHALL be refused by `hearth.yaml` at startup. `hearth.yaml` SHALL accept both settings for the server (`auth`) and for a realm (`realms.<name>.auth`); a realm without its own value SHALL use the server's value, and so SHALL the admin console's sign-in and the realm that Hearth makes when `hearth.yaml` names none. The settings page of the admin console SHALL offer the server's values. The admin API SHALL NOT change them, as it changes no other realm setting that `hearth.yaml` holds.
 
 #### Scenario: Every login
 - **WHEN** a realm uses `passkey_prompt: every_login` and a user without a passkey chooses "Not now"
@@ -85,6 +90,15 @@ The prompt page SHALL offer "Create a passkey" and "Not now". "Not now" SHALL co
 - **WHEN** a user cancels the browser's passkey dialog
 - **THEN** the prompt page shows again with "Not now" available
 
+#### Scenario: The time for the ticket is over
+- **WHEN** a user chooses "Create a passkey" more than 300 seconds after the sign-in
+- **THEN** the page says that the time is over and offers "Continue"
+- **AND** the sign-in continues without a passkey
+
+#### Scenario: The page names the account
+- **WHEN** the prompt page shows
+- **THEN** it shows the email address of the account that is signed in
+
 #### Scenario: A browser without passkey support
 - **WHEN** the prompt page loads in a browser that does not support WebAuthn
 - **THEN** the page offers "Continue" and does not offer "Create a passkey"
@@ -96,6 +110,10 @@ When Hearth shows the prompt, it SHALL create an enrolment ticket for that sign-
 #### Scenario: Enrolment with the ticket
 - **WHEN** the prompt page sends a passkey registration with its ticket, within 300 seconds of the sign-in
 - **THEN** the registration is accepted without a password, TOTP code or assertion
+
+#### Scenario: The audit log names the ticket
+- **WHEN** a passkey registration uses a ticket
+- **THEN** the audit log records it with the ticket as the proof
 
 #### Scenario: A reused ticket
 - **WHEN** a second passkey registration sends a ticket that was already used
