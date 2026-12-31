@@ -470,3 +470,90 @@ A requirement of an organization or application that is stored already SHALL sta
 - **THEN** the server reloads or starts, and logs a warning that names the realm and the organization
 - **AND** other changes of that organization still succeed
 
+### Requirement: The person chooses between an authenticator app and a passkey
+After a first factor that is not a passkey, a person who holds an authenticator app and a passkey that the realm allows SHALL be able to use either. In the table of "One rule gives the next step of a sign-in", a row that asks for TOTP SHALL also accept the passkey of a person who holds one, except after a passkey sign-in. At a first set-up, a realm that offers both SHALL offer both. In a realm that sets `webauthn_required`, the set-up SHALL offer only the passkey, and a code SHALL NOT open a session: the person SHALL still prove the passkey.
+
+#### Scenario: Both factors
+- **WHEN** a person with an authenticator app and a passkey has entered the password
+- **THEN** the code page offers the passkey, and the passkey page offers the code
+
+#### Scenario: First set-up
+- **WHEN** a realm requires MFA, offers `totp` and `webauthn`, and the person holds neither
+- **THEN** the set-up page offers an authenticator app and a passkey
+
+### Requirement: The account pages offer only the methods that the realm allows
+The account page SHALL show the registration of a passkey and of an authenticator app only where `mfa_methods` allows the method. A request to register a passkey elsewhere SHALL answer `403` with `HEARTH_MFA_METHOD_NOT_ALLOWED`. A user SHALL be able to delete a passkey that the realm no longer allows.
+
+#### Scenario: Realm without passkeys
+- **WHEN** `mfa_methods` is `[totp]` and a user opens the account page
+- **THEN** the page has no button to register a passkey, and a direct request answers `403`
+
+### Requirement: Recovery codes are read leniently
+Hearth SHALL ignore the case of a recovery code, and spaces and dashes in it. A code SHALL stay valid for one use, however it is typed.
+
+#### Scenario: Lower case with a dash
+- **WHEN** a user types a recovery code in lower case with a dash in the middle
+- **THEN** the code is accepted, and no form of it is accepted again
+
+### Requirement: A spent e-mail code says so
+When an e-mail code has expired, was used, or has no attempts left, the page SHALL say so and SHALL point to "Send a new code". The page SHALL say this only to the browser for which the code was sent. The API SHALL answer as for a wrong code.
+
+#### Scenario: Expired code
+- **WHEN** a user types the right code after it has expired
+- **THEN** the page says that the code has expired or was used up
+
+### Requirement: Authenticator apps show the product name of the realm
+The `otpauth` address SHALL carry the product name of the realm, without colons, as its issuer and in its label, percent-encoded.
+
+#### Scenario: Realm with its own name
+- **WHEN** a realm sets `web.product_name: "Acme"` and a user sets up an authenticator app
+- **THEN** the app shows the entry under the name "Acme"
+
+### Requirement: The verification link of a required action works in every browser
+The link in the mail of `VERIFY_EMAIL` SHALL verify the address also in a browser without the open sign-in, and SHALL sign that browser in to nothing. One case differs: an account that has no way to sign in yet and is linked to no outside provider, in a realm that allows neither `password` nor `magic_link`, goes on to the set-up of its first passkey there, as after a registration. The browser with the open sign-in SHALL go on when its page is loaded again. Any other page of a required action that is opened without an open sign-in SHALL say so and SHALL point to the browser where the user signed in.
+
+#### Scenario: Link opened on a phone
+- **WHEN** a user signs in on a computer, opens the link on a phone and confirms there
+- **THEN** the address is verified, the phone has no session, and the computer goes on after a reload
+
+### Requirement: A mailed code comes before the first second factor
+Hearth SHALL NOT let a person who proved only a password set up a TOTP authenticator or a passkey for an account that holds neither, before the person entered a code that Hearth mailed to the address of the account. This SHALL hold at sign-in, for a set-up that an application or a device approval asks for, on the account pages, and for the passkey API. The same code SHALL come before such a person changes the address of the account. The session of an application SHALL count as the browser session that approved it. A session whose way of signing in is not known SHALL count as a password sign-in. This SHALL hold also in a realm that does not offer e-mail codes as a second factor.
+
+Hearth SHALL NOT ask for the code when the sign-in used a mailed link, an outside provider or a mailed code, when the same browser opened the verification link of the address during this sign-in (except when the sign-in went to an application and had no second factor to set up), when the server delivers no mail (no mail service, or `email.transport: log`), or when Hearth made up the address of the account.
+
+A wrong code SHALL count for the lock of the second factor. The code SHALL work once, and entering it SHALL count for that sign-in or session only. A code that was sent only to confirm the address SHALL NOT switch on e-mail codes as a second factor. It SHALL NOT make a session newer, and SHALL NOT satisfy a policy that requires MFA.
+
+#### Scenario: First sign-in with a password that an administrator set
+- **WHEN** a user without a second factor signs in with a password in a realm that requires MFA, and the server delivers mail
+- **THEN** Hearth asks for a mailed code first, and shows the set-up of the authenticator app only after the right code
+
+#### Scenario: The set-up form is sent without the code
+- **WHEN** the browser sends the set-up form or starts the passkey registration before the mailed code was entered
+- **THEN** no factor is set up
+
+#### Scenario: Server without mail
+- **WHEN** the same user signs in and `email.transport` is `log`
+- **THEN** Hearth shows the set-up at once
+
+#### Scenario: E-mail codes are also set up
+- **WHEN** the realm offers e-mail codes and the sign-in must set up both an e-mail code and an authenticator app
+- **THEN** one mailed code is enough for both
+
+#### Scenario: Account page
+- **WHEN** a user who signed in with a password and holds no second factor opens the TOTP page or registers a passkey
+- **THEN** Hearth asks for the mailed code once in this session, and asks for the password as before
+
+#### Scenario: Passkey API
+- **WHEN** an application starts a passkey registration with the right password for such a user
+- **THEN** the answer is `403 step_up_required` and says to confirm the mailed code first
+- **AND** after the person confirmed it in the browser, the same token starts the registration
+
+#### Scenario: Offer of a passkey after a sign-in
+- **WHEN** a user without a second factor signs in with a password, the server delivers mail, and the user chooses "Create a passkey" on the page that offers one
+- **THEN** Hearth asks for the mailed code first and then shows the offer again
+- **AND** the passkey needs no second password entry
+
+#### Scenario: Change of the address
+- **WHEN** a user who signed in with a password and holds no second factor asks on the account page to change the email address, and the server delivers mail
+- **THEN** Hearth first asks for a code mailed to the current address, and sends nothing to the new address before that
+

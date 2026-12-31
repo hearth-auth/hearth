@@ -2,9 +2,7 @@
 
 ## Purpose
 The latency and throughput budgets of the hot path and the main flows, the conditions they are measured under, and the gate (if any) that enforces each one.
-
 ## Requirements
-
 ### Requirement: Budgets are single-node percentile targets
 Each latency budget in this capability SHALL be a p50 or p99 target for one named operation on a single node. Benches measure the budgets with `criterion`. A "cold path" budget SHALL apply to the first access of a record that is not in the hot tier. A throughput target SHALL be a per-core rate (ops/sec/core), unless the requirement names an aggregate rate at a stated concurrency. A budget that no gate enforces is still a target. Each requirement says which gate, if any, enforces it.
 
@@ -115,6 +113,11 @@ The `rbac_check` bench, run by `make bench-gate`, SHALL exit non-zero when `reso
 - **THEN** the `rbac_check` bench exits non-zero
 - **AND** `make bench-gate` fails
 
+#### Scenario: Regression — the gate times Hearth's resolve_permissions
+- **WHEN** the `rbac_check` bench runs its `resolve_permissions` gate
+- **THEN** it times the RBAC engine's `resolve_permissions` for a user with 5 roles, 10 groups and 30 permissions
+- **AND** it does not time a bench-local decode of a forged JWT
+
 ### Requirement: Token issuance budget
 Token issuance through the full OAuth2 flow SHALL meet p50 < 1 ms and p99 < 5 ms, and < 10 ms on a cold-path first access, with a regression threshold of +20%.
 
@@ -220,7 +223,9 @@ The hot path SHALL be any code reachable from `validate_token()`, `lookup_sessio
 - **AND** the token issuance budget applies instead
 
 ### Requirement: Hot-path reads allocate nothing
-Hot-path code MUST NOT perform a heap allocation in the steady state: no `Box::new`, `Vec::new`, `String::from`, `format!()`, `to_string()` or any other allocating operation. Pre-allocated buffers and arena allocators are the alternatives. The one exception is the bookkeeping of the epoch collector. A read through `core::EpochCell` pins its thread in the cells' `crossbeam-epoch` collector, and every 128th pin on a thread runs a slice of that collector's pending work. That work SHALL allocate at most once per 1,024 loads on the thread, and only while collector work is pending. Only `EpochCell` writes, and exiting threads that used a cell, produce that work. With neither, a warm load SHALL allocate nothing. The cells SHALL have a collector of their own, so no other code's deferred work, such as `crossbeam-skiplist`'s node frees, runs or allocates in a hot-path read. Hot-path code MUST NOT add any other allocation, amortised or not.
+Hot-path code MUST NOT perform a heap allocation in the steady state: no `Box::new`, `Vec::new`, `String::from`, `format!()`, `to_string()` or any other allocating operation. Pre-allocated buffers and arena allocators are the alternatives. The one exception is the bookkeeping of the epoch collector. A read through `core::EpochCell` pins its thread in the cells' `crossbeam-epoch` collector, and every 128th pin on a thread runs a slice of that collector's pending work. That work SHALL allocate at most once per 1,024 loads on the thread, and only while collector work is pending. Only `EpochCell` writes, and exiting threads that used a cell, produce that work. With neither, a warm load SHALL allocate nothing. The cells SHALL have a collector of their own, so no other code's deferred work, such as `crossbeam-skiplist`'s node frees, runs or allocates in a hot-path read. Hot-path code MUST NOT add any other allocation, amortised or not, except in `lookup_user()`.
+
+`lookup_user()` SHALL return an owned copy of the user record. That copy, the storage key and the normalized email MAY allocate. No shared cache of user records SHALL exist for this purpose: a stale cached record can show a disabled or deleted user as active. The user lookup budget (p99 < 200 μs, enforced by the `storage_gate` bench) applies to `lookup_user()` in place of the zero-allocation rule. The other hot-path rules (no syscalls for reads, no locks on the read path, no yielding) still apply to it.
 
 `tests/epoch_cell_hot_path.rs` and the allocation gate of the `validate_token` bench (0 allocations per warm call) enforce this rule. The `session_lookup` bench's allocation gate (0 allocations per call) measures a warm `get_session` on a session with no heap-allocated fields (`SessionContext::default()`); `get_session` copies the session, so a session with an IP address, a user agent or a device label allocates on that path.
 
@@ -243,6 +248,11 @@ Hot-path code MUST NOT perform a heap allocation in the steady state: no `Box::n
 #### Scenario: Work deferred to the default collector
 - **WHEN** other code, such as `crossbeam-skiplist`, defers work to `crossbeam-epoch`'s default collector
 - **THEN** that work never runs inside an `EpochCell` load, and never costs one an allocation
+
+#### Scenario: Warm user lookup returns an owned copy
+- **WHEN** `lookup_user()` reads a user by ID, or by email, and the records are in the hot tier
+- **THEN** it returns an owned copy of the record read from storage, not a shared cached copy
+- **AND** it meets the user lookup budget, p99 < 200 μs
 
 ### Requirement: Hot-path calls complete synchronously
 Hot-path functions MUST NOT `.await` on I/O. They SHALL complete synchronously within the async context that calls them. `validate_token`, `get_session`, `get_session_arc`, `get_user` and `get_user_by_email` are synchronous methods, so they cannot yield.
@@ -314,6 +324,11 @@ The compound revoke journey (`revoke_mint`, `revoke_precheck`, `revoke`, `revoke
 - **THEN** `make loadtest` exits with code 3
 - **AND** `make loadtest-smoke` reports the breach and exits 0
 
+#### Scenario: Regression — tier-miss lookups carry the user-lookup budget
+- **WHEN** the `lookup_hot` journey records a p99 of 2 ms with no failed requests
+- **THEN** the journey breaches its 1,200 μs budget
+- **AND** the `lookup_cold` journey is graded against 6,000 μs, from the user-lookup cold-path budget
+
 ### Requirement: Password-login goodput holds past saturation
 In the live load-test `login` journey, the served rate at twice the sustained rate SHALL be at least 90% of the sustained rate. The sustained rate is the highest offered step that the journey serves with no errors. A shed request (`503` from the KDF admission gate) SHALL count as not served. No gate enforces this budget; it is graded from the journey's report.
 
@@ -330,3 +345,4 @@ While the live load-test `login` journey offers twice the sustained rate, a conc
 - **AND** a `login` flood at twice the login sustained rate starts on the same node
 - **THEN** the `refresh` journey's p99 stays at or below 40 ms
 - **AND** at most 1% of its requests fail
+

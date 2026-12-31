@@ -169,6 +169,10 @@ Every action triggered by a risk signal MUST be recorded in the audit log, with 
 - **WHEN** Hearth takes an action because of a risk signal
 - **THEN** the action's audit event names that signal
 
+#### Scenario: Regression — rate suspension is audited without its signal
+- **WHEN** the rate monitor suspends an agent
+- **THEN** the `AgentSuspended` event names the rate signal as its cause, and a failure to suspend or to write the event is reported rather than ignored
+
 ### Requirement: The user or an agent administrator decides
 The user named in the request SHALL list, read, approve and deny it, with the user's own sign-in. A principal that holds `hearth.agents.admin` in the whole realm, not only in one organization, SHALL do so for every request of the realm. A token that carries `act`, a token issued to a client or an agent, and a token that a user got through a third-party app, SHALL never decide. The answer to an approver SHALL carry the new status and no capability token.
 
