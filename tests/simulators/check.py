@@ -41,11 +41,22 @@ ATTRIBUTES = {
 }
 SIGNED_REQUESTS = ("okta", "entra")
 TILES = ("okta", "google")
-REFUSED = (
-    "samlUnsigned samlBadSignature samlWrongCert samlSha1 samlSignatureWrapping samlWrongIssuer "
-    "samlWrongAudience samlWrongDestination samlWrongRecipient samlWrongInResponseTo samlExpired "
-    "samlNotYetValid samlMissingNameId"
-).split()
+# Each fault of the simulator, and the reason that Hearth's log must give for the refusal.
+REFUSED = {
+    "samlUnsigned": "signature",
+    "samlBadSignature": "signature",
+    "samlWrongCert": "signature",
+    "samlSha1": "algorithm",
+    "samlSignatureWrapping": "signature",
+    "samlWrongIssuer": "issuer",
+    "samlWrongAudience": "audience",
+    "samlWrongDestination": "destination",
+    "samlWrongRecipient": "destination",
+    "samlWrongInResponseTo": "invalid_authn_request",
+    "samlExpired": "expired",
+    "samlNotYetValid": "expired",
+    "samlMissingNameId": "parse",
+}
 
 failures = []
 
@@ -97,6 +108,7 @@ class Browser:
         policy = http.cookiejar.DefaultCookiePolicy(secure_protocols=("http", "https"))
         jar = urllib.request.HTTPCookieProcessor(http.cookiejar.CookieJar(policy))
         self.opener = urllib.request.build_opener(jar)
+        self.answers = 0
 
     def open(self, url, fields=None, origin=None):
         data = None if fields is None else urllib.parse.urlencode(fields).encode()
@@ -115,6 +127,7 @@ class Browser:
             if "SAMLResponse" in form.fields:
                 origin = "{0.scheme}://{0.netloc}".format(urllib.parse.urlsplit(at))
                 at, page = self.open(form.action, form.fields, origin)
+                self.answers += 1
         return at, page
 
 
@@ -156,6 +169,10 @@ class Lab:
         for process, _ in self.processes:
             process.terminate()
             process.wait(20)
+
+    def hearth_log(self):
+        text = pathlib.Path(self.processes[1][1]).read_text()
+        return re.sub(r"\x1b\[\d*m", "", text)
 
     def api(self, method, path, body=None):
         return call(method, self.idp + "/api/tenants/" + path, body)
@@ -249,15 +266,19 @@ def sign_ins(lab, tenant):
 
 
 def faults(lab, tenant):
-    cases = [(fault, {fault: True}) for fault in REFUSED]
-    cases += [("clock 6 minutes behind", {"clockSkewSec": -360}), ("authError", {"authError": "access_denied"})]
-    for name, fault in cases:
+    cases = [(fault, {fault: True}, reason) for fault, reason in REFUSED.items()]
+    cases.append(("clock 6 minutes behind", {"clockSkewSec": -360}, "expired"))
+    cases.append(("authError", {"authError": "access_denied"}, None))
+    for name, fault, reason in cases:
         user = lab.person(tenant, re.sub(r"\W", "", name).lower() + "@people.example")
         lab.simulate(tenant, autoLogin=user, **fault)
-        browser = Browser()
+        browser, before = Browser(), len(lab.hearth_log())
         at, _ = browser.sign_in(lab.begin(tenant))
-        refused = at.startswith(lab.url) and not lab.signed_in(browser)
-        check(f"{tenant}: refuses {name}", refused and user not in lab.users(tenant), at)
+        log = lab.hearth_log()[before:]
+        refused = browser.answers == 1 and at.startswith(lab.url) and not lab.signed_in(browser)
+        explained = reason is None or f"reason={reason} " in log
+        absent = user not in lab.users(tenant)
+        check(f"{tenant}: refuses {name}", refused and explained and absent, f"{at} {log[-600:]}")
     if ATTRIBUTES[tenant][0] == "NameID":
         user = lab.person(tenant, "comment@people.example")
         lab.simulate(tenant, autoLogin=user, samlCommentInjection=True)
