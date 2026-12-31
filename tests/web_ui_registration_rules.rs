@@ -9,8 +9,8 @@ use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSend
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     AttributeDefinition, AttributeDefinitions, AttributeType, CleartextPassword,
-    CreateRealmRequest, CreateUserRequest, KdfGateConfig, RealmConfig, RegistrationPolicy, User,
-    UserStatus,
+    CreateRealmRequest, CreateUserRequest, KdfGateConfig, RealmConfig, RegistrationPolicy,
+    UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::web::auth::SESSION_COOKIE;
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -171,6 +171,26 @@ impl Rig {
         user.expect("user").id().clone()
     }
 
+    fn user_without_a_method(&self) -> UserId {
+        let request = CreateUserRequest {
+            email: EMAIL.to_string(),
+            display_name: "Erin".to_string(),
+            ..Default::default()
+        };
+        let user = self.harness.identity().create_user(&self.realm, &request);
+        user.expect("user").id().clone()
+    }
+
+    fn set_status(&self, user: &UserId, status: UserStatus) {
+        let request = UpdateUserRequest {
+            status: Some(status),
+            ..Default::default()
+        };
+        let identity = self.harness.identity();
+        let changed = identity.update_user(&self.realm, user, &request);
+        assert_eq!(changed.expect("status").status(), status);
+    }
+
     async fn mail_within(&self, patience: Duration) -> Option<EmailMessage> {
         let arrives = async {
             loop {
@@ -293,13 +313,7 @@ async fn a_mailbox_alone_does_not_open_the_account_of_a_provider_user() {
     })
     .await;
     let identity = rig.harness.identity();
-    let request = CreateUserRequest {
-        email: EMAIL.to_string(),
-        display_name: "Erin".to_string(),
-        ..Default::default()
-    };
-    let user = identity.create_user(&rig.realm, &request).expect("user");
-    let user = user.id().clone();
+    let user = rig.user_without_a_method();
     let connector = register_connector(identity, &rig.realm);
     identity
         .link_external_identity(&rig.realm, &user, &connector, ISSUER, "erin")
@@ -316,6 +330,29 @@ async fn a_mailbox_alone_does_not_open_the_account_of_a_provider_user() {
     assert!(next.is_empty(), "{next}");
     assert!(html.contains(LOGIN), "{html}");
     assert!(!browser.has_cookie(SESSION_COOKIE));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registering_again_mails_no_link_to_a_linked_or_disabled_account() {
+    for (linked, status) in [(true, UserStatus::Active), (false, UserStatus::Disabled)] {
+        let rig = rig(only("passkey")).await;
+        let user = rig.user_without_a_method();
+        rig.set_status(&user, UserStatus::Active);
+        if linked {
+            let identity = rig.harness.identity();
+            let connector = register_connector(identity, &rig.realm);
+            identity
+                .link_external_identity(&rig.realm, &user, &connector, ISSUER, "erin")
+                .expect("link");
+        }
+        rig.set_status(&user, status);
+        let mut browser = rig.browser();
+        let form = page(&mut browser, REGISTER).await;
+        let (_, next, html) = submit(&mut browser, &form, REGISTER, &PERSON).await;
+        assert_eq!(next, "/ui/realms/acme/register/sent", "{html}");
+        let mail = rig.mail().await;
+        assert!(!mail.text_body.contains("token="), "{}", mail.text_body);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

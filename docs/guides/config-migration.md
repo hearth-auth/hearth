@@ -22,7 +22,7 @@ Re-adding the same slug later **restores** the realm exactly as it was. The slug
 To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI. The command needs a token of an administrator of the system realm. Make one in the admin console under **API Tokens** (`/ui/admin/api-tokens`):
 
 ```bash
-read -rs HEARTH_ADMIN_TOKEN; export HEARTH_ADMIN_TOKEN   # paste the token
+read -rs HEARTH_ADMIN_TOKEN && export HEARTH_ADMIN_TOKEN   # a system-realm token from the console
 hearth realm delete legacy --url https://auth.example.com --token-env HEARTH_ADMIN_TOKEN
 ```
 

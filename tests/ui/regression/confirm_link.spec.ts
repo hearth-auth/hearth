@@ -22,9 +22,14 @@ test('an outside sign-in with the address of an account asks for its password', 
   await expect(page.getByRole('heading', { name: 'Link your Example Provider account' })).toBeVisible();
   await expect(page.getByText(EMAIL)).toBeVisible();
   await expect(page.getByLabel('Password')).toHaveAttribute('type', 'password');
+  assertPageClean(page);
+
   await page.getByLabel('Password').fill('not the password');
+  const refusal = page.waitForResponse((r) => r.request().method() === 'POST');
   await page.getByRole('button', { name: 'Link account' }).click();
+  expect((await refusal).status()).toBe(403);
   await expect(page.getByText('The password is not correct.')).toBeVisible();
+  instrumentPage(page);
   const names = (await page.context().cookies()).map((cookie) => cookie.name);
   expect(names).not.toContain('hearth_ui_session');
 

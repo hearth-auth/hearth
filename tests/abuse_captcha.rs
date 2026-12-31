@@ -1,4 +1,5 @@
 use hearth_test_support::abuse_rig;
+use hearth_test_support::browser::{body_text, Browser};
 
 use std::net::{IpAddr, Ipv4Addr};
 
@@ -315,4 +316,23 @@ async fn a16_failed_passkey_sign_ins_count() {
         body.contains("HEARTH_ABUSE_CHALLENGE_REQUIRED"),
         "body: {body}"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a16_a_challenged_request_for_a_mail_link_needs_the_captcha() {
+    let rig = Rig::new(&a16(1, false), true).await;
+    let user = rig.create_user();
+    fail_logins(&rig, &user, 1).await;
+
+    let page = format!("/ui/realms/{}/login/magic-link", rig.realm_name);
+    let mut browser = Browser::new(rig.web.clone());
+    let mut fields = vec![("email".to_string(), user.clone())];
+    let refused = browser.post_form(&page, &fields).await;
+    assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
+    assert!(body_text(refused).await.contains(WIDGET));
+
+    fields.push(("captcha_token".to_string(), SOLVED.to_string()));
+    let taken = browser.post_form(&page, &fields).await;
+    assert_eq!(taken.status(), StatusCode::OK);
+    assert!(body_text(taken).await.contains("a link is on its way"));
 }

@@ -4,7 +4,7 @@
 When an authorization request with `prompt=login` or `max_age` waits for the sign-in, the server SHALL ask the provider for a new sign-in. It SHALL also ask when Hearth itself needs a new sign-in: when the browser holds a session of the realm whose sign-in is no longer recent and the person goes to a page of the console or the account, and when an app requires a second factor that the person has still to set up.
 
 - For OIDC it SHALL send `max_age`, and `prompt=login` when no earlier sign-in will do. For SAML it SHALL send `ForceAuthn="true"`. For Google it SHALL ask for the account chooser and for `auth_time`. Apple has no such parameter, so the server only checks the answer.
-- It SHALL refuse an answer whose `auth_time` or `AuthnInstant` is older than the request allows, with the connector's clock leeway.
+- It SHALL refuse an answer whose `auth_time` or `AuthnInstant` is older than the request allows, with the connector's clock leeway. It SHALL use the same leeway when it decides whether that sign-in is recent enough for a protected change.
 - For a demand of the app, it SHALL refuse an answer without that time too, and SHALL refuse a provider that can never give it before the browser leaves.
 - The login page SHALL say so.
 - The server SHALL hold the demand against the session when the authorization request goes on, so that a sign-in begun without the demand does not meet it.

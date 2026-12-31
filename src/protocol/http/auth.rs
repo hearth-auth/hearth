@@ -347,7 +347,7 @@ pub(crate) fn check_export_rate_limit(
 pub(crate) fn emit_export_watermark(
     audit: &dyn crate::audit::AuditEngine,
     realm_id: &RealmId,
-    user_id: &UserId,
+    actor: &str,
     export_type: &str,
     realm_slug: Option<&str>,
     export_id: &str,
@@ -363,7 +363,7 @@ pub(crate) fn emit_export_watermark(
         audit,
         &crate::audit::CreateAuditEvent {
             realm_id: realm_id.clone(),
-            actor: user_id.as_uuid().to_string(),
+            actor: actor.to_string(),
             action: crate::audit::AuditAction::RealmExportWatermarked,
             resource_type: "export".to_string(),
             resource_id: export_id.to_string(),
@@ -1047,12 +1047,8 @@ pub(crate) async fn extract_first_party_user_sign_in(
         }
         Err(_) => None,
     };
-    let signed_in = session.as_ref().map_or(
-        crate::identity::SignedIn {
-            at: crate::core::Timestamp::from_micros(0),
-            proof: crate::identity::MfaProof::None,
-            sign_in: crate::identity::SignInMethod::Unknown,
-        },
+    let signed_in = session.as_ref().map_or_else(
+        crate::identity::SignedIn::never,
         crate::identity::SignedIn::from,
     );
     Ok((user_id, signed_in, access_generation))

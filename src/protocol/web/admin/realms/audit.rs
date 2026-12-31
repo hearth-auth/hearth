@@ -687,7 +687,7 @@ pub(in crate::protocol::web::admin) fn begin_export(
     crate::protocol::http::emit_export_watermark(
         state.audit.as_ref(),
         realm.id(),
-        &session.user_id,
+        &session.user_id.as_uuid().to_string(),
         export_type,
         Some(realm.name()),
         &uuid::Uuid::new_v4().to_string(),

@@ -678,6 +678,40 @@ async fn an_app_that_needs_a_second_factor_gets_one_new_sign_in_at_the_provider(
     }
 }
 
+async fn sign_in_at_a_set_up(rig: &Rig, answer: impl Fn(&Rig) -> serde_json::Value) -> String {
+    let mut browser = rig.browser();
+    let begun = begin_from_app(rig, &mut browser, "", "corp").await;
+    let half_an_hour_ago = rig.secs_ago(1_800);
+    let resume = sign_in_at(rig, &mut browser, &begun, half_an_hour_ago).await;
+    let login = to(browser.get(&resume).await).await;
+    let begun = Begun {
+        url: press_button(&mut browser, &login, "corp").await,
+    };
+    assert!(begun.demands_a_new_sign_in(), "{}", begun.url);
+    rig.answer_with(&begun, &answer(rig));
+    rig.clock.advance(30_000_000);
+    let resume = to(browser.get(&begun.callback()).await).await;
+    to(browser.get(&resume).await).await
+}
+
+#[tokio::test]
+async fn a_slow_provider_clock_and_a_missing_time_lead_to_the_set_up() {
+    let rig = rig();
+    rig.app_requires_mfa();
+    let mut corp = rig
+        .identity
+        .get_idp_by_name(&rig.realm, "corp")
+        .expect("lookup")
+        .expect("corp");
+    corp.leeway_seconds = 300;
+    rig.identity.register_idp(&corp).expect("leeway");
+    let slow = |rig: &Rig| serde_json::json!({ "auth_time": rig.secs_ago(290) });
+    let next = sign_in_at_a_set_up(&rig, slow).await;
+    assert!(next.contains("/required-action/"), "a slow clock: {next}");
+    let next = sign_in_at_a_set_up(&rig, |_| serde_json::json!({})).await;
+    assert!(next.contains("/required-action/"), "no time: {next}");
+}
+
 #[tokio::test]
 async fn a_demanded_fresh_sign_in_reaches_a_saml_provider() {
     let rig = rig();

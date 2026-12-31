@@ -3,7 +3,7 @@ use std::sync::Arc;
 use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
-use crate::identity::{set_up_needs_new_sign_in, MfaProof, RequiredAction, SignInMethod, SignedIn};
+use crate::identity::{set_up_needs_new_sign_in, RequiredAction, SignedIn};
 
 use super::super::authorize_gate::{send_app_back_to_sign_in, AuthorizeParams};
 use super::super::{handlers_common, reauthentication, WebState};
@@ -85,12 +85,7 @@ fn signed_in_at(
         })?,
         None => None,
     };
-    Ok(session.as_ref().map_or(
-        SignedIn {
-            at: Timestamp::from_micros(0),
-            proof: MfaProof::None,
-            sign_in: SignInMethod::Unknown,
-        },
-        SignedIn::from,
-    ))
+    Ok(session
+        .as_ref()
+        .map_or_else(SignedIn::never, SignedIn::from))
 }

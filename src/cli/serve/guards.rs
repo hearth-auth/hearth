@@ -1,10 +1,11 @@
 use std::sync::Arc;
 
-use tracing::{error, info, warn};
+use tracing::{error, info};
 
 use hearth::abuse::challenge::CaptchaProvider;
 use hearth::abuse::runtime::AbuseGuards;
 use hearth::abuse::shaper::RequestShaper;
+use hearth::backup::BackupTokens;
 use hearth::config::Config;
 use hearth::core::TrustedProxies;
 use hearth::protocol::admin_auth::JwksRateLimiter;
@@ -20,6 +21,7 @@ pub(super) struct RequestGuards {
     pub(super) rate_limits: RequestRateLimits,
     pub(super) allowed_hosts: Vec<String>,
     pub(super) backup_verify_key: Option<[u8; 32]>,
+    pub(super) backup_tokens: Arc<BackupTokens>,
     pub(super) public_base_url: String,
     pub(super) captcha_provider: Option<Arc<dyn CaptchaProvider>>,
     pub(super) abuse_guards: Arc<AbuseGuards>,
@@ -93,6 +95,9 @@ pub(super) fn build_guards(config: &Config) -> Result<RequestGuards, Box<dyn std
         info!("backup restore signature verification ENABLED (security.backup.verify_key)");
     }
 
+    let backup_tokens = Arc::<BackupTokens>::default();
+    backup_tokens.replace(config.security.backup.token_hashes());
+
     let public_base_url = config.public_base_url();
 
     let captcha_provider = build_captcha_provider(&config.security);
@@ -118,6 +123,7 @@ pub(super) fn build_guards(config: &Config) -> Result<RequestGuards, Box<dyn std
         rate_limits,
         allowed_hosts,
         backup_verify_key,
+        backup_tokens,
         public_base_url,
         captcha_provider,
         abuse_guards,
@@ -233,24 +239,8 @@ fn build_captcha_provider(
     let captcha_cfg = security.captcha.as_ref()?;
     match captcha_cfg.provider {
         CaptchaProviderKind::Turnstile => {
-            let Some(ts) = captcha_cfg.turnstile.as_ref() else {
-                warn!(
-                    "security.captcha.provider = turnstile but no \
-                     security.captcha.turnstile section found — captcha disabled; \
-                     a challenged sign-in is answered with a timed lockout"
-                );
-                return None;
-            };
-            let secret_key = std::env::var("HEARTH_TURNSTILE_SECRET_KEY")
-                .ok()
-                .or_else(|| ts.secret_key.clone())
-                .unwrap_or_default();
-            if secret_key.is_empty() {
-                warn!(
-                    "security.captcha.turnstile: no secret_key configured and \
-                     HEARTH_TURNSTILE_SECRET_KEY is unset — Turnstile will reject all tokens"
-                );
-            }
+            let ts = captcha_cfg.turnstile.as_ref()?;
+            let secret_key = ts.secret().unwrap_or_default();
             let cfg = if let Some(ref url) = ts.verify_url {
                 TurnstileConfig {
                     site_key: ts.site_key.clone(),

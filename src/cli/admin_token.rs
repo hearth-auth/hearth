@@ -33,6 +33,14 @@ pub(crate) fn run_admin_token(
         config_path,
         sole_cluster_node,
     )?;
+    let config = &store.config;
+    if config_path.is_none() && config.oidc.issuer.is_none() && config.token.issuer.is_none() {
+        return Err(
+            "the store does not say which issuer the server uses, so the server would refuse the \
+             token: name the server's hearth.yaml with --config"
+                .into(),
+        );
+    }
     let identity = store.identity;
 
     let system_realm = hearth::core::RealmId::new(uuid::Uuid::nil());
