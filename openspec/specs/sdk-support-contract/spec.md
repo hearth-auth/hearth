@@ -1,16 +1,16 @@
 # sdk-support-contract Specification
 
 ## Purpose
-The common contract every supported Hearth SDK (TypeScript, Go, Python, PHP) satisfies: configuration, token verification, claims, OAuth flows, errors, middleware, and the admin client.
+The common contract every supported Hearth SDK (TypeScript, Go, Python) satisfies: configuration, token verification, claims, OAuth flows, errors, middleware, and the admin client.
 ## Requirements
 ### Requirement: SDK client configuration
 Every SDK SHALL expose one primary entry point, configured as below.
 
 | SDK | Entry point | Configuration | Checked at construction |
 |---|---|---|---|
-| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL or is not secure, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
-| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, or a realm that differs from the one in the base URL |
-| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, an insecure base URL, a realm given as a UUID, or a realm that differs from the one in the base URL |
+| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL, is not secure or carries a query or a fragment, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
+| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, a plain-`http` base URL on a host that is not loopback, or a realm that differs from the one in the base URL |
+| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, a base URL that is insecure or carries a query or a fragment, a realm given as a UUID, or a realm that differs from the one in the base URL |
 | PHP | `new HearthClient($issuerUrl, $clientId, $clientSecret, $jwksTtl, $introspectionEndpoint, $httpTimeout = 10, $tokenAuthorizationMode, ...)` | the parameters listed, plus optional PSR-18 and PSR-17 objects | `ConfigurationException` when `issuerUrl` is empty |
 
 - The client ID is required for flows that need a client identity. The client secret is required for confidential-client flows.
@@ -159,7 +159,8 @@ The SDK need not run the checks in this order. A token with two faults (for exam
 
 #### Scenario: Wrong issuer with the same keys
 - **WHEN** the SDK is configured with the realm reached as `localhost`, and verifies a token whose `iss` names `127.0.0.1`
-- **THEN** the SDK throws `TokenIssuerError`, although the signature verifies
+- **THEN** Python throws `TokenIssuerError`, although the signature verifies
+- **AND** TypeScript and Go throw `DiscoveryError`, because the discovery document names another issuer
 
 #### Scenario: Token not yet valid
 - **WHEN** the SDK verifies a token whose `nbf` is 60 s in the future
@@ -900,7 +901,7 @@ Every SDK SHALL contain:
 - **THEN** the troubleshooting section explains the error and how to fix it
 
 ### Requirement: Agent-auth README section
-Every README of a supported SDK MUST include an "Agent Authentication" section. The section covers these seven items:
+Every README of a supported SDK MUST include an "Agent Authentication" section. The section covers these seven items, in place or by a link to the TypeScript README:
 
 1. **Prerequisites**: `agent_auth.capabilities.identity = true`, plus `advanced = true` for AATs and transaction tokens.
 2. **Agent CRUD**: `POST /v1/agents`, `POST /v1/agents/{id}/login/secret`, and the sign-in with `client_credentials`.
@@ -910,7 +911,7 @@ Every README of a supported SDK MUST include an "Agent Authentication" section. 
 6. **Transaction tokens**: `POST /v1/transaction-tokens` and `/consume` (single use, 60 s TTL, replay prevention).
 7. **Draft-tracking owner**: the name of the owner who re-checks IETF draft advancement.
 
-The TypeScript README covers the items in place. The Go README does too, except that it shows the proof JWT only as a function signature. The Python README covers the prerequisites, DPoP, AAT issuance and transaction tokens, and links to the TypeScript README's "Agent Authentication" section for the rest, including RFC 8693 token exchange and the draft-tracking owner. The agent-auth surface is REST endpoints. It needs no SDK type beyond the admin client's HTTP methods.
+The TypeScript README covers the items in place. The Go README does too, except that it shows the proof JWT only as a function signature and does not describe the nonce flow. The Python README covers the prerequisites, DPoP, AAT issuance and transaction tokens, and links to the TypeScript README's "Agent Authentication" section for the rest, including RFC 8693 token exchange and the draft-tracking owner. The agent-auth surface is REST endpoints. It needs no SDK type beyond the admin client's HTTP methods.
 
 #### Scenario: README review
 - **WHEN** a reviewer opens the TypeScript README
@@ -934,7 +935,7 @@ Every SDK SHALL meet these rules:
 - **THEN** the SDK refuses the connection
 
 ### Requirement: Admin client entry point
-Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken, realmID)`, which reuses the client's base URL, realm and HTTP client. `AdminClient` takes:
+Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken, realmID)`, which reuses the client's base URL and HTTP client; `realmID` is the UUID of the realm, not the name that the client was built with. `AdminClient` takes:
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -950,7 +951,7 @@ Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`)
 
 #### Scenario: Go admin client from the client
 - **WHEN** a Go application calls `Client.Admin(accessToken, realmID)`
-- **THEN** it gets an `AdminClient` that sends that token and the client's realm on every call
+- **THEN** it gets an `AdminClient` that sends that token and that `realmID` on every call
 
 ### Requirement: Admin client scope and authorization
 An `AdminClient` operation SHALL apply to the realm named by `realm_id`. The `access_token` must belong to a subject with the `admin` role in that realm. A token of the system realm (`RealmId::nil()`) may administer realm-level metadata through `/admin/realms`: reading realms, or deleting an archived realm. Realms are created in `hearth.yaml`; `POST /admin/realms` answers `405`. A `403 Forbidden` means the token's subject lacks the required admin role. The SDK SHOULD surface it as a distinct error, for example an HTTP error type that carries the status code, and SHALL NOT fail silently.
@@ -973,7 +974,7 @@ Every `AdminClient` SHALL provide at least these operations:
 - Realms are provisioned in `hearth.yaml` and reconciled at startup, not through the admin API. SDKs MUST NOT expose a `createRealm` method: the server answers `405 Method Not Allowed` for `POST /admin/realms` and `PATCH /admin/realms/{id}`.
 - OAuth clients live at `/admin/applications`. The server has never served `/admin/clients`. The update verb is `PATCH`, not `PUT`.
 - `POST /admin/applications` takes the proto `RegisterClientRequest`, the same body as `POST /clients`: `client_name`, and proto enum names for `trust_level` and `access_token_authorization`. An unknown key such as `name` is a `422`.
-- `PATCH /admin/applications/{id}` takes `client_name`, with `trust_level` (`first_party`, `third_party`) and `access_token_authorization` (`embedded`, `introspection`, `decision`) as snake_case strings. It ignores unknown keys, so an SDK that sends `name` gets `200` and the client is not renamed.
+- `PATCH /admin/applications/{id}` takes `client_name`, with `trust_level` (`first_party`, `third_party`) and `access_token_authorization` (`embedded`, `introspection`, `decision`) as snake_case strings. It refuses unknown keys such as `name`.
 - Every client route answers with the proto `OAuthClient`: `client_id`, `client_name`, `redirect_uris`, `grant_types`, `created_at`, and `access_token_authorization` as a proto enum name, omitted when it is `EMBEDDED`.
 - No client route sends or reads `id` or `name`.
 - `sendPasswordEmail(id)` returns the email `kind` that the server reports: `PASSWORD_EMAIL_KIND_SETUP` or `PASSWORD_EMAIL_KIND_RESET`.

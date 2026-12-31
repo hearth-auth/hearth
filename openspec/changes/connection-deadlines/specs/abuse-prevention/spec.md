@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: A-2 Global request shaper
-The server SHALL apply a per-client and a per-realm request-rate limit to all public routes except the probes `/healthz` and `/readyz`, the static files under `/ui/static/` and the favicon, counted in windows of one second. The shaper SHALL be on when `security.request_shaper` is absent. The defaults SHALL be 100 requests per second per IP and 1000 requests per second per realm. Both limits SHALL be configurable under `security.request_shaper` (`ip_rps`, `realm_rps`), where `0` disables that dimension. A shed request SHALL receive `429 Too Many Requests` with `Retry-After: 1` and a JSON body whose `limiter` field is `shaper`.
+The server SHALL apply a per-client and a per-realm request-rate limit to all public routes except the probes `/healthz` and `/readyz`, the static files under `/ui/static/` and the favicon, counted in a sliding one-second window. The shaper SHALL be on when `security.request_shaper` is absent. The defaults SHALL be 100 requests per second per IP and 1000 requests per second per realm. Both limits SHALL be configurable under `security.request_shaper` (`ip_rps`, `realm_rps`), where `0` disables that dimension. A shed request SHALL receive `429 Too Many Requests` with `Retry-After: 1` and a JSON body whose `limiter` field is `shaper`.
 
 #### Scenario: One address floods the server
 - **WHEN** one client address sends more than `ip_rps` requests in one second

@@ -24,7 +24,8 @@ The SDK need not run the checks in this order. A token with two faults (for exam
 
 #### Scenario: Wrong issuer with the same keys
 - **WHEN** the SDK is configured with the realm reached as `localhost`, and verifies a token whose `iss` names `127.0.0.1`
-- **THEN** the SDK throws `TokenIssuerError`, although the signature verifies
+- **THEN** Python throws `TokenIssuerError`, although the signature verifies
+- **AND** TypeScript and Go throw `DiscoveryError`, because the discovery document names another issuer
 
 #### Scenario: Token not yet valid
 - **WHEN** the SDK verifies a token whose `nbf` is 60 s in the future

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: W7 The audit chain stays one linear chain
-Each realm's audit chain SHALL stay one linear chain when any number of nodes record audit events at the same time, also while the leader changes. Every node that has applied the same log SHALL hold the same chain. An event that cannot join the chain SHALL leave none of its rows in the chain. A request that writes its event before or together with its change SHALL then be refused with `503`. An event of a change that was already made is kept and written later (see "A change that was made gets its audit event"). An event with an unknown outcome SHALL be in the chain at most once.
+Each realm's audit chain SHALL stay one linear chain when any number of nodes record audit events at the same time, also while the leader changes. Every node that has applied the same log SHALL hold the same chain. An event that cannot join the chain SHALL leave none of its rows in the chain. A request that writes its event before or together with its change SHALL then be refused with `503`. An event of a change that was already made is kept and written later, as far as "A change that was made gets its audit event" says. An event with an unknown outcome SHALL be in the chain at most once.
 
 #### Scenario: Concurrent audited changes on different nodes
 - **WHEN** users sign in to one realm on every node at the same time

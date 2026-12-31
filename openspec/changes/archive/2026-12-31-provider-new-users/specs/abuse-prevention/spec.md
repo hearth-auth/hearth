@@ -39,7 +39,7 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - **THEN** the answer is `403`, and the realm has no new user
 
 ### Requirement: An account without a sign-in method is linked through its address
-With `link_existing_accounts: confirm`, an active account that has neither a password nor a passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address, or signs in to the account another way in the same browser.
+With `link_existing_accounts: confirm`, an active account that has no password, no TOTP and no passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address, or signs in to the account another way in the same browser.
 
 - The link SHALL count only in the browser that made the external sign-in, for at most 10 minutes, and once.
 - Opening the link SHALL link nothing by itself: the person confirms on a page.

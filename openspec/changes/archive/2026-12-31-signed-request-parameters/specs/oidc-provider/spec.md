@@ -4,7 +4,8 @@
 Hearth SHALL accept a `request` parameter that holds a signed JWT on an authorization request (RFC 9101). A `request` JWT is optional. It MAY be sent directly to `/authorize` or pushed through PAR. When one is present, Hearth SHALL enforce:
 
 - The `request` JWT MUST be signed with a key from the client's registered JWKS.
-- `client_id` in the JWT, when present, MUST match the `client_id` query parameter.
+- `iss` in the JWT MUST be the `client_id` of the client. A `client_id` in the JWT, when present, MUST match the `client_id` query parameter.
+- `aud` in the JWT MUST name the issuer of the realm, the JWT MUST NOT be expired, and its `jti` MUST be new.
 
 The supported signing algorithms (`request_object_signing_alg_values_supported`) SHALL be `EdDSA` (Ed25519), `RS256`, `PS256` and `ES256`.
 

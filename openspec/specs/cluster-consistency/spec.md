@@ -306,7 +306,7 @@ When the Raft core of a node stops while a write waits for it, the write SHALL a
 - **THEN** none of these writes answers `500`
 
 ### Requirement: W7 The audit chain stays one linear chain
-Each realm's audit chain SHALL stay one linear chain when any number of nodes record audit events at the same time, also while the leader changes. Every node that has applied the same log SHALL hold the same chain. An event that cannot join the chain SHALL leave none of its rows in the chain. A request that writes its event before or together with its change SHALL then be refused with `503`. An event of a change that was already made is kept and written later (see "A change that was made gets its audit event"). An event with an unknown outcome SHALL be in the chain at most once.
+Each realm's audit chain SHALL stay one linear chain when any number of nodes record audit events at the same time, also while the leader changes. Every node that has applied the same log SHALL hold the same chain. An event that cannot join the chain SHALL leave none of its rows in the chain. A request that writes its event before or together with its change SHALL then be refused with `503`. An event of a change that was already made is kept and written later, as far as "A change that was made gets its audit event" says. An event with an unknown outcome SHALL be in the chain at most once.
 
 #### Scenario: Concurrent audited changes on different nodes
 - **WHEN** users sign in to one realm on every node at the same time
@@ -377,7 +377,7 @@ The leader SHALL have fewer writes in flight than the number that closes its rea
 - **THEN** the leader does not write it
 
 ### Requirement: Only the leader applies hearth.yaml
-In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the last 100 files that it applied. Without a reload on the leader it SHALL NOT apply a file again that a later file replaced. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL say so in its log, with the way out. `realms.<name>.web` and all other settings are not stored in the cluster and SHALL NOT be a part of this comparison.
+In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the last 100 files that it applied. Without a reload on the leader it SHALL NOT apply one of these files again when a later file replaced it. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL say so in its log, with the way out. `realms.<name>.web` and all other settings are not stored in the cluster and SHALL NOT be a part of this comparison.
 
 #### Scenario: Nodes start together with a new realm
 - **WHEN** three nodes start or reload at the same time with a realm that the store does not have
@@ -398,7 +398,7 @@ In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` o
 ### Requirement: A part that could not be applied is never silent
 A start and a reload SHALL apply every part of `hearth.yaml` that they can. When a part cannot be applied, the server SHALL keep running with what is stored for that part, and the file SHALL NOT count as applied. This SHALL hold for a single server, for the leader of a cluster, for a start and for a reload. Only a file that the check refuses, a store that cannot be read, or a `server.default_realm` that neither the file nor the store has, SHALL stop the start of a single server.
 
-Until every part is applied, Hearth SHALL answer `/readyz` with `200` and `"config": "not_applied"`, SHALL set the metric `hearth_config_not_applied` to `1`, and SHALL name each realm and part in its log and in `/admin/cluster/status`. `/readyz` SHALL NOT name them. In a cluster the leader SHALL try again by itself. `hearth config reload` SHALL wait for the result, print it, and fail when the file was not loaded or a part was not applied. On a node that does not lead, it SHALL say whether the cluster has applied the file, and SHALL NOT fail because it has not.
+Until every part is applied, Hearth SHALL answer `/readyz` with `200` and `"config": "not_applied"`, SHALL set the metric `hearth_config_not_applied` to `1`, and SHALL name each realm and part in its log and in `/admin/cluster/status`. `/readyz` SHALL NOT name them. In a cluster the leader SHALL try again by itself. `hearth config reload` SHALL wait for the result, print it, and fail when the file was not loaded or a part was not applied. On a node that does not lead, it SHALL say whether the cluster has applied the file. It SHALL NOT fail because the cluster has not taken this file. It SHALL fail when the cluster took this file and a part is not applied, or the leader is not done with it.
 
 #### Scenario: A role of the file meets a role made by hand
 - **WHEN** the file declares a role that Hearth does not take over, and no longer names the realm `old`
@@ -413,7 +413,7 @@ A cluster node SHALL compare its settings with the other nodes when it starts, w
 
 A node SHALL answer `503` on `/readyz` with the reason `config_differs` and the name of the setting when its issuer differs, or when it and the other side cannot both check the passwords that the other one stores. The value of the majority of the voters is the right one. Without a majority it is the value of the leader. A voter that does not answer keeps the values that it had when it answered last. A node SHALL NOT be ready before it compared its values, and a node that has not sent its values yet does not count as one that answered. The process SHALL keep running. When all nodes have the same values, every node SHALL be ready.
 
-Every other setting SHALL be named in the log and in `/admin/cluster/status` when it differs from the leader's file, except the settings that belong to a node, the key-encryption key, and `realms`, `auth` and `email.branding` (see "Only the leader applies hearth.yaml"). The node SHALL stay ready.
+Every other setting SHALL be named in the log and in `/admin/cluster/status` when it differs from the leader's file, except the settings that belong to a node, the key-encryption key, and `realms`, `auth` and `email.branding` (see "Only the leader applies hearth.yaml"). `realms.<name>.web` SHALL be compared here. The node SHALL stay ready.
 
 #### Scenario: The issuer changes on one node after the other
 - **WHEN** the first of three nodes restarts with a new issuer

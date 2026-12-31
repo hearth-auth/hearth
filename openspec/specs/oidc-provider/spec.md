@@ -181,7 +181,8 @@ A backup archive SHALL carry the RSA ID-token key and its retiring predecessors 
 Hearth SHALL accept a `request` parameter that holds a signed JWT on an authorization request (RFC 9101). A `request` JWT is optional. It MAY be sent directly to `/authorize` or pushed through PAR. When one is present, Hearth SHALL enforce:
 
 - The `request` JWT MUST be signed with a key from the client's registered JWKS.
-- `client_id` in the JWT, when present, MUST match the `client_id` query parameter.
+- `iss` in the JWT MUST be the `client_id` of the client. A `client_id` in the JWT, when present, MUST match the `client_id` query parameter.
+- `aud` in the JWT MUST name the issuer of the realm, the JWT MUST NOT be expired, and its `jti` MUST be new.
 
 The supported signing algorithms (`request_object_signing_alg_values_supported`) SHALL be `EdDSA` (Ed25519), `RS256`, `PS256` and `ES256`.
 
@@ -359,10 +360,10 @@ The magic-link grant, required-action completion, and console, admin and bootstr
 - **THEN** nothing is revoked
 
 ### Requirement: An exchanged token keeps the subject's introspection audience
-Token exchange SHALL record the exchanging client in `act.sub` and SHALL NOT set `azp` on the exchanged token. A resource server that introspects a delegated token SHALL be judged by the same rule as for the subject token: any authenticated client for a user-session token, and the machine subject's own client or an `aud` member for a machine token.
+Token exchange SHALL record the exchanging client in `act.sub` and SHALL NOT set `azp` on the exchanged token. A resource server that introspects a delegated token SHALL be judged by the same rule as for the subject token: for a user-session token the clients that `rbac-token-claims` names, and for a machine token the machine subject's own client or an `aud` member.
 
 #### Scenario: A resource server introspects an exchanged user token
-- **WHEN** a resource server introspects a token exchanged from a user's access token
+- **WHEN** a resource server that is an `aud` member introspects a token exchanged from a user's access token
 - **THEN** the response is `active: true`
 
 ### Requirement: Token exchange is limited to registered confidential clients
@@ -603,7 +604,7 @@ A preflight for `/token`, `/revoke`, `/introspect` or `/device_authorization` SH
 - **THEN** the response has no `Access-Control-Allow-Origin`
 
 ### Requirement: A missing grant parameter is an invalid request
-A token request that lacks a parameter its grant needs SHALL be refused with `400` and `error: "invalid_request"`, with the parameter named in `error_description` (RFC 6749 §5.2). A code that was issued with a `code_challenge` and is redeemed without `code_verifier` SHALL be refused with `invalid_grant`, and a request that names no client with `401 invalid_client`.
+A token request that lacks a parameter its grant needs SHALL be refused with `400` and `error: "invalid_request"`, with the parameter named in `error_description` (RFC 6749 §5.2). A code that was issued with a `code_challenge` and is redeemed without `code_verifier` SHALL be refused with `invalid_grant`, and a request that has every other parameter but names no client with `401 invalid_client`, for each grant that needs a client. The magic-link grant, and a refresh of a token of a public client, need none.
 
 #### Scenario: No refresh token
 - **WHEN** a client posts `grant_type=refresh_token` without `refresh_token`

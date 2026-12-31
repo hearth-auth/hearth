@@ -31,7 +31,7 @@ The guards listed below, except A-12, SHALL be off by default. A-12 SHALL always
 - **AND** no Argon2 work is done for the attempt
 
 ### Requirement: A-2 Global request shaper
-The server SHALL apply a per-client and a per-realm request-rate limit to all public routes except the probes `/healthz` and `/readyz`, the static files under `/ui/static/` and the favicon, counted in windows of one second. The shaper SHALL be on when `security.request_shaper` is absent. The defaults SHALL be 100 requests per second per IP and 1000 requests per second per realm. Both limits SHALL be configurable under `security.request_shaper` (`ip_rps`, `realm_rps`), where `0` disables that dimension. A shed request SHALL receive `429 Too Many Requests` with `Retry-After: 1` and a JSON body whose `limiter` field is `shaper`.
+The server SHALL apply a per-client and a per-realm request-rate limit to all public routes, counted in a sliding one-second window. The shaper SHALL be on when `security.request_shaper` is absent. The defaults SHALL be 100 requests per second per IP and 1000 requests per second per realm. Both limits SHALL be configurable under `security.request_shaper` (`ip_rps`, `realm_rps`), where `0` disables that dimension. A shed request SHALL receive `429 Too Many Requests` with `Retry-After: 1` and a JSON body whose `limiter` field is `shaper`.
 
 #### Scenario: One address floods the server
 - **WHEN** one client address sends more than `ip_rps` requests in one second
@@ -40,10 +40,6 @@ The server SHALL apply a per-client and a per-realm request-rate limit to all pu
 #### Scenario: One realm is flooded from many addresses
 - **WHEN** requests naming one realm exceed `realm_rps` in one second
 - **THEN** the excess requests receive `429`, and requests to other realms are unaffected
-
-#### Scenario: A probe shares its address with busy clients
-- **WHEN** other requests from the address of a health probe are over `ip_rps`
-- **THEN** `/healthz` and `/readyz` still answer the probe
 
 ### Requirement: A-3 Distributed-attack detector
 The server SHALL count, in a rolling window, the distinct usernames tried from each source IP and the distinct source IPs that target each username, and SHALL challenge a login attempt when either count exceeds its threshold. Each counting bucket SHALL hold at most `2 × threshold` entries, so memory per key is bounded whatever the attack rate.
@@ -439,7 +435,7 @@ The link SHALL go to the normalised address. The account page SHALL answer the s
 ### Requirement: A-20 Deleted-account email reservation
 Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Changing the address of a user, by the user, an operator or SCIM, SHALL reserve the old address for 90 days with the ID of that user. Deleting the user SHALL start the 90 days again for the former addresses that are still reserved for the user.
 
-Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". There are three exceptions. The user whose ID the reservation holds SHALL be able to take the address back. A create with the SCIM provisioning token of the realm SHALL NOT be refused because of a reservation, because the directory decides who has the address. A self-registration for a reserved address, and a change that a user asks for on the account page, SHALL change nothing and SHALL answer as for a free address.
+Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". There are three exceptions. The user whose ID the reservation holds SHALL be able to take the address back. A create with the SCIM provisioning token of the realm SHALL NOT be refused because of a reservation, because the directory decides who has the address. A self-registration without an invitation for a reserved address, and a change that a user asks for on the account page, SHALL change nothing and SHALL answer as for a free address.
 
 An expired reservation SHALL be removed when the address is taken, and the operation SHALL proceed. The background cleanup SHALL delete an expired reservation without the ID of a user; one with an ID SHALL stay while that user exists. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
 
@@ -538,14 +534,14 @@ Count-based quotas SHALL be checked on every create by scanning the relevant sto
 - **THEN** the create is rejected
 
 ### Requirement: A-25 Audit auto-retention and row backstop
-The daily audit pruner SHALL delete events older than the realm's `retention_days`, and SHALL then, when `count > max_rows`, delete the oldest `count - max_rows` events. The pruner SHALL log at `info` the realm, the number deleted and `max_rows` when it trims rows. Both settings SHALL be set through `PUT /ui/admin/api/realms/{realm}/audit/config` with the body fields `retention_days` and `max_rows`. `retention_days = 0` SHALL disable time-based pruning and `max_rows = null` SHALL disable the row backstop; both MAY be active together. Pruning breaks the hash chain for the removed window, so integrity verification SHOULD be run only against the retained window after a prune.
+The daily audit pruner SHALL delete events older than the realm's `retention_days`, and SHALL then, when the realm holds more events than its row limit, delete the oldest events over the limit. The pruner SHALL log at `info` the realm, the number deleted and the limit when it trims rows. The settings SHALL come from `hearth.yaml`: `realms.<name>.audit.retention_days`, `security.system_realm_audit_retention_days` for the system realm, and `realms.<name>.quotas.max_audit_rows` as the row limit. `retention_days = 0` SHALL disable time-based pruning, and a realm without `max_audit_rows` SHALL have no row backstop; both MAY be active together. Pruning breaks the hash chain for the removed window, so integrity verification SHOULD be run only against the retained window after a prune.
 
 #### Scenario: An event storm overruns the backstop
-- **WHEN** a realm with `max_rows: 500000` holds 600 000 audit events at the daily prune
+- **WHEN** a realm with `max_audit_rows: 500000` holds 600 000 audit events at the daily prune
 - **THEN** the oldest 100 000 events are deleted
 
 #### Scenario: The backstop is off
-- **WHEN** `max_rows` is `null`
+- **WHEN** the realm sets no `max_audit_rows`
 - **THEN** no row-count pruning happens
 
 ### Requirement: A-26 Metrics authentication and Server header suppression
@@ -599,7 +595,7 @@ Federated login SHALL defend against IdP mix-up, unverified-email account takeov
 - **Issuer parameter (RFC 9207 §2).** When the authorization server includes an `iss` parameter on the callback, in the query or in a posted form, the server SHALL compare it with the connector's configured `issuer` before exchanging the code. A mismatch SHALL end the sign-in: the browser SHALL return to the login page with the error `federation_failed`, and the audit log SHALL hold a `login_failed` with the reason `rejected`. An absent `iss` SHALL be allowed.
 - **One callback address per connector (RFC 9700 §4.4.2).** The `redirect_uri` sent upstream SHALL be `/ui/realms/{realm}/federation/callback/{provider key}`. The callback SHALL compare the provider key in its path with the connector that the stored state names, before exchanging the code. A mismatch SHALL end the sign-in in the same way. There SHALL be no callback address without a provider key.
 - **Audience pinning.** An upstream ID token SHALL be accepted only when its `aud` contains the connector's client ID.
-- **Unverified email.** Email-based account linking, in both `LinkMode::Auto` and `LinkMode::Confirm`, SHALL happen only when the upstream asserts `email_verified = true` and a non-empty email. Otherwise the flow SHALL never link to an existing account. It SHALL create a new account only when the address is free and the registration rules admit the person (see "The registration policy covers external sign-in").
+- **Unverified email.** Email-based account linking, in both `LinkMode::Auto` and `LinkMode::Confirm`, SHALL happen only when the upstream asserts `email_verified = true` and a non-empty email. Otherwise the flow SHALL never link to an existing account. It SHALL create a new account only when the address is free, or the provider sent none (the account then gets one of its own), and the registration rules admit the person (see "The registration policy covers external sign-in").
 - **SAML signature wrapping.** The `<ds:Reference URI>` inside `<ds:SignedInfo>` SHALL equal `#<ID>` of the located element, and the SHA-256 digest of the exc-C14N canonicalized element SHALL equal `<ds:DigestValue>`. Any discrepancy SHALL fail with one signature error that does not reveal which check failed.
 - **SAML parse cap on the signature path.** Locating the signed element SHALL enforce the same `MAX_SAML_XML_EVENTS` (10 000) cap as response parsing.
 
@@ -607,7 +603,9 @@ Federated login SHALL defend against IdP mix-up, unverified-email account takeov
 |------------|----------------------------------|--------------|
 | `Disabled` | New account, with an address of its own when the address is taken; no link | New account when the address is free; no link |
 | `Confirm` | The user confirms. An account that was never active and never verified is linked without a question, and its address is proved by mail | The same |
-| `Auto` | Linked without a question. For an account with administrative rights the user confirms | The same |
+| `Auto` | Linked without a question. For an account with administrative rights the user confirms, except one that was never active and never verified: it is linked as under `Confirm` | The same |
+
+The verified address of a disabled account SHALL be refused in every mode.
 
 #### Scenario: IdP mix-up
 - **WHEN** a callback carries an `iss` that differs from the connector's issuer
@@ -894,7 +892,7 @@ Each peppered credential SHALL record the `pepper_version` it was hashed with. T
 - **THEN** verification fails
 
 ### Requirement: A-47 Unknown fields refused on request bodies
-Every request-body shape of the admin and authentication APIs SHALL refuse unknown fields, unless a documented forward-compatibility exception is recorded for that shape. The OAuth 2.0 and OIDC protocol endpoints (token, pushed authorization, revocation, introspection, the browser authorization endpoint `GET /authorize` and its form `POST`, and device authorization) are the recorded exceptions: RFC 6749 §3.1 and §3.2 require the server to ignore an unrecognized parameter. The bearer-authenticated JSON `POST /authorize` is a Hearth API, not the RFC 6749 authorization endpoint, so it refuses unknown fields like the other authentication APIs.
+Every request-body shape of the admin and authentication APIs SHALL refuse unknown fields, unless a documented forward-compatibility exception is recorded for that shape. The OAuth 2.0 and OIDC protocol endpoints (token, pushed authorization, revocation, introspection, the browser authorization endpoint `GET /authorize` and its form `POST`, and device authorization) are the recorded exceptions: RFC 6749 §3.1 and §3.2 require the server to ignore an unrecognized parameter. Dynamic client registration is one too: it ignores client metadata that it does not know (RFC 7591 §2). The bearer-authenticated JSON `POST /authorize` is a Hearth API, not the RFC 6749 authorization endpoint, so it refuses unknown fields like the other authentication APIs.
 
 #### Scenario: An extension field slips into an admin body
 - **WHEN** an admin request body carries a field its shape does not declare
@@ -913,7 +911,7 @@ Every request-body shape of the admin and authentication APIs SHALL refuse unkno
 - **THEN** the parameter is ignored and a device code is issued
 
 ### Requirement: A-48 Federation state bound to the browser
-Starting a federated login SHALL bind the opaque `state` to the starting browser, and the callback SHALL refuse a `state` presented without that binding (fail-closed, no fallback). At start the server SHALL draw a random `state` token (256 bits; 128 bits for a SAML `RelayState`), compute `HMAC-SHA256(cookie_secret, "fed-state-bind|" || state_token)`, and set it in a `hearth_fed_bind` cookie with `HttpOnly; Path=/; Max-Age=600` and a `SameSite` value chosen by how the IdP returns. A connector whose answer arrives as a cross-site POST, that is Apple and every SAML connector, SHALL get `SameSite=None; Secure`, because a `Lax` cookie is not sent on a cross-site POST. Any other connector SHALL get `SameSite=Lax; Secure` on a secure request and `SameSite=Lax` otherwise, because its callback is a top-level cross-origin navigation. The cookie SHALL carry only the MAC tag, never the `state` value. The HMAC key SHALL be the server-wide 32-byte `cookie_secret`, and the `"fed-state-bind|"` prefix SHALL separate this MAC from every other cookie MAC. The callback SHALL compare the MAC in constant time, and a missing or wrong cookie SHALL redirect with `303` to the realm's login page with `error=federation_failed`. For SAML the `state` is the `RelayState`, and the ACS SHALL answer a missing or wrong cookie with `400` and `HEARTH_SAML_INVALID`. A refused request SHALL NOT use up the stored login state. The upstream redirect SHALL complete within the 10-minute cookie lifetime.
+Starting a federated login SHALL bind the opaque `state` to the starting browser, and the callback SHALL refuse a `state` presented without that binding (fail-closed, no fallback). At start the server SHALL draw a random `state` token (256 bits; 128 bits for a SAML `RelayState`), compute `HMAC-SHA256(cookie_secret, "fed-state-bind|" || state_token)`, and set it in a `hearth_fed_bind` cookie (on a secure request `__Host-hearth_fed_bind`) with `HttpOnly; Path=/; Max-Age=600` and a `SameSite` value chosen by how the IdP returns. A connector whose answer arrives as a cross-site POST, that is Apple and every SAML connector, SHALL get `SameSite=None; Secure`, because a `Lax` cookie is not sent on a cross-site POST. Any other connector SHALL get `SameSite=Lax; Secure` on a secure request and `SameSite=Lax` otherwise, because its callback is a top-level cross-origin navigation. The cookie SHALL carry only the MAC tag, never the `state` value. The HMAC key SHALL be the server-wide 32-byte `cookie_secret`, and the `"fed-state-bind|"` prefix SHALL separate this MAC from every other cookie MAC. The callback SHALL compare the MAC in constant time, and a missing or wrong cookie SHALL redirect with `303` to the realm's login page with `error=federation_failed`. For SAML the `state` is the `RelayState`, and the ACS SHALL answer a missing or wrong cookie with `400` and `HEARTH_SAML_INVALID`. A refused request SHALL NOT use up the stored login state. The upstream redirect SHALL complete within the 10-minute cookie lifetime.
 
 #### Scenario: The callback arrives without the cookie
 - **WHEN** a browser that did not start the flow calls the callback with a valid `state` and code
@@ -998,7 +996,7 @@ The provider SHALL be configured under `security.captcha` with `provider: turnst
 - **THEN** the page's Content-Security-Policy allows the provider's origin
 
 ### Requirement: Baseline login, token and admin rate limits
-The server SHALL limit failed logins per source IP in a sliding window, SHALL lock an account after consecutive failed logins, SHALL limit token-endpoint requests with `429` and `Retry-After`, and SHALL limit admin-API requests per admin user. The limits SHALL be configured under `security.rate_limiting`: `login_per_ip.max_attempts` (default 10) in `login_per_ip.window_seconds` (default 60); `login_per_account.max_failures` (default 5) with `login_per_account.lockout_seconds` (default 300); `token_per_minute` (default 200); `admin_per_minute` (default 100). Magic-link requests SHALL be limited per IP and per account, and SHALL answer `202` whether or not the address exists, also over the limit per account, and `429` over the limit per IP. Five wrong second-factor codes in a row SHALL lock the second factor for 5 minutes from the last guess. A JSON `429` of the per-IP login, token and admin limits SHALL carry a `limiter` field that names it (`login_ip`, `token`, `admin`).
+The server SHALL limit failed logins per source IP in a sliding window, SHALL lock an account after consecutive failed logins, SHALL limit token-endpoint requests with `429` and `Retry-After`, and SHALL limit admin-API requests per admin user. The limits SHALL be configured under `security.rate_limiting`: `login_per_ip.max_attempts` (default 10) in `login_per_ip.window_seconds` (default 60); `login_per_account.max_failures` (default 5) with `login_per_account.lockout_seconds` (default 300); `token_per_minute` (default 200); `admin_per_minute` (default 100). Magic-link requests SHALL be limited per IP and per account, and SHALL answer `202` whether or not the address exists, also over the limit per account, and `429` over the limit per IP. Five wrong second-factor codes in a row SHALL lock the second factor for 5 minutes from the last guess. A JSON `429` of the per-IP login, token and admin limits SHALL carry a `limiter` field that names it (`login_ip`, `token`, `admin`); SCIM answers in its own error form.
 
 #### Scenario: Sustained credential guessing
 - **WHEN** one IP keeps submitting wrong passwords past `login_per_ip.max_attempts`
@@ -1022,13 +1020,6 @@ CI SHALL extract every `A-<number>` identifier from this capability and SHALL fa
 #### Scenario: The escape hatch
 - **WHEN** `SKIP_ABUSE_COVERAGE_CHECK=1` is set
 - **THEN** the gate passes and prints a visible warning
-
-### Requirement: Realm names in hearth.yaml
-Hearth SHALL refuse a file that declares a realm with a reserved name, or with a name in `security.reserved_slugs`, and SHALL name the realm.
-
-#### Scenario: A reserved realm name
-- **WHEN** `hearth.yaml` declares a realm named `login`
-- **THEN** `hearth config validate` and the start refuse the file, and nothing is written
 
 ### Requirement: Realm and organization changes at the same moment keep both effects
 A change of a realm or an organization SHALL apply to the record as it is at the moment of the write, on every node of a cluster. A change that started before a suspension or a deletion SHALL NOT undo it.
@@ -1130,7 +1121,7 @@ A first sign-in through an external provider (OIDC, GitHub, Apple or SAML) SHALL
 - **THEN** the answer is `403`, and the realm has no new user
 
 ### Requirement: An account without a sign-in method is linked through its address
-With `link_existing_accounts: confirm`, an active account that has neither a password nor a passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address, or signs in to the account another way in the same browser.
+With `link_existing_accounts: confirm`, an active account that has no password, no TOTP and no passkey SHALL be linked to an external identity only after the person opens a link that Hearth mails to the account's own address, or signs in to the account another way in the same browser.
 
 - The link SHALL count only in the browser that made the external sign-in, for at most 10 minutes, and once.
 - Opening the link SHALL link nothing by itself: the person confirms on a page.
@@ -1218,43 +1209,6 @@ On a secure request the cookie that binds a login state to the browser SHALL be 
 #### Scenario: A cookie from a sibling host
 - **WHEN** a secure callback carries a matching MAC only in a cookie named `hearth_fed_bind`
 - **THEN** the callback is refused
-
-### Requirement: A client cannot hold a connection without progress
-The server SHALL answer `504` when the JSON body of a request does not arrive within `operational.request_timeout_secs`, on every route and before it checks credentials. The server SHALL close a connection when its client takes no response bytes for `operational.request_timeout_secs`, or for ten times as long after a successful response of more than 1 MiB on that connection. A client that takes some bytes within that time SHALL keep its connection. The server SHALL log a warning with the route and the number of bytes sent when it closes a connection for this reason.
-
-The server SHALL close a connection on which no request has been in progress for 75 seconds, counted from the accept or from the end of the last request. Over HTTP/2 it SHALL send `GOAWAY` first. A request is in progress from its complete head until its response is sent or dropped. `PING` and `SETTINGS` frames and an unfinished head SHALL NOT count as a request. A head that has begun over HTTP/1.1 SHALL be complete within `operational.header_read_timeout_secs`.
-
-#### Scenario: A body that never ends
-- **WHEN** a client without credentials sends part of a JSON body to `/admin/backup` and then nothing
-- **THEN** the server answers `504` after `operational.request_timeout_secs`
-
-#### Scenario: A client that stops reading
-- **WHEN** a client sends requests and reads no response
-- **THEN** the server closes the connection after `operational.request_timeout_secs`
-
-#### Scenario: A slow download of a large file
-- **WHEN** a client reads the first megabytes of a backup fast and then 50 KB/s
-- **THEN** it gets the whole file
-
-#### Scenario: A large download that stops
-- **WHEN** a client stops reading a response of more than 1 MiB
-- **THEN** the server closes the connection after ten times `operational.request_timeout_secs`, logs a warning, and the client sees an incomplete response
-
-#### Scenario: An HTTP/2 connection without a request
-- **WHEN** a client opens an HTTP/2 connection, answers every `PING` and sends no complete request
-- **THEN** the server sends `GOAWAY` and closes the connection after 75 seconds
-
-#### Scenario: An event stream
-- **WHEN** the server writes to a response for longer than 75 seconds, with pauses of any length
-- **THEN** the connection stays open until the response ends
-
-#### Scenario: An HTTP/2 response that is never taken
-- **WHEN** a client asks for a resource and gives the stream no window
-- **THEN** the server closes the connection after `operational.request_timeout_secs`
-
-#### Scenario: A pause between two requests
-- **WHEN** a client sends its next request 70 seconds after the last response
-- **THEN** the server answers it on the same connection
 
 ### Requirement: A registration mail opened in another browser
 The mail of a self-registration SHALL activate the account with one click only in the browser that registered. In any other browser, the page SHALL ask for the password chosen at registration, or let the person choose a new one, while the account waits for verification, its address was never verified and it has a password.

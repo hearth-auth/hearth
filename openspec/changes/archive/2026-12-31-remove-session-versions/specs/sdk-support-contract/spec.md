@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Admin client entry point
-Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken, realmID)`, which reuses the client's base URL, realm and HTTP client. `AdminClient` takes:
+Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken, realmID)`, which reuses the client's base URL and HTTP client; `realmID` is the UUID of the realm, not the name that the client was built with. `AdminClient` takes:
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -17,16 +17,16 @@ Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`)
 
 #### Scenario: Go admin client from the client
 - **WHEN** a Go application calls `Client.Admin(accessToken, realmID)`
-- **THEN** it gets an `AdminClient` that sends that token and the client's realm on every call
+- **THEN** it gets an `AdminClient` that sends that token and that `realmID` on every call
 
 ### Requirement: SDK client configuration
 Every SDK SHALL expose one primary entry point, configured as below.
 
 | SDK | Entry point | Configuration | Checked at construction |
 |---|---|---|---|
-| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL or is not secure, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
-| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, or a realm that differs from the one in the base URL |
-| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, an insecure base URL, a realm given as a UUID, or a realm that differs from the one in the base URL |
+| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL, is not secure or carries a query or a fragment, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
+| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, a plain-`http` base URL on a host that is not loopback, or a realm that differs from the one in the base URL |
+| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, a base URL that is insecure or carries a query or a fragment, a realm given as a UUID, or a realm that differs from the one in the base URL |
 | PHP | `new HearthClient($issuerUrl, $clientId, $clientSecret, $jwksTtl, $introspectionEndpoint, $httpTimeout = 10, $tokenAuthorizationMode, ...)` | the parameters listed, plus optional PSR-18 and PSR-17 objects | `ConfigurationException` when `issuerUrl` is empty |
 
 - The client ID is required for flows that need a client identity. The client secret is required for confidential-client flows.
