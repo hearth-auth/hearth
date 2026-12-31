@@ -280,6 +280,9 @@ fn refuses_publicizing_change(
             app = app_key,
             "refusing hearth.yaml change to application: {reason}"
         );
+        report.left_out.push(format!(
+            "realm '{realm_name}': applications.{app_key}: {reason}"
+        ));
         report.applications.push(AppReconcileEntry {
             realm: realm_name.to_string(),
             app_key: app_key.to_string(),

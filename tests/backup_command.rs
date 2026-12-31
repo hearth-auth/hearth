@@ -541,7 +541,8 @@ fn a_dry_run_of_the_role_cleanup_does_not_create_a_store() {
         &["rbac", "orphans", "purge", "--dry-run"],
     ] {
         let (code, text) = hearth(None, args, &[("--data-dir", &missing)]);
-        assert_eq!(code, 0, "{text}");
+        assert_eq!(code, 1, "{text}");
+        assert!(text.contains("holds no store"), "{text}");
         assert!(!missing.exists(), "{args:?}");
     }
 }

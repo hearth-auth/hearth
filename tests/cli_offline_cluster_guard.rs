@@ -78,7 +78,16 @@ fn offline_commands_that_write_refuse_a_cluster_node_data_directory() {
 fn a_dry_run_and_a_store_without_a_raft_log_are_not_refused() {
     let dir = tempfile::tempdir().expect("tempdir");
     let data_dir = dir.path().join("data");
-    std::fs::create_dir(&data_dir).expect("data dir");
+    let export = dir.path().join("export.json");
+    std::fs::write(&export, r#"{"realm":"imported","users":[]}"#).expect("export");
+    let import = [
+        "migrate",
+        "keycloak",
+        "--file",
+        export.to_str().expect("path"),
+    ];
+    let (ok, all) = hearth(&import, &data_dir);
+    assert!(ok, "a store to work on: {all}");
     let (ok, all) = hearth(&["rbac", "orphans", "purge"], &data_dir);
     assert!(ok, "a single node's store: {all}");
 

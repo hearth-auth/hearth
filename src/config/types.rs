@@ -395,10 +395,17 @@ impl Default for OnboardingConfig {
     }
 }
 
+fn issuer_without_end_slash<'de, D: serde::Deserializer<'de>>(
+    from: D,
+) -> Result<Option<String>, D::Error> {
+    let issuer = Option::<String>::deserialize(from)?;
+    Ok(issuer.map(|issuer| issuer.trim_end_matches('/').to_string()))
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OidcYamlConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "issuer_without_end_slash")]
     pub issuer: Option<String>,
     #[serde(default)]
     pub authorization_code_ttl: Option<String>,
@@ -407,7 +414,7 @@ pub struct OidcYamlConfig {
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TokenYamlConfig {
-    #[serde(default)]
+    #[serde(default, deserialize_with = "issuer_without_end_slash")]
     pub issuer: Option<String>,
     #[serde(default)]
     pub audience: Option<String>,
