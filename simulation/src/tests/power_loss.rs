@@ -233,6 +233,53 @@ fn simulation_power_loss_while_a_start_gives_the_log_a_new_key_keeps_acknowledge
 }
 
 #[test]
+fn simulation_power_loss_in_a_start_after_a_killed_start_keeps_acknowledged_writes() {
+    let store = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let keys = store_with_a_flushed_and_an_unflushed_half(store.path(), &realm);
+    let start = |dir: &Path, fs: &Arc<FaultFs>, changes| {
+        fs.config.reset();
+        fs.config.kill_after_ops(changes);
+        EmbeddedStorageEngine::open_with_fs(config(dir), Arc::clone(fs) as Arc<dyn Fs>).is_ok()
+    };
+
+    for unsynced in MODES {
+        let mut killed_at = 0;
+        let mut first_started = false;
+        while !first_started {
+            let mut lost_at = 0;
+            let mut second_started = false;
+            while !second_started {
+                let dir = tempfile::tempdir().expect("tempdir");
+                for entry in std::fs::read_dir(store.path()).expect("read dir") {
+                    let entry = entry.expect("entry");
+                    std::fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("copy");
+                }
+                let fs = Arc::new(FaultFs::with_power_loss(unsynced));
+                fs.sync_dir(dir.path()).expect("take over the files");
+                first_started = start(dir.path(), &fs, killed_at);
+                second_started = start(dir.path(), &fs, lost_at);
+
+                let disk = disk_after(&fs);
+                let place = format!("{unsynced:?}, killed at {killed_at}, power lost at {lost_at}");
+                let engine = EmbeddedStorageEngine::open(config(disk.path()))
+                    .unwrap_or_else(|e| panic!("{place}: no start: {e}"));
+                for key in &keys {
+                    let row = engine.get(&realm, key.as_bytes()).expect("get");
+                    assert_eq!(row.as_deref(), Some(b"value".as_slice()), "{place}: {key}");
+                }
+                lost_at += 1;
+            }
+            killed_at += 1;
+        }
+        assert!(
+            killed_at > 3,
+            "the start must change the disk, {killed_at} cuts"
+        );
+    }
+}
+
+#[test]
 fn simulation_power_loss_keeps_the_restore_marker_until_the_restore_completes() {
     for unsynced in MODES {
         let dir = tempfile::tempdir().expect("tempdir");
