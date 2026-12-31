@@ -478,7 +478,7 @@ oidc:
 #       trusted_max_queue_wait_ms: 2500 # default: 2500 ms — wait of a sign-in from a known device (>= 1)
 #       retry_after_seconds: 1         # default: 1 s — Retry-After header on shed 503 responses
 #       pressure_window_secs: 10       # default: 10 s — a shed login counts as pressure this long (>= 1)
-#       nice: 5                        # default: 5 — lower CPU priority of hashing threads, 0 to 19 (Linux)
+#       nice: 10                       # default: 10 — lower CPU priority of hashing threads, 0 to 19 (Linux)
 #
 #   # A browser in which an account signed in before gets a signed cookie. While
 #   # hashing is overloaded its sign-ins go first, and the lockout of the account

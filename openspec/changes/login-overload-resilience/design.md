@@ -124,7 +124,9 @@ This removes a 19 MiB allocation, its page faults and its zeroing from each hash
 
 ### D5. KDF workers run at a lower CPU priority
 
-On Linux, each KDF worker thread sets its own nice value to `security.password.kdf.nice` (default `5`) at start. Linux nice applies to each thread. Under the CFS scheduler, nice `5` gives a weight of 335 against 1024 for nice `0`. Thus a busy Tokio worker gets about 3 times the CPU share of a busy KDF worker. When Tokio workers are idle, the KDF workers use the whole CPU, so the peak login rate does not change at low load.
+On Linux, each KDF worker thread sets its own nice value to `security.password.kdf.nice` (default `10`) at start. Linux nice applies to each thread. Nice `10` gives a weight of 110 against 1024 for nice `0`. Thus a busy Tokio worker gets about 9 times the CPU share of a busy KDF worker. When Tokio workers are idle, the KDF workers use the whole CPU, so the peak login rate does not change at low load.
+
+The first default was `5` (about 3 times the share). The measurement in D7 showed that it is not enough for the latency of the other requests. `19` protects them best, but a busy Tokio worker then gets about 70 times the share: on a node whose CPU is full with other requests, nobody could sign in with a password. `10` leaves sign-ins about a tenth.
 
 `0` disables the change. On other platforms the setting does nothing, and startup logs that.
 
@@ -150,6 +152,17 @@ The spec sets a budget (served rate at 2× the sustained rate ≥ 90% of the sus
 1. D5 alone. Lower-priority hashing may let the request work finish without stretching the hashes.
 2. Under pressure, an untrusted attempt that finds the untrusted queue at least `max_in_flight` long is shed at once, without the 250 ms wait.
 3. Under pressure, the shed response is a fixed page body, not a rendered template.
+
+**Measured** with `loadtest/live/login-flood.sh` on one virtual machine (Intel Xeon 2.6 GHz, the server on 2 CPUs, k6 on 2 others; sustained: 50 logins/s, 1,500 refreshes/s, 2,000 introspections/s, 2,000 userinfo calls/s, all found with the server before this change). The logins are offered at 100/s, and each other journey at half its sustained rate. Two runs each:
+
+| Server | Logins served/s | `refresh` p99 ms, quiet to flood | `introspect` p99 ms | `userinfo` p99 ms |
+|---|---|---|---|---|
+| Before this change | 49.0 / 60.9 | 6.0 to 61.9 / 7.5 to 41.5 | 3.7 to 52.6 / 4.1 to 25.5 | 5.1 to 55.7 / 4.2 to 22.1 |
+| `nice: 5` | 62.6 / 62.6 | 3.7 to 17.9 / 4.2 to 13.7 | 2.4 to 9.2 / 2.6 to 11.0 | 3.5 to 9.4 / 3.0 to 7.7 |
+| `nice: 10` | 62.0 / 60.7 | 4.1 to 12.4 / 5.7 to 9.5 | 2.2 to 16.3 / 2.9 to 13.0 | 7.8 to 7.8 / 3.4 to 6.4 |
+| `nice: 19` | 62.3 / 63.4 | 4.4 to 7.8 / 3.8 to 9.3 | 2.7 to 5.2 / 4.2 to 7.5 | 5.6 to 10.5 / 3.5 to 6.0 |
+
+The goodput budget (45/s here) is met, so mechanisms 2 and 3 are not built. The latency budget (at most twice the quiet p99) is met in 3 of 6 cases with `nice: 10` and in 5 of 6 with `nice: 19`; the server before this change missed all 6. At most 0.1% of the other requests failed with `nice: 10` and `19`. Two earlier runs with `nice: 5`, on a less quiet machine, gave 49.6 and 57.7 logins/s and a p99 of 13 to 61 ms in the flood.
 
 ### D8. Budgets come from the live load-test journeys
 

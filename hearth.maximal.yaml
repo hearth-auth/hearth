@@ -176,7 +176,7 @@ security:
       max_queue_wait_ms: 250                # then 503 + Retry-After
       trusted_max_queue_wait_ms: 2500       # the same for a browser that signed in before
       pressure_window_secs: 10              # "overloaded" lasts this long after a 503
-      nice: 5                               # lower CPU priority of the hashing threads (Linux)
+      nice: 10                              # lower CPU priority of the hashing threads (Linux)
       admin_max_in_flight: 2                # reserved pool for admin login
       admin_max_queue_wait_ms: 2000         # admin prefers queueing to shedding
       retry_after_seconds: 1

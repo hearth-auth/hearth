@@ -19,7 +19,7 @@ A request that gets no permit within its queue wait SHALL be shed: it SHALL get 
 | `admin_max_queue_wait_ms` | `2500` | Queue wait in the admin gate |
 | `retry_after_seconds` | `1` | `Retry-After` value on a shed response |
 | `pressure_window_secs` | `10` | How long the shared gate stays under pressure after an untrusted shed |
-| `nice` | `5` | CPU priority offset of Argon2id work; `0` disables it |
+| `nice` | `10` | CPU priority offset of Argon2id work; `0` disables it |
 
 An explicit `0` for `max_in_flight`, `admin_max_in_flight`, `max_queue_wait_ms`, `trusted_max_queue_wait_ms` or `admin_max_queue_wait_ms` SHALL be refused at startup. So SHALL a `pressure_window_secs` of `0`, a `max_in_flight` or `admin_max_in_flight` above `1024`, and a `nice` value outside `0` to `19`.
 
@@ -91,8 +91,8 @@ A passkey sign-in SHALL NOT take a permit from any KDF admission gate. A shed by
 On Linux, the threads that run Argon2id work SHALL run at a nice value `nice` higher than the threads that handle requests. When `nice` is `0`, they SHALL run at the same priority. On other platforms, the setting SHALL have no effect, and the server SHALL log once at startup that it is ignored.
 
 #### Scenario: Hashing threads run at a lower priority
-- **WHEN** the server runs on Linux with `security.password.kdf.nice: 5`
-- **THEN** each thread that runs Argon2id work has a nice value 5 higher than the request-handling threads
+- **WHEN** the server runs on Linux with `security.password.kdf.nice: 10`
+- **THEN** each thread that runs Argon2id work has a nice value 10 higher than the request-handling threads
 
 #### Scenario: The priority change is turned off
 - **WHEN** the server runs with `security.password.kdf.nice: 0`

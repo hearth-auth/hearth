@@ -845,7 +845,7 @@ is released. Hearth-generated client secrets are SHA-256 and never take a permit
 | `trusted_max_queue_wait_ms` | integer | `2500` | Milliseconds a sign-in from a **known device** waits for a permit of the shared pool before it is shed. A known device sends a valid device cookie for the account that signs in (`security.device_cookies`). Such a sign-in goes ahead of every waiting sign-in without one. An explicit `0` is **rejected at startup**. |
 | `retry_after_seconds` | integer | `1` | `Retry-After` value (seconds) advertised on a shed response. Shared by both pools. |
 | `pressure_window_secs` | integer | `10` | Seconds that the node counts as under pressure after it shed a sign-in without a device cookie. While it lasts, `hearth_kdf_pressure` is `1`, and a sign-in form can ask for a CAPTCHA (`security.captcha.kdf_pressure`). Each node decides for itself. An explicit `0` is **rejected at startup**. |
-| `nice` | integer | `5` | How much lower the CPU priority of the hashing threads is than that of the threads that serve requests, from `0` (the same) to `19`. On a full CPU, token checks and refreshes then stay fast while passwords are hashed. Linux only: on other systems the server logs at startup that it has no effect. A value above `19` is **rejected at startup**. |
+| `nice` | integer | `10` | How much lower the CPU priority of the hashing threads is than that of the threads that serve requests, from `0` (the same) to `19`. On a full CPU, token checks and refreshes then stay fast while passwords are hashed. A higher value protects them more, and leaves less CPU for sign-ins when other requests fill the CPU. Linux only: on other systems the server logs at startup that it has no effect. A value above `19` is **rejected at startup**. |
 
 ```yaml
 security:
@@ -858,7 +858,7 @@ security:
       trusted_max_queue_wait_ms: 2500 # sign-ins from a known device
       retry_after_seconds: 1
       pressure_window_secs: 10
-      nice: 5                        # lower CPU priority of the hashing threads (Linux)
+      nice: 10                       # lower CPU priority of the hashing threads (Linux)
 ```
 
 A permit covers the Argon2id work and ends with it. The rest of the request (the
