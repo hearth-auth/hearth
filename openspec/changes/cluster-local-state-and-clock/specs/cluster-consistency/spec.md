@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Node-local state stays on its node
-A node's attempt-tracker state SHALL NOT leave the node. A snapshot SHALL NOT carry it. When a node installs a snapshot, it SHALL keep its own attempt-tracker state for every realm that the snapshot contains. It SHALL NOT take another node's attempt-tracker state. When a realm is absent from the snapshot, the node SHALL remove all of that realm's data, attempt-tracker state included.
+A node's attempt-tracker state SHALL NOT leave the node; the count of wrong second-factor codes is not part of it (see "Node-local state is per node"). A snapshot SHALL NOT carry it. When a node installs a snapshot, it SHALL keep its own attempt-tracker state for every realm that the snapshot contains. It SHALL NOT take another node's attempt-tracker state. When a realm is absent from the snapshot, the node SHALL remove all of that realm's data, attempt-tracker state included.
 
 #### Scenario: A follower installs a snapshot
 - **WHEN** a client fails a login three times on a follower and five times on the leader
@@ -33,7 +33,7 @@ A timestamp stored in a replicated record SHALL be identical on every node. It S
 - **THEN** every node stores node A's user with the earlier creation time
 
 ### Requirement: W8 A repeated request changes nothing twice
-When a `POST` or `PATCH` request to the admin API or SCIM with an `Idempotency-Key` header has made a change, every later request with the same key, method, path and `X-Realm-ID` SHALL change nothing, on every node, for at least 24 hours, also when the outcome of the first one is unknown. Such a repeat SHALL answer `409` with `HEARTH_REQUEST_REPEATED`, or with the refusal that the changed state causes. A request that provably changed nothing SHALL NOT block its repeat. A bulk import, a move of users to another realm, a restore of a backup and a change of the cluster itself do not have this promise: they SHALL refuse the header with `400`.
+When a `POST` or `PATCH` request to the admin API or SCIM with an `Idempotency-Key` header has made a change, every later request with the same key, method, path and `X-Realm-ID` SHALL change nothing, on every node, for at least 24 hours, also when the outcome of the first one is unknown. Such a repeat SHALL answer `409` with `HEARTH_REQUEST_REPEATED`, or with the refusal that the changed state causes, or with a success when nothing is left to change. A request that provably changed nothing SHALL NOT block its repeat. A bulk import, a move of users to another realm, a restore of a backup and a change of the cluster itself do not have this promise: they SHALL refuse the header with `400`.
 
 #### Scenario: The answer was lost
 - **WHEN** a client creates a webhook with an `Idempotency-Key`, gets no answer, and sends the same request to another node
@@ -71,7 +71,7 @@ A client that reads the user list by position SHALL get every user when no user 
 ## MODIFIED Requirements
 
 ### Requirement: V1 Revocations reach every node in contact
-After a revocation of a session, a token (JTI) or a permission is acknowledged, every node in contact SHALL reject the revoked item. It SHALL do so within the replication delay plus `400 ms` (the `200 ms` reload spacing plus the `200 ms` epoch sync interval) plus the time that the node needs to read its control rows again. Access tokens issued before the revocation stay valid until they expire, as the `rbac-token-claims` capability states.
+After a revocation of a session, a token (JTI) or a permission is acknowledged, every node in contact SHALL reject the revoked item. It SHALL do so within the replication delay plus `400 ms` (the `200 ms` reload spacing plus the `200 ms` epoch sync interval) plus the time that the node needs to read its control rows again. When the epoch bump of the revocation is lost, the limit of V3 applies instead. Access tokens issued before the revocation stay valid until they expire, as the `rbac-token-claims` capability states.
 
 #### Scenario: A session revoked on the leader
 - **WHEN** an operator revokes a session on the leader and the revocation is acknowledged

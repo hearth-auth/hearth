@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The approval request
-An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. A token from a token exchange whose outermost actor is not an agent SHALL be refused. One application SHALL create at most 100 requests for one user in 24 hours, whatever became of them, and a further one SHALL be refused with `429`. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
+An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. A token from a token exchange whose outermost actor is not an agent SHALL be refused. One application SHALL create at most 100 requests for one user in 24 hours, counted from the first of them, whatever became of them, and a further one SHALL be refused with `429`. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -97,7 +97,7 @@ At the call, Hearth SHALL check all of these before it records the approval as s
 ## ADDED Requirements
 
 ### Requirement: The user is told that a request waits
-When an approval request is created and a mail server is configured, Hearth SHALL send the user of the request a mail with a link that leads through the sign-in of the realm to the approvals of the account area. The mail MUST NOT contain the name of the agent or the application, the tool, the parameters or the context, because the caller chooses them. Hearth SHALL send one user at most one such mail in 5 minutes, however many callers ask. A mail that cannot be sent SHALL NOT fail the request. The account page SHALL show how many requests wait for the user.
+When an approval request is created and a mail server is configured, Hearth SHALL send the user of the request a mail with a link that leads through the sign-in of the realm to the approvals of the account area. The mail MUST NOT contain the name of the agent or the application, the tool, the parameters or the context, because the caller chooses them. Hearth SHALL send one user at most one such mail in 5 minutes, however many callers ask. In a cluster, requests that two nodes take at the same moment MAY send one mail each. A mail that cannot be sent SHALL NOT fail the request. The account page SHALL show how many requests wait for the user.
 
 #### Scenario: A request waits
 - **WHEN** an agent creates a request for a user

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A node asks before it starts an election
-A node SHALL start an election only when a majority of the voters, itself included, has no leader. During a membership change this holds for each voter configuration. A voter that does not answer SHALL NOT count towards that majority. A follower has a leader while it heard, within the election timeout, from a leader that a quorum acknowledged within the election timeout.
+A node SHALL start an election only when a majority of the voters, itself included, has no leader, or when the leader asks it to take over (M1). During a membership change this holds for each voter configuration. A voter that does not answer SHALL NOT count towards that majority. A voter of an older release that does not know the question SHALL count. A follower has a leader while it heard, within the election timeout, from a leader that a quorum acknowledged within the election timeout.
 
 #### Scenario: A node that was cut off comes back
 - **WHEN** a follower loses its connections to the other nodes for longer than the election timeout

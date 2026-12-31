@@ -15,4 +15,4 @@
 ## 3. Close-out
 
 - [x] 3.1 `CHANGELOG.md`, `docs/dev/CONSISTENCY.md`, `docs/dev/ARCHITECTURE.md` §12.5, `docs/guides/clustering.md`, `docs/guides/upgrading.md`, `docs/guides/configuration-reference.md`, `docs/guides/webhooks.mdx`.
-- [ ] 3.2 Jepsen: the suite passes with the new elections, `register` and `set` with partitions, pauses and kills included.
+- [x] 3.2 Jepsen: the suite passes with the new elections, `register` and `set` with partitions, pauses and kills included.
