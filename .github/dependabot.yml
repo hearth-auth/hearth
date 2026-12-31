@@ -50,9 +50,9 @@ updates:
         update-types:
           - "patch"
     ignore:
-      # typescript-eslint 8.77 refuses to start with TypeScript 7.
+      # openapi-typescript 7.13 accepts only TypeScript 5: `npm ci` fails with 6.
       - dependency-name: "typescript"
-        versions: ["7.x"]
+        versions: [">=6"]
   - package-ecosystem: "uv"
     directory: "/sdks/python"
     schedule:
