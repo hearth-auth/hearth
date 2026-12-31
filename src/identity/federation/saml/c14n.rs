@@ -1,11 +1,10 @@
 use quick_xml::events::{BytesStart, Event};
-use quick_xml::name::QName;
 use quick_xml::Reader;
 use std::collections::BTreeSet;
 
 use super::xml::{
-    byte_offset, declared_prefix, escape_attr, escape_text, ns, parse_err, prefix_of,
-    resolve_entity_ref, unescape_attr_value, unescape_text, Namespaces, NsScope,
+    byte_offset, declared_prefix, escape_attr, escape_text, local_part_of, ns, parse_err,
+    prefix_of, resolve_entity_ref, unescape_attr_value, unescape_text, Namespaces, NsScope,
 };
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
@@ -49,7 +48,7 @@ pub fn canonicalize_in_scope(
         match reader.read_event_into(&mut buf) {
             Ok(Event::Start(e)) => state.start(&e, pos_before)?,
             Ok(Event::Empty(e)) => state.empty(&e, pos_before)?,
-            Ok(Event::End(e)) => state.end(e.name().as_ref()),
+            Ok(Event::End(e)) => state.end(e.name().as_ref().as_bytes()),
             Ok(Event::Text(t)) => {
                 if state.skip_depth.is_none() {
                     let raw = unescape_text(&t).map_err(|e| parse_err(e.to_string()))?;
@@ -64,9 +63,7 @@ pub fn canonicalize_in_scope(
             }
             Ok(Event::CData(c)) => {
                 if state.skip_depth.is_none() {
-                    let s =
-                        std::str::from_utf8(c.as_ref()).map_err(|e| parse_err(e.to_string()))?;
-                    state.push_text(s);
+                    state.push_text(&c);
                 }
             }
             Ok(Event::Eof) => break,
@@ -179,11 +176,12 @@ impl C14nState<'_> {
         self.emitted.open();
 
         let name = start.name();
-        let mut rendered_prefixes = BTreeSet::from([prefix_of(name.as_ref()).to_vec()]);
+        let name = name.as_ref().as_bytes();
+        let mut rendered_prefixes = BTreeSet::from([prefix_of(name).to_vec()]);
         let mut attributes: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
         for a in start.attributes().with_checks(false) {
             let a = a.map_err(|e| parse_err(format!("bad attribute: {e}")))?;
-            let key = a.key.as_ref();
+            let key = a.key.as_ref().as_bytes();
             if declared_prefix(key).is_some() {
                 continue;
             }
@@ -199,10 +197,7 @@ impl C14nState<'_> {
         }
         rendered_prefixes.remove(b"xml".as_slice());
         attributes.sort_by_cached_key(|(key, _)| {
-            (
-                self.attribute_namespace(key),
-                QName(key).local_name().as_ref().to_vec(),
-            )
+            (self.attribute_namespace(key), local_part_of(key).to_vec())
         });
 
         let mut declarations: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
@@ -218,9 +213,9 @@ impl C14nState<'_> {
             declarations.push((prefix, uri));
         }
 
-        let is_signature = start.local_name().as_ref() == b"Signature"
-            && self.declared.get(prefix_of(name.as_ref())) == Some(ns::DS.as_bytes());
-        let tag = render_start_tag(name.as_ref(), &declarations, &attributes, self_closing)?;
+        let is_signature = start.local_name().as_ref() == "Signature"
+            && self.declared.get(prefix_of(name)) == Some(ns::DS.as_bytes());
+        let tag = render_start_tag(name, &declarations, &attributes, self_closing)?;
         Ok((is_signature, tag))
     }
 

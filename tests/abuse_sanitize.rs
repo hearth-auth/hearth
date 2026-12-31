@@ -1,6 +1,12 @@
 use hearth::abuse::sanitize::{sanitize_css, sanitize_svg};
 
 #[test]
+fn svg_keeps_a_double_quote_inside_its_attribute() {
+    let out = sanitize_svg(r#"<svg><rect id='a" b="c'/></svg>"#);
+    assert_eq!(out, r#"<svg><rect id="a&quot; b=&quot;c"/></svg>"#);
+}
+
+#[test]
 fn a45_svg_script_element_stripped() {
     let svg = r#"<svg xmlns="http://www.w3.org/2000/svg"><script>alert(document.cookie)</script><circle r="5"/></svg>"#;
     let out = sanitize_svg(svg);

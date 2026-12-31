@@ -148,6 +148,7 @@ fn generate_test_certs(dir: &std::path::Path) -> (Vec<u8>, PathBuf, PathBuf) {
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca keygen");
     let ca_cert = ca_params.self_signed(&ca_key).expect("ca self-sign");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let ca_pem = ca_cert.pem().into_bytes();
 
     let server_params =
@@ -155,7 +156,7 @@ fn generate_test_certs(dir: &std::path::Path) -> (Vec<u8>, PathBuf, PathBuf) {
             .expect("server params");
     let server_key = rcgen::KeyPair::generate().expect("server keygen");
     let server_cert = server_params
-        .signed_by(&server_key, &ca_cert, &ca_key)
+        .signed_by(&server_key, &issuer)
         .expect("sign server cert");
 
     let cert_path = dir.join("server.pem");

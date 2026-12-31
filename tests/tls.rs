@@ -53,12 +53,13 @@ fn generate_server_certs(
     PathBuf,
     PathBuf,
     rcgen::Certificate,
-    rcgen::KeyPair,
+    rcgen::Issuer<'static, rcgen::KeyPair>,
 ) {
     let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("ca params");
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca keygen");
     let ca_cert = ca_params.self_signed(&ca_key).expect("ca self-sign");
+    let issuer = rcgen::Issuer::new(ca_params, ca_key);
 
     let ca_cert_path = dir.join("ca.pem");
     std::fs::write(&ca_cert_path, ca_cert.pem()).expect("write ca cert");
@@ -68,7 +69,7 @@ fn generate_server_certs(
             .expect("server params");
     let server_key = rcgen::KeyPair::generate().expect("server keygen");
     let server_cert = server_params
-        .signed_by(&server_key, &ca_cert, &ca_key)
+        .signed_by(&server_key, &issuer)
         .expect("sign server cert");
 
     let cert_path = dir.join("server.pem");
@@ -79,19 +80,18 @@ fn generate_server_certs(
     std::fs::write(&cert_path, cert_chain).expect("write server cert");
     std::fs::write(&key_path, server_key.serialize_pem()).expect("write server key");
 
-    (ca_cert_path, cert_path, key_path, ca_cert, ca_key)
+    (ca_cert_path, cert_path, key_path, ca_cert, issuer)
 }
 
 fn generate_client_cert(
     dir: &Path,
-    ca_cert: &rcgen::Certificate,
-    ca_key: &rcgen::KeyPair,
+    issuer: &rcgen::Issuer<'static, rcgen::KeyPair>,
 ) -> (PathBuf, PathBuf) {
     let client_params =
         rcgen::CertificateParams::new(vec!["client".to_string()]).expect("client params");
     let client_key = rcgen::KeyPair::generate().expect("client keygen");
     let client_cert = client_params
-        .signed_by(&client_key, ca_cert, ca_key)
+        .signed_by(&client_key, issuer)
         .expect("sign client cert");
 
     let cert_path = dir.join("client.pem");
@@ -108,8 +108,7 @@ async fn https_endpoint_serves_valid_tls() {
     let state = test_app_state(temp_dir.path());
 
     let cert_dir = tempfile::tempdir().expect("cert dir");
-    let (ca_cert_path, cert_path, key_path, _ca_cert, _ca_key) =
-        generate_server_certs(cert_dir.path());
+    let (ca_cert_path, cert_path, key_path, _, _) = generate_server_certs(cert_dir.path());
 
     let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
     let params = TlsConfigParams {
@@ -212,11 +211,9 @@ async fn mtls_valid_client_cert_succeeds() {
     let state = test_app_state(temp_dir.path());
 
     let cert_dir = tempfile::tempdir().expect("cert dir");
-    let (ca_cert_path, cert_path, key_path, ca_cert, ca_key) =
-        generate_server_certs(cert_dir.path());
+    let (ca_cert_path, cert_path, key_path, _, issuer) = generate_server_certs(cert_dir.path());
 
-    let (client_cert_path, client_key_path) =
-        generate_client_cert(cert_dir.path(), &ca_cert, &ca_key);
+    let (client_cert_path, client_key_path) = generate_client_cert(cert_dir.path(), &issuer);
 
     let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
     let params = TlsConfigParams {
@@ -281,8 +278,7 @@ async fn mtls_missing_client_cert_rejected() {
     let state = test_app_state(temp_dir.path());
 
     let cert_dir = tempfile::tempdir().expect("cert dir");
-    let (ca_cert_path, cert_path, key_path, _ca_cert, _ca_key) =
-        generate_server_certs(cert_dir.path());
+    let (ca_cert_path, cert_path, key_path, _, _) = generate_server_certs(cert_dir.path());
 
     let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
     let params = TlsConfigParams {
@@ -341,8 +337,7 @@ async fn tls_downgrade_prevention_rejects_tls10() {
     let state = test_app_state(temp_dir.path());
 
     let cert_dir = tempfile::tempdir().expect("cert dir");
-    let (_ca_cert_path, cert_path, key_path, _ca_cert, _ca_key) =
-        generate_server_certs(cert_dir.path());
+    let (_ca_cert_path, cert_path, key_path, _, _) = generate_server_certs(cert_dir.path());
 
     let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
     let params = TlsConfigParams {
@@ -425,8 +420,7 @@ async fn tls13_only_rejects_tls12_client() {
     let state = test_app_state(temp_dir.path());
 
     let cert_dir = tempfile::tempdir().expect("cert dir");
-    let (ca_cert_path, cert_path, key_path, _ca_cert, _ca_key) =
-        generate_server_certs(cert_dir.path());
+    let (ca_cert_path, cert_path, key_path, _, _) = generate_server_certs(cert_dir.path());
 
     let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
     let params = TlsConfigParams {
@@ -569,8 +563,7 @@ const CRL_CLIENT_SERIAL: u64 = 0x4242;
 
 fn write_crl(
     path: &Path,
-    ca_cert: &rcgen::Certificate,
-    ca_key: &rcgen::KeyPair,
+    issuer: &rcgen::Issuer<'static, rcgen::KeyPair>,
     crl_number: u64,
     revoked: &[u64],
 ) {
@@ -592,7 +585,7 @@ fn write_crl(
             .collect(),
         key_identifier_method: rcgen::KeyIdMethod::Sha256,
     };
-    let crl = params.signed_by(ca_cert, ca_key).expect("sign CRL");
+    let crl = params.signed_by(issuer).expect("sign CRL");
     std::fs::write(path, crl.pem().expect("CRL PEM")).expect("write CRL");
 }
 
@@ -619,21 +612,20 @@ async fn mtls_crl_reload_refuses_newly_revoked_client_cert() {
     let state = test_app_state(temp_dir.path());
 
     let cert_dir = tempfile::tempdir().expect("cert dir");
-    let (ca_cert_path, cert_path, key_path, ca_cert, ca_key) =
-        generate_server_certs(cert_dir.path());
+    let (ca_cert_path, cert_path, key_path, _, issuer) = generate_server_certs(cert_dir.path());
 
     let mut client_params =
         rcgen::CertificateParams::new(vec!["client".to_string()]).expect("client params");
     client_params.serial_number = Some(rcgen::SerialNumber::from(CRL_CLIENT_SERIAL));
     let client_key = rcgen::KeyPair::generate().expect("client keygen");
     let client_cert = client_params
-        .signed_by(&client_key, &ca_cert, &ca_key)
+        .signed_by(&client_key, &issuer)
         .expect("sign client cert");
     let mut identity_pem = client_cert.pem().into_bytes();
     identity_pem.extend_from_slice(client_key.serialize_pem().as_bytes());
 
     let crl_path = cert_dir.path().join("clients.crl.pem");
-    write_crl(&crl_path, &ca_cert, &ca_key, 1, &[0x01]);
+    write_crl(&crl_path, &issuer, 1, &[0x01]);
 
     let tls_config = ReloadableTlsConfig::load(cert_path, key_path).expect("load TLS config");
     let params = TlsConfigParams {
@@ -684,7 +676,7 @@ async fn mtls_crl_reload_refuses_newly_revoked_client_cert() {
         .expect("a failed reload must keep the previous verifier serving");
     assert_eq!(kept, reqwest::StatusCode::OK);
 
-    write_crl(&crl_path, &ca_cert, &ca_key, 2, &[0x01, CRL_CLIENT_SERIAL]);
+    write_crl(&crl_path, &issuer, 2, &[0x01, CRL_CLIENT_SERIAL]);
     client_verifier.reload().expect("reload the updated CRL");
 
     let err = mtls_get_health(port, &ca_pem, &identity_pem)

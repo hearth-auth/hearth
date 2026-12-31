@@ -13,7 +13,7 @@ struct Maker {
 }
 
 fn maker(unit: &str, aaguid: Option<[u8; 16]>, ca: IsCa) -> Maker {
-    let key = KeyPair::generate().expect("attestation key");
+    let key = KeyPair::generate_for(&rcgen::PKCS_ECDSA_P256_SHA256).expect("attestation key");
     let mut params = CertificateParams::default();
     params.is_ca = ca;
     let name = &mut params.distinguished_name;

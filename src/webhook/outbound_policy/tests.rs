@@ -3,7 +3,7 @@ use std::net::{IpAddr, TcpListener};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rcgen::{BasicConstraints, CertificateParams, IsCa, KeyPair};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use ureq::tls::RootCerts;
 
 use super::super::outbound;
@@ -95,12 +95,13 @@ struct Company {
 
 fn company_server(answers: usize) -> Company {
     let ca_key = KeyPair::generate().expect("key");
-    let mut ca = CertificateParams::new(Vec::new()).expect("ca");
-    ca.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
-    let ca = ca.self_signed(&ca_key).expect("ca");
+    let mut ca_params = CertificateParams::new(Vec::new()).expect("ca");
+    ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let ca = ca_params.self_signed(&ca_key).expect("ca");
+    let issuer = Issuer::from_params(&ca_params, &ca_key);
     let key = KeyPair::generate().expect("key");
     let leaf = CertificateParams::new(vec!["127.0.0.1".to_string()]).expect("leaf");
-    let leaf = leaf.signed_by(&key, &ca, &ca_key).expect("leaf");
+    let leaf = leaf.signed_by(&key, &issuer).expect("leaf");
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let config = rustls::ServerConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()

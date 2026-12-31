@@ -31,11 +31,12 @@ fn write_certificates(dir: &Path) -> Certificates {
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca key");
     let ca = ca_params.self_signed(&ca_key).expect("ca certificate");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let signed = |name: &str| {
         let key = rcgen::KeyPair::generate().expect("key");
         let certificate = rcgen::CertificateParams::new(vec![name.to_string()])
             .expect("params")
-            .signed_by(&key, &ca, &ca_key)
+            .signed_by(&key, &issuer)
             .expect("certificate");
         (certificate.pem(), key.serialize_pem())
     };

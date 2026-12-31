@@ -309,14 +309,15 @@ fn write_peer_tls(dir: &std::path::Path) {
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca key");
     let ca = ca_params.self_signed(&ca_key).expect("ca cert");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
     let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
     let mut leaf_params =
         rcgen::CertificateParams::new(vec!["127.0.0.1".into()]).expect("leaf params");
     leaf_params.subject_alt_names.push(rcgen::SanType::URI(
-        rcgen::Ia5String::try_from("urn:hearth:node:1").expect("node uri"),
+        rcgen::string::Ia5String::try_from("urn:hearth:node:1").expect("node uri"),
     ));
     let leaf = leaf_params
-        .signed_by(&leaf_key, &ca, &ca_key)
+        .signed_by(&leaf_key, &issuer)
         .expect("leaf cert");
     std::fs::write(dir.join("ca.crt"), ca.pem()).expect("write ca");
     std::fs::write(dir.join("node.crt"), leaf.pem()).expect("write leaf");

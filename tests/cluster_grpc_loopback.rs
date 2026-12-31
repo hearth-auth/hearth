@@ -27,6 +27,7 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
     ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
     let ca_key = rcgen::KeyPair::generate().expect("ca keygen");
     let ca_cert = ca_params.self_signed(&ca_key).expect("ca self-sign");
+    let issuer = rcgen::Issuer::from_params(&ca_params, &ca_key);
 
     let ca_path = dir.join("ca.pem");
     std::fs::write(&ca_path, ca_cert.pem()).expect("write ca cert");
@@ -37,11 +38,11 @@ fn generate_cluster_certs(dir: &Path, n_nodes: usize) -> (PathBuf, Vec<(PathBuf,
             rcgen::CertificateParams::new(vec!["localhost".to_string(), "127.0.0.1".to_string()])
                 .expect("leaf params");
         leaf_params.subject_alt_names.push(rcgen::SanType::URI(
-            rcgen::Ia5String::try_from(format!("urn:hearth:node:{i}")).expect("node uri"),
+            rcgen::string::Ia5String::try_from(format!("urn:hearth:node:{i}")).expect("node uri"),
         ));
         let leaf_key = rcgen::KeyPair::generate().expect("leaf keygen");
         let leaf_cert = leaf_params
-            .signed_by(&leaf_key, &ca_cert, &ca_key)
+            .signed_by(&leaf_key, &issuer)
             .expect("leaf sign");
 
         let cert_path = dir.join(format!("node-{i}.crt.pem"));

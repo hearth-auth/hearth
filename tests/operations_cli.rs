@@ -437,7 +437,7 @@ fn config_validate_refuses_certificate_files_that_stop_the_start() {
             .expect("certificate");
         let file = |end: &str| dir.path().join(format!("{name}.{end}"));
         std::fs::write(file("crt"), made.cert.pem()).expect("write");
-        std::fs::write(file("key"), made.key_pair.serialize_pem()).expect("write");
+        std::fs::write(file("key"), made.signing_key.serialize_pem()).expect("write");
     };
     pair("a");
     pair("b");
