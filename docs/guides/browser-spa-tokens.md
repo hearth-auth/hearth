@@ -72,7 +72,7 @@ Every storage location in the browser involves a trade-off between **XSS risk** 
 
 Use the PKCE Authorization Code flow (the TypeScript `createHearthAuth` browser facade wraps this for you). After the token exchange:
 
-- **Access token**: keep in a module-scoped JavaScript variable. Never write it to `localStorage` or `sessionStorage`. On page reload, silently re-acquire it with the refresh token or a `prompt=none` silent redirect; see [Browser token storage](sdks/typescript.md#browser-token-storage).
+- **Access token**: keep in a module-scoped JavaScript variable. Never write it to `localStorage` or `sessionStorage`. On page reload, get a new one with the refresh token (`auth.restoreSession()`) or a `prompt=none` silent redirect; see [Browser token storage](sdks/typescript.md#browser-token-storage).
 - **Refresh token**: keep it in `sessionStorage` (the `createHearthAuth` default), so the session survives a page reload and the login redirect while staying scoped to one tab. Hearth rotates refresh tokens on every use, so a copied token stops working the moment the legitimate client refreshes, and presenting a rotated-out token revokes the entire grant family and its session. Note what rotation does *not* buy you: if the thief redeems the stolen token before the legitimate client does, the thief gets the live chain and the legitimate client's next refresh is the presentation that trips detection. Rotation bounds the damage and guarantees you find out; it does not decide who wins the race.
 
 The `createHearthAuth` browser facade from `@hearth-auth/sdk` implements this pattern and handles PKCE, token storage, scheduled silent refresh, and RP-initiated logout:
@@ -88,6 +88,9 @@ const auth = createHearthAuth(apiClient, {
   hearthUrl:   'https://auth.example.com',
   realmSlug:   '<realm-name>',
 });
+
+// When the app starts: continue the session of an earlier page load
+const signedIn = await auth.restoreSession();    // false: the user must sign in
 
 // On login button click
 await auth.startLogin();                         // redirects browser to Hearth login page
@@ -117,7 +120,11 @@ The facade refreshes the access token before it expires. A refresh that fails, f
 
 The browser copies `sessionStorage` into a duplicated tab, so two tabs can hold one session. With `sessionStorage` and `localStorage`, such tabs refresh one at a time and pass the new tokens to each other over a `BroadcastChannel`, which every page of your origin can read. A copied tab that did not run while the other one refreshed, for example a suspended one, holds a used token: it drops its tokens without sending them, and needs a new sign-in. To notice this, the SDK keeps a SHA-256 of the newest refresh token in `localStorage`. `logout()` in one tab ends the session in all of them.
 
-At creation, `createHearthAuth` removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store. If you want stricter XSS isolation, the BFF pattern below eliminates browser-side token storage entirely.
+`auth.restoreSession()` resolves `true` when the user is signed in, and `false` when the user must sign in. It rejects when Hearth cannot be reached; the session is kept, so call it again.
+
+A stored session belongs to one realm and one `clientId`. Two apps on one origin leave each other's session alone, but a login in one replaces the session of the other: give each app its own `storageKeyPrefix`.
+
+At creation, `createHearthAuth` removes the `hearth_refresh_token` and `hearth_id_token` that earlier releases left in `localStorage`. It keeps those of a live session. If you want stricter XSS isolation, the BFF pattern below eliminates browser-side token storage entirely.
 
 ---
 

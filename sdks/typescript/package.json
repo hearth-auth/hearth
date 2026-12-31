@@ -1,6 +1,19 @@
 {
   "name": "@hearth-auth/sdk",
   "version": "1.0.0",
+  "description": "TypeScript SDK for the Hearth identity server: sign-in with PKCE, token verification, RBAC checks, React hooks, and Express, Fastify and Next.js middleware",
+  "keywords": [
+    "hearth",
+    "authentication",
+    "authorization",
+    "oauth2",
+    "oidc",
+    "pkce",
+    "jwt",
+    "rbac"
+  ],
+  "homepage": "https://github.com/hearth-auth/hearth/tree/main/sdks/typescript#readme",
+  "bugs": "https://github.com/hearth-auth/hearth/issues",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",

@@ -259,6 +259,7 @@ class _Guard:
                     "permissions": live.permissions or [],
                     "roles": live.roles or [],
                     "groups": live.groups or [],
+                    "org_groups": [],  # the answer has none
                 }
             )
 
@@ -275,7 +276,9 @@ class _Guard:
 class RequirePermissionMiddleware:
     """ASGI middleware that enforces a Hearth permission check on every HTTP request.
 
-    Non-HTTP connections (WebSocket, lifespan) pass through without checks.
+    Non-HTTP connections (WebSocket, lifespan) pass through without checks: a
+    browser cannot send an ``Authorization`` header with a WebSocket. Call
+    ``client.verify_token`` in the WebSocket handler.
 
     :param app: The downstream ASGI application.
     :param client: An authenticated :class:`~hearth.client.HearthClient`.

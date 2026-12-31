@@ -433,9 +433,8 @@ public https issuer and needs no tunnel.
 
 ## Further reading
 
-- **Federation feature spec**:
-  [`docs/gaps/FEATURE_GAPS.md §5`](../../docs/gaps/FEATURE_GAPS.md)
-  — file map, architectural notes, remaining enhancements.
+- **Federation guide**:
+  [`docs/guides/federation.md`](../../docs/guides/federation.md).
 - **Server-side implementation**:
   [`src/identity/federation/`](../../src/identity/federation/) — the
   connector trait, generic OIDC impl, GitHub impl, state primitives.

@@ -19,6 +19,8 @@ Name the package, not only the module: `go get` of the module alone leaves out t
 go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
 ```
 
+The SDK needs Go 1.26.3 or later.
+
 ## Start Hearth locally
 
 ```bash
@@ -58,21 +60,20 @@ Use `BeginLogin` / `CompleteLogin` to handle the OAuth callback in two calls. Th
 
 ```go
 import (
-    "context"
     "fmt"
     "net/http"
 
     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
-client := hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
+var client = hearth.NewClient(
+    "http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<client_id>", "<client_secret>"),
 )
 
 // Login handler — generate PKCE and build the authorization URL
 func loginHandler(w http.ResponseWriter, r *http.Request) {
-    ctx := context.Background()
-    result, err := client.BeginLogin(ctx, "http://localhost:8080/callback", "openid profile email")
+    result, err := client.BeginLogin(r.Context(), "http://localhost:8080/callback", "openid profile email")
     if err != nil {
         http.Error(w, err.Error(), 500)
         return
@@ -83,15 +84,19 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
     http.Redirect(w, r, result.AuthorizationURL, http.StatusFound)
 }
 
-// Callback handler — exchange the code for tokens
+// Callback handler — check state, then the error, then exchange the code for tokens
 func callbackHandler(w http.ResponseWriter, r *http.Request) {
-    ctx := context.Background()
     state := getSession(r, "state")
     if state == "" || r.URL.Query().Get("state") != state {
         http.Error(w, "state mismatch", 400)
         return
     }
-    tokens, err := client.CompleteLogin(ctx,
+    // For example access_denied: the user pressed Deny. There is no code to exchange.
+    if r.URL.Query().Get("error") != "" {
+        http.Error(w, "the sign-in was refused", http.StatusForbidden)
+        return
+    }
+    tokens, err := client.CompleteLogin(r.Context(),
         r.URL.Query().Get("code"),
         getSession(r, "code_verifier"),
         "http://localhost:8080/callback",
@@ -134,11 +139,20 @@ r.GET("/login", func(c *gin.Context) {
 
 r.GET("/callback", func(c *gin.Context) {
     state, err := c.Cookie("state")
-    if err != nil || c.Query("state") != state {
+    if err != nil || state == "" || c.Query("state") != state {
         c.String(http.StatusBadRequest, "state mismatch")
         return
     }
-    cv, _ := c.Cookie("code_verifier")
+    // For example access_denied: the user pressed Deny. There is no code to exchange.
+    if c.Query("error") != "" {
+        c.String(http.StatusForbidden, "the sign-in was refused")
+        return
+    }
+    cv, err := c.Cookie("code_verifier")
+    if err != nil {
+        c.String(http.StatusBadRequest, "no login in progress")
+        return
+    }
     tokens, err := client.CompleteLogin(c.Request.Context(),
         c.Query("code"), cv, "http://localhost:8080/callback",
     )
@@ -181,8 +195,12 @@ e.GET("/login", func(c *echo.Context) error {
 
 e.GET("/callback", func(c *echo.Context) error {
     state, err := c.Cookie("state")
-    if err != nil || c.QueryParam("state") != state.Value {
+    if err != nil || state.Value == "" || c.QueryParam("state") != state.Value {
         return c.String(http.StatusBadRequest, "state mismatch")
+    }
+    // For example access_denied: the user pressed Deny. There is no code to exchange.
+    if c.QueryParam("error") != "" {
+        return c.String(http.StatusForbidden, "the sign-in was refused")
     }
     cv, err := c.Cookie("code_verifier")
     if err != nil {
@@ -204,6 +222,25 @@ See the [Echo adapter guide](./go-echo.md) for group middleware and error handli
 </Tabs>
 
 All three paths use the same `BeginLogin`/`CompleteLogin` calls; only the handler signature and cookie/session access differ.
+
+### Sign in to an organization
+
+`BeginLoginWith` takes further options. `Organization` is the organization's ID or its slug:
+
+```go
+result, err := client.BeginLoginWith(ctx, "http://localhost:8080/callback", hearth.LoginOptions{
+    Scopes:       []string{"openid", "profile", "email"},
+    Organization: "acme",
+})
+```
+
+The access token then carries the organization's ID as `oid`, and `InOrg` checks it. Without
+`Organization` the token has no `oid`. A user who is not a member of the organization comes back to
+the callback with `error=access_denied`. See
+[Sign in to an organization](../organizations.mdx#sign-in-to-an-organization).
+
+`Prompt` sets the OpenID Connect `prompt` parameter (`login`, `none`, `consent`), and `Resource` is
+the URI of the API that the access token is for.
 
 ## Verify tokens
 
@@ -518,7 +555,8 @@ See the [Echo adapter guide](./go-echo.md) for group middleware, error hooks, an
 
 ## Error handling
 
-Non-2xx responses return `*hearth.APIError`:
+Non-2xx responses return `*hearth.APIError`. When Hearth issues no tokens because the user has pending actions,
+the call returns `*hearth.RequiredActionError` with their names in place of it:
 
 ```go
 import (

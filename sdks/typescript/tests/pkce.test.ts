@@ -112,6 +112,22 @@ describe("buildAuthorizationUrl", () => {
     expect(new URL(url).searchParams.get("state")).toBe("csrf-token-xyz");
   });
 
+  it("sends the login options, and leaves out the ones that are not set", () => {
+    const { url } = buildAuthorizationUrl({
+      ...BASE_OPTS,
+      organization: "acme",
+      prompt: "login",
+      resource: "https://api.example.com",
+    });
+    const p = new URL(url).searchParams;
+    expect(p.get("organization")).toBe("acme");
+    expect(p.get("prompt")).toBe("login");
+    expect(p.get("resource")).toBe("https://api.example.com");
+
+    const plain = new URL(buildAuthorizationUrl(BASE_OPTS).url).searchParams;
+    for (const name of ["organization", "prompt", "resource"]) expect(plain.has(name)).toBe(false);
+  });
+
   it("uses the authorization endpoint as the URL base", () => {
     const { url } = buildAuthorizationUrl(BASE_OPTS);
     const parsed = new URL(url);
@@ -193,6 +209,19 @@ describe("startLogin", () => {
     });
     expect(result.state).toBe("custom-csrf-state");
     expect(new URL(result.url).searchParams.get("state")).toBe("custom-csrf-state");
+  });
+
+  it("passes the login options on to the URL", async () => {
+    mockFetch(DISCOVERY_DOC);
+    const client = new HearthApiClient({ baseUrl: "https://auth.example.com", realmId: "realm_1" });
+    const { url } = await startLogin(client, {
+      clientId: "my-spa",
+      redirectUri: "https://app.example.com/callback",
+      organization: "acme",
+      prompt: "none",
+    });
+    const p = new URL(url).searchParams;
+    expect([p.get("organization"), p.get("prompt")]).toEqual(["acme", "none"]);
   });
 
   it("throws when authorization_endpoint is absent from the discovery doc", async () => {
