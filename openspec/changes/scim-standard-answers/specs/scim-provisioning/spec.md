@@ -47,7 +47,7 @@ A filter on `/Users` or `/Groups` SHALL read each attribute that it names from t
 
 `/Schemas` and `/ResourceTypes` SHALL answer a ListResponse, and `/Schemas/{id}` and `/ResourceTypes/{id}` one definition (RFC 7644 §4). Lists, resources and errors SHALL have the media type `application/scim+json`.
 
-Every refusal below the SCIM base URL SHALL be a SCIM error (RFC 7644 §3.12): `404` for an address that does not exist and `405` with `Allow` for a method that the resource does not take. A `401` SHALL carry `WWW-Authenticate`, and a `429` `Retry-After`. A `startIndex` below 1 SHALL be read as 1 and a `count` below 0 as 0 (RFC 7644 §3.4.2.4). A create in a realm that requires a user attribute SHALL answer `400` with `invalidValue` and name the attribute.
+Every refusal by the SCIM endpoints SHALL be a SCIM error (RFC 7644 §3.12), also `404` for an address that does not exist and `405` with `Allow` for a method that the resource does not take. A `401` SHALL carry `WWW-Authenticate`, and a `429` `Retry-After`. The limits for all requests to the server run before the endpoints and keep their own form. A `startIndex` below 1 SHALL be read as 1 and a `count` below 0 as 0 (RFC 7644 §3.4.2.4). A create in a realm that requires a user attribute SHALL answer `400` with `invalidValue` and name the attribute.
 
 #### Scenario: A client reads the schemas first
 - **WHEN** a client sends `GET /Schemas`

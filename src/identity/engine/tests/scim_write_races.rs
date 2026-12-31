@@ -35,6 +35,7 @@ fn renamed(name: &str) -> UpdateScimUserRequest {
         },
         external_id: ExternalIdChange::Keep,
         expected_updated_at: None,
+        audit: None,
     }
 }
 
