@@ -429,7 +429,7 @@ The table of administrators of a realm SHALL list every user who holds `hearth.a
 
 The command SHALL refuse, and create no account, when another process holds the store, when the store is a cluster node's and `--sole-cluster-node` is not given, when the key-encryption key is missing or not the store's, when the role `realm.admin` of the system realm does not give `hearth.admin`, and when the store has no realm and no account in the system realm, because the setup page is the way in there. It SHALL refuse a folder that holds no store and leave that folder as it is.
 
-When the command succeeds, the setup link of the first start SHALL NOT work any more, also after a restart. A server SHALL open the setup page at its start only when it has no realm and no account in the system realm, or when an earlier setup was not completed.
+When the command succeeds, the setup link of the first start SHALL NOT work any more, also after a restart. A server SHALL open the setup page at its start only when it has no realm and no account in the system realm, when `hearth migrate` filled a data directory that had neither, or when an earlier setup was not completed. With `onboarding.enabled: false` the setup page SHALL stay closed, also when the data directory holds a setup token.
 
 #### Scenario: Nobody is left
 - **WHEN** no account holds `hearth.admin` in the system realm and `hearth admin create --user ops@example.com` runs on the stopped server

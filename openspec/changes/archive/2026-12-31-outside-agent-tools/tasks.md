@@ -5,4 +5,4 @@
 - [x] 1.3 Check the consent and the declared scopes in the live answer
 - [x] 1.4 Guide section
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

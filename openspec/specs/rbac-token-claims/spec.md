@@ -204,14 +204,14 @@ Hearth MUST answer `{"allowed": false}`, never `{"allowed": true}`, when the sig
 ### Requirement: Live resolution answers for the token
 Introspection, decision and `GET /v1/me/permissions` SHALL resolve RBAC live, and SHALL answer for the token, never for the user behind it. The live authority SHALL be what an `embedded` token issued to the same client for the same grant would carry, resolved at the time of the call:
 
-1. The claim profile of the client the token was issued to applies. That client is named by the RFC 9068 `client_id` claim; a token without one is a Hearth first-party session token. Under the default claim profile, a third-party client's token SHALL resolve to no roles, groups or permissions unless the realm releases them to that client. A `client_id` that names an unknown client SHALL resolve to nothing.
+1. The claim profile of the client the token was issued to applies. That client is named by the RFC 9068 `client_id` claim; a token without one is a Hearth first-party session token. Under the default claim profile, a third-party client's token SHALL resolve to no roles and no groups unless the realm releases them to that client, and to no permissions other than the tool permissions that the user agreed to (see `custom-permissions`). A `client_id` that names an unknown client SHALL resolve to nothing.
 2. Every permission-bearing scope of the token SHALL narrow, by the same rule that issuance applies.
 3. A token that carries `act` (RFC 8693) SHALL be capped at the `permissions` it carries, and SHALL carry no roles or groups.
 
 A client-credentials token has no user and SHALL resolve to nothing. Introspection, decision and `GET /v1/me/permissions` SHALL use the token's own `oid` as the organization context, while the organization is active and the user is a member of it. Removing a member SHALL delete the roles and permissions that the user holds in that organization. Assigning a role or granting a permission in an organization to a user who is not a member of it SHALL be refused with `400` (an extra organization role: `409` with `not_a_member`).
 
 #### Scenario: A third-party client's token is introspected
-- **WHEN** a token issued to a third-party client under the default claim profile is introspected by an `introspection`-mode client
+- **WHEN** a token issued to a third-party client under the default claim profile, with no scope that names a tool, is introspected by an `introspection`-mode client
 - **THEN** `roles`, `groups` and `permissions` are empty
 - **AND** `POST /oauth/authorize` with that token answers `{ "allowed": false }`
 
@@ -352,4 +352,23 @@ The JOSE header of every access token Hearth issues SHALL carry `typ` `at+jwt` (
 #### Scenario: Another kind of token as a bearer token
 - **WHEN** a refresh token or an ID token is sent as the bearer token of any endpoint
 - **THEN** Hearth refuses it
+
+### Requirement: A scope that names an unknown permission is refused
+In a request for a user, a scope in the form of a permission SHALL be `invalid_scope` when the user does not hold it, no role of the realm grants it, no user of the realm holds it directly, and the realm did not register it. The device-authorization endpoint SHALL refuse such a scope before it gives out a code. A permission that the realm knows and the user does not hold is left out of the token of a first-party application without an error, when another scope of the request can be granted. When none can be granted, the request SHALL be `invalid_scope`. For a third-party application, a permission that the user does not hold SHALL make the request `invalid_scope`. A permission in Hearth's own reserved namespace counts as known. A refresh SHALL leave out a permission that the realm no longer knows.
+
+#### Scenario: A misspelled permission
+- **WHEN** an application asks for `docs.veiw` and the realm knows only `docs.view`
+- **THEN** the answer is `invalid_scope`
+
+#### Scenario: A misspelled permission in a device request
+- **WHEN** a device asks for `docs.veiw` at the device-authorization endpoint and the realm does not know it
+- **THEN** the answer is `400 invalid_scope` and no code exists
+
+#### Scenario: A permission that somebody else holds directly
+- **WHEN** a first-party application asks for `openid beta.access`, and no role grants `beta.access` and one other user holds it directly
+- **THEN** the token is issued without it
+
+#### Scenario: A permission that the user lacks
+- **WHEN** a first-party application asks for `openid docs.view`, a role of the realm grants `docs.view`, and the user lacks it
+- **THEN** the token is issued without it
 

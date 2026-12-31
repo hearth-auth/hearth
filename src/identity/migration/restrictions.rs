@@ -106,11 +106,11 @@ pub(super) fn client_settings_note(client_name: &str, left_out: &[&str]) -> Opti
     })
 }
 
-pub(super) fn no_consent_note(client_names: &[String]) -> Option<String> {
+pub(super) fn consent_page_note(client_names: &[String]) -> Option<String> {
     (!client_names.is_empty()).then(|| {
         format!(
-            "imported with no consent page, as the export says (consentRequired: false): {}; users \
-             do not see which permissions these applications receive",
+            "these applications had no consent page in Keycloak (consentRequired: false): {}; in \
+             Hearth their users see one, because a third party application always asks",
             client_names.join(", ")
         )
     })

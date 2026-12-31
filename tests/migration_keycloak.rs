@@ -552,10 +552,8 @@ async fn every_second_factor_that_is_not_carried_must_be_set_up_again() {
 }
 
 #[tokio::test]
-async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
-    for (consent_required, has_consent_step) in
-        [(Some(true), true), (Some(false), false), (None, true)]
-    {
+async fn an_imported_client_is_third_party_and_always_asks_for_consent() {
+    for consent_required in [Some(true), Some(false), None] {
         let (identity, authz, _temp) = build_engines();
         let importer = KeycloakImporter::new(Arc::clone(&identity), authz);
         let mut export: serde_json::Value = serde_json::from_str(REALM_FIXTURE).expect("fixture");
@@ -573,11 +571,8 @@ async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
             .expect("read")
             .expect("client");
         assert_eq!(client.trust_level(), ClientTrustLevel::ThirdParty);
-        assert_eq!(
-            client.has_consent_step(),
-            has_consent_step,
-            "{consent_required:?}"
-        );
+        assert!(client.has_consent_step(), "{consent_required:?}");
+        assert!(client.require_consent(), "{consent_required:?}");
         assert!(report
             .warnings
             .iter()
@@ -586,8 +581,8 @@ async fn an_imported_client_is_third_party_and_keeps_its_consent_setting() {
             report
                 .warnings
                 .iter()
-                .any(|w| w.contains("Acme Web App") && w.contains("no consent page")),
-            !has_consent_step,
+                .any(|w| w.contains("Acme Web App") && w.contains("consentRequired")),
+            consent_required == Some(false),
             "{:?}",
             report.warnings
         );

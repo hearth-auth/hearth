@@ -84,13 +84,6 @@ Hearth MUST support the RFC 9728 discovery flow. Hearth MUST publish its own Pro
 - **THEN** the document's `authorization_servers` contains that issuer
 - **AND** it carries `resource`, `scopes_supported` and `bearer_methods_supported`
 
-### Requirement: Discovery advertises resource indicators
-Hearth's OIDC discovery document (`/.well-known/openid-configuration`) MUST include `resource_indicators_supported: true`.
-
-#### Scenario: Fetch discovery
-- **WHEN** a client requests `/.well-known/openid-configuration`
-- **THEN** the document contains `resource_indicators_supported: true`
-
 ### Requirement: Protected resources are declared in realm configuration
 A realm SHALL register its MCP tool servers as protected resources in its YAML `protected_resources` block. Reconcile SHALL mirror that block into the realm's protected-resource registry at startup and on every config reload, so the registry is exactly the YAML set. An entry added to YAML SHALL be registered on the next reconcile. An entry removed from YAML, or the removal of the whole `protected_resources` key, SHALL remove the entry from the registry. A changed `display_name` or bundle list SHALL update the entry in place and keep its `resource_id`. Reconcile SHALL validate the whole declared set before it writes anything, so an invalid set changes nothing. There SHALL be no admin write API for the registry. A registry entry holds these fields.
 

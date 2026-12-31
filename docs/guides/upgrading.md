@@ -623,6 +623,14 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### Applications imported from Keycloak
+
+An application that was imported with `"consentRequired": false` kept no consent page. Now every third
+party application asks. At the next sign-in its users see the page once. Until then a refresh is refused
+with `invalid_grant` (`consent_required`), so the application has to send them to the sign-in again, and
+it can use no tool in their name. Before the upgrade, set `trust_level` to `first_party` for your own
+applications: they show no consent page, and their tokens carry the user's roles and permissions.
+
 ### Sign-in requests of apps
 
 These standard parameters now do what OpenID Connect says. Check an app that depends on the old answer:
