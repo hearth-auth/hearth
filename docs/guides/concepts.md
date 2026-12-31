@@ -104,7 +104,7 @@ A scope bundle maps a scope string to a set of permissions. What a token carries
 |---|---|---|
 | Only OpenID Connect scopes, such as `openid profile` | All permissions of the user | No permissions |
 | A bundle, such as `billing:manage` | Only the permissions of the requested bundles | The scope in `scope`, but only tool permissions (`tool.*`, `toolgroup.*`) in `permissions` |
-| A bundle with a permission that the user does not hold | The scope is left out. If no other bundle is left, the token carries all permissions of the user | The request fails with `invalid_scope` |
+| A bundle with a permission that the user does not hold | The scope is left out. The token carries the permissions of the other requested bundles, or none | The request fails with `invalid_scope` |
 
 So an API that a third-party application calls checks the `scope` claim. An API that your own applications call checks `permissions`.
 
