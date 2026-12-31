@@ -12,7 +12,7 @@ use super::super::{
     check_export_rate_limit, emit_export_watermark, identity_error_to_response, AppState,
 };
 use super::common::authorize_export_realms;
-use super::gate::{token_made_on_the_server, Admin, BackupCreator, BackupRestorer};
+use super::gate::{token_made_on_the_server, Admin, AdminOrBackupToken, BackupRestorer};
 use super::webhooks::require_webhook_engine;
 
 #[derive(Debug, Deserialize)]
@@ -31,7 +31,7 @@ pub(super) struct BackupRestoreParams {
 }
 
 pub(super) async fn admin_backup_create(
-    Admin { auth, .. }: Admin<BackupCreator>,
+    caller: AdminOrBackupToken,
     State(state): State<Arc<AppState>>,
     Query(params): Query<BackupCreateParams>,
 ) -> impl IntoResponse {
@@ -48,12 +48,12 @@ pub(super) async fn admin_backup_create(
             .into_response();
     }
 
-    if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
+    if let Err(e) = check_export_rate_limit(&state, &caller.quota) {
         return e.into_response();
     }
 
     let scope_identity = state.identity.clone();
-    let scope_realm = auth.realm_id.clone();
+    let scope_realm = caller.realm_id.clone();
     let scope_slug = params.realm.clone();
     let realms_to_export =
         match authorize_export_realms(&scope_identity, &scope_realm, scope_slug.as_deref()).await {
@@ -66,15 +66,12 @@ pub(super) async fn admin_backup_create(
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
         &state,
-        &auth.realm_id,
-        &auth.user_id,
+        &caller.realm_id,
+        &caller.actor,
         "backup",
         params.realm.as_deref(),
         &export_id,
     );
-
-    let auth_realm_id = auth.realm_id.clone();
-    let actor = auth.user_id.as_uuid().to_string();
 
     let result = state
         .backup
@@ -102,8 +99,8 @@ pub(super) async fn admin_backup_create(
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
                 &CreateAuditEvent {
-                    realm_id: auth_realm_id,
-                    actor,
+                    realm_id: caller.realm_id,
+                    actor: caller.actor,
                     action: crate::audit::AuditAction::BackupCreated,
                     resource_type: "backup".to_string(),
                     resource_id: filename.clone(),

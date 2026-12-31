@@ -33,8 +33,8 @@ pub use pagination::{
     Page, PageRequest, PagedResult, DEFAULT_COUNT_CAP, DEFAULT_PAGE_LIMIT, MAX_PAGE_LIMIT,
 };
 pub use secrets::{
-    ct_eq_secret, ct_eq_secret_opt, ct_eq_secret_str, random_secret_bytes, random_secret_hex,
-    random_secret_uuid, FormSecret, SECRET_BYTES,
+    ct_eq_secret, ct_eq_secret_opt, ct_eq_secret_str, hide_backup_tokens, random_secret_bytes,
+    random_secret_hex, random_secret_uuid, FormSecret, BACKUP_TOKEN_PREFIX, SECRET_BYTES,
 };
 pub use subject::TokenSubject;
 pub use swap_cell::SwapCell;
