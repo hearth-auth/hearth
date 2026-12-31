@@ -728,8 +728,8 @@ hearth backup restore \
 >
 > **Suspended and archived realms come back as they were.** A realm that was being deleted when the
 > archive was made comes back archived. A realm that was archived after its restore stopped stays
-> archived when you restore the same archive again: the next start or reload with the realm in
-> `hearth.yaml` brings it back.
+> archived when you restore that archive again or overwrite the realm with another one: the next
+> start or reload with the realm in `hearth.yaml` brings it back.
 
 ---
 

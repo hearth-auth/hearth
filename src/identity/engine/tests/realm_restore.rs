@@ -305,3 +305,25 @@ fn a_realm_archived_after_its_restore_stopped_stays_archived_when_the_restore_is
         assert_eq!(back_in_the_file(&node, &realm), from_backup);
     }
 }
+
+#[test]
+fn a_realm_archived_after_its_restore_stopped_stays_archived_when_another_archive_is_restored() {
+    for from_backup in [RealmStatus::Suspended, RealmStatus::Active] {
+        let nodes = Nodes::new();
+        let node = nodes.start(1);
+        let realm = stopped_restore(&node, RealmStatus::Active);
+        archive_realm(&node, &realm);
+        let other = RealmRestoreStart {
+            status: from_backup,
+            ..restore_of("b")
+        };
+
+        node.restart_realm_restore(&realm, &request(), None, &other)
+            .expect("start over");
+        node.finish_realm_restore(&realm, other.run)
+            .expect("finish");
+
+        assert_eq!(status(&node, &realm), RealmStatus::Archived);
+        assert_eq!(back_in_the_file(&node, &realm), from_backup);
+    }
+}

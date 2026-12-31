@@ -133,13 +133,19 @@ impl EmbeddedIdentityEngine {
         };
         let wrapped_key = self.wrapped_signing_key(&signing_key)?;
         let claimed = self.claimed_restore(start);
-        let cleared_for_no_archive = UnfinishedRestore {
-            archive: None,
-            ..claimed.clone()
-        };
         let claim = self.modify_realm(realm_id, |realm| {
-            self.may_claim(realm, start.run)?;
-            realm.begin_restore(cleared_for_no_archive.clone());
+            let stopped = self.may_claim(realm, start.run)?;
+            let was_archived = realm.status() == RealmStatus::Archived
+                || (stopped.archive.is_none() && stopped.status == RealmStatus::Archived);
+            let mut cleared_for_no_archive = UnfinishedRestore {
+                archive: None,
+                ..claimed.clone()
+            };
+            if was_archived {
+                cleared_for_no_archive.suspended_before_archive = claimed.was_suspended();
+                cleared_for_no_archive.status = RealmStatus::Archived;
+            }
+            realm.begin_restore(cleared_for_no_archive);
             Ok(())
         });
         self.claim_written(start.run, claim)?;
@@ -175,7 +181,12 @@ impl EmbeddedIdentityEngine {
             if let Some(created_at) = start.created_at {
                 realm.set_created_at(created_at);
             }
-            realm.begin_restore(self.claimed_restore(start));
+            let mut restore = self.claimed_restore(start);
+            if let Some(cleared) = realm.unfinished_restore() {
+                restore.status = cleared.status;
+                restore.suspended_before_archive = cleared.suspended_before_archive;
+            }
+            realm.begin_restore(restore);
             Ok(())
         })?
         .ok_or(IdentityError::RealmNotFound)?;
