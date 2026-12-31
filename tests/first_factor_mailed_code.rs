@@ -572,6 +572,26 @@ async fn one_mailed_code_is_enough_when_email_codes_are_set_up_too() {
 }
 
 #[tokio::test]
+async fn a_code_for_the_address_switches_on_no_email_codes() {
+    let rig = rig(Mail::Delivered, &["totp"], true).await;
+    rig.require(&[RequiredAction::EnrollMfa, RequiredAction::EnrollEmailOtp]);
+    let (mut browser, _) = rig.sign_in().await;
+    let form = rig.ask(&mut browser, SET_UP_CODE).await;
+    let code = rig.mailed_codes().pop().expect("a mailed code");
+
+    let mut fields = hidden_fields(&form, &format!("{SET_UP_CODE}/verify"));
+    fields.push(("code".to_string(), code.clone()));
+    let elsewhere = format!("{EMAIL_FACTOR}/verify");
+    let refused = browser.post_form(&elsewhere, &fields).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let user = rig.h.identity().get_user(&rig.realm, &rig.user);
+    assert!(!user.expect("lookup").expect("user").email_otp_enabled());
+
+    let accepted = rig.answer(&mut browser, SET_UP_CODE, &form, &code).await;
+    assert_eq!(location(&accepted).as_deref(), Some(SET_UP));
+}
+
+#[tokio::test]
 async fn the_verification_link_opened_in_the_same_sign_in_counts() {
     let rig = rig(Mail::Delivered, &[], true).await;
     let (mut browser, confirmed) = rig.verify_address_at_sign_in().await;

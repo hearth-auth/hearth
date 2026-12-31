@@ -138,6 +138,7 @@ impl EmbeddedIdentityEngine {
         email: &str,
         candidate_code: &str,
         otp_hmac_key_bytes: &[u8],
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<(), IdentityError> {
         use crate::identity::otp::StoredOtp;
@@ -159,7 +160,10 @@ impl EmbeddedIdentityEngine {
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
-        self.require_mailed_code_use(realm_id, stored.purpose)?;
+        if stored.purpose != purpose {
+            return Err(IdentityError::InvalidEmailOtp);
+        }
+        self.require_mailed_code_use(realm_id, purpose)?;
 
         if stored.is_expired(now_unix_ts) {
             let _ = self.storage.delete(realm_id, &otp_key);

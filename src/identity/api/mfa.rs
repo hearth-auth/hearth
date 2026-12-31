@@ -255,6 +255,7 @@ pub trait MfaEngine: Send + Sync {
         email: &str,
         candidate_code: &str,
         otp_hmac_key_bytes: &[u8],
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<(), IdentityError>;
 }

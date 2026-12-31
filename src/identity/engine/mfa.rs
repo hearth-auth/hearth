@@ -984,6 +984,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         email: &str,
         candidate_code: &str,
         otp_hmac_key_bytes: &[u8],
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<(), IdentityError> {
         self.redeem_email_otp(
@@ -992,6 +993,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             email,
             candidate_code,
             otp_hmac_key_bytes,
+            purpose,
             now_unix_ts,
         )
     }

@@ -142,7 +142,17 @@ pub async fn enroll_email_otp_verify_submit(
 
     let client = client_context(&state, &headers, peer_addr);
     let ip = client.ip_address.as_deref();
-    if let Err(refusal) = check(&state, &realm, &user_id, &email, &form, ip).await {
+    if let Err(refusal) = check(
+        &state,
+        &realm,
+        &user_id,
+        &email,
+        MailedCodeUse::SecondFactor,
+        &form,
+        ip,
+    )
+    .await
+    {
         return page(&state, &headers, &email).enter(&form.nonce, Some(refusal));
     }
 

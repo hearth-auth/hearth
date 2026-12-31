@@ -1215,6 +1215,7 @@ identity_facade! {
             email: &str,
             candidate_code: &str,
             otp_hmac_key_bytes: &[u8],
+            purpose: MailedCodeUse,
             now_unix_ts: u64,
         ) -> Result<(), IdentityError>;
         fn check_and_record_dpop_jti(

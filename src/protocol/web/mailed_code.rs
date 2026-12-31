@@ -146,6 +146,7 @@ pub(super) async fn check(
     realm: &RealmId,
     user_id: &UserId,
     email: &str,
+    purpose: MailedCodeUse,
     form: &MailedCodeForm,
     client_ip: Option<&str>,
 ) -> Result<(), Refusal> {
@@ -168,7 +169,7 @@ pub(super) async fn check(
     let key = email_otp_hmac_key_bytes(state);
     let now = u64::try_from(state.clock.now().as_secs()).unwrap_or_default();
     let verified = identity
-        .verify_email_otp(realm, &form.nonce, email, code, &key, now)
+        .verify_email_otp(realm, &form.nonce, email, code, &key, purpose, now)
         .await;
     if let Err(e) = verified {
         identity

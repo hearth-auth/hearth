@@ -178,7 +178,16 @@ pub async fn mailed_code_verify(
     };
     let (realm, user) = (&session.realm_id, &session.user_id);
     let ip = session.client_ip.as_deref();
-    let checked = check(&state, realm, user, &session.user_email, &form, ip).await;
+    let checked = check(
+        &state,
+        realm,
+        user,
+        &session.user_email,
+        MailedCodeUse::Address,
+        &form,
+        ip,
+    )
+    .await;
     if let Err(refusal) = checked {
         return page.enter(&form.nonce, Some(refusal));
     }

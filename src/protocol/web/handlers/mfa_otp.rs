@@ -500,6 +500,7 @@ async fn verify_login_otp(
                     user.email(),
                     code,
                     &super::required_action::email_otp_hmac_key_bytes(state),
+                    crate::identity::MailedCodeUse::SecondFactor,
                     now_ts,
                 )
                 .await

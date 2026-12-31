@@ -5,7 +5,7 @@ Hearth SHALL NOT let a person who proved only a password set up a TOTP authentic
 
 Hearth SHALL NOT ask for the code when the sign-in used a mailed link, an outside provider or a mailed code, when the same browser opened the verification link of the address during this sign-in (except when the sign-in went to an application and had no second factor to set up), when the server delivers no mail (no mail service, or `email.transport: log`), or when Hearth made up the address of the account.
 
-A wrong code SHALL count for the lock of the second factor. The code SHALL work once, and entering it SHALL count for that sign-in or session only. It SHALL NOT make a session newer, and SHALL NOT satisfy a policy that requires MFA.
+A wrong code SHALL count for the lock of the second factor. The code SHALL work once, and entering it SHALL count for that sign-in or session only. A code that was sent only to confirm the address SHALL NOT switch on e-mail codes as a second factor. It SHALL NOT make a session newer, and SHALL NOT satisfy a policy that requires MFA.
 
 #### Scenario: First sign-in with a password that an administrator set
 - **WHEN** a user without a second factor signs in with a password in a realm that requires MFA, and the server delivers mail
