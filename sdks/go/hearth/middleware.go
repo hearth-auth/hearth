@@ -21,7 +21,8 @@ type MiddlewareConfig struct {
 	// of what claims are present in the token.
 	ExpectedMode AccessTokenAuthorizationMode
 
-	// ClientID and ClientSecret are required when ExpectedMode is ModeIntrospection.
+	// ClientID and ClientSecret are required when ExpectedMode is ModeIntrospection:
+	// RequirePermission panics without them.
 	ClientID     string
 	ClientSecret string
 
@@ -115,7 +116,17 @@ func unauthorizedHandler(w http.ResponseWriter, _ *http.Request) {
 //
 // The middleware NEVER silently falls back from decision→embedded or
 // introspection→embedded based on whether `permissions` is absent in the token.
+//
+// It panics with a *ConfigurationError when ModeIntrospection has no ClientID or
+// no ClientSecret, so the mistake shows at startup and not as a 403 on every
+// request.
 func RequirePermission(c *Client, permission string, cfg MiddlewareConfig) func(http.Handler) http.Handler {
+	if cfg.ExpectedMode == ModeIntrospection && (cfg.ClientID == "" || cfg.ClientSecret == "") {
+		panic(&ConfigurationError{
+			Field:   "ClientSecret",
+			Message: "ModeIntrospection needs a ClientID and a ClientSecret",
+		})
+	}
 	extract := cfg.TokenExtractor
 	if extract == nil {
 		extract = bearerToken

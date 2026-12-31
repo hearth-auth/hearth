@@ -1,0 +1,3 @@
+# The SDK of this repository. In your own project: hearth-sdk[fastapi]
+../../sdks/python[fastapi]
+uvicorn>=0.30

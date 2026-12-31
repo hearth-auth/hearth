@@ -13,7 +13,7 @@
 #
 # Called automatically by: make sdk-smoke-local
 #
-# Prerequisites: cargo, node (≥18 for native fetch + crypto), jq, curl
+# Prerequisites: cargo, node (≥22 for native fetch + crypto), jq, curl
 
 set -euo pipefail
 
@@ -58,7 +58,7 @@ for bin in cargo node jq curl python3; do
 done
 
 NODE_MAJOR=$(node -e "process.stdout.write(process.version.split('.')[0].slice(1))")
-[[ "$NODE_MAJOR" -ge 18 ]] || die "Node.js ≥18 required for native crypto (got v${NODE_MAJOR}.x)"
+[[ "$NODE_MAJOR" -ge 22 ]] || die "Node.js ≥22 required for native crypto (got v${NODE_MAJOR}.x)"
 
 # ── 1. Build hearth ───────────────────────────────────────────────────────────
 
