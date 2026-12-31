@@ -4,8 +4,9 @@
 #   ./run.sh
 #
 # What happens:
-#   1. cargo build (release) the hearth binary.
-#   2. npm install if needed.
+#   1. cargo build (release) the hearth binary. Set HEARTH_BIN to use one that
+#      is already built.
+#   2. npm ci if needed.
 #   3. Generate a throwaway RSA keypair + self-signed cert for the fake IdP.
 #   4. Substitute the cert PEM into hearth.yaml (the rendered file lives
 #      at hearth.yaml.rendered; the template is untouched).
@@ -42,14 +43,16 @@ wait_for() {
   done
 }
 
-echo "▸ cargo build (hearth binary)"
-(cd "$REPO_ROOT" && cargo build --release --quiet --bin hearth)
+if [[ -z "${HEARTH_BIN:-}" ]]; then
+  echo "▸ cargo build (hearth binary)"
+  (cd "$REPO_ROOT" && cargo build --release --quiet --bin hearth)
 
-TARGET_DIR="$(cd "$REPO_ROOT" && \
-  cargo metadata --no-deps --format-version 1 --offline 2>/dev/null \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' \
-  2>/dev/null || echo "$REPO_ROOT/target")"
-HEARTH_BIN="$TARGET_DIR/release/hearth"
+  TARGET_DIR="$(cd "$REPO_ROOT" && \
+    cargo metadata --no-deps --format-version 1 --offline 2>/dev/null \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])' \
+    2>/dev/null || echo "$REPO_ROOT/target")"
+  HEARTH_BIN="$TARGET_DIR/release/hearth"
+fi
 if [[ ! -x "$HEARTH_BIN" ]]; then
   echo "✖ expected hearth binary at $HEARTH_BIN"
   exit 1
@@ -57,7 +60,7 @@ fi
 
 echo "▸ npm ci (exact lockfile install)"
 if [[ ! -d "$HERE/node_modules" ]]; then
-  (cd "$HERE" && npm ci --silent)
+  (cd "$HERE" && npm ci --no-audit --no-fund)
 fi
 
 echo "▸ generating fake-IdP cert"

@@ -2,7 +2,7 @@
 
 Python client for the [Hearth](https://github.com/hearth-auth/hearth) identity API.
 
-> **SDK Specification:** This SDK must conform to the [Hearth SDK Common Specification](../../openspec/specs/sdk-support-contract/spec.md).
+> **SDK Specification:** This SDK must conform to the [Hearth SDK Common Specification](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/sdk-support-contract/spec.md).
 
 ## Installation
 
@@ -10,7 +10,7 @@ Python client for the [Hearth](https://github.com/hearth-auth/hearth) identity A
 pip install hearth-sdk
 ```
 
-Needs Python 3.11 or later.
+Needs Python 3.11 or later. SDK 6.x is for Hearth server 6.x: the SDK and the server have the same major version.
 
 ## Quick start
 
@@ -33,6 +33,49 @@ The realm is given by its name — in the address as `/realms/<name>`, or in `re
 Each calls `verify_token` first and returns `False` for a token that does not
 verify.
 
+### Sign in
+
+```python
+# Login route: keep state and code_verifier in the user's session.
+login = client.begin_login("https://myapp.example.com/callback", "openid profile email")
+session["oauth_state"] = login.state
+session["code_verifier"] = login.code_verifier
+# ... redirect the browser to login.authorization_url
+
+# Callback route: `query` holds the query parameters of the request.
+state = session.pop("oauth_state", None)
+if not state or query.get("state") != state:
+    ...  # refuse the request with 400
+elif query.get("error"):
+    ...  # no sign-in: "access_denied" when the user pressed Deny
+else:
+    tokens = client.complete_login(
+        query["code"], session.pop("code_verifier"), "https://myapp.example.com/callback"
+    )
+```
+
+The client needs its `client_id`, and its `client_secret` when it has one. The
+[Python guide](https://github.com/hearth-auth/hearth/blob/main/docs/guides/sdks/python.mdx)
+shows the routes for Flask, FastAPI and Django.
+
+`begin_login` takes three more options, by name:
+
+| Option | Meaning |
+|--------|---------|
+| `organization` | ID or slug of the organization to sign in to. |
+| `prompt` | `"login"` makes the user sign in again. `"none"` shows no page. |
+| `resource` | Resource URI of the API that the access token is for. |
+
+To sign a user in to an organization, name it:
+
+```python
+login = client.begin_login("https://myapp.example.com/callback", organization="acme")
+```
+
+The tokens then carry the organization's ID as `oid`, so that `in_org` and
+`claims.organization_id()` work. Without the option they carry no `oid`. When the user is not
+a member, the callback gets `error=access_denied`.
+
 ### ID tokens
 
 The SDK does not verify ID tokens. `verify_token` accepts only access tokens: the header `typ` must be
@@ -54,7 +97,7 @@ tokens are checked against a client ID (OIDC Core). An empty `audience` raises
 
 ### DPoP-bound tokens
 
-The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verify_token` raises `TokenInvalidError`. Hearth's own endpoints check the proof.
+The SDK does not check DPoP proofs. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verify_token` raises `TokenInvalidError`. Hearth's own endpoints check the proof.
 
 A direct `introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
 
@@ -109,6 +152,11 @@ app = RequirePermissionMiddleware(
     mode="decision",
 )
 ```
+
+> **WebSocket connections are not checked.** `RequirePermissionMiddleware` checks HTTP requests
+> only, in every mode. A browser cannot send an `Authorization` header with a WebSocket. Send the
+> token in another way, for example in the first message, and call `client.verify_token` in the
+> WebSocket handler before you use the connection.
 
 Or call directly (returns `CheckPermissionResponse(allowed=False)` on any error):
 
@@ -181,11 +229,25 @@ with AdminClient("https://auth.example.com", admin_token, realm_uuid) as admin:
 | Realms (read + delete; realms live in `hearth.yaml`) | `list_realms`, `get_realm`, `delete_realm` |
 | OAuth clients (`/admin/applications`) | `create_client`, `list_clients`, `get_client`, `update_client`, `regenerate_client_secret`, `delete_client` |
 | Roles | `create_role`, `list_roles`, `get_role`, `update_role`, `delete_role` |
+| Roles of a user | `list_user_roles`, `assign_user_role`, `unassign_role` |
 | Groups | `create_group`, `list_groups`, `get_group`, `update_group`, `delete_group` |
 | Organizations | `create_organization`, `list_organizations`, `get_organization`, `update_organization`, `delete_organization` |
+| Organization members | `list_members`, `add_member`, `update_member`, `remove_member` |
+| Organization invitations | `list_invitations`, `create_invitation`, `revoke_invitation` |
 | Extra org member roles | `list_member_roles`, `add_member_role`, `remove_member_role` |
 
+`assign_user_role` gives a role in one organization when `AssignUserRoleRequest` has an `org_id`. The role must be
+made for that: `CreateRoleRequest(scope_kind="organization")` or `"any"`. The default is `realm`.
+
 A non-success status raises `HearthError` (`status_code`, `message`).
+
+## Errors
+
+Every error of the SDK is a `HearthSdkError`. An error answer of the server raises its subclass
+`HearthError`, with `status_code` and `message`. When Hearth issues no tokens because the user has pending
+actions, the call raises `RequiredActionError`, with their names in `required_actions`. A failed connection raises an `httpx` error from
+the calls that name no other error. A JWT-shaped part of an error message is replaced with
+`[redacted]`, and `repr()` of an answer leaves its tokens and secrets out.
 
 ## Troubleshooting
 
@@ -199,7 +261,7 @@ A non-success status raises `HearthError` (`status_code`, `message`).
 
 **`TokenAudienceError`** — the token's `aud` claim does not contain the expected audience (`audience`, default `"hearth"`). Set `audience` to the resource URI the token was issued for; the client ID is not the audience.
 
-See [openspec/specs/sdk-support-contract/spec.md](../../openspec/specs/sdk-support-contract/spec.md) Section 5 for the full error taxonomy.
+See [openspec/specs/sdk-support-contract/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/sdk-support-contract/spec.md) Section 5 for the full error taxonomy.
 
 ---
 
@@ -266,4 +328,4 @@ txn = httpx.post(f"{base_url}/v1/transaction-tokens", json={
 }, headers=admin).json()
 ```
 
-For the full surface (draft tracking, RFC 8693 exchange, Agent Card), see the [TypeScript SDK README](../typescript/README.md#agent-authentication-m5).
+For the full surface (draft tracking, RFC 8693 exchange, Agent Card), see the [TypeScript SDK README](https://github.com/hearth-auth/hearth/blob/main/sdks/typescript/README.md#agent-authentication-m5).

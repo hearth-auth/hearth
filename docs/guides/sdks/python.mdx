@@ -78,6 +78,8 @@ def callback():
     state = session.pop("oauth_state", None)
     if not state or request.args.get("state") != state:
         return "state mismatch", 400
+    if request.args.get("error"):  # "access_denied": the user pressed Deny
+        return "sign-in failed", 403
     tokens = client.complete_login(
         code=request.args["code"],
         code_verifier=session["code_verifier"],
@@ -116,9 +118,16 @@ def login(request: Request):
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-def callback(request: Request, code: str, state: str):
+def callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
     if not state or state != request.session.pop("oauth_state", None):
         return JSONResponse({"error": "state mismatch"}, status_code=400)
+    if error or not code:  # "access_denied": the user pressed Deny
+        return JSONResponse({"error": "sign-in failed"}, status_code=403)
     tokens = client.complete_login(
         code=code,
         code_verifier=request.session["code_verifier"],
@@ -158,6 +167,8 @@ def callback(request):
     state = request.session.pop("oauth_state", None)
     if not state or request.GET.get("state") != state:
         return JsonResponse({"error": "state mismatch"}, status=400)
+    if request.GET.get("error"):  # "access_denied": the user pressed Deny
+        return JsonResponse({"error": "sign-in failed"}, status=403)
     tokens = client.complete_login(
         code=request.GET["code"],
         code_verifier=request.session["code_verifier"],
@@ -170,6 +181,29 @@ See the [Django adapter guide](./python-django.md) for `MIDDLEWARE` wiring, `req
 
 </TabItem>
 </Tabs>
+
+Hearth can send the browser back with `error` and without a `code`, for example
+`?error=access_denied&state=...` when the user presses **Deny**. So compare `state`, then look for
+`error`, and only then exchange the code.
+
+### Sign in to an organization
+
+Name the organization, by its ID or its slug:
+
+```python
+result = client.begin_login(
+    redirect_uri="https://myapp.example.com/callback",
+    organization="acme",
+)
+```
+
+The tokens then carry the organization's ID as `oid`, so that `claims.in_org(...)` and
+`claims.organization_id()` work. Without `organization` they carry no `oid`. When the user is not a
+member, the callback gets `error=access_denied`. See
+[Sign in to an organization](../organizations.mdx#sign-in-to-an-organization).
+
+`begin_login` also takes `prompt` (`"login"` makes the user sign in again, `"none"` shows no page)
+and `resource` (the resource URI of the API that the access token is for).
 
 :::tip[Where should the access token live?]
 If your frontend is a browser SPA, consider the **Backend for Frontend (BFF)** pattern: your Python server completes the OAuth callback, stores the access and refresh tokens server-side, and issues the browser an `HttpOnly; Secure; SameSite=Strict` session cookie. The browser never receives an OAuth token directly.
@@ -378,7 +412,7 @@ See the [Django adapter guide](./python-django.md) for class-based views, option
 </TabItem>
 <TabItem value="starlette" label="Starlette (ASGI)">
 
-Use `RequirePermissionMiddleware` to protect a Starlette app. Non-HTTP connections (WebSocket, lifespan) pass through without checks.
+Use `RequirePermissionMiddleware` to protect a Starlette app. Non-HTTP connections (WebSocket, lifespan) pass through without checks: a browser cannot send an `Authorization` header with a WebSocket. Call `client.verify_token` in the WebSocket handler yourself.
 
 ```python
 from starlette.applications import Starlette
@@ -491,7 +525,7 @@ while True:
 ```python
 client.request_magic_link("user@example.com")
 # Returns None whether or not the email is registered (enumeration resistance)
-# Raises OAuthFlowError on HTTP 429
+# Raises HearthError on HTTP 429
 ```
 
 ## Admin client
@@ -508,9 +542,49 @@ with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
     admin.remove_member_role(org.id, user_id, "billing-admin")
 ```
 
+Give a user a role, for the whole realm or (with `org_id`) in one organization:
+
+```python
+from hearth import AdminClient, AssignUserRoleRequest
+
+with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
+    made = admin.assign_user_role(user_id, AssignUserRoleRequest(role_id=role_id))
+    assignments = admin.list_user_roles(user_id)  # direct ones, not through a group
+    admin.unassign_role(made.id)
+```
+
+Only a role that was made with `scope_kind="organization"` or `"any"` (in `CreateRoleRequest`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 `list_organizations`, `get_organization`, `update_organization` and
 `delete_organization` complete the set; users, applications, roles, groups and
-realms keep their methods. Organization membership itself has no REST route.
+realms keep their methods.
+
+Members and invitations of an organization:
+
+```python
+from hearth import (
+    AddMemberRequest,
+    AdminClient,
+    CreateInvitationRequest,
+    UpdateMemberRequest,
+)
+
+with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
+    # At once, without an email. The role is owner, admin or member.
+    admin.add_member(org_id, AddMemberRequest(user_id=user_id, role="member"))
+    admin.update_member(org_id, user_id, UpdateMemberRequest(role="admin"))
+    members = admin.list_members(org_id, limit=50).items
+    admin.remove_member(org_id, user_id)  # 409 for the last owner
+
+    # Hearth sends the link by email and never returns it
+    invitation = admin.create_invitation(
+        org_id, CreateInvitationRequest(email="bob@example.com", role="member")
+    )
+    admin.revoke_invitation(org_id, invitation.id)
+```
+
+`list_invitations` lists the invitations.
 
 `AdminClient` is a thin layer over the client in `hearth.generated.admin`,
 generated from `docs/api/openapi.json` by `openapi-python-client`
@@ -533,9 +607,12 @@ runners, and fails when an SDK gives a different answer.
 | `TokenAudienceError` | `aud` does not contain the configured `audience` (default `hearth`) |
 | `DiscoveryError` | OIDC discovery unreachable |
 | `JWKSFetchError` | JWKS endpoint unreachable |
-| `OAuthFlowError` | OAuth endpoint error (client credentials, device flow, magic link) |
+| `HearthError` | Error answer of Hearth, with `status_code` and `message` (login, client credentials, device flow, magic link, admin calls) |
+| `RequiredActionError` | Hearth issues no tokens until the user has done the actions in `required_actions`, for example `VERIFY_EMAIL` |
 | `AuthorizationModeMismatchError` | Server echoed a mode different from configured |
 | `IntrospectionError` | Introspection endpoint error |
+
+All of them are a `HearthSdkError`, so one `except HearthSdkError` catches them.
 
 ## Next steps
 

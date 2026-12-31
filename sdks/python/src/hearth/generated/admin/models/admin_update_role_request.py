@@ -8,6 +8,9 @@ from attrs import field as _attrs_field
 
 from ..types import UNSET, Unset
 
+from ..models.admin_update_role_request_scope_kind import (
+    AdminUpdateRoleRequestScopeKind,
+)
 from ..types import UNSET, Unset
 from typing import cast
 from uuid import UUID
@@ -25,12 +28,15 @@ class AdminUpdateRoleRequest:
         description (None | str | Unset): null clears the description.
         permissions (list[str] | Unset):
         parent_roles (list[UUID] | Unset):
+        scope_kind (AdminUpdateRoleRequestScopeKind | Unset): Where the role can be assigned: in the whole realm, in an
+            organization, or both. An assignment that was made before stays.
     """
 
     name: str | Unset = UNSET
     description: None | str | Unset = UNSET
     permissions: list[str] | Unset = UNSET
     parent_roles: list[UUID] | Unset = UNSET
+    scope_kind: AdminUpdateRoleRequestScopeKind | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -53,6 +59,10 @@ class AdminUpdateRoleRequest:
                 parent_roles_item = str(parent_roles_item_data)
                 parent_roles.append(parent_roles_item)
 
+        scope_kind: str | Unset = UNSET
+        if not isinstance(self.scope_kind, Unset):
+            scope_kind = self.scope_kind.value
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -64,6 +74,8 @@ class AdminUpdateRoleRequest:
             field_dict["permissions"] = permissions
         if parent_roles is not UNSET:
             field_dict["parent_roles"] = parent_roles
+        if scope_kind is not UNSET:
+            field_dict["scope_kind"] = scope_kind
 
         return field_dict
 
@@ -92,11 +104,19 @@ class AdminUpdateRoleRequest:
 
                 parent_roles.append(parent_roles_item)
 
+        _scope_kind = d.pop("scope_kind", UNSET)
+        scope_kind: AdminUpdateRoleRequestScopeKind | Unset
+        if isinstance(_scope_kind, Unset):
+            scope_kind = UNSET
+        else:
+            scope_kind = AdminUpdateRoleRequestScopeKind(_scope_kind)
+
         admin_update_role_request = cls(
             name=name,
             description=description,
             permissions=permissions,
             parent_roles=parent_roles,
+            scope_kind=scope_kind,
         )
 
         admin_update_role_request.additional_properties = d

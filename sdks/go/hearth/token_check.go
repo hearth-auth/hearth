@@ -101,15 +101,19 @@ func RefusalResponse(err error) (status int, challenge string) {
 }
 
 // withLiveRBAC returns a copy of the claims whose roles, permissions and
-// groups are the ones the introspection endpoint resolved now.
+// groups are the ones the introspection endpoint resolved now. Its answer has no
+// organization groups, so there are none.
 func (c *Claims) withLiveRBAC(live *IntrospectResponse) *Claims {
 	out := *c
 	out.roles, out.permissions, out.groups = live.Roles, live.Permissions, live.Groups
+	out.orgGroups = nil
 	out.raw = make(map[string]json.RawMessage, len(c.raw))
 	for k, v := range c.raw {
 		out.raw[k] = v
 	}
-	for k, v := range map[string][]string{"roles": live.Roles, "permissions": live.Permissions, "groups": live.Groups} {
+	for k, v := range map[string][]string{
+		"roles": live.Roles, "permissions": live.Permissions, "groups": live.Groups, "org_groups": nil,
+	} {
 		// Append to an empty slice so that a missing list reads [], not null.
 		out.raw[k], _ = json.Marshal(append([]string{}, v...))
 	}

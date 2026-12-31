@@ -1,6 +1,10 @@
 use super::{deliver_password_email, Arc, Flash, RealmId, UpdateUserRequest, UserStatus, WebState};
 use crate::core::UserId;
+use crate::protocol::web::admin::realms::{csv_append_field, record_export};
 use crate::protocol::web::auth::UiSession;
+use crate::protocol::web::handlers_common::server_error;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 
 const FAILURES_SHOWN: usize = 5;
 
@@ -121,4 +125,53 @@ pub(super) fn assign_role(
         }
     }
     outcome.message("Gave the role to", user_ids.len())
+}
+
+pub(super) fn export(
+    state: &WebState,
+    session: &UiSession,
+    realm_id: &RealmId,
+    user_ids: &[UserId],
+) -> Response {
+    let mut csv = "email,name,status\n".to_string();
+    for uid in user_ids {
+        match state.identity.get_user(realm_id, uid) {
+            Ok(Some(user)) => {
+                csv_append_field(&mut csv, &no_formula(user.email()));
+                csv.push(',');
+                csv_append_field(&mut csv, &no_formula(user.display_name()));
+                csv.push(',');
+                csv.push_str(match user.status() {
+                    UserStatus::Active => "active",
+                    UserStatus::Disabled => "disabled",
+                    UserStatus::PendingVerification => "pending_verification",
+                });
+                csv.push('\n');
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "user export failed");
+                return server_error();
+            }
+        }
+    }
+    record_export(state, session, realm_id, "users");
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"users.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
+}
+
+fn no_formula(value: &str) -> std::borrow::Cow<'_, str> {
+    if value.starts_with(['=', '+', '-', '@']) {
+        return format!("'{value}").into();
+    }
+    value.into()
 }

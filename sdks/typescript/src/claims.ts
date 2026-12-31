@@ -30,6 +30,12 @@ interface RawPayload {
   [key: string]: unknown;
 }
 
+// A signed claim can still have the wrong JSON type; it then counts as absent.
+const text = (claim: unknown): string | undefined =>
+  typeof claim === "string" ? claim : undefined;
+const date = (claim: unknown): Date | null =>
+  typeof claim === "number" ? new Date(claim * 1000) : null;
+
 /**
  * Typed accessor for a decoded JWT's claims.
  *
@@ -56,6 +62,7 @@ export class Claims {
     } catch (err) {
       throw new TokenInvalidError(
         `Failed to decode JWT: ${err instanceof Error ? err.message : String(err)}`,
+        err,
       );
     }
   }
@@ -65,8 +72,15 @@ export class Claims {
    *
    * @throws {TokenExpiredError} if exp is in the past.
    * @throws {TokenNotYetValidError} if nbf is in the future.
+   * @throws {TokenInvalidError} if exp or nbf is not a number.
    */
   assertValid(clockSkewSeconds = 0): void {
+    for (const name of ["exp", "nbf"] as const) {
+      const claim: unknown = this.payload[name];
+      if (claim !== undefined && typeof claim !== "number") {
+        throw new TokenInvalidError(`the ${name} claim is not a number`);
+      }
+    }
     const now = Math.floor(Date.now() / 1000);
     const exp = this.payload.exp;
     if (exp !== undefined && now > exp + clockSkewSeconds) {
@@ -80,46 +94,44 @@ export class Claims {
 
   /** The `sub` (subject) claim — identifies the principal that is the subject of the JWT. */
   subject(): string {
-    return this.payload.sub ?? "";
+    return text(this.payload.sub) ?? "";
   }
 
   /** The `iss` (issuer) claim — identifies the principal that issued the JWT. */
   issuer(): string {
-    return this.payload.iss ?? "";
+    return text(this.payload.iss) ?? "";
   }
 
   /** The `aud` (audiences) claim — normalized to an array. */
   audiences(): string[] {
     const aud = this.payload.aud;
-    if (!aud) return [];
-    return Array.isArray(aud) ? aud : [aud];
+    const list: unknown[] = Array.isArray(aud) ? aud : [aud];
+    return list.filter((name): name is string => typeof name === "string" && name !== "");
   }
 
   /** The `exp` (expiry) claim as a Date, or null if absent. */
   expiry(): Date | null {
-    return this.payload.exp !== undefined ? new Date(this.payload.exp * 1000) : null;
+    return date(this.payload.exp);
   }
 
   /** The `iat` (issuedAt) claim as a Date, or null if absent. */
   issuedAt(): Date | null {
-    return this.payload.iat !== undefined ? new Date(this.payload.iat * 1000) : null;
+    return date(this.payload.iat);
   }
 
   /** The `nbf` (not before) claim as a Date, or null if absent. */
   notBefore(): Date | null {
-    return this.payload.nbf !== undefined ? new Date(this.payload.nbf * 1000) : null;
+    return date(this.payload.nbf);
   }
 
   /** The `jti` (JWT ID) claim, or null if absent. */
   jwtID(): string | null {
-    return this.payload.jti ?? null;
+    return text(this.payload.jti) ?? null;
   }
 
   /** The `scope` claim split into individual scopes. */
   scopes(): string[] {
-    const scope = this.payload.scope;
-    if (!scope) return [];
-    return scope.split(/\s+/).filter(Boolean);
+    return this.scope().split(/\s+/).filter(Boolean);
   }
 
   /** Returns true iff the token contains the given scope. */
@@ -141,7 +153,7 @@ export class Claims {
 
   /** The raw `scope` claim (space-delimited string), or empty string if absent. */
   scope(): string {
-    return this.payload.scope ?? "";
+    return text(this.payload.scope) ?? "";
   }
 
   /** Returns true iff the token's `groups` claim contains the given group. */
@@ -157,12 +169,12 @@ export class Claims {
 
   /** The `token_type` claim (`"access"`, `"refresh"`, `"required_action"`), or empty string. */
   tokenType(): string {
-    return this.payload.token_type ?? "";
+    return text(this.payload.token_type) ?? "";
   }
 
   /** The `oid` (organization ID) claim, or `undefined` if absent. */
   organizationId(): string | undefined {
-    return this.payload.oid;
+    return text(this.payload.oid);
   }
 
   /** The `org_groups` claim (Keycloak-style org-scoped group paths), or empty array. */

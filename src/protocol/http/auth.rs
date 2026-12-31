@@ -344,7 +344,7 @@ pub(crate) fn check_export_rate_limit(
 pub(crate) fn emit_export_watermark(
     state: &AppState,
     realm_id: &RealmId,
-    user_id: &UserId,
+    actor: &str,
     export_type: &str,
     realm_slug: Option<&str>,
     export_id: &str,
@@ -360,7 +360,7 @@ pub(crate) fn emit_export_watermark(
         state.audit.as_ref(),
         &crate::audit::CreateAuditEvent {
             realm_id: realm_id.clone(),
-            actor: user_id.as_uuid().to_string(),
+            actor: actor.to_string(),
             action: crate::audit::AuditAction::RealmExportWatermarked,
             resource_type: "export".to_string(),
             resource_id: export_id.to_string(),
@@ -482,10 +482,12 @@ pub(crate) fn identity_error_to_response(
     }
 
     let error_code = crate::protocol::error_codes::for_identity_error(err);
-    (
-        status,
-        Json(serde_json::json!({"error": message, "error_code": error_code})),
-    )
+    let mut body = serde_json::json!({"error": message, "error_code": error_code});
+    if let IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } = err
+    {
+        body["error_description"] = serde_json::json!(reason);
+    }
+    (status, Json(body))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -857,6 +859,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         | RbacError::InvalidRoleName { .. }
         | RbacError::InvalidGroupSlug { .. }
         | RbacError::AdminRoleNeedsRealmScope { .. }
+        | RbacError::RoleScopeKind { .. }
         | RbacError::NotAMemberOfTheOrganization => (StatusCode::BAD_REQUEST, "invalid_request"),
         RbacError::CycleDetected { .. } => (StatusCode::BAD_REQUEST, "cycle_detected"),
         RbacError::DepthExceeded { .. }
@@ -864,6 +867,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         | RbacError::TokenSizeExceeded { .. } => {
             (StatusCode::PAYLOAD_TOO_LARGE, "resource_exhausted")
         }
+        RbacError::BuiltInRole { .. } => (StatusCode::CONFLICT, "built_in_role"),
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
         RbacError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),

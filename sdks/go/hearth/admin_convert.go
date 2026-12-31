@@ -124,6 +124,7 @@ func roleFrom(r admin.AdminRole) Role {
 		Description: deref(r.Description),
 		Permissions: r.Permissions,
 		ParentRoles: uuidStrings(r.ParentRoles),
+		ScopeKind:   string(r.ScopeKind),
 		CreatedAt:   r.CreatedAt,
 		UpdatedAt:   r.UpdatedAt,
 	}

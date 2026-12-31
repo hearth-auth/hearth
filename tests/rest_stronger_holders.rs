@@ -114,6 +114,7 @@ impl Fixture {
             permissions: (0..permissions)
                 .map(|n| Permission::new(format!("{name}.p{n}")).expect("permission"))
                 .collect(),
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         self.h
@@ -316,6 +317,7 @@ async fn a_role_edit_is_checked_for_every_holder_or_refused() {
     let child = CreateRoleRequest {
         name: "child".into(),
         parent_roles: vec![edited.clone()],
+        scope_kind: hearth::rbac::RoleScopeKind::Any,
         ..CreateRoleRequest::default()
     };
     rbac.create_role(&f.realm, &child).expect("child role");

@@ -1,8 +1,8 @@
 # Hearth PHP SDK
 
-> **Not supported.** This code gets no releases and no fixes, security fixes included. Do not use it.
+> **Not supported.** This code gets no releases and no fixes, security fixes included. Do not use it: use an OpenID Connect library for PHP. It is not on Packagist.
 
-Official PHP SDK for [Hearth](https://github.com/hearth-auth/hearth) — a single-binary OIDC identity provider with claims-based RBAC.
+Unsupported PHP client code for [Hearth](https://github.com/hearth-auth/hearth) — a single-binary OIDC identity provider with claims-based RBAC.
 
 **PHP ≥ 8.2 · Laravel 10/11/12 · PSR-7/15/18**
 
@@ -32,27 +32,11 @@ Official PHP SDK for [Hearth](https://github.com/hearth-auth/hearth) — a singl
 
 ## Installation
 
-> **Known gap — there is no tagged release on Packagist.** Re-checked 2026-09-21:
-> `hearth-auth/php-sdk` is registered on Packagist but exposes only the `dev-main` branch — the
-> tagged-version list is empty and total downloads are zero. `composer require
-> hearth-auth/php-sdk:^1.0` therefore fails with "could not find a version matching `^1.0`".
-> Until a tag is published, install from the branch or from source:
->
-> ```bash
-> composer require hearth-auth/php-sdk:dev-main
-> ```
->
-> `dev-main` tracks the default branch and carries no stability guarantee; pin the commit with
-> `composer.lock` if you use it. The command below is the intended install path once a release
-> is tagged.
+There is no package to install. To work on the code, use it from this repository:
 
 ```bash
-composer require hearth-auth/php-sdk:^1.0
+cd sdks/php && composer install
 ```
-
-| SDK version | Minimum PHP | Minimum Hearth server |
-|-------------|-------------|----------------------|
-| 1.0.x       | 8.2         | 1.0.0                |
 
 For Laravel, also install the framework adapter dependencies (if not already present):
 

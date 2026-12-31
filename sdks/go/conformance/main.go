@@ -26,12 +26,13 @@ type caseConfig struct {
 }
 
 type testCase struct {
-	ID     string     `json:"id"`
-	Kind   string     `json:"kind"`
-	Token  string     `json:"token"`
-	Config caseConfig `json:"config"`
-	Scope  string     `json:"scope"`
-	Claims []string   `json:"claims"`
+	ID         string     `json:"id"`
+	Kind       string     `json:"kind"`
+	Token      string     `json:"token"`
+	Config     caseConfig `json:"config"`
+	Scope      string     `json:"scope"`
+	Permission string     `json:"permission"`
+	Claims     []string   `json:"claims"`
 }
 
 type caseFile struct {
@@ -39,10 +40,11 @@ type caseFile struct {
 }
 
 type result struct {
-	ID      string         `json:"id"`
-	Outcome string         `json:"outcome"`
-	Claims  map[string]any `json:"claims,omitempty"`
-	Error   string         `json:"error,omitempty"`
+	ID            string         `json:"id"`
+	Outcome       string         `json:"outcome"`
+	Claims        map[string]any `json:"claims,omitzero"`
+	HasPermission []bool         `json:"has_permission,omitempty"`
+	Error         string         `json:"error,omitempty"`
 }
 
 func main() {
@@ -101,9 +103,20 @@ func run(c testCase) result {
 	}
 	claims, err := client.VerifyToken(ctx, token, audience...)
 	if err != nil {
-		return failure(c.ID, err)
+		out := failure(c.ID, err)
+		if c.Permission != "" {
+			out.HasPermission = []bool{client.HasPermission(ctx, token, c.Permission)}
+		}
+		return out
 	}
-	return result{ID: c.ID, Outcome: "ok", Claims: pick(claims, c.Claims)}
+	out := result{ID: c.ID, Outcome: "ok", Claims: pick(claims, c.Claims)}
+	if c.Permission != "" {
+		out.HasPermission = []bool{
+			claims.HasPermission(c.Permission),
+			client.HasPermission(ctx, token, c.Permission),
+		}
+	}
+	return out
 }
 
 // pick reads the requested claims through the public Claims API.
