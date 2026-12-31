@@ -202,3 +202,43 @@ vulnerabilities:
       - "docs-site/package-lock.json"
     statement: "domutils via cheerio in Docusaurus build tooling; reads only repo pages; fix only in 4.1.0, which cheerio does not accept yet."
     expired_at: 2027-02-01
+  - id: CVE-2026-162103
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162104
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162106
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162107
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162109
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162110
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162111
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01
+  - id: CVE-2026-162112
+    paths:
+      - "docs-site/package-lock.json"
+    statement: "html-minifier-terser in Docusaurus build tooling; minifies only pages from this repository; no fixed release."
+    expired_at: 2027-02-01

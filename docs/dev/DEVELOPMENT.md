@@ -193,7 +193,7 @@ Releases are automatic. Do not tag by hand.
   entries of that release under `## [X.Y.Z] — date`, pins the README install docs, and sets the
   `Cargo.toml`, `Cargo.lock` and `Chart.yaml` versions. Its title cuts no release. A later release
   replaces an unmerged release PR.
-- If a build job of `release.yml` fails or gets no machine (macOS machines are scarce), the tag has
+- If a build or start job of `release.yml` fails or gets no machine (macOS machines are scarce), the tag has
   published packages but no downloads and no release PR. When the run has ended, restart its failed
   jobs: `gh run rerun <run id> --failed`.
 - `release/next` starts from the current `main`. Only the entries that were under
