@@ -41,7 +41,7 @@ using `xml-crypto` + `node-forge` to sign and verify SAML XML.
 ## Prerequisites
 
 - Rust toolchain (for `cargo build --release`).
-- Node.js 20+.
+- Node.js 22+.
 - `python3` (used by `run.sh` to parse `cargo metadata` output).
 
 Set `HEARTH_BIN` to use a Hearth binary that you already have, for example a

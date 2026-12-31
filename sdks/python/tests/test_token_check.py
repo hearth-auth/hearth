@@ -214,6 +214,17 @@ def test_introspection_mode_reads_the_live_permissions(run, hearth):
 
 @every_adapter
 @pytest.mark.parametrize(
+    "creds", [{}, {"client_id": "api"}, {"client_secret": "s3cret"}]
+)
+def test_introspection_mode_without_credentials_is_refused(run, creds):
+    client = HearthClient(BASE, "acme", **creds)
+    with pytest.raises(ConfigurationError) as refused:
+        run(client, token(), mode="introspection")
+    assert refused.value.field == "client_secret"
+
+
+@every_adapter
+@pytest.mark.parametrize(
     ("answer", "status"),
     [({"active": False}, 401), ({"active": "true"}, 403), ({"mode": None}, 403)],
 )

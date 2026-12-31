@@ -197,10 +197,15 @@ jobs:
               - 'openspec/specs/sdk-support-contract/spec.md'
               - '.github/workflows/ci.yml'
               # sdk-smoke gates on this filter: its own workflow file and the
-              # two quickstart examples it runs must re-run it when edited.
+              # examples it runs must re-run it when edited.
               - '.github/workflows/sdk-smoke.yml'
               - 'examples/typescript-nextjs/**'
               - 'examples/go-gin/**'
+              - 'examples/go-echo/**'
+              - 'examples/python-*/**'
+              - 'examples/typescript-express/**'
+              - 'examples/typescript-fastify/**'
+              - 'scripts/api-examples-smoke.sh'
             # Gates the proto-freshness job. Audit §4.8#8: generated SDK types
             # could drift from proto/ past the PR gate, because the only
             # freshness check lived in `quality` — gated on the `rust` filter,

@@ -31,7 +31,7 @@ Thirteen numbered scenarios run in order:
 ## Prerequisites
 
 - Rust toolchain (for `cargo build`) — the script builds `hearth` in release mode on first run.
-- Node.js 18 or later. No `npm install` is required: the demo uses the built-in `fetch` global and has zero runtime dependencies.
+- Node.js 22 or later. No `npm install` is required: the demo uses the built-in `fetch` global and has zero runtime dependencies.
 - `curl` on `PATH` (used by `run.sh` to wait for Hearth's `/health` endpoint).
 
 ## Run it
@@ -89,7 +89,7 @@ Left out on purpose:
 | File | Purpose |
 |---|---|
 | `run.sh` | Builds Hearth, wipes data, starts the server, runs the demo, tears down. |
-| `demo.mjs` | The 13-scenario SCIM walkthrough. Plain Node 18+ `fetch`; no deps. |
+| `demo.mjs` | The 13-scenario SCIM walkthrough. Plain Node 22+ `fetch`; no deps. |
 | `hearth.yaml` | Minimal server config: HTTP 8422, ephemeral data dir, dev-friendly logging. |
 | `package.json` | `type: module`, `scripts.start`, zero runtime dependencies. |
 | `.gitignore` | Keeps `data/`, logs, and pidfiles out of version control. |

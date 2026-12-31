@@ -56,7 +56,7 @@ You'll run three processes:
 ## Prerequisites
 
 - Rust toolchain (to build Hearth from source).
-- Node.js 20.20 or later (for both Node sub-projects).
+- Node.js 22 or later (for both Node sub-projects).
 - Three free local ports: **8420** (Hearth), **9090** (upstream IdP),
   **3000** (client).
 - An https tunnel for port 9090 — [`cloudflared`](https://developers.cloudflare.com/cloudflare-tunnel/)
