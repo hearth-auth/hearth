@@ -14,6 +14,7 @@ use crate::identity::tokens::{issued_client_id, Audience, TokenClaims};
 use crate::identity::MfaProof;
 use crate::storage::Precondition;
 
+use super::id_token_keys::IdTokenSigner;
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
@@ -190,6 +191,15 @@ impl EmbeddedIdentityEngine {
         poll_guard: std::sync::MutexGuard<'_, ()>,
     ) -> Result<OidcTokenResponse, IdentityError> {
         Self::require_dpop_for_bound_client(Some(polling_client), dpop_jkt)?;
+        if !polling_client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
+            return Err(IdentityError::UnsupportedGrantType);
+        }
+        self.check_grant_mfa_policy(realm_id, user_id, Some(client_id), stored.mfa_proof)?;
+        let id_token_signer = self.id_token_signer(
+            realm_id,
+            Some(polling_client),
+            self.get_or_load_realm_signing_key(realm_id)?,
+        )?;
 
         if !self.claim_single_use(
             realm_id,
@@ -200,50 +210,6 @@ impl EmbeddedIdentityEngine {
         }
         drop(poll_guard);
 
-        self.device_token_response(realm_id, client_id, dpop_jkt, stored, code_row, user_id)
-    }
-
-    fn spend_device_code(
-        &self,
-        realm_id: &RealmId,
-        user_code: &str,
-        code_row: Precondition,
-        session_id: &SessionId,
-    ) -> Result<(), IdentityError> {
-        let spent = [code_row.key.clone(), keys::encode_user_code(user_code)];
-        let written = self.write_if(realm_id, &[code_row], &[], &spent);
-        if !matches!(written, Ok(true)) {
-            tracing::info!(realm_id = %realm_id, "device code not spent; its session is ended");
-            self.end_refused_session(realm_id, session_id);
-        }
-        if written? {
-            Ok(())
-        } else {
-            Err(IdentityError::DeviceCodeExpired)
-        }
-    }
-
-    fn device_token_response(
-        &self,
-        realm_id: &RealmId,
-        client_id: &ClientId,
-        dpop_jkt: Option<&str>,
-        stored: &StoredDeviceCode,
-        code_row: Precondition,
-        user_id: &UserId,
-    ) -> Result<OidcTokenResponse, IdentityError> {
-        let device_client = self
-            .get_client(realm_id, client_id)?
-            .ok_or(IdentityError::InvalidClient)?;
-        if !device_client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
-            return Err(IdentityError::UnsupportedGrantType);
-        }
-        let id_token_signer = self.id_token_signer(
-            realm_id,
-            Some(&device_client),
-            self.get_or_load_realm_signing_key(realm_id)?,
-        )?;
-
         let session = self.create_derived_session(
             realm_id,
             user_id,
@@ -253,6 +219,49 @@ impl EmbeddedIdentityEngine {
             stored.approved_in.as_ref(),
             stored.browser_address.clone(),
         )?;
+        let answer = self.device_token_response(
+            realm_id,
+            polling_client,
+            dpop_jkt,
+            stored,
+            code_row,
+            user_id,
+            session.id(),
+            &id_token_signer,
+        );
+        if answer.is_err() {
+            tracing::info!(realm_id = %realm_id, "device grant refused; its session is ended");
+            self.end_refused_session(realm_id, session.id());
+        }
+        answer
+    }
+
+    fn spend_device_code(
+        &self,
+        realm_id: &RealmId,
+        user_code: &str,
+        code_row: Precondition,
+    ) -> Result<(), IdentityError> {
+        let spent = [code_row.key.clone(), keys::encode_user_code(user_code)];
+        if self.write_if(realm_id, &[code_row], &[], &spent)? {
+            Ok(())
+        } else {
+            Err(IdentityError::DeviceCodeExpired)
+        }
+    }
+
+    fn device_token_response(
+        &self,
+        realm_id: &RealmId,
+        device_client: &OAuthClient,
+        dpop_jkt: Option<&str>,
+        stored: &StoredDeviceCode,
+        code_row: Precondition,
+        user_id: &UserId,
+        session_id: &SessionId,
+        id_token_signer: &IdTokenSigner,
+    ) -> Result<OidcTokenResponse, IdentityError> {
+        let client_id = device_client.client_id();
         let ctx = super::TokenIssuanceContext {
             client_id: Some(client_id.clone()),
             granted_scopes: super::scope_grant::scope_list(stored.scope.as_deref())
@@ -263,8 +272,8 @@ impl EmbeddedIdentityEngine {
             resource: stored.resource.clone(),
             ..Default::default()
         };
-        let token_pair = self.issue_tokens_with_context(realm_id, user_id, session.id(), &ctx)?;
-        self.spend_device_code(realm_id, &stored.user_code, code_row, session.id())?;
+        let token_pair = self.issue_tokens_with_context(realm_id, user_id, session_id, &ctx)?;
+        self.spend_device_code(realm_id, &stored.user_code, code_row)?;
         let access_claims =
             crate::identity::tokens::decode_claims_unverified(token_pair.access_token())?;
 
@@ -275,7 +284,7 @@ impl EmbeddedIdentityEngine {
         let (roles, groups, permissions, mut custom) = self.apply_claim_profile(
             realm_id,
             &user,
-            &device_client,
+            device_client,
             &resolved,
             &resolved.granted_scopes.iter().cloned().collect(),
             None,
@@ -431,6 +440,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
 
         Ok(crate::identity::oidc::DeviceAuthorizationResponse {
             device_code,
+            verification_uri_complete: format!("{device_page}?user_code={user_code}"),
             user_code,
             verification_uri: device_page,
             expires_in,

@@ -265,7 +265,12 @@ fn a_retiring_key_read_before_an_emergency_rotation_is_not_kept() {
 
     let reader = {
         let (engine, realm) = (Arc::clone(&engine), realm.clone());
-        std::thread::spawn(move || engine.get_or_load_realm_retiring_keys(&realm).len())
+        std::thread::spawn(move || {
+            engine
+                .get_or_load_realm_retiring_keys(&realm)
+                .expect("keys")
+                .len()
+        })
     };
     gate.wait_reached();
     engine
@@ -275,7 +280,10 @@ fn a_retiring_key_read_before_an_emergency_rotation_is_not_kept() {
 
     assert_eq!(reader.join().expect("reader"), 1, "the reader saw the key");
     assert_eq!(
-        engine.get_or_load_realm_retiring_keys(&realm).len(),
+        engine
+            .get_or_load_realm_retiring_keys(&realm)
+            .expect("keys")
+            .len(),
         0,
         "a key that an emergency rotation ended must not come back from the cache"
     );

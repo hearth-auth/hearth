@@ -791,6 +791,7 @@ fn assertion(env: &Env, key: &SigningKey, client_id: &ClientId) -> String {
         exp: now + 60,
         jti: Some(uuid::Uuid::new_v4().to_string()),
         iat: Some(now),
+        nbf: None,
     })
     .expect("sign assertion")
 }

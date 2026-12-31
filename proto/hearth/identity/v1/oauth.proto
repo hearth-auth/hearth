@@ -198,6 +198,9 @@ message DeviceAuthorizationResponse {
   string verification_uri = 3;
   int64 expires_in = 4;
   int64 interval = 5;
+  // `verification_uri` with the `user_code` in its query, for a link or a QR
+  // code. The user still confirms the sign-in on the page.
+  string verification_uri_complete = 6;
 }
 
 // Request to revoke an OAuth 2.0 token (RFC 7009).

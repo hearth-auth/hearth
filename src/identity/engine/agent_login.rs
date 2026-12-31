@@ -234,6 +234,7 @@ impl EmbeddedIdentityEngine {
                     resource: None,
                     mode: ScopeMode::Request,
                     narrowed: false,
+                    user_follows: false,
                     tool_groups: &ToolGroupMap::default(),
                 },
             );

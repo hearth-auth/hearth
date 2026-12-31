@@ -92,7 +92,7 @@ impl EmbeddedIdentityEngine {
             Ok(claims) => Ok((claims, false)),
             Err(active_err) => {
                 let now_secs = self.clock.now().as_unix_secs();
-                let retiring = self.get_or_load_realm_retiring_keys(realm_id);
+                let retiring = self.get_or_load_realm_retiring_keys(realm_id)?;
                 for entry in retiring.iter() {
                     if entry.deadline_secs <= now_secs {
                         continue;

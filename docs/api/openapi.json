@@ -17276,6 +17276,10 @@
           "interval": {
             "type": "integer",
             "format": "int64"
+          },
+          "verification_uri_complete": {
+            "type": "string",
+            "description": "`verification_uri` with the `user_code` in its query, for a link or a QR\ncode. The user still confirms the sign-in on the page."
           }
         },
         "description": "Response from a device authorization request (RFC 8628 s3.2)."
@@ -19018,6 +19022,18 @@
           },
           "backchannel_logout_session_supported": {
             "type": "boolean"
+          },
+          "frontchannel_logout_supported": {
+            "type": "boolean"
+          },
+          "frontchannel_logout_session_supported": {
+            "type": "boolean"
+          },
+          "prompt_values_supported": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           },
           "request_parameter_supported": {
             "type": "boolean"

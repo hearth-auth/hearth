@@ -1278,6 +1278,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     exp: now + 60,
                     jti: Some(uuid::Uuid::new_v4().to_string()),
                     iat: Some(now),
+                    nbf: None,
                 })
                 .expect("sign assertion");
             (
@@ -1327,8 +1328,13 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                 .request_magic_link(&fx.realm, fx.user.email())
                 .expect("mint magic link");
             (
-                None,
-                serde_json::json!({ "grant_type": grant, "token": minted.token() }),
+                Some(fx.app_id()),
+                serde_json::json!({
+                    "grant_type": grant,
+                    "token": minted.token(),
+                    "client_id": app,
+                    "client_secret": CLIENT_SECRET,
+                }),
             )
         }
         other => panic!("no token driver for grant {other}"),

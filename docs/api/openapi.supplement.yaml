@@ -3996,6 +3996,9 @@ components:
         authorization_response_iss_parameter_supported: {type: boolean}
         backchannel_logout_supported: {type: boolean}
         backchannel_logout_session_supported: {type: boolean}
+        frontchannel_logout_supported: {type: boolean}
+        frontchannel_logout_session_supported: {type: boolean}
+        prompt_values_supported: {type: array, items: {type: string}}
         request_parameter_supported: {type: boolean}
         request_uri_parameter_supported: {type: boolean}
         client_id_metadata_document_supported: {type: boolean}

@@ -47,6 +47,9 @@ impl EmbeddedIdentityEngine {
                 "private_key_jwt".to_string(),
             ],
             code_challenge_methods_supported: vec!["S256".to_string()],
+            prompt_values_supported: ["none", "login", "consent", "select_account"]
+                .map(str::to_string)
+                .to_vec(),
             grant_types_supported: vec![
                 "authorization_code".to_string(),
                 "refresh_token".to_string(),
@@ -73,11 +76,12 @@ impl EmbeddedIdentityEngine {
             token_endpoint_auth_signing_alg_values_supported: client_assertion_algs(),
             revocation_endpoint_auth_signing_alg_values_supported: client_assertion_algs(),
             introspection_endpoint_auth_signing_alg_values_supported: client_assertion_algs(),
-            resource_indicators_supported: true,
             authorization_response_iss_parameter_supported: true,
             end_session_endpoint: Some(format!("{issuer}/end_session")),
             backchannel_logout_supported: true,
             backchannel_logout_session_supported: true,
+            frontchannel_logout_supported: true,
+            frontchannel_logout_session_supported: true,
             pushed_authorization_request_endpoint: Some(format!("{issuer}/as/par")),
             dpop_signing_alg_values_supported: vec!["ES256".to_string(), "EdDSA".to_string()],
             request_object_signing_alg_values_supported: vec![

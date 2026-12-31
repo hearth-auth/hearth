@@ -184,6 +184,7 @@ fn par_with_jar(client_id: hearth::core::ClientId, jar_jwt: String) -> PushedAut
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     }
 }
 

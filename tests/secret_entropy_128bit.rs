@@ -146,6 +146,7 @@ fn par_request_uri_carries_128_bits() {
                     prompt: None,
                     max_age: None,
                     id_token_hint: None,
+                    login_hint: None,
                 },
             )
             .expect("push_authorization_request");
@@ -172,6 +173,7 @@ fn consent_ticket_carries_128_bits() {
             .put_pending_authorization(
                 &realm,
                 &PendingAuthorizationRequest {
+                    scope_narrowed: false,
                     dpop_jkt: None,
                     organization: None,
                     realm_id: realm.clone(),
