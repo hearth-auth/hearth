@@ -174,8 +174,8 @@ kill -HUP $(pidof hearth)
 > guaranteed to be verified. Hearth enforces this at the federation layer: the `/user.email`
 > field is only accepted as the federated email when it also appears as a verified entry in
 > the user's `/user/emails` list. Unverified addresses are discarded, not marked verified.
-> Do not use `link_existing_accounts: auto` with a GitHub-only realm; use `confirm`
-> (the default) or `disabled`.
+> Still keep `link_existing_accounts: confirm` (the default) or `disabled`: with `auto`, a
+> taken-over GitHub account opens the Hearth account with the same address.
 
 ---
 
@@ -638,14 +638,14 @@ any address from pre-creating — and keeping a way into — an account on someo
 > attaches the upstream identity to whatever local account already holds that email address,
 > with no local re-authentication. The security of every local account in the realm therefore
 > rests entirely on the upstream IdP verifying email addresses. If any connector can assert an
-> address it has not verified — GitHub does **not** verify its public profile email, and a
+> address it has not verified — a
 > generic `type: oidc` IdP can be configured to send `email_verified: true` for anything — an
 > attacker registers upstream with a victim's address and signs straight into the victim's
 > existing Hearth account, inheriting its roles, groups and permissions without ever knowing
 > the victim's password. A compromised upstream account gives the same access. The setting is
 > realm-wide, so a single low-trust connector weakens every account in the realm. Only use
 > `auto` when: (1) the upstream IdP verifies email addresses, and (2) your realm federates to
-> exactly one IdP. Google verifies email; GitHub does **not** by default.
+> exactly one IdP. Google and GitHub verify email addresses.
 
 > **Keycloak equivalent:** Keycloak's **First Broker Login** authentication flow with the
 > "Detect Existing Account" and "Confirm Link Existing Account" steps maps to Hearth's

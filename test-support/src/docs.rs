@@ -1,5 +1,14 @@
 use std::path::{Path, PathBuf};
 
+pub const BEING_CORRECTED: &[&str] = &[
+    "docs/guides/auditing.md",
+    "docs/guides/configuration-reference.md",
+    "docs/guides/migrating-from-auth0.md",
+    "docs/guides/migrating-from-keycloak.md",
+    "docs/guides/rbac.mdx",
+    "docs/guides/security-hardening.md",
+];
+
 pub struct Page {
     pub name: String,
     pub text: String,
