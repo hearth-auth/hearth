@@ -428,7 +428,7 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_storage_writes_shed_total` | counter | — | Single-node storage writes refused (`503`/`Retry-After`) because `storage.max_writes_in_flight` writes were already in progress |
 | `hearth_config_not_applied` | gauge | — | `1` while a part of `hearth.yaml` could not be applied, else `0`. Alert on it: such a server is ready and serves |
 | `hearth_cluster_settings_differ` | gauge | — | Cluster mode: how many settings of this node's `hearth.yaml` differ from the other nodes. See the [clustering guide](./clustering.md#settings-that-every-node-must-share) |
-| `hearth_cluster_has_leader` | gauge | — | Cluster mode: `1` while this node leads the cluster, or heard from its leader in the last 3 s. The seven gauges from here on are updated every 250 ms and are absent on a single node |
+| `hearth_cluster_has_leader` | gauge | — | Cluster mode: `1` while this node leads the cluster, or heard from its leader in the last 3 s. The seven gauges from here on are updated every 250 ms, or about every 2 s without a leader, and are absent on a single node |
 | `hearth_cluster_is_leader` | gauge | — | `1` while this node leads the cluster and a majority of the voters answers it. The sum over all nodes should be `1` |
 | `hearth_cluster_term` | gauge | — | The Raft term of this node. It rises with each election |
 | `hearth_cluster_last_log_index` | gauge | — | Index of the newest entry in this node's Raft log |

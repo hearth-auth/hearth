@@ -61,6 +61,10 @@ impl Elections {
         &self.peers
     }
 
+    pub(super) fn acks(&self) -> &PeerAcks {
+        &self.acks
+    }
+
     pub(super) fn stepping_down(&self) -> &watch::Sender<bool> {
         &self.stepping_down
     }

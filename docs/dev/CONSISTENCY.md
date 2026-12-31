@@ -250,6 +250,9 @@ Evidence:
   `replication_lag` or `installing_snapshot`. The threshold may not be below 1250 ms, so a
   healthy follower stays in contact between heartbeats, also when one answer is lost. No read uses
   `ensure_linearizable` or a read index: R2 is bounded staleness, not linearizability.
+  One exception: a voter that the leader asks to take over does not wait for its own lease. With
+  five voters, a leader that asks two of them, and within one heartbeat loses both and a third,
+  can keep the last follower in contact for up to 2 s longer than the threshold.
 - **R2 contact dating (#957).** Each answer to an `AppendEntries` carries a `FollowerStamp`:
   the follower's read-gate clock when it answered, and a random epoch of the follower process.
   Each leader peer client keeps the stamp of its latest answer and echoes it in every request

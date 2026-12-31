@@ -15,6 +15,7 @@ struct NodeStore {
     shared: Arc<EmbeddedStorageEngine>,
     in_contact: AtomicBool,
     takes_writes: AtomicBool,
+    loses_the_next_answer: AtomicBool,
 }
 
 impl NodeStore {
@@ -86,7 +87,11 @@ impl StorageEngine for NodeStore {
         deletes: &[Vec<u8>],
     ) -> Result<bool, StorageError> {
         self.takes_a_write()?;
-        self.shared.write_batch_if(realm, conditions, puts, deletes)
+        let written = self
+            .shared
+            .write_batch_if(realm, conditions, puts, deletes)?;
+        Self::check(&(!self.loses_the_next_answer.swap(false, Ordering::SeqCst)).into())?;
+        Ok(written)
     }
 
     fn list_realms(&self) -> Result<Vec<RealmId>, StorageError> {
@@ -152,6 +157,7 @@ impl Cluster {
             shared: Arc::clone(&self.shared),
             in_contact: in_contact.into(),
             takes_writes: true.into(),
+            loses_the_next_answer: false.into(),
         });
         let engine = Arc::new(EmbeddedWebhookEngine::new(
             Arc::clone(&store) as Arc<dyn StorageEngine>,
@@ -247,8 +253,8 @@ async fn a_node_that_starts_leaves_the_deliveries_of_a_running_node_to_it() {
 async fn the_leader_takes_over_the_deliveries_of_a_node_that_is_gone() {
     let cluster = Cluster::new();
     cluster.waiting(3);
-    let follower = cluster.start(1, false, true);
-    let _leader = cluster.start(2, true, true);
+    let _follower = cluster.start(1, false, true);
+    let leader = cluster.start(2, false, true);
     tokio::time::sleep(EVERY_RETRY_IS_OVER).await;
     assert_eq!(
         cluster.attempts(),
@@ -259,9 +265,43 @@ async fn the_leader_takes_over_the_deliveries_of_a_node_that_is_gone() {
     cluster
         .clock
         .advance((TAKE_OVER_AFTER_SECS + 1) * 1_000_000);
-    follower.leads.store(false, Ordering::SeqCst);
+    tokio::time::sleep(EVERY_RETRY_IS_OVER).await;
+    assert_eq!(cluster.attempts(), [0_u32; 0], "only a leader takes over");
+
+    leader.leads.store(true, Ordering::SeqCst);
     tokio::time::sleep(EVERY_RETRY_IS_OVER).await;
     assert_eq!(cluster.attempts(), [2, 3, 4, 5]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_delivery_whose_first_save_has_no_answer_is_sent_once() {
+    let cluster = Cluster::new();
+    let node = cluster.start(1, false, true);
+    node.store
+        .loses_the_next_answer
+        .store(true, Ordering::SeqCst);
+    node.events.send(cluster.event()).expect("dispatcher runs");
+    tokio::time::sleep(EVERY_RETRY_IS_OVER).await;
+    assert_eq!(cluster.attempts(), [1, 2, 3, 4, 5]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_owner_that_is_late_asks_for_its_delivery_before_it_sends() {
+    let cluster = Cluster::new();
+    let owner = cluster.start(1, false, true);
+    owner.events.send(cluster.event()).expect("dispatcher runs");
+    cluster.wait_for_attempts(1).await;
+
+    cluster.clock.advance((RENEW_AFTER_SECS + 60) * 1_000_000);
+    let waiting = cluster.engine.list_pending().expect("list").rows;
+    let taken = PendingDelivery {
+        owner: Some(2),
+        ..waiting[0].clone()
+    };
+    let claimed = cluster.engine.claim_pending(&waiting[0], &taken);
+    assert!(claimed.expect("claim"));
+    tokio::time::sleep(EVERY_RETRY_IS_OVER).await;
+    assert_eq!(cluster.attempts(), [1], "it is not sent a second time");
 }
 
 #[tokio::test(start_paused = true)]

@@ -397,7 +397,7 @@ A delivery is considered successful when your endpoint returns a **2xx** status 
 
 Hearth stores a delivery until it succeeds or its last attempt fails, so a restart does not lose it: attempts that are due go out when the server is back. A receiver can get the same event twice, for example when Hearth stops right after a delivery. Use the event `id` to recognise a repeat. Each attempt uses the webhook's current URL and secret. A pending delivery is dropped if its webhook is deleted or disabled, or its realm removed, before the next attempt.
 
-In a [cluster](./clustering.md), one node sends each delivery: the node that recorded the event. When that node is gone, the leader takes over its deliveries three minutes after they were due. An event waits up to five minutes for a cluster that cannot take writes.
+In a [cluster](./clustering.md), one node sends each delivery: the node that recorded the event. When that node is gone, the leader takes over its deliveries three to four minutes after they were due. The same happens when that node is cut off for so long; a delivery that it had just sent can then arrive twice. An event waits up to five minutes for a cluster that cannot take writes. A single server also stores a delivery before it sends it, and tries for up to five minutes when it cannot.
 
 **Your endpoint must respond within the HTTP client timeout.** Return `200 OK` immediately and process the event asynchronously to avoid timeouts causing spurious retries.
 

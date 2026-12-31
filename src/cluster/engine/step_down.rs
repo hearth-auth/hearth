@@ -1,15 +1,19 @@
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::time::{Duration, Instant};
 
 use openraft::{RaftMetrics, ServerState};
 use tokio::sync::watch;
 use tracing::{debug, info, warn};
 
+use super::elections::Elections;
 use super::{ClusterEngine, ClusterError};
 use crate::cluster::types::{HearthNode, HearthRaftConfig};
 
 const STEP_DOWN_WAIT: Duration = Duration::from_secs(20);
 
-const ROUND: Duration = Duration::from_millis(300);
+const FIRST_ROUND: Duration = Duration::from_millis(300);
+
+const FIRST_CANDIDATE_TRIES: u32 = 2;
 
 const HAND_OVER_CALL: Duration = Duration::from_secs(1);
 
@@ -21,7 +25,7 @@ struct SteppingDown<'a>(&'a watch::Sender<bool>);
 
 impl<'a> SteppingDown<'a> {
     fn begin(flag: &'a watch::Sender<bool>) -> Option<Self> {
-        (!flag.send_replace(true)).then_some(Self(flag))
+        (!flag.send_replace(true)).then(|| Self(flag))
     }
 }
 
@@ -70,7 +74,7 @@ impl ClusterEngine {
         }
         let _stepping_down = SteppingDown::begin(elections.stepping_down())
             .ok_or(ClusterError::StepDownInProgress)?;
-        tokio::time::timeout(wait, self.hand_over(raft, elections.peers()))
+        tokio::time::timeout(wait, self.hand_over(raft, elections))
             .await
             .unwrap_or_else(|_| {
                 Err(ClusterError::Raft(format!(
@@ -85,25 +89,50 @@ impl ClusterEngine {
     async fn hand_over(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
-        peers: &crate::cluster::network::NodeInfoClient,
+        elections: &Elections,
     ) -> Result<u64, ClusterError> {
         let mut reports = raft.metrics();
-        let mut chosen = Vec::new();
+        let mut waits = false;
+        let mut asked = BTreeSet::new();
+        let mut candidates: VecDeque<(u64, String)> = VecDeque::new();
+        let mut tries = 0;
+        let mut max_tries = FIRST_CANDIDATE_TRIES;
+        let mut round = FIRST_ROUND;
         loop {
             let report = reports.borrow_and_update().clone();
-            let leads = report.state == ServerState::Leader;
             if let Some(leader) = report.current_leader.filter(|l| *l != report.id) {
                 return Ok(leader);
             }
-            if leads {
-                chosen = successors(&report);
-            }
-            for (voter, addr) in &chosen {
-                if let Err(e) = peers.take_leadership(*voter, addr, HAND_OVER_CALL).await {
-                    debug!(voter = *voter, error = %e, "a voter did not take the leadership");
+            let led = report.state == ServerState::Leader;
+            let needed = helpers_needed(&report);
+            if led {
+                let others = other_voters(&report, &elections.acks().latest(&report.vote));
+                let able = caught_up(&report, &others);
+                waits = able.len() < needed;
+                if !waits {
+                    let released = release_leases(elections, &able, needed, &mut asked).await;
+                    let rest = others.iter().filter(|other| !released.contains(other));
+                    candidates = released.iter().chain(rest).cloned().collect();
+                    tries = 1;
+                    let _ = raft.trigger().heartbeat().await;
+                }
+            } else {
+                if tries == max_tries && !candidates.is_empty() {
+                    candidates.rotate_left(1);
+                    tries = 0;
+                    max_tries += 1;
+                }
+                for _ in 0..candidates.len() {
+                    let (voter, addr) = &candidates[0];
+                    if ask_to_take_over(elections, *voter, addr).await {
+                        tries += 1;
+                        break;
+                    }
+                    candidates.rotate_left(1);
+                    tries = 0;
                 }
             }
-            let next_leader = async {
+            let can_go_on = async {
                 loop {
                     if reports.changed().await.is_err() {
                         return Err(ClusterError::Raft(
@@ -112,13 +141,19 @@ impl ClusterEngine {
                     }
                     let report = reports.borrow_and_update();
                     let replaced = report.current_leader.is_some_and(|l| l != report.id);
-                    if replaced || (chosen.is_empty() && !successors(&report).is_empty()) {
+                    let deposed = led && report.state != ServerState::Leader;
+                    let now_enough = || {
+                        let others = other_voters(&report, &BTreeMap::new());
+                        caught_up(&report, &others).len() >= needed
+                    };
+                    if replaced || deposed || (waits && now_enough()) {
                         return Ok(());
                     }
                 }
             };
-            if let Ok(ended) = tokio::time::timeout(ROUND, next_leader).await {
-                ended?;
+            match tokio::time::timeout(round, can_go_on).await {
+                Ok(ended) => ended?,
+                Err(_) => round *= 2,
             }
         }
     }
@@ -146,6 +181,9 @@ impl ClusterEngine {
             return Err("this node was removed from the cluster and does not campaign".to_string());
         }
         let known = raft.metrics().borrow().current_leader;
+        if known.is_some() && known == self.self_node_id {
+            return Ok(());
+        }
         if known.is_some_and(|known| known != leader) {
             return Err("the sender is not the leader this node knows".to_string());
         }
@@ -157,24 +195,69 @@ impl ClusterEngine {
     }
 }
 
-fn successors(report: &RaftMetrics<u64, HearthNode>) -> Vec<(u64, String)> {
+async fn release_leases(
+    elections: &Elections,
+    able: &[(u64, String)],
+    needed: usize,
+    asked: &mut BTreeSet<u64>,
+) -> Vec<(u64, String)> {
+    if able.iter().all(|(voter, _)| asked.contains(voter)) {
+        asked.clear();
+    }
+    let mut released = Vec::new();
+    for (voter, addr) in able {
+        if released.len() < needed
+            && asked.insert(*voter)
+            && ask_to_take_over(elections, *voter, addr).await
+        {
+            released.push((*voter, addr.clone()));
+        }
+    }
+    released.sort_unstable_by(|a, b| b.cmp(a));
+    released
+}
+
+async fn ask_to_take_over(elections: &Elections, voter: u64, addr: &str) -> bool {
+    let asked = elections
+        .peers()
+        .take_leadership(voter, addr, HAND_OVER_CALL)
+        .await;
+    asked
+        .inspect_err(|e| debug!(voter, error = %e, "a voter did not take the leadership"))
+        .is_ok()
+}
+
+fn helpers_needed(report: &RaftMetrics<u64, HearthNode>) -> usize {
+    report.membership_config.membership().voter_ids().count() / 2
+}
+
+fn other_voters(
+    report: &RaftMetrics<u64, HearthNode>,
+    acks: &BTreeMap<u64, Instant>,
+) -> Vec<(u64, String)> {
     let membership = report.membership_config.membership();
+    let mut others: Vec<_> = membership
+        .voter_ids()
+        .filter(|voter| *voter != report.id)
+        .filter_map(|voter| Some((voter, membership.get_node(&voter)?.addr.clone())))
+        .collect();
+    others.sort_by_key(|(voter, _)| std::cmp::Reverse(acks.get(voter).copied()));
+    others
+}
+
+fn caught_up(
+    report: &RaftMetrics<u64, HearthNode>,
+    voters: &[(u64, String)],
+) -> Vec<(u64, String)> {
     let Some(replicated) = report.replication.as_ref() else {
         return Vec::new();
     };
-    let voters: Vec<u64> = membership.voter_ids().collect();
-    let mut caught_up: Vec<_> = voters
-        .iter()
-        .filter(|voter| **voter != report.id)
-        .filter(|voter| {
-            let matched = replicated.get(voter).copied().flatten();
-            matched.map(|log| log.index) == report.last_log_index
-        })
-        .filter_map(|voter| Some((*voter, membership.get_node(voter)?.addr.clone())))
-        .collect();
-    let with_this_node_a_quorum = voters.len() / 2;
-    let surplus = caught_up.len().checked_sub(with_this_node_a_quorum);
-    caught_up.split_off(surplus.unwrap_or(caught_up.len()))
+    let holds_all = |voter: &u64| {
+        let matched = replicated.get(voter).copied().flatten();
+        matched.map(|log| log.index) == report.last_log_index
+    };
+    let able = voters.iter().filter(|(voter, _)| holds_all(voter));
+    able.cloned().collect()
 }
 
 pub(super) fn send_first_heartbeats(raft: openraft::Raft<HearthRaftConfig>) {

@@ -203,7 +203,7 @@ impl AppState {
     #[must_use]
     pub fn with_cluster(mut self, engine: Arc<ClusterEngine>) -> Self {
         engine.set_membership_auditor(Arc::new(
-            crate::protocol::cluster_admin::ClusterMemberAudit::new(Arc::clone(&self.audit)),
+            crate::protocol::cluster_admin::ClusterMemberAudit::new(&self.audit),
         ));
         self.cluster = Some(engine);
         self

@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use cluster_fixture::{blocking, realm, wait_converged, wait_ready, ThreeNodes};
 use hearth::cluster::membership_plan::{NotReady, Refusal};
-use hearth::cluster::{ClusterEngine, ClusterError, MembershipChange};
+use hearth::cluster::{ClusterEngine, ClusterError, IncomingRpcDispatch, MembershipChange};
 use hearth::config::PeerConfig;
 use hearth::core::RealmId;
 
@@ -845,6 +845,11 @@ async fn a_removed_node_that_keeps_running_stays_inert_across_a_restart() {
     let engine = Arc::clone(&cluster.node(removed).cluster);
     wait_removed(&engine, removed).await;
     let term = engine.raft_metrics().unwrap().current_term;
+    let asked = IncomingRpcDispatch::take_leadership(engine.as_ref(), cluster.leader().id).await;
+    assert_eq!(
+        asked,
+        Err("this node was removed from the cluster and does not campaign".to_string())
+    );
     assert_inert(&engine, removed, term).await;
     drop(engine);
 

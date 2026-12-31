@@ -10,7 +10,9 @@ use hearth::audit::{
 use hearth::cluster::{AuditChainWriter, ClusterEngine};
 use hearth::core::{AuditEventId, Clock, RealmId, SystemClock, Timestamp};
 use hearth::identity::audit_prune::prune_all_realms;
-use hearth::identity::{EmbeddedIdentityEngine, IdentityConfig};
+use hearth::identity::{EmbeddedIdentityEngine, IdentityConfig, IdentityEngine};
+use hearth::protocol::http::AppState;
+use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{Precondition, RetryClass, RowWrite, StorageError};
 use hearth_test_support::cluster_fixture::{
     applied, blocking, realm, wait_converged, wait_for_leader, Node, ThreeNodes,
@@ -390,6 +392,25 @@ async fn the_audit_log_does_not_keep_its_cluster_alive() {
         .iter()
         .map(|node| Arc::downgrade(&node.cluster))
         .collect();
+    for (node, audit) in cluster.nodes.iter().zip(&audits) {
+        let (audit, storage) = (Arc::clone(audit), Arc::clone(&node.storage));
+        let cluster = Arc::clone(&node.cluster);
+        blocking(move || {
+            let audit = audit as Arc<dyn AuditEngine>;
+            let clock = Arc::new(SystemClock);
+            let identity = EmbeddedIdentityEngine::new(
+                Arc::clone(&storage),
+                clock.clone(),
+                IdentityConfig::default(),
+                Arc::clone(&audit),
+            )
+            .expect("identity");
+            let rbac = Arc::new(EmbeddedRbacEngine::new(storage, clock.clone()));
+            let identity = Arc::new(identity) as Arc<dyn IdentityEngine>;
+            drop(AppState::new(identity, rbac, audit, clock).with_cluster(cluster));
+        })
+        .await;
+    }
     for node in &cluster.nodes {
         node.cluster.shutdown().await;
     }

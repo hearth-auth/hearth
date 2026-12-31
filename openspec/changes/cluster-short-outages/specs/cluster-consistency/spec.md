@@ -29,7 +29,7 @@ When a cluster node that is the leader receives a shutdown signal, it SHALL hand
 - **AND** the process exits within `operational.shutdown_timeout_secs`
 
 ### Requirement: One node sends each webhook delivery
-In a cluster, the node that records an event SHALL send its webhook deliveries. Another node SHALL NOT send a delivery while its owner works on it. When the owner is gone, the leader SHALL take over its deliveries. A receiver MAY get an event twice when a node stops between the request and the record of its result.
+In a cluster, the node that records an event SHALL send its webhook deliveries. Another node SHALL NOT send a delivery while its owner works on it. When the owner is gone, the leader SHALL take over its deliveries. A receiver MAY get an event twice when a node stops, or is cut off for more than three minutes, between the request and the record of its result.
 
 #### Scenario: Nodes restart while a delivery waits
 - **WHEN** a delivery waits for its next attempt

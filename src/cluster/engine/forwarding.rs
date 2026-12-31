@@ -103,8 +103,13 @@ impl ClusterEngine {
                     leader_addr: self.current_leader_addr(),
                 });
             };
-            let term = raft.metrics().borrow().current_term;
-            let known = named.take().or(hint).map(|node| Leadership { node, term });
+            let known = {
+                let report = raft.metrics();
+                let report = report.borrow();
+                let term = report.current_term;
+                let named = named.take().map(|node| Leadership { node, term });
+                named.or_else(|| Leadership::in_report(&report).filter(|l| Some(l.node) == hint))
+            };
             let leadership = match known.filter(|known| Some(*known) != refused_by) {
                 Some(leadership) => leadership,
                 None => self.await_leader(raft, refused_by, deadline).await?,
@@ -222,6 +227,9 @@ impl ClusterEngine {
         ends_access: bool,
         place: PlaceInFlight<'_>,
     ) -> Result<ClientWriteResponse<HearthRaftConfig>, LocalProposal> {
+        if self.is_stepping_down() {
+            return Err(LocalProposal::NotLeader(None));
+        }
         let leads = raft.metrics().borrow().current_leader == self.self_node_id;
         if leads && !ends_access && cmd.stores_data() {
             self.inner

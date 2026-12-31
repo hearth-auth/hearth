@@ -78,3 +78,34 @@ impl Metrics {
         gauges.silent_voters.set(gauge_value(state.silent_voters));
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_gauge_shows_its_own_part_of_the_state() {
+        crate::metrics::metrics().set_cluster_state(&ClusterState {
+            leads: false,
+            has_leader: true,
+            term: 11,
+            last_log_index: 12,
+            applied_index: 13,
+            voters: 14,
+            silent_voters: 15,
+        });
+        let page = crate::metrics::metrics().render();
+        for (gauge, value) in [
+            ("is_leader", 0),
+            ("has_leader", 1),
+            ("term", 11),
+            ("last_log_index", 12),
+            ("applied_index", 13),
+            ("voters", 14),
+            ("silent_voters", 15),
+        ] {
+            let line = format!("\nhearth_cluster_{gauge} {value}\n");
+            assert!(page.contains(&line), "{line} in {page}");
+        }
+    }
+}

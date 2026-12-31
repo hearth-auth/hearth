@@ -17,7 +17,7 @@ The check decides only when a node may campaign. The vote itself, and with it th
 
 ### 2. A hand-over that does not wait for a timeout
 
-The stepping-down leader takes no new proposals, so its log stops growing. It keeps its heartbeats, so the followers keep their lease and serve reads. Every 300 ms it asks voters that hold its whole log to campaign. A follower with a valid lease refuses a vote for another node, so the leader asks as many followers as a quorum needs beside itself, in ascending order of their IDs. Votes are ordered by term and node ID, so the last one wins against the ones before it.
+The stepping-down leader takes no new proposals, so its log stops growing. It keeps its heartbeats, so the followers keep their lease and serve reads. It asks voters that hold its whole log to campaign, the one that answered it last first. A follower with a valid lease refuses a vote for another node, so the leader asks as many followers as a quorum needs beside itself. Their higher term ends the leadership, and so the leader's own lease. Then it asks only one of them again, the one with the highest ID: that node now gets the votes of the others and of the old leader. Votes of one term are ordered by node ID, so when one of them has won already, it is this one, and a leader ignores the call. Two nodes that campaign in turn would undo each other, and the cluster would wait for the 3 s lease. When nobody leads after 300 ms, it asks the next one, also a voter that it did not ask before, and waits twice as long each time. The first candidate gets two tries and each later one gets one more than the one before it: each try of the others can have raised the term once, and a candidate learns that only from a lost election. While it still leads itself, it starts again with voters that it has not asked. Changes of the membership are refused during a hand-over.
 
 The new leader sends five heartbeats in its first 250 ms, so that the others get in contact with it before their read gate closes.
 
@@ -33,5 +33,7 @@ A delivery stays at-least-once: a node that dies between the request and the wri
 
 ## Risks
 
-- A network that lets a node reach the leader but not the majority, or the other way round, delays an election until the answers agree. The follower rule above asks for a fresh quorum acknowledgement for this reason: a leader without a quorum holds nobody back.
+- A network that lets a node reach the leader but not the majority, or the other way round, delays an election until the answers agree. A follower that the leader cannot reach, while it reaches the others itself, stays out of contact and answers `503` until the network is whole; the others go on. The follower rule above asks for a fresh quorum acknowledgement for this reason: a leader without a quorum holds nobody back.
+- A follower that is asked to take over does not wait for its own lease. With five voters, a leader that asks two of them, and loses both and a third within one heartbeat, can tell the last follower for up to 2 s longer than R2 says that it is in contact.
+- A dead voter that is asked costs nothing or the 1 s limit of the call, and the next voter is asked. A voter that accepts and dies then costs one round more.
 - An event is lost when its node dies before the row is stored. The audit event itself is not.

@@ -241,11 +241,9 @@ impl Dispatcher {
             };
             let this = self.clone();
             tokio::spawn(async move {
-                let saved = super::off_thread::save_pending(&this.engine, pending.clone()).await;
-                if let Err(e) = &saved {
-                    error!("failed to store a webhook delivery; a restart would lose it: {e}");
-                }
-                let stored = saved.is_ok().then(|| pending.clone());
+                let save = || super::off_thread::save_pending(&this.engine, pending.clone());
+                let saved = until_ok("store a webhook delivery", save).await;
+                let stored = saved.map(|()| pending.clone());
                 this.deliver_with_retry(pending, stored, in_flight).await;
             });
         }

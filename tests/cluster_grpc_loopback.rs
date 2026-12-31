@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use hearth::audit::{AuditAction, AuditEngine, CreateAuditEvent, EmbeddedAuditEngine};
-use hearth::cluster::membership_plan::MembershipRequest;
+use hearth::cluster::membership_plan::{MembershipRequest, Refusal};
 use hearth::cluster::{
     serve, AuditChainWriter, ClusterEngine, ClusterError, ClusterStorageAdapter, FollowerStamp,
     HearthNode, HearthRaftConfig, IncomingRpcDispatch, PeerFaults,
@@ -1096,6 +1096,14 @@ async fn a_second_step_down_is_refused_while_the_first_one_runs() {
         matches!(second, Err(ClusterError::StepDownInProgress)),
         "{second:?}"
     );
+    let removed = engine.remove(cluster.peers_of(leader)[0]).await;
+    assert!(
+        matches!(
+            removed,
+            Err(ClusterError::MembershipRefused(Refusal::Unavailable))
+        ),
+        "{removed:?}"
+    );
 
     cluster.heal_all();
     let new_leader = first.as_mut().await.expect("the first step-down goes on");
@@ -1210,12 +1218,12 @@ async fn a_write_that_waits_for_an_election_goes_to_the_leader_that_is_elected_a
     let addr = cluster.node_address(leader);
     let as_the_cut_off =
         tokio::sync::Mutex::new(peer_client(&cluster, cut_off, cut_off, leader, &addr).await);
-    let last_log = cluster
-        .engine_for(leader)
-        .raft_metrics()
-        .and_then(|m| m.last_applied);
     poll::eventually(Duration::from_secs(10), async || {
         use openraft::network::{RPCOption, RaftNetwork};
+        let last_log = cluster
+            .engine_for(leader)
+            .raft_metrics()
+            .and_then(|m| m.last_applied);
         let vote = openraft::Vote::new(term + 1, cut_off);
         let request = openraft::raft::VoteRequest::new(vote, last_log);
         let answer = as_the_cut_off
@@ -1334,4 +1342,122 @@ async fn a_step_down_of_three_nodes_keeps_reads_and_soon_takes_writes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_step_down_of_five_nodes_keeps_reads_and_soon_takes_writes() {
     a_step_down_is_short(5).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_leader_a_node_knows_can_ask_it_to_take_over() {
+    let (cluster, leader) = gated_cluster(3).await;
+    let peers = cluster.peers_of(leader);
+    let (asked, asking) = (peers[0], peers[1]);
+    let term = cluster.current_term(leader);
+
+    let refused =
+        IncomingRpcDispatch::take_leadership(cluster.engine_for(asked).as_ref(), asking).await;
+    assert_eq!(
+        refused,
+        Err("the sender is not the leader this node knows".to_string())
+    );
+    let leads =
+        IncomingRpcDispatch::take_leadership(cluster.engine_for(leader).as_ref(), asking).await;
+    assert_eq!(leads, Ok(()), "it leads already, so it has nothing to do");
+    poll::throughout(Duration::from_secs(1), async || {
+        for node in [leader, asked, asking] {
+            let metrics = cluster
+                .engine_for(node)
+                .raft_metrics()
+                .ok_or("no metrics")?;
+            if metrics.current_term != term || metrics.current_leader != Some(leader) {
+                return Err(format!("node {node} saw an election: {metrics:?}"));
+            }
+        }
+        Ok(())
+    })
+    .await;
+
+    let taken =
+        IncomingRpcDispatch::take_leadership(cluster.engine_for(asked).as_ref(), leader).await;
+    assert_eq!(taken, Ok(()), "the leader itself may ask");
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_hands_over_to_the_live_follower_and_not_to_a_dead_one() {
+    let (cluster, leader) = gated_cluster(3).await;
+    let peers = cluster.peers_of(leader);
+    let (live, dead) = (peers[0].min(peers[1]), peers[0].max(peers[1]));
+    poll::eventually(Duration::from_secs(10), async || {
+        let report = cluster.engine_for(leader).raft_metrics().ok_or("metrics")?;
+        let copied = report.replication.unwrap_or_default();
+        let caught_up = |node| copied.get(node).copied().flatten().map(|log| log.index);
+        if peers
+            .iter()
+            .all(|node| caught_up(node) == report.last_log_index)
+        {
+            Ok(())
+        } else {
+            Err(format!("{copied:?}"))
+        }
+    })
+    .await;
+    for other in [leader, live] {
+        cluster.partition(dead, other);
+    }
+
+    for round in 0..2 {
+        let asked = Instant::now();
+        let from = cluster.leader_excluding(dead).expect("a leader");
+        let taken = cluster.engine_for(from).transfer_leadership().await;
+        let took = asked.elapsed();
+        let to = if from == leader { live } else { leader };
+        assert_eq!(taken.expect("the live node takes over"), to);
+        assert!(took < Duration::from_secs(4), "round {round} took {took:?}");
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_asks_another_follower_when_the_first_one_wins_no_votes() {
+    let (cluster, _) = gated_cluster(3).await;
+    for round in 0..4 {
+        let from = poll::eventually(Duration::from_secs(20), async || {
+            let leader = cluster.leader_excluding(0).ok_or("no leader")?;
+            let known = cluster.engines.iter().filter_map(|e| e.raft_metrics());
+            let known: Vec<_> = known.map(|m| m.current_leader).collect();
+            if known.iter().all(|k| *k == Some(leader)) {
+                Ok(leader)
+            } else {
+                Err(format!("{known:?}"))
+            }
+        })
+        .await;
+        let peers = cluster.peers_of(from);
+        let mute = peers[round % 2];
+        for other in cluster.peers_of(mute) {
+            cluster.faults[cluster.pos_of(mute)].isolate(other);
+        }
+        let asked = Instant::now();
+        let taken = cluster.engine_for(from).transfer_leadership().await;
+        let took = asked.elapsed();
+        assert_eq!(taken.expect("the other one"), peers[(round + 1) % 2]);
+        assert!(took < Duration::from_secs(3), "round {round} took {took:?}");
+        cluster.heal_all();
+    }
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_leader_that_stops_without_a_successor_stops_in_time() {
+    let (cluster, leader) = gated_cluster(3).await;
+    for other in cluster.peers_of(leader) {
+        cluster.partition(leader, other);
+    }
+    let asked = Instant::now();
+    let stops = cluster.engine_for(leader);
+    stops.step_down_before_stop(Duration::from_secs(2)).await;
+    assert!(
+        asked.elapsed() < Duration::from_secs(4),
+        "{:?}",
+        asked.elapsed()
+    );
+    cluster.shutdown();
 }

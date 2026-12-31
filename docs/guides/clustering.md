@@ -909,7 +909,7 @@ curl -s --cacert /etc/hearth/certs/https-ca.crt https://10.0.0.1:8420/admin/clus
 
 `role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map. `peers_drift` is `true` when this node's `cluster.peers` names other voters than its Raft membership (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)). `settings_not_ready` and `settings_differ` name the settings that differ from the other nodes (see [Settings that every node must share](#settings-that-every-node-must-share)).
 
-**Watch the cluster on `/metrics`.** Each node exports its own view, updated every 250 ms:
+**Watch the cluster on `/metrics`.** Each node exports its own view, updated every 250 ms, or about every 2 s while it has no leader:
 
 | Metric | Alert when |
 |---|---|
