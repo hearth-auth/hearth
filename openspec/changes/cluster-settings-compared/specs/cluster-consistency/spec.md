@@ -5,7 +5,7 @@ A cluster node SHALL compare its settings with the other nodes when it starts, w
 
 A node SHALL answer `503` on `/readyz` with the reason `config_differs` and the name of the setting when its issuer differs, or when it and the other side cannot both check the passwords that the other one stores. The value of the majority of the voters is the right one. Without a majority it is the value of the leader. A voter that does not answer keeps the values that it had when it answered last. A node SHALL NOT be ready before it compared its values, and a node that has not sent its values yet does not count as one that answered. The process SHALL keep running. When all nodes have the same values, every node SHALL be ready.
 
-Every other setting, except the ones that belong to a node, SHALL be named in the log and in `/admin/cluster/status` when it differs from the leader's file. The node SHALL stay ready.
+Every other setting SHALL be named in the log and in `/admin/cluster/status` when it differs from the leader's file, except the settings that belong to a node, the key-encryption key, and `realms`, `auth` and `email.branding` (see "Only the leader applies hearth.yaml"). The node SHALL stay ready.
 
 #### Scenario: The issuer changes on one node after the other
 - **WHEN** the first of three nodes restarts with a new issuer

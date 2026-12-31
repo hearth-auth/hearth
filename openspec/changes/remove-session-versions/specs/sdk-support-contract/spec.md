@@ -1,13 +1,32 @@
 ## MODIFIED Requirements
 
+### Requirement: Admin client entry point
+Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken, realmID)`, which reuses the client's base URL, realm and HTTP client. `AdminClient` takes:
+
+| Parameter | Type | Required | Meaning |
+|---|---|---|---|
+| `base_url` | string | Yes | Root URL of the Hearth instance, no trailing slash |
+| `realm_id` | string | Yes | ID of the realm to administer |
+| `access_token` | string | Yes | A valid access token whose subject holds the `admin` role in the target realm |
+
+`AdminClient` SHALL NOT perform OIDC discovery, and SHALL NOT manage the token lifecycle; the caller obtains and refreshes the admin token, typically through a confidential client's `client_credentials` grant. Every request SHALL send `Authorization: Bearer {access_token}` and `X-Realm-ID: {realm_id}`.
+
+#### Scenario: Headers on every admin call
+- **WHEN** an application lists users through `AdminClient`
+- **THEN** the request carries `Authorization: Bearer {access_token}` and `X-Realm-ID: {realm_id}`, and the SDK fetched no discovery document
+
+#### Scenario: Go admin client from the client
+- **WHEN** a Go application calls `Client.Admin(accessToken, realmID)`
+- **THEN** it gets an `AdminClient` that sends that token and the client's realm on every call
+
 ### Requirement: SDK client configuration
 Every SDK SHALL expose one primary entry point, configured as below.
 
 | SDK | Entry point | Configuration | Checked at construction |
 |---|---|---|---|
-| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode` | `ConfigurationError` when `issuerUrl` is missing or is not a valid URL |
-| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)` | nothing |
-| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0)` | the parameters listed | nothing |
+| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL or is not secure, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
+| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, or a realm that differs from the one in the base URL |
+| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, an insecure base URL, a realm given as a UUID, or a realm that differs from the one in the base URL |
 | PHP | `new HearthClient($issuerUrl, $clientId, $clientSecret, $jwksTtl, $introspectionEndpoint, $httpTimeout = 10, $tokenAuthorizationMode, ...)` | the parameters listed, plus optional PSR-18 and PSR-17 objects | `ConfigurationException` when `issuerUrl` is empty |
 
 - The client ID is required for flows that need a client identity. The client secret is required for confidential-client flows.
@@ -74,7 +93,7 @@ Every SDK SHALL expose each canonical method under the language-specific name in
 | JWKS | `HearthClient.jwksClient()`, `JwksClient.fetchKeys()` | internal | `HearthClient.jwks()` | `HearthClient::getJwksClient()` |
 | `verifyToken(token)` | `client.verifyToken(token)` | `client.VerifyToken(ctx, token, aud...)` | `client.verify_token(token)` | `$client->verifyToken($token)` |
 | `introspect(token)` | `client.introspect(token)` | `client.Introspect(ctx, req)` | `client.introspect(token, ...)` | `$client->getIntrospectionClient()->introspect(...)` |
-| `exchangeCode(code, redirectUri, codeVerifier?)` | `HearthClient.exchangeCode(code, redirectUri, opts?)`; `beginLogin(redirectUri, scope?)` / `completeLogin(code, verifier, redirectUri)` | `Client.ExchangeCode(ctx, TokenRequest)` | `HearthClient.exchange_code(code, redirect_uri, code_verifier?)` | `HearthClient::exchangeCode($code, $redirectUri, $codeVerifier)` |
+| `exchangeCode(code, redirectUri, codeVerifier?)` | `HearthClient.exchangeCode(code, redirectUri, opts?)`; `beginLogin(redirectUri, scope?)` / `completeLogin(code, verifier, redirectUri)` | `Client.ExchangeCode(ctx, TokenRequest)` | `HearthClient.exchange_code(code, client_id, client_secret, redirect_uri, code_verifier=None)` | `HearthClient::exchangeCode($code, $redirectUri, $codeVerifier)` |
 | `refreshTokens(refreshToken)` | `HearthClient.refreshTokens(refreshToken, scope?)` | `Client.RefreshTokens(ctx, clientID, refreshToken)` | `HearthClient.refresh_tokens(refresh_token, ...)` | `HearthClient::refreshToken($refreshToken)` |
 | `clientCredentials(scope?)` | `client.clientCredentials(scope?)` | `client.ClientCredentials(ctx, scope...)` | `client.client_credentials(scope?)` | `$client->clientCredentials($scope)` |
 | `startDeviceFlow(scope?)` | `client.startDeviceFlow(scope?)` | `client.StartDeviceFlow(ctx, scope...)` | `client.start_device_flow(scope?)` | `$client->startDeviceFlow($scope)` |
@@ -85,9 +104,9 @@ Every SDK SHALL expose each canonical method under the language-specific name in
 | `permissions(accessToken)` | `HearthClient.mePermissions(accessToken)` | `Client.Permissions(ctx, token)` | `HearthClient.permissions(access_token?)` | `HearthClient::getMyPermissions($accessToken)` |
 | `checkPermission(token, permission, organizationId?, resource?)` | `HearthClient.authorize(token, permission, opts?)` (platform exception) | `Client.CheckPermission(ctx, token, CheckPermissionRequest)` | `HearthClient.check_permission(token, permission, ...)` | `HearthClient::checkDecision($accessToken, $params)` (platform exception) |
 | middleware | `hearthMiddleware(options)` (Express), `hearthFastifyHook(options)` (Fastify), `authenticateRequest(header, options)`; Next.js `withHearthAuth`, `getHearthClaims` (`@hearth-auth/sdk/nextjs`), `hearthEdgeMiddleware` (`@hearth-auth/sdk/nextjs/edge`) | `RequirePermission(client, permission, cfg)` | `RequirePermissionMiddleware` (ASGI), `WsgiPermissionMiddleware` | `HearthMiddleware` (PSR-15) |
-| PKCE | `generateCodeVerifier()`, `generateCodeChallenge(verifier)`, `buildAuthorizationUrl(params)`, `startLogin(opts)` | `GeneratePKCE()` | `generate_pkce_pair()` | `HearthClient::generatePkce()` |
+| PKCE | `generateCodeVerifier()`, `generateCodeChallenge(verifier)`, `buildAuthorizationUrl(params)`, `startLogin(client, opts)` | `GeneratePKCE()` | `generate_pkce_pair()` | `HearthClient::generatePkce()` |
 | browser auth flow | `createHearthAuth(client, config)` returning `startLogin()`, `handleCallback()`, `logout()`; `getAccessToken()`, `isAuthenticated()`, `clearTokens()` | N/A (server SDK) | N/A (server SDK) | N/A (server SDK) |
-| admin client | `AdminClient` | `Client.Admin(accessToken)` returning `AdminClient` | `AdminClient(base_url, admin_token, realm_id)` | `AdminClient` |
+| admin client | `AdminClient` | `Client.Admin(accessToken, realmID)` returning `AdminClient` | `AdminClient(base_url, admin_token, realm_id)` | `AdminClient` |
 
 These deviations from the canonical shape are intentional and permanent:
 
@@ -106,7 +125,7 @@ These deviations from the canonical shape are intentional and permanent:
 - **THEN** it calls `HearthClient.authorize(token, permission, opts?)`, which behaves as `checkPermission()`
 
 ### Requirement: Token getter on the claim-check client
-The TypeScript SDK SHALL build its claim-check facade with `createHearth({ baseUrl, realmId, getToken })`, for example `createHearth({ baseUrl, realmId, getToken: () => currentAccessToken })`. The SDK SHALL call `getToken` synchronously on every check. It MUST NOT cache the token internally: tokens change through the application's auth flow, and the getter is the contract. The facade SHALL use `baseUrl` and `realmId` only for the live permission query. The Go, Python and PHP SDKs take the token on each call instead.
+The TypeScript SDK SHALL build its claim-check facade with `createHearth({ baseUrl, realmId, issuerUrl, getToken })`, for example `createHearth({ baseUrl, realmId, issuerUrl, getToken: () => currentAccessToken })`. The SDK SHALL call `getToken` on every check, and SHALL wait for its result when it is a Promise. It MUST NOT cache the token internally: tokens change through the application's auth flow, and the getter is the contract. The facade SHALL verify the token against `issuerUrl`, and SHALL use `baseUrl` and `realmId` only for the live permission query. The Go, Python and PHP SDKs take the token on each call instead.
 
 #### Scenario: Token changes between checks
 - **WHEN** the application's token changes from one without `docs.edit` to one with it, and the application calls `hasPermission("docs.edit")` again

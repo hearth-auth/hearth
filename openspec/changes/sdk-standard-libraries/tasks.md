@@ -1,7 +1,7 @@
 ## 0. Precondition
 
-- [ ] 0.1 Archive `scope-trim-trusted-core` first, so the `sdk-support-contract` capability exists in `openspec/specs/` (this change only adds requirements to it) **Deferred during apply (owner, 2026-10-03):** scope-trim still has 14.3 (cut v3.0.0) open. The code tasks do not need the archive; archive scope-trim after the release cut and before archiving this change
-- [ ] 0.2 Rebase the delta on the `sdk-support-contract` baseline that `adopt-openspec-specs` archived into `openspec/specs/`. That baseline holds the CURRENT contract (hand-rolled JWKS cache and verification, hand-written admin clients). Every baseline requirement that this change replaces moves into `## MODIFIED Requirements` (full block) or `## REMOVED Requirements` (with **Reason** and **Migration**) in `specs/sdk-support-contract/spec.md`; ADDED alone would leave the old rules in force
+- [x] 0.1 Archive `scope-trim-trusted-core` first, so the `sdk-support-contract` capability exists in `openspec/specs/` (this change only adds requirements to it) **Deferred during apply (owner, 2026-10-03):** scope-trim still has 14.3 (cut v3.0.0) open. The code tasks do not need the archive; archive scope-trim after the release cut and before archiving this change
+- [x] 0.2 Rebase the delta on the `sdk-support-contract` baseline that `adopt-openspec-specs` archived into `openspec/specs/`. That baseline holds the CURRENT contract (hand-rolled JWKS cache and verification, hand-written admin clients). Every baseline requirement that this change replaces moves into `## MODIFIED Requirements` (full block) or `## REMOVED Requirements` (with **Reason** and **Migration**) in `specs/sdk-support-contract/spec.md`; ADDED alone would leave the old rules in force **Checked on archive (2026-12-31):** no baseline requirement orders a handwritten verification or admin client. The two sentences of "JWT validation steps" that the harness contradicts are now under MODIFIED
 
 ## 1. Spikes
 

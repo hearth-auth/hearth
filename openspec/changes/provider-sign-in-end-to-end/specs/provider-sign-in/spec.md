@@ -13,14 +13,14 @@ The login page SHALL show a button for each connector of the realm, whatever its
 - **THEN** the browser goes to that provider's sign-in address
 
 ### Requirement: A sign-in that does not finish
-When the provider refuses, the user cancels, or the answer cannot be used, the server SHALL send the browser to the login page of the same realm, and the page SHALL say what happened. The page SHALL show only its own texts, never text from the URL. A SAML response that fails its checks is refused with `HEARTH_SAML_INVALID` instead.
+When the provider refuses, the user cancels, or the answer cannot be used, the server SHALL send the browser to the login page of the same realm, and the page SHALL say what happened. The page SHALL show only its own texts, never text from the URL. Three answers are different: a SAML response that fails its checks is refused with `HEARTH_SAML_INVALID`, a first sign-in that the realm's registration policy does not admit is refused with `403`, and an OIDC callback with neither `code` nor `error` is refused with `400`.
 
 #### Scenario: The user cancels
 - **WHEN** the provider answers that the user cancelled, over OIDC or SAML
 - **THEN** the realm's login page shows a message and still knows where the user was going
 
 ### Requirement: Confirming a link
-In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with the strongest proof that the account has (see `mfa-policy`), or with the link mailed to an account that has neither a password nor a passkey. A session of that account SHALL count only if it began after the link was offered. A form sent without such a proof SHALL NOT use up the offer. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. A magic link SHALL lead back to the confirm page while a link waits for that account.
+In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with the strongest proof that the account has (see `mfa-policy`), or with the link mailed to an account that has neither a password nor a passkey. A session of that account SHALL count only if it began after the link was offered. A form that carries no proof SHALL NOT use up the offer; a wrong password SHALL. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. An account that still waits for its first proof of the address SHALL be joined without the question. A magic link SHALL lead back to the confirm page while a link waits for that account.
 
 #### Scenario: An account without a password
 - **WHEN** the local account has no password
@@ -52,10 +52,10 @@ When `claim_mappings` takes the address from another claim and it differs from t
 - **THEN** no existing account is linked
 
 ### Requirement: User IDs that are not addresses
-The server SHALL give a new account an address of its own when the provider names no usable address or the address is taken. That address SHALL be random, so that an account whose link is gone is never joined again by itself.
+The server SHALL give a new account an address of its own when the provider names no usable address, or when links are switched off and an account has the address that the provider verified. That address SHALL be random, so that an account whose link is gone is never joined again by itself.
 
 #### Scenario: A name with a colon or an at sign
-- **WHEN** the user ID is `f:123:alice` or an address that a local account already uses
+- **WHEN** the user ID is `f:123:alice` or an address that a local account already uses, and the provider names no address
 - **THEN** the sign-in creates a second account
 
 #### Scenario: The link is gone
@@ -63,7 +63,7 @@ The server SHALL give a new account an address of its own when the provider name
 - **THEN** the sign-in follows the rules for a new user, and the old account is not joined
 
 ### Requirement: Return address
-The server SHALL refuse a `return_to` that contains a backslash or a control character, or that begins with two slashes. An absolute URL SHALL be accepted only for a configured origin.
+At a sign-in through a provider, the server SHALL refuse a `return_to` that contains a backslash or a control character, or that begins with two slashes. An absolute URL SHALL be accepted only for a configured origin.
 
 #### Scenario: A value that a browser reads as another host
 - **WHEN** a sign-in starts with such a `return_to`
@@ -92,7 +92,7 @@ The server SHALL write a new account and its link to the provider in one step, o
 - **THEN** no account is made, and the next sign-in works
 
 ### Requirement: Mail to an address that gets no account
-The server SHALL answer an unverified address that gets no account in the same way as one that does. The mail to it SHALL contain no link and SHALL say that the sign-in was not accepted.
+The server SHALL answer an unverified address that the registration policy admits and that gets no account in the same way as one that gets an account. The mail to it SHALL contain no link and SHALL say that the sign-in was not accepted.
 
 #### Scenario: The address has an account
 - **WHEN** a provider sends the address of an existing account and does not mark it as verified

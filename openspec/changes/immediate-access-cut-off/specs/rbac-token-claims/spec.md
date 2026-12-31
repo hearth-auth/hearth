@@ -7,7 +7,7 @@ Introspection, decision and `GET /v1/me/permissions` SHALL resolve RBAC live, an
 2. Every permission-bearing scope of the token SHALL narrow, by the same rule that issuance applies.
 3. A token that carries `act` (RFC 8693) SHALL be capped at the `permissions` it carries, and SHALL carry no roles or groups.
 
-A client-credentials token has no user and SHALL resolve to nothing. Introspection, decision and `GET /v1/me/permissions` SHALL use the token's own `oid` as the organization context, while the organization is active and the user is a member of it. Removing a member SHALL delete the roles and permissions that the user holds in that organization. Assigning a role or granting a permission in an organization to a user who is not a member of it SHALL be refused with `400`.
+A client-credentials token has no user and SHALL resolve to nothing. Introspection, decision and `GET /v1/me/permissions` SHALL use the token's own `oid` as the organization context, while the organization is active and the user is a member of it. Removing a member SHALL delete the roles and permissions that the user holds in that organization. Assigning a role or granting a permission in an organization to a user who is not a member of it SHALL be refused with `400` (an extra organization role: `409` with `not_a_member`).
 
 #### Scenario: A third-party client's token is introspected
 - **WHEN** a token issued to a third-party client under the default claim profile is introspected by an `introspection`-mode client

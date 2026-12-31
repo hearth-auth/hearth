@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A change of sign-in methods needs the strongest proof the user has
-Hearth SHALL ask for a proof before a signed-in user adds or removes a passkey, turns TOTP on, or unlinks an outside sign-in. The proof SHALL be a TOTP code, or a passkey assertion with user verification, if the user holds TOTP or a passkey. Otherwise it SHALL be the password, if the user has one. A user who has none of them SHALL have signed in within the last 5 minutes. A sign-in within the last 5 minutes that proved TOTP, a recovery code or a passkey SHALL also count.
+Hearth SHALL ask for a proof before a signed-in user adds or removes a passkey, turns TOTP on, or unlinks an outside sign-in. The proof SHALL be a TOTP code, or a passkey assertion with user verification, if the user holds TOTP or a passkey. Otherwise it SHALL be the password, if the user has one. A user who has none of them SHALL have signed in within the last 5 minutes. A sign-in within the last 5 minutes that proved TOTP, a recovery code or a passkey SHALL also count. A passkey sign-in without user verification SHALL count only if the user holds no TOTP.
 
 The session of an app or a device SHALL be as old as the sign-in that approved it. A session without a known sign-in time, or with one in the future, SHALL count as old; a difference of up to 60 seconds between clocks is allowed.
 

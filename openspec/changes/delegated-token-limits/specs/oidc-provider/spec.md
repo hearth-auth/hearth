@@ -20,7 +20,7 @@ The JSON authorize routes SHALL refuse a request whose granted scope holds a val
 - **THEN** the response is `400 invalid_scope`
 
 #### Scenario: The same scope name at another resource
-- **WHEN** a token without a resource and with `scope` `notes:use` asks for `notes:use` at a resource where that name carries a permission the token does not have
+- **WHEN** a token without a resource and with `scope` `notes:use` asks, with a pushed request, for `notes:use` at a resource where that name carries a permission the token does not have
 - **THEN** the response is `400 invalid_scope`
 
 #### Scenario: A limited token asks without its permission scope

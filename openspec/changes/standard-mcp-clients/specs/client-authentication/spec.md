@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A metadata-document client is named by its address
-For a client from a Client ID Metadata Document, the issued `client_id` SHALL be the address of the document, in every request and in every field Hearth issues that names the client. The document SHALL NOT make Hearth fetch a client key set.
+For a client from a Client ID Metadata Document, the client identifier in authorization, pushed and token requests, and in every token Hearth issues, SHALL be the address of the document. Consent lists and the admin API name the client by its stored identifier. The document SHALL NOT make Hearth fetch a client key set.
 
 #### Scenario: The ID token names the address
 - **WHEN** such a client redeems a code

@@ -23,7 +23,7 @@ A preflight for `/token`, `/revoke`, `/introspect` or `/device_authorization` SH
 - **THEN** the response has no `Access-Control-Allow-Origin`
 
 ### Requirement: A missing grant parameter is an invalid request
-A token request that lacks a parameter its grant needs SHALL be refused with `400` and `error: "invalid_request"`, with the parameter named in `error_description` (RFC 6749 §5.2).
+A token request that lacks a parameter its grant needs SHALL be refused with `400` and `error: "invalid_request"`, with the parameter named in `error_description` (RFC 6749 §5.2). A code that was issued with a `code_challenge` and is redeemed without `code_verifier` SHALL be refused with `invalid_grant`, and a request that names no client with `401 invalid_client`.
 
 #### Scenario: No refresh token
 - **WHEN** a client posts `grant_type=refresh_token` without `refresh_token`

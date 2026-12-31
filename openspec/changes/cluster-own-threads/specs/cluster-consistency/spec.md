@@ -10,7 +10,7 @@ A cluster node SHALL go on taking part in Raft, and SHALL go on answering `/read
 - **AND** every node holds every write that was acknowledged
 
 #### Scenario: A request body that arrives slowly
-- **WHEN** a client sends a write request and then its body slowly
+- **WHEN** a client sends a write request, other than one under `/admin/backup` or `/admin/cluster`, and then its body slowly
 - **THEN** the request takes no place among the running ones until its body, or the first 1 MiB of it, has arrived
 
 ### Requirement: Writes in flight do not close the read gate

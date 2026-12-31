@@ -9,7 +9,7 @@ When the Raft core of a running node stops because of an error, the process SHAL
 - **AND** the other two nodes stay ready
 
 ### Requirement: A node forms a cluster only with equal peers
-A node, also one whose store is empty, SHALL initialise a cluster only after every other member answered that it belongs to no cluster and holds the same rows in every realm, node-local rate limits excepted. Until then it SHALL name a member that differs or did not answer in its log and in the answer of `POST /admin/cluster/bootstrap`, and SHALL ask again.
+A node, also one whose store is empty, SHALL initialise a cluster only after every other member answered that it belongs to no cluster and holds the same rows in every realm, node-local rows (rate limits, and audit events that wait to be written) excepted. Until then it SHALL name a member that differs or did not answer in its log and in the answer of `POST /admin/cluster/bootstrap`, and SHALL ask again.
 
 #### Scenario: One node was restored and the others are empty
 - **WHEN** the lowest node ID starts on a restored store and its peers start empty

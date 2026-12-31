@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Framework adapters
-Every SDK SHALL ship its framework adapters so that the core client does not import a web framework or a UI library. The adapters live here:
+Every SDK SHALL ship its framework adapters so that the core client works without a web framework or a UI library. The adapters live here:
 
 | SDK | Adapters | Dependency |
 |---|---|---|

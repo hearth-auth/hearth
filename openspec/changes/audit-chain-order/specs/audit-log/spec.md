@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: The audit chain follows the sequence numbers
-Each audit event of a realm SHALL have a sequence number one higher than the event before it, and a hash over itself and the hash before it. The chain check, retention and the export SHALL walk the events in the order of these numbers. An event SHALL keep the time that the clock showed when it was recorded, also when that time is before the time of an earlier event.
+Each audit event of a realm SHALL have a sequence number one higher than the event before it, and a hash over itself and the hash before it. The chain check, retention and the backup of a realm SHALL walk the events in the order of these numbers. An event SHALL keep the time that the clock showed when it was recorded, also when that time is before the time of an earlier event.
 
 #### Scenario: The clock is set back
 - **WHEN** the clock is set back one hour between two events

@@ -16,7 +16,7 @@ The consent page, the device page and the lists of a user's applications SHALL s
 - **THEN** the list of applications shows the scope's name
 
 ### Requirement: Users see which resource an approval is for
-When the approval is for a protected resource, the consent page and the device page SHALL show that resource's `display_name`, or its URI when it has none.
+When the approval is for a protected resource, the consent page and the device page SHALL show that resource's `display_name`, or its URI when the resource is no longer declared.
 
 #### Scenario: Consent for a protected resource
 - **WHEN** a client asks for consent with a `resource` declared with the `display_name` "Acme Tools"

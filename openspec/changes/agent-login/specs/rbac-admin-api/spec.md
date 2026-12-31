@@ -11,7 +11,6 @@ Every fresh realm SHALL have these permissions registered:
 | `hearth.realm.admin` | Manage realm settings, roles, groups, webhooks and audit logs; sub-admin delegation for realm configuration. |
 | `hearth.agents.admin` | Manage agents, their logins and their lifecycle. |
 | `hearth.export` | Export and restore realm data; required in addition to an admin permission on every data-export and backup-restore endpoint. |
-| `hearth.sv_feed` | Subscribe to the session-version delta feed. |
 | `realm.read`, `realm.write`, `realm.admin` | Realm configuration read and write. |
 | `org.read`, `org.write`, `org.admin`, `org.billing` | Organization-scoped administration. |
 | `user.read`, `user.write`, `user.impersonate` | User administration. |

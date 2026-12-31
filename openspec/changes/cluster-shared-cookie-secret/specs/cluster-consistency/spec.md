@@ -14,7 +14,7 @@ The secret that signs browser cookies and the DPoP nonce secret of a realm SHALL
 ## MODIFIED Requirements
 
 ### Requirement: Node-local state is per node
-Attempt trackers (user login, IP login, MFA, magic link, password reset, registration), rate limiters and the KDF admission gate SHALL be per node. A client MUST NOT expect lockout counts or rate limits to agree between nodes.
+Attempt trackers (user login, IP login, magic link, password reset, registration), rate limiters and the KDF admission gate SHALL be per node. A client MUST NOT expect lockout counts or rate limits to agree between nodes, except for the count of wrong second-factor codes, which SHALL be one count for all nodes.
 
 #### Scenario: Failed logins spread over two nodes
 - **WHEN** a client fails a login three times on node A and three times on node B

@@ -4,7 +4,7 @@
 
 Hearth SHALL carry out a SCIM write in full, or answer a SCIM error (RFC 7644 §3.12) and change nothing. A body that is not a valid SCIM request, and a PATCH without a non-empty `Operations` list, SHALL answer `400` with `invalidSyntax`. A PATCH path that Hearth does not support SHALL answer `400` with `invalidPath`, and a `remove` without a path `400` with `noTarget`. `POST` and `PUT` MAY ignore attributes that Hearth does not store, and SHALL ignore `meta`. Hearth SHALL read attribute names in any letter case, with or without the core schema URN in front (RFC 7643 §2.1).
 
-Hearth SHALL store the name, the `externalId` and up to 1,000 member changes of a group in one step. It MAY store a larger member change in several steps. If a later step fails, the request SHALL answer an error that says that a part is stored, and the same request sent again SHALL finish the change. If the request has `If-Match`, the client SHALL first read the group again and send its current `ETag`. A member who leaves a group SHALL lose the organization roles of that group in the same step. When two requests replace the whole member list at once, one list SHALL win as a whole.
+A `PUT` or PATCH of a group SHALL store the name, the `externalId` and up to 1,000 member changes in one step. A `POST` SHALL store the group and then its members, and SHALL remove the group again when the members cannot be stored. It MAY store a larger member change in several steps. If a later step fails, the request SHALL answer an error that says that a part is stored, and the same request sent again SHALL finish the change. If the request has `If-Match`, the client SHALL first read the group again and send its current `ETag`. A member who leaves a group SHALL lose the organization roles of that group in the same step. When two requests replace the whole member list at once, one list SHALL win as a whole.
 
 #### Scenario: Two directories replace a group at once
 - **WHEN** two `PUT` requests with different member lists arrive at the same moment
@@ -47,7 +47,7 @@ A PATCH `add` SHALL keep the members it does not name, with or without a path. A
 
 SCIM SHALL NOT remove an owner or administrator of an organization, and SHALL NOT add or remove a user who holds an admin permission that the caller lacks. Such a request SHALL answer `403` and change nothing. This holds also for a member who gets the role while the request runs.
 
-A request that adds a member to a suspended organization, or that leaves the organization with more members than its limit, SHALL answer `403` and change nothing. The limit SHALL count the members after the change. Deleting a group SHALL leave no membership of it, also when a member is added at the same moment.
+A request that adds a member to a suspended organization, or that adds a member and leaves the organization with more members than its limit, SHALL answer `403` and change nothing. The limit SHALL count the members after the change. Deleting a group SHALL leave no membership of it, also when a member is added at the same moment.
 
 Hearth SHALL accept any group name. It SHALL choose another slug when the slug made from the name is taken or reserved.
 

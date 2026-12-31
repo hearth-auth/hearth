@@ -52,15 +52,26 @@ The link SHALL go to the normalised address. The account page SHALL answer the s
 - **THEN** the page offers no change, and an open link does not change the address
 
 ### Requirement: A-20 Deleted-account email reservation
-Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Changing the address of a user, by the user, an operator or SCIM, SHALL reserve the old address for 90 days with the ID of that user. Only that user SHALL be able to take it in this time. Deleting the user SHALL start the 90 days again for the former addresses that are still reserved for the user.
+Deleting a user SHALL reserve the user's normalised email address in that realm for 90 days. Changing the address of a user, by the user, an operator or SCIM, SHALL reserve the old address for 90 days with the ID of that user. Deleting the user SHALL start the 90 days again for the former addresses that are still reserved for the user.
 
-Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". An expired reservation SHALL be removed when the address is taken and the operation SHALL proceed. The background cleanup SHALL delete an expired reservation without the ID of a user; one with an ID SHALL stay while that user exists. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
+Creating a user and changing an address SHALL refuse a reserved address with `EmailReserved`, whose wire code SHALL be `HEARTH_DUPLICATE_EMAIL`, the same as `DuplicateEmail`, so a caller cannot tell "address in use" from "address reserved". There are three exceptions. The user whose ID the reservation holds SHALL be able to take the address back. A create with the SCIM provisioning token of the realm SHALL NOT be refused because of a reservation, because the directory decides who has the address. A self-registration for a reserved address, and a change that a user asks for on the account page, SHALL change nothing and SHALL answer as for a free address.
+
+An expired reservation SHALL be removed when the address is taken, and the operation SHALL proceed. The background cleanup SHALL delete an expired reservation without the ID of a user; one with an ID SHALL stay while that user exists. Re-registration after the cooldown SHALL create a wholly new identity with a new `UserId`; no membership, invitation, session or credential SHALL be inherited from the deleted account.
 
 A start SHALL NOT create a user of `seed_users` while an existing user holds the reservation of that address, also when the 90 days are over. It SHALL log this once per start.
 
 #### Scenario: Re-registration inside the cooldown
-- **WHEN** an account is deleted and the same address registers 10 days later
-- **THEN** the registration fails with `HEARTH_DUPLICATE_EMAIL`
+- **WHEN** an account is deleted and the same address registers itself 10 days later
+- **THEN** the answer is the one for a free address, and no account is created
+
+#### Scenario: An administrator creates the user inside the cooldown
+- **WHEN** an account is deleted and an administrator creates a user with the same address 10 days later
+- **THEN** the request fails with `HEARTH_DUPLICATE_EMAIL`
+
+#### Scenario: A directory creates a user again
+- **WHEN** a client with the realm's SCIM provisioning token deletes a user and then creates a user with the same address
+- **THEN** the create succeeds with a new `UserId`
+- **AND** nothing of the deleted account is inherited
 
 #### Scenario: Re-registration after the cooldown
 - **WHEN** the same address registers 91 days later

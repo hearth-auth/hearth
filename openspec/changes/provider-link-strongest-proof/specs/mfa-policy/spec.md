@@ -3,7 +3,7 @@
 ### Requirement: Linking a provider needs the strongest proof the user has
 Hearth SHALL treat the link of an external identity to an existing account as a change of sign-in methods, and SHALL ask for the same proof. A user who is not signed in and holds TOTP or a passkey SHALL be sent to sign in; the password alone SHALL NOT link. A user who is not signed in and holds only a password SHALL enter it. A user who signed in after the link was offered SHALL give the proof that the account page asks for. A refused proof of a signed-in user SHALL NOT use up the offer, and too many wrong codes SHALL lock as they do on the account page.
 
-An account without a password or a passkey SHALL still be linked through its address.
+An account without a password, TOTP or a passkey SHALL still be linked through its address.
 
 #### Scenario: Password of a user who holds TOTP
 - **WHEN** a user who holds TOTP and is not signed in sends the correct password on the confirm page
@@ -14,7 +14,7 @@ An account without a password or a passkey SHALL still be linked through its add
 - **THEN** the link is made without another question
 
 #### Scenario: Withdrawn TOTP
-- **WHEN** the realm no longer offers TOTP, and a user who holds it signs in with the password
+- **WHEN** the realm no longer offers TOTP, and a user who holds it is signed in without having proved it
 - **THEN** the confirm page asks for a TOTP code
 
 #### Scenario: Mailed sign-in to an account with a password

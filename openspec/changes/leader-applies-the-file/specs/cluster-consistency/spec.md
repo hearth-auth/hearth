@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Only the leader applies hearth.yaml
-In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the files that it applied. Without a reload on the leader it SHALL NOT apply a file again that a later file replaced. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL name the difference in its log. `realms.<name>.web` and all other settings are not stored in the cluster and SHALL NOT be a part of this comparison.
+In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` of `hearth.yaml` to the store. The cluster SHALL remember the last 100 files that it applied. Without a reload on the leader it SHALL NOT apply a file again that a later file replaced. A node whose file differs from the last applied one SHALL answer `503` on `/readyz` with the reason `config_differs`, and SHALL say so in its log, with the way out. `realms.<name>.web` and all other settings are not stored in the cluster and SHALL NOT be a part of this comparison.
 
 #### Scenario: Nodes start together with a new realm
 - **WHEN** three nodes start or reload at the same time with a realm that the store does not have
@@ -20,9 +20,9 @@ In a cluster only the leader SHALL apply `realms`, `auth` and `email.branding` o
 - **THEN** it applies that file, and a node that still has the earlier file changes nothing
 
 ### Requirement: A part that could not be applied is never silent
-A start and a reload SHALL apply every part of `hearth.yaml` that they can. When a part cannot be applied, the server SHALL keep running with what is stored for that part, and the file SHALL NOT count as applied. This SHALL hold for a single server, for the leader of a cluster, for a start and for a reload. Only a file that the check refuses, or a store that cannot be read, SHALL stop the start of a single server.
+A start and a reload SHALL apply every part of `hearth.yaml` that they can. When a part cannot be applied, the server SHALL keep running with what is stored for that part, and the file SHALL NOT count as applied. This SHALL hold for a single server, for the leader of a cluster, for a start and for a reload. Only a file that the check refuses, a store that cannot be read, or a `server.default_realm` that neither the file nor the store has, SHALL stop the start of a single server.
 
-Until every part is applied, Hearth SHALL answer `/readyz` with `200` and `"config": "not_applied"`, SHALL set the metric `hearth_config_not_applied` to `1`, and SHALL name each realm and part in its log and in `/admin/cluster/status`. `/readyz` SHALL NOT name them. In a cluster the leader SHALL try again by itself. `hearth config reload` SHALL wait for the result, print it, and fail when the file was not loaded or a part was not applied.
+Until every part is applied, Hearth SHALL answer `/readyz` with `200` and `"config": "not_applied"`, SHALL set the metric `hearth_config_not_applied` to `1`, and SHALL name each realm and part in its log and in `/admin/cluster/status`. `/readyz` SHALL NOT name them. In a cluster the leader SHALL try again by itself. `hearth config reload` SHALL wait for the result, print it, and fail when the file was not loaded or a part was not applied. On a node that does not lead, it SHALL say whether the cluster has applied the file, and SHALL NOT fail because it has not.
 
 #### Scenario: A role of the file meets a role made by hand
 - **WHEN** the file declares a role that Hearth does not take over, and no longer names the realm `old`

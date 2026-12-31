@@ -5,4 +5,4 @@
 
 ## 2. Specs
 
-- [ ] 2.1 On archive, delete the folder `openspec/specs/pre-token-webhook-failure`.
+- [x] 2.1 On archive, delete the folder `openspec/specs/pre-token-webhook-failure`.

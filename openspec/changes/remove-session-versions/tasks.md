@@ -6,9 +6,9 @@
 
 ## 2. SDKs
 
-- [ ] 2.1 Remove the session-version cache and the bump helpers from each SDK.
+- [x] 2.1 Remove the session-version cache and the bump helpers from each SDK. Done for TypeScript, Go and Python. The unsupported PHP SDK keeps `getSessionVersion()`, which has no route to call.
 
 ## 3. Documents
 
 - [x] 3.1 Remove the guide, and correct the guides that pointed to it.
-- [ ] 3.2 On archive, take "session-version (`sv`) revocation" out of the Purpose of `rbac-token-claims`.
+- [x] 3.2 On archive, take "session-version (`sv`) revocation" out of the Purpose of `rbac-token-claims`.

@@ -6,8 +6,9 @@ The project SHALL publish and test exactly three SDKs: TypeScript (`@hearth-auth
 The PHP SDK is not supported. It SHALL NOT be released, and the README, the guides and the docs site SHALL NOT offer it. Its source stays in `sdks/php`, and CI MAY keep testing it. Statements about PHP elsewhere in this specification describe that source; they are not a promise to users.
 
 #### Scenario: CI runs the supported set
-- **WHEN** CI runs on a pull request that touches `sdks/`
-- **THEN** the TypeScript, Go and Python SDK jobs run, and no Kotlin, Rust or Node SDK job exists
+- **WHEN** CI runs on a pull request that changes the folder of a supported SDK
+- **THEN** the job of that SDK and the shared conformance jobs run
+- **AND** on `main` the TypeScript, Go and Python jobs all run, and no Kotlin, Rust or Node SDK job exists
 
 #### Scenario: Release run
 - **WHEN** the release run finds commits since the last SDK tags

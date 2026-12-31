@@ -110,6 +110,10 @@ An expired approval request MUST be treated as denied. It SHALL be neither appro
 - **WHEN** an approver tries to deny a request after its `expires_at`
 - **THEN** the denial is refused, and the status stays `Expired`
 
+#### Scenario: An expired request is read or listed
+- **WHEN** a client reads or lists a request whose `expires_at` has passed without a decision
+- **THEN** its status is `Expired`, and `GET /v1/approval-requests?status=expired` lists it
+
 ## ADDED Requirements
 
 ### Requirement: The user or an agent administrator decides

@@ -16,7 +16,7 @@ A hosted sign-in, second-factor, set-up or registration page that shows its form
 - **THEN** the registration goes through
 
 ### Requirement: The overload page leads back
-When Hearth refuses a password or recovery code because it is too busy, it SHALL answer `503` with `Retry-After` and a link to the page the user came from, with the same realm and `return_to`. The refusal SHALL NOT use up a single-use ticket.
+When Hearth refuses a password or recovery code because it is too busy, it SHALL answer `503` with `Retry-After` and a link to the page the user came from, with the same realm and `return_to`. A page that asks a signed-in user to confirm an action SHALL show its form again, with `Retry-After`, instead. The refusal SHALL NOT use up a single-use ticket.
 
 #### Scenario: Overload at a realm's sign-in page
 - **WHEN** the server refuses a sign-in at `/ui/realms/acme/login` because it is too busy

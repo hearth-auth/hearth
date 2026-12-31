@@ -4,7 +4,7 @@
 Hearth SHALL accept a `request` parameter that holds a signed JWT on an authorization request (RFC 9101). A `request` JWT is optional. It MAY be sent directly to `/authorize` or pushed through PAR. When one is present, Hearth SHALL enforce:
 
 - The `request` JWT MUST be signed with a key from the client's registered JWKS.
-- `client_id` in the JWT MUST match the `client_id` query parameter.
+- `client_id` in the JWT, when present, MUST match the `client_id` query parameter.
 
 The supported signing algorithms (`request_object_signing_alg_values_supported`) SHALL be `EdDSA` (Ed25519), `RS256`, `PS256` and `ES256`.
 
@@ -21,7 +21,7 @@ The supported signing algorithms (`request_object_signing_alg_values_supported`)
 - **THEN** the request is refused
 
 ### Requirement: Only the query and fragment response modes are supported
-`/authorize` SHALL return its response in one of two modes: `query`, the default for `response_type=code`, or `fragment`. Any other `response_mode`, including `query.jwt`, `fragment.jwt` and `jwt`, SHALL be refused with an error redirect in the default mode, carrying `error=invalid_request` and `error_description=unsupported_response_mode`. Beside a request object the `response_mode` query parameter SHALL be ignored (RFC 9101 §6.3). Every authorization redirect, success and error alike, SHALL carry the RFC 9207 `iss` parameter.
+`/authorize` SHALL return its response in one of two modes: `query`, the default for `response_type=code`, or `fragment`. Any other `response_mode` in the query, including `query.jwt`, `fragment.jwt` and `jwt`, SHALL be refused with an error redirect in the default mode, carrying `error=invalid_request` and `error_description=unsupported_response_mode`. One in a request object or in a pushed request SHALL be refused at `/authorize` with `400` and no redirect. Beside a request object the `response_mode` query parameter SHALL be ignored (RFC 9101 §6.3). Every authorization redirect, success and error alike, SHALL carry the RFC 9207 `iss` parameter.
 
 #### Scenario: A JARM response mode is requested
 - **WHEN** an authorization request carries `response_mode=query.jwt`
@@ -38,7 +38,7 @@ The supported signing algorithms (`request_object_signing_alg_values_supported`)
 ## ADDED Requirements
 
 ### Requirement: Only the signed parameters of a request object count
-Beside a `request` JWT, Hearth SHALL ignore the same parameters in the query or the form, and SHALL treat one that the JWT leaves out as absent (RFC 9101 §6.3). For a JWT sent directly to `/authorize` it SHALL honour `max_age` in the JWT. It SHALL refuse a `code_challenge_method` other than `S256`. `request` together with `request_uri` SHALL be refused.
+Beside a `request` JWT, Hearth SHALL ignore the same parameters in the query or the form, and SHALL treat one that the JWT leaves out as absent (RFC 9101 §6.3). One parameter is an exception: on a push, a `dpop_jkt` in the form or the key of a DPoP proof SHALL count when the JWT has no `dpop_jkt`, and SHALL be refused when it differs from the one in the JWT. For a JWT sent directly to `/authorize` it SHALL honour `max_age` in the JWT. It SHALL refuse a `code_challenge_method` other than `S256`. `request` together with `request_uri` SHALL be refused.
 
 #### Scenario: A parameter is only outside the request object
 - **WHEN** a request object has no `prompt` and the query carries `prompt=none`

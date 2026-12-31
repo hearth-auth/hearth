@@ -25,7 +25,7 @@ A realm SHALL be able to set an idle timeout and an absolute timeout for session
 | Mechanism | Effect | Audit |
 |-----------|--------|-------|
 | Read-path rejection | The lookup returns no session (fail-closed) and drops it from the in-process cache; the caller answers `401` | None on the read path |
-| Background eviction sweep | Marks the session revoked in storage and bumps the session version | `session_evicted` |
+| Background eviction sweep | Marks the session revoked in storage | `session_evicted` |
 | Refresh of an expired session | Returns an error and extends nothing | None |
 
 The `session_evicted` audit event SHALL be emitted only by the background sweep, with `reason` (`"idle_timeout"` or `"absolute_timeout"`), `session_id`, `user_id` and failure policy `LogOnly`. When neither timeout is configured, the existing TTL SHALL govern (fail-open). Removing a timeout from config SHALL NOT retroactively release existing sessions: a session keeps the deadlines embedded at its creation.

@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Browser login flow
-The TypeScript browser SDK SHALL implement, through `createHearthAuth(config)`:
+The TypeScript browser SDK SHALL implement, through `createHearthAuth(client, config)`:
 
 - **PKCE authorization code flow** (RFC 7636): `startLogin()` redirects; `handleCallback()` exchanges the code for tokens.
 - **Realm endpoints**: login and logout SHALL use the realm's authorization and end-session endpoints, also when the application configures the server root.

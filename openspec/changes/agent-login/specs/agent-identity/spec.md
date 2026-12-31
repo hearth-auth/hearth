@@ -67,7 +67,7 @@ Every endpoint in the table MUST require the `hearth.agents.admin` permission. T
 - **THEN** the request is refused
 
 ### Requirement: Agent Cards
-An Agent Card MUST be served at `/.well-known/agent.json?agent_id={agent_id}`. A request without `agent_id` SHALL be refused with `400`, and an `agent_id` that names no agent of the caller's realm SHALL answer `404`. The endpoint SHALL require a bearer token with the `hearth.agents.admin` permission. Hearth SHOULD serve an Agent Card for each registered agent, so other agents can discover it per the A2A protocol. The card MUST include `name`, `description`, `url` (the agent endpoint), `authentication` (`oauth2`) and `capabilities` (the skill list). The card MUST NOT expose internal implementation details, credential material, or the agent's full permission set. The card SHOULD include a `version` field for cache busting.
+An Agent Card MUST be served at `/.well-known/agent.json?agent_id={agent_id}`. A request without `agent_id` SHALL be refused with `400`, and an `agent_id` that names no agent of the caller's realm SHALL answer `404`. The endpoint SHALL require a bearer token with the `hearth.agents.admin` permission. Hearth SHOULD serve an Agent Card for each registered agent, so other agents can discover it per the A2A protocol. The card MUST include `name`, `description`, `authentication` (`oauth2`) and `capabilities` (the skill list). The card MUST include `url`, the agent endpoint, when the agent has one: the agent's optional `endpoint_url`, an absolute `https` URL set at agent create or update. The card SHALL leave `url` out for an agent that has no endpoint, and SHALL NOT serve an empty `url`. The card MUST NOT expose internal implementation details, credential material, or the agent's full permission set. The card SHOULD include a `version` field for cache busting.
 
 #### Scenario: Fetch a card
 - **WHEN** a caller with `hearth.agents.admin` requests `/.well-known/agent.json?agent_id={agent_id}` for an existing agent
@@ -84,6 +84,18 @@ An Agent Card MUST be served at `/.well-known/agent.json?agent_id={agent_id}`. A
 #### Scenario: An unknown agent
 - **WHEN** a caller requests the card for an `agent_id` that names no agent
 - **THEN** the response is `404`
+
+#### Scenario: An agent with an endpoint
+- **WHEN** a caller fetches the Agent Card of an agent that has an `endpoint_url`
+- **THEN** the card's `url` is that URL
+
+#### Scenario: An agent without an endpoint
+- **WHEN** a caller fetches the Agent Card of an agent that has no `endpoint_url`
+- **THEN** the card has no `url` field
+
+#### Scenario: An endpoint that is not https
+- **WHEN** an agent is created or updated with an `endpoint_url` that is not an absolute `https` URL
+- **THEN** the request is refused with `400`, and an empty `endpoint_url` on update clears the endpoint
 
 ### Requirement: Rate anomalies suspend the agent
 Hearth SHALL count the requests that serve an agent: a sign-in and a token exchange with its login, a tool call with its token, an AAT that is issued, derived or validated for it, an approval request, and a transaction token that it requests or consumes. Hearth SHALL suspend the agent when more than 1,000 of them arrive in 60 seconds, on one node. A request that fails to authenticate, or that a rate limiter refuses, SHALL NOT count, so a stranger cannot get an agent suspended. The request that passes the threshold SHALL be refused with `429` and `agent_rate_limit_exceeded`, and the suspension SHALL write one audit event. When an administrator reactivates the agent, its count SHALL start again. When Hearth suspends an agent because of its request rate, the agent SHALL enter the `Suspended` status, so every token-issuing path refuses it.
@@ -114,9 +126,9 @@ Creating an agent SHALL create its login in the same write: an OAuth client whos
 - a client secret that Hearth generates, returns exactly once and stores only as a hash. This is the default.
 - `private_key_jwt`, when the create or update body carries `jwks`.
 
-Setting `jwks` SHALL end the client secret, and issuing a client secret SHALL end the `jwks`. `POST /v1/agents/{agent_id}/login/secret` SHALL issue a new secret, end the previous one at once, and create the login of an agent that has none. It SHALL be refused for a revoked agent. A `jwks` of `null` SHALL be refused with `400`.
+Setting `jwks` SHALL end the client secret, and issuing a client secret SHALL end the `jwks`. `POST /v1/agents/{agent_id}/login/secret` SHALL issue a new secret, end the previous one at once, and create the login of an agent that has none. It SHALL be refused for a revoked agent. A `jwks` of `null` in a change of a login SHALL be refused with `400`; at creation it counts as left out.
 
-The audit event of a changed login SHALL name the caller and what changed: `scopes`, `keys` or `secret`.
+The audit event of a changed login SHALL name the caller and what changed: `scopes`, `token_exchange_clients`, `keys` or `secret`.
 
 A token that the agent gets with its login carries `sub` = `client_<uuid>`, with the agent's UUID. When the agent is the actor of a token exchange, its status and its `max_delegation_depth` SHALL apply.
 

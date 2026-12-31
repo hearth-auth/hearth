@@ -22,7 +22,7 @@ Hearth SHALL check a whole user update before it stores any part of it, and SHAL
 - **THEN** the user has both actions
 
 #### Scenario: An address in its hold period
-- **WHEN** a user is created with, or moved to, the address of a user who was deleted less than 90 days ago
+- **WHEN** an administrator creates a user with, or moves a user to, the address of a user who was deleted less than 90 days ago
 - **THEN** the request answers `HEARTH_DUPLICATE_EMAIL`
 
 #### Scenario: An address change is repeated after its answer was lost

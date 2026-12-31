@@ -11,12 +11,12 @@ A change of a realm or an organization SHALL apply to the record as it is at the
 - **WHEN** an organization is deleted while a change to it is under way
 - **THEN** the change answers "not found" and the organization stays deleted
 
-### Requirement: Nodes that start together apply the whole configuration
+### Requirement: Nodes that apply the file at once apply the whole configuration
 When several nodes apply `hearth.yaml` at the same moment, a node that finds a declared object already created by another node SHALL treat it as existing and continue. This covers realms, roles, groups, protected resources, seed users, applications and sign-in providers, and each of them SHALL exist once afterwards. Restoring an archived realm at the start SHALL NOT undo a suspension made in the meantime.
 
-#### Scenario: Two nodes start with the same file
-- **WHEN** two nodes start at the same moment with a realm that does not exist yet
-- **THEN** both apply the whole file and every declared object exists once
+#### Scenario: Two nodes apply the same file
+- **WHEN** two nodes apply the same file at the same moment, for example while the leader changes, with a realm that does not exist yet
+- **THEN** the whole file is applied, and every declared object exists once
 
 ### Requirement: A realm name has one owner
 Creating, importing or renaming a realm SHALL be refused as a duplicate when another realm has the name, also when both requests arrive at the same moment on different nodes. Deleting a realm SHALL free its name only if the name belongs to that realm.

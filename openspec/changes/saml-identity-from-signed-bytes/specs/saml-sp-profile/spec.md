@@ -41,6 +41,8 @@ The SAML XML reader SHALL reject a document with a parse error once more than 64
 ### Requirement: Single-valued SAML fields appear once
 The SP SHALL reject a second occurrence of a single-valued field with `SamlError::Parse`, rather than resolve it last-write-wins. Inside one `<Assertion>`, these are single-valued: `<Issuer>`, `<Subject>`, the subject `<NameID>`, and `<Conditions>`. At `<Response>` level, these are single-valued: `<Issuer>`, `<Status>` and the top-level `<StatusCode>`.
 
+An `<Attribute>` whose `Name` was already seen in the assertion SHALL add its values to the first one, in document order. When the connector's `attribute_map` maps that name to a user field, the SP SHALL reject the response with `SamlError::Parse`, because a user field has one source.
+
 #### Scenario: Duplicate subject `NameID`
 - **WHEN** an assertion's `Subject` carries two `NameID` elements
 - **THEN** the SP rejects the response with `SamlError::Parse`
@@ -48,8 +50,6 @@ The SP SHALL reject a second occurrence of a single-valued field with `SamlError
 #### Scenario: Duplicate Response-level `Status`
 - **WHEN** a `Response` carries two `Status` elements
 - **THEN** the SP rejects the response with `SamlError::Parse`
-
-An `<Attribute>` whose `Name` was already seen in the assertion SHALL add its values to the first one, in document order. When the connector's `attribute_map` maps that name to a user field, the SP SHALL reject the response with `SamlError::Parse`, because a user field has one source.
 
 #### Scenario: Two role attributes
 - **WHEN** an assertion carries two `Attribute` elements named `Role`, and the connector maps no user field to `Role`

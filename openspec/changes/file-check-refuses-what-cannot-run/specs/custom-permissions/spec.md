@@ -24,7 +24,7 @@ A mapping SHALL NOT state a role or a group that the user does not hold. For the
 - **THEN** its tokens carry no `groups` key
 
 #### Scenario: A constant claim
-- **WHEN** a realm declares `{ claim: tier, source: constant, value: gold, first_party_only: true }`
+- **WHEN** a realm declares `{ claim: tier, source: { source: constant, value: gold }, first_party_only: true }`
 - **THEN** a first-party client's access token carries `"tier": "gold"` at the top level
 
 #### Scenario: A constant as a role

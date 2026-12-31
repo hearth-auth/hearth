@@ -1,3 +1,13 @@
+## MODIFIED Requirements
+
+### Requirement: Protected Resource Metadata
+Hearth MUST support the RFC 9728 discovery flow. Hearth MUST publish its own Protected Resource Metadata (PRM) document at `/.well-known/oauth-protected-resource`. The PRM document MUST include `resource` (the server URI), `authorization_servers` (an array that holds the issuer of `server.default_realm`, or of the only realm when there is one; with several realms and no default, Hearth's own issuer), `scopes_supported` and `bearer_methods_supported`. An MCP server registered with Hearth MUST publish its own metadata at `/.well-known/oauth-protected-resource` on its own origin.
+
+#### Scenario: Fetch Hearth's PRM
+- **WHEN** a client requests `GET /.well-known/oauth-protected-resource`
+- **THEN** the document's `authorization_servers` contains that issuer
+- **AND** it carries `resource`, `scopes_supported` and `bearer_methods_supported`
+
 ## ADDED Requirements
 
 ### Requirement: Each realm has well-known documents for standard clients
