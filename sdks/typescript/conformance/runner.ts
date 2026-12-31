@@ -17,6 +17,7 @@ import {
   TokenInvalidError,
   TokenIssuerError,
   TokenNotYetValidError,
+  createHearth,
 } from "../src/index.js";
 
 interface CaseConfig {
@@ -33,6 +34,7 @@ interface Case {
   kind: "verify_token" | "client_credentials";
   token?: string;
   scope?: string;
+  permission?: string;
   config: CaseConfig;
   claims: string[];
 }
@@ -80,6 +82,25 @@ function verifier(config: CaseConfig): HearthClient {
   });
 }
 
+/** The answer of each permission check that the SDK has. */
+async function permissionAnswers(
+  c: Case,
+  claims: Claims,
+  token: string,
+): Promise<Record<string, unknown>> {
+  if (c.permission === undefined) return {};
+  const facade = createHearth({
+    baseUrl: c.config.base_url,
+    realmId: c.config.realm,
+    issuerUrl: c.config.issuer,
+    audience: c.config.audience ?? undefined,
+    getToken: () => token,
+  });
+  return {
+    has_permission: [claims.hasPermission(c.permission), await facade.hasPermission(c.permission)],
+  };
+}
+
 async function runCase(c: Case): Promise<Record<string, unknown>> {
   try {
     let token = c.token ?? "";
@@ -92,7 +113,12 @@ async function runCase(c: Case): Promise<Record<string, unknown>> {
       token = (await client.clientCredentials(c.scope)).access_token;
     }
     const claims = await verifier(c.config).verifyToken(token);
-    return { id: c.id, outcome: "ok", claims: pickClaims(claims, c.claims) };
+    return {
+      id: c.id,
+      outcome: "ok",
+      claims: pickClaims(claims, c.claims),
+      ...(await permissionAnswers(c, claims, token)),
+    };
   } catch (err) {
     return { id: c.id, outcome: "error", error: errorName(err) };
   }

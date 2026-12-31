@@ -12,7 +12,8 @@ scenarios; `scripts/sdk-conformance.sh` (`make sdk-conformance`) runs them.
    1 s access tokens) and **audience** (the same, minting access tokens for
    audience `other-api`).
 2. Bootstraps main, mints every token kind in `scenarios.yaml`, and writes the
-   cases to a JSON file.
+   cases to a JSON file. The driver itself serves a small stand-in issuer for the
+   one token that the server never mints: a token with a future `nbf`.
 3. Runs each SDK's runner on that file, one SDK after another.
 4. Fails when a runner's result differs from the scenario's `expect`, or from
    another SDK's result. Each failure names the SDK and the scenario.
@@ -56,6 +57,8 @@ scenarios; `scripts/sdk-conformance.sh` (`make sdk-conformance`) runs them.
 
 - `verify_token`: build a client from `config` and verify `token` through the
   SDK's public verify API (`verifyToken` / `VerifyToken` / `verify_token`).
+  A case with `permission` also asks each permission check of the SDK for that
+  permission.
 - `client_credentials`: build a client from `config`, call the SDK's
   client-credentials method with `scope`, then verify the access token it
   returns, as above.
@@ -71,12 +74,16 @@ case, in case order, on stdout, and nothing else on stdout:
 
 ```json
 {"id": "user-token-validates", "outcome": "ok", "claims": {"sub": "<user uuid>", "scope": null, "permissions": ["…"]}}
+{"id": "granted-permission-is-held", "outcome": "ok", "claims": {}, "has_permission": [true, true]}
 {"id": "alg-none-fails", "outcome": "error", "error": "TokenInvalidError"}
 ```
 
 - `claims` holds the claims the case names, read through the SDK's public
   claims API: `sub` a string, `scope` a string or `null`, `permissions` a list
   (`[]` when absent).
+- `has_permission` is present when the case names a `permission`: one answer for
+  each permission check of the SDK (the check on verified claims, and the check
+  that takes a token).
 - `error` is the openspec/specs/sdk-support-contract/spec.md name of the error the SDK raised. PHP reports
   `TokenInvalidException` as `TokenInvalidError`. Anything that is not an SDK
   error is `{"outcome": "error", "error": "Unexpected:<type>"}`; it never

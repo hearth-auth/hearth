@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -15,7 +14,7 @@ import (
 //
 // Requires the client to be configured with WithClientCredentials. The
 // credentials go in a form-encoded body (RFC 6749 §2.3.1) to the discovered
-// token endpoint. Optional scope may be passed as a single argument.
+// token endpoint. The scopes are joined with a space.
 func (c *Client) ClientCredentials(ctx context.Context, scope ...string) (*TokenResponse, error) {
 	if c.clientID == "" {
 		return nil, &ConfigurationError{Field: "client_id", Message: "required for client credentials grant"}
@@ -27,8 +26,8 @@ func (c *Client) ClientCredentials(ctx context.Context, scope ...string) (*Token
 	body := url.Values{}
 	body.Set("grant_type", "client_credentials")
 	body.Set("client_id", c.clientID)
-	if len(scope) > 0 && scope[0] != "" {
-		body.Set("scope", scope[0])
+	if joined := joinScopes(scope); joined != "" {
+		body.Set("scope", joined)
 	}
 
 	var result TokenResponse
@@ -43,7 +42,7 @@ func (c *Client) ClientCredentials(ctx context.Context, scope ...string) (*Token
 // Requires the client to be configured with WithClientCredentials (client_id at minimum).
 // Posts a form-encoded body to the discovered device authorization endpoint.
 // Returns the DeviceAuthorizationResponse containing the user code and verification URI.
-// Optional scope may be passed as a single argument.
+// The scopes are joined with a space.
 func (c *Client) StartDeviceFlow(ctx context.Context, scope ...string) (*DeviceAuthorizationResponse, error) {
 	if c.clientID == "" {
 		return nil, &ConfigurationError{Field: "client_id", Message: "required for device authorization flow"}
@@ -51,8 +50,8 @@ func (c *Client) StartDeviceFlow(ctx context.Context, scope ...string) (*DeviceA
 
 	body := url.Values{}
 	body.Set("client_id", c.clientID)
-	if len(scope) > 0 && scope[0] != "" {
-		body.Set("scope", scope[0])
+	if joined := joinScopes(scope); joined != "" {
+		body.Set("scope", joined)
 	}
 
 	var result DeviceAuthorizationResponse
@@ -97,7 +96,7 @@ func (c *Client) PollDeviceToken(ctx context.Context, deviceCode string) (*Token
 	}
 	defer resp.Body.Close()
 
-	raw, err := io.ReadAll(resp.Body)
+	raw, err := readAnswer(resp)
 	if err != nil {
 		return nil, err
 	}
@@ -151,10 +150,13 @@ func (c *Client) RequestMagicLink(ctx context.Context, email string) error {
 		return err
 	}
 	defer resp.Body.Close()
-	raw, _ := io.ReadAll(resp.Body)
+	raw, err := readAnswer(resp)
 
 	if resp.StatusCode == http.StatusAccepted {
 		return nil
+	}
+	if err != nil {
+		return err
 	}
 
 	return &APIError{

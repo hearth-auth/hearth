@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"slices"
@@ -621,6 +620,19 @@ func requireSecureURL(u *url.URL) error {
 	}
 }
 
+// readAnswer reads the body of resp, up to maxAnswerBody. When a larger body
+// comes with an error status, the *APIError keeps that status.
+func readAnswer(resp *http.Response) ([]byte, error) {
+	body, err := readLimited(resp.Body, maxAnswerBody)
+	if errors.Is(err, errBodyTooLarge) && resp.StatusCode >= 400 {
+		return nil, &APIError{
+			StatusCode: resp.StatusCode,
+			Message:    fmt.Sprintf("HTTP %d: %v", resp.StatusCode, err),
+		}
+	}
+	return body, err
+}
+
 func doRequest(client *http.Client, req *http.Request, result any) error {
 	resp, err := client.Do(req)
 	return decodeResponse(resp, err, result)
@@ -635,7 +647,7 @@ func decodeResponse(resp *http.Response, err error, result any) error {
 	}
 	defer resp.Body.Close()
 
-	body, err := io.ReadAll(resp.Body)
+	body, err := readAnswer(resp)
 	if err != nil {
 		return err
 	}

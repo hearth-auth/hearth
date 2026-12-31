@@ -8,7 +8,7 @@ A minimal [Gin](https://github.com/gin-gonic/gin) HTTP server demonstrating:
 
 ## Prerequisites
 
-- Go 1.22+
+- Go 1.26.3+
 - A running Hearth instance (`make dev` from the repo root, or `docker compose up`)
 - A valid Hearth access token (see step 1 below)
 
@@ -83,7 +83,7 @@ Client → GET /api/me
            response
 ```
 
-The keys always come from `HEARTH_ISSUER`, never from an address that a token
+The keys always come from the realm at `HEARTH_URL`, never from an address that a token
 names. When a token names a new key (key rotation), the SDK fetches the keys
 again. A bad token gets `401`; `503` means that the keys cannot be fetched.
 
