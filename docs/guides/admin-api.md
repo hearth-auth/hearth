@@ -489,6 +489,29 @@ invitations and SCIM `externalId` mappings. The member users are not deleted.
 
 ---
 
+### Organization members and invitations
+
+These routes need `hearth.realm.admin` or `hearth.admin`. `role` is `owner`, `admin` or `member`.
+
+| Method and path | What it does |
+|---|---|
+| `GET /admin/organizations/{id}/members` | Lists the members (`user_id`, `role`, `joined_at`), with `cursor` and `limit` |
+| `POST /admin/organizations/{id}/members` | Adds a user of the realm. Body: `{"user_id": "<uuid>", "role": "member"}` |
+| `PATCH /admin/organizations/{id}/members/{user_id}` | Changes the role. Body: `{"role": "admin"}` |
+| `DELETE /admin/organizations/{id}/members/{user_id}` | Removes the member, with the roles that the user holds in this organization |
+| `GET /admin/organizations/{id}/invitations` | Lists the invitations (`id`, `email`, `role`, `status`, `created_at`, `expires_at`) |
+| `POST /admin/organizations/{id}/invitations` | Invites an address. Body: `{"email": "alex@example.com", "role": "member"}` |
+| `DELETE /admin/organizations/{id}/invitations/{invitation_id}` | Revokes a pending invitation |
+
+```bash
+curl -X POST https://auth.example.com/admin/organizations/<org-id>/members \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "<user-id>", "role": "member"}'
+```
+
+An invitation goes out by e-mail. `email_sent` in the answer is `false` when no mail could be sent, for example because the realm has no mail settings. The answer never holds the link. The last owner of an organization can be neither removed nor given another role. A caller cannot change the membership of a user who holds an admin permission that the caller lacks (`403`).
+
 ### Extra organization roles
 
 An organization member can hold extra roles that apply only inside that organization.

@@ -79,7 +79,7 @@ async fn ctx() -> Ctx {
                     description: None,
                     permissions: perms(&[permission]),
                     parent_roles: vec![],
-                    ..Default::default()
+                    scope_kind: hearth::rbac::RoleScopeKind::Any,
                 },
             )
             .expect("create role");

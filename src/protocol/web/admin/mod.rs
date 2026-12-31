@@ -83,9 +83,9 @@ use rbac_scope::parse_rbac_scope;
 pub use realm_claims::*;
 pub use realms::*;
 use user_access::{
-    build_available_orgs, build_permission_grant_rows, build_role_assignment_rows,
-    build_role_inherited_groups, collect_org_permissions, collect_realm_permissions,
-    permission_names_after_denies,
+    assignable_roles, build_available_orgs, build_permission_grant_rows,
+    build_role_assignment_rows, build_role_inherited_groups, collect_org_permissions,
+    collect_realm_permissions, permission_names_after_denies, AssignableIn,
 };
 pub use user_access::{
     AvailableOrg, AvailableRole, RoleInheritedGroup, UserPermissionGrantRow, UserRoleAssignmentRow,

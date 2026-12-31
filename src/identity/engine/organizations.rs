@@ -432,6 +432,11 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
                 Ok(true) => return Ok(true),
                 Ok(false) => {}
                 Err(RbacError::RoleNotFound) => return Ok(false),
+                Err(e @ RbacError::RoleScopeKind { .. }) => {
+                    return Err(IdentityError::InvalidInput {
+                        reason: e.to_string(),
+                    })
+                }
                 Err(e) => {
                     return Err(IdentityError::Internal {
                         reason: format!("extra organization role: {e}"),

@@ -97,6 +97,7 @@ fn add_role(h: &common::TestHarness, realm: &RealmId, permissions: &[&str]) -> R
                     .iter()
                     .map(|p| Permission::new(*p).unwrap())
                     .collect(),
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
                 ..CreateRoleRequest::default()
             },
         )
@@ -776,7 +777,7 @@ async fn an_administrator_of_one_organization_decides_nothing_for_others() {
         },
         assigned_by: None,
     };
-    f.h.rbac().assign_role(&f.realm, &request).unwrap();
+    common::holds_since_an_older_version(f.h.rbac(), &f.realm, &request);
     let session = id
         .create_session(&f.realm, &person.id, &SessionContext::default())
         .unwrap();

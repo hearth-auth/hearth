@@ -10,7 +10,7 @@ use crate::audit::AuditAction;
 use crate::rbac::{CreateGroupRequest, Group, GroupId, GroupMember, UpdateGroupRequest};
 
 use super::super::{ceiling_refusal, rbac_error_to_response, AdminAuth, AppState};
-use super::common::{require_group_in_realm, PaginationParams};
+use super::common::{require_group_in_realm, require_user_in_realm, PaginationParams};
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin, RealmOrUsersAdmin};
 use super::roles::parse_user_id_path;
 use crate::protocol::role_ceiling::{Grant, Recipient};
@@ -273,6 +273,13 @@ pub(super) async fn admin_add_group_member(
                 .into_response();
         }
     };
+    let found = match &member {
+        GroupMember::User(user) => require_user_in_realm(&state, &auth.realm_id, user),
+        GroupMember::Group(group) => require_group_in_realm(&state, &auth.realm_id, group),
+    };
+    if let Err(resp) = found {
+        return resp;
+    }
     if let Err(refusal) = auth
         .may_grant(
             &state,

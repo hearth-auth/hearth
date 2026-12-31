@@ -54,9 +54,10 @@ async fn bootstrap_route_absent_in_prod_mode() {
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body read");
+    let body = String::from_utf8_lossy(&body);
     assert!(
-        body.is_empty(),
-        "expected empty body from router-level 404 (route should not be registered), got: {body:?}"
+        body.contains("the admin API has no such address"),
+        "the route must not be registered, got: {body}"
     );
 }
 
@@ -81,9 +82,10 @@ async fn bootstrap_route_absent_in_dev_mode_without_the_feature() {
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body read");
+    let body = String::from_utf8_lossy(&body);
     assert!(
-        body.is_empty(),
-        "expected the router-level 404 (route not registered), got: {body:?}"
+        body.contains("the admin API has no such address"),
+        "the route must not be registered, got: {body}"
     );
 }
 

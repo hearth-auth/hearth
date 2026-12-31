@@ -425,6 +425,111 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
         return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminUpdateOrganization($id, $requestBody), $fetch);
     }
     /**
+     * Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+     * @param string $id
+     * @param array{
+     *    "cursor"?: string,
+     *    "limit"?: int,
+     * } $queryParameters
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationInvitationsNotFoundException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitationPage : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminListOrganizationInvitations(string $id, array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListOrganizationInvitations($id, $queryParameters), $fetch);
+    }
+    /**
+     * Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+     * @param string $id
+     * @param null|\Hearth\Generated\Admin\Model\AdminCreateOrganizationInvitationRequest $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitation : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminCreateOrganizationInvitation(string $id, ?\Hearth\Generated\Admin\Model\AdminCreateOrganizationInvitationRequest $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminCreateOrganizationInvitation($id, $requestBody), $fetch);
+    }
+    /**
+     * @param string $id
+     * @param string $invitationId
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException
+     *
+     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminRevokeOrganizationInvitation(string $id, string $invitationId, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminRevokeOrganizationInvitation($id, $invitationId), $fetch);
+    }
+    /**
+     * Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+     * @param string $id
+     * @param array{
+     *    "cursor"?: string,
+     *    "limit"?: int,
+     * } $queryParameters
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersNotFoundException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationMemberPage : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminListOrganizationMembers(string $id, array $queryParameters = [], string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListOrganizationMembers($id, $queryParameters), $fetch);
+    }
+    /**
+     * The user is a member at once and gets no email. To ask a person first, create an invitation.
+     * @param string $id
+     * @param null|\Hearth\Generated\Admin\Model\AdminAddOrganizationMemberRequest $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddOrganizationMemberUnprocessableEntityException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationMember : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminAddOrganizationMember(string $id, ?\Hearth\Generated\Admin\Model\AdminAddOrganizationMemberRequest $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminAddOrganizationMember($id, $requestBody), $fetch);
+    }
+    /**
+     * The roles that the user held in this organization go too.
+     * @param string $id
+     * @param string $userId
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException
+     *
+     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminRemoveOrganizationMember(string $id, string $userId, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminRemoveOrganizationMember($id, $userId), $fetch);
+    }
+    /**
+     * @param string $id
+     * @param string $userId
+     * @param null|\Hearth\Generated\Admin\Model\AdminUpdateOrganizationMemberRequest $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateOrganizationMemberConflictException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminOrganizationMember : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminUpdateOrganizationMember(string $id, string $userId, ?\Hearth\Generated\Admin\Model\AdminUpdateOrganizationMemberRequest $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminUpdateOrganizationMember($id, $userId, $requestBody), $fetch);
+    }
+    /**
      * @param string $id
      * @param string $userId
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
@@ -614,6 +719,45 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param string $realmId
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminListRealmTrustPoliciesForbiddenException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRealmsRealmIdCrossRealmPoliciesGetResponse200 : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminListRealmTrustPolicies(string $realmId, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminListRealmTrustPolicies($realmId), $fetch);
+    }
+    /**
+     * Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+     * @param string $realmId
+     * @param null|\Hearth\Generated\Admin\Model\AdminRealmsRealmIdCrossRealmPoliciesPostBody $requestBody
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRealmTrustPolicyBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateRealmTrustPolicyForbiddenException
+     *
+     * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\CrossRealmTrustPolicy : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminCreateRealmTrustPolicy(string $realmId, ?\Hearth\Generated\Admin\Model\AdminRealmsRealmIdCrossRealmPoliciesPostBody $requestBody = null, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminCreateRealmTrustPolicy($realmId, $requestBody), $fetch);
+    }
+    /**
+     * An operator needs a token from `hearth admin token`, made on the stopped server.
+     * @param string $realmId
+     * @param string $policyId
+     * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRealmTrustPolicyForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminDeleteRealmTrustPolicyNotFoundException
+     *
+     * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
+     */
+    public function adminDeleteRealmTrustPolicy(string $realmId, string $policyId, string $fetch = self::FETCH_OBJECT)
+    {
+        return $this->executeEndpoint(new \Hearth\Generated\Admin\Endpoint\AdminDeleteRealmTrustPolicy($realmId, $policyId), $fetch);
+    }
+    /**
+     * @param string $realmId
      * @param string $userId
      * @param null|\stdClass $requestBody
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
@@ -685,6 +829,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *
      * @return ($fetch is 'object' ? null|\Hearth\Generated\Admin\Model\AdminRole : \Psr\Http\Message\ResponseInterface)

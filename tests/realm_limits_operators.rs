@@ -364,6 +364,16 @@ async fn the_onboarding_wizard_obeys_the_limit() {
             format!("onboarding/invite?{step}"),
             String::new(),
         ),
+        (
+            Method::GET,
+            format!("onboarding/email?{step}"),
+            String::new(),
+        ),
+        (
+            Method::GET,
+            format!("onboarding/complete?{step}"),
+            String::new(),
+        ),
         (Method::POST, "onboarding/app".into(), app),
         (Method::POST, "onboarding/invite".into(), invite("after")),
     ] {
@@ -421,8 +431,6 @@ const OF_NO_OTHER_REALM: &[&str] = &[
     "/admin/migrations",
     "/admin/migrations/orphans/resolve",
     "/admin/onboarding",
-    "/admin/onboarding/complete",
-    "/admin/onboarding/email",
     "/admin/onboarding/email/test",
     "/admin/realms",
     "/admin/reset-password",

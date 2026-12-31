@@ -3,6 +3,7 @@
 from .admin_add_additional_role_request import AdminAddAdditionalRoleRequest
 from .admin_add_group_member_request import AdminAddGroupMemberRequest
 from .admin_add_group_member_request_type import AdminAddGroupMemberRequestType
+from .admin_add_organization_member_request import AdminAddOrganizationMemberRequest
 from .admin_assign_role_request import AdminAssignRoleRequest
 from .admin_assignment_scope import AdminAssignmentScope
 from .admin_assignment_scope_type import AdminAssignmentScopeType
@@ -19,11 +20,16 @@ from .admin_cluster_member_role import AdminClusterMemberRole
 from .admin_cluster_members import AdminClusterMembers
 from .admin_cluster_replace_member_request import AdminClusterReplaceMemberRequest
 from .admin_create_group_request import AdminCreateGroupRequest
+from .admin_create_organization_invitation_request import (
+    AdminCreateOrganizationInvitationRequest,
+)
 from .admin_create_organization_request import AdminCreateOrganizationRequest
 from .admin_create_organization_request_attributes import (
     AdminCreateOrganizationRequestAttributes,
 )
+from .admin_create_realm_trust_policy_body import AdminCreateRealmTrustPolicyBody
 from .admin_create_role_request import AdminCreateRoleRequest
+from .admin_create_role_request_scope_kind import AdminCreateRoleRequestScopeKind
 from .admin_create_webhook_body import AdminCreateWebhookBody
 from .admin_export_users_format import AdminExportUsersFormat
 from .admin_export_users_status import AdminExportUsersStatus
@@ -34,11 +40,20 @@ from .admin_group_page import AdminGroupPage
 from .admin_import_user_entry import AdminImportUserEntry
 from .admin_import_user_entry_attributes import AdminImportUserEntryAttributes
 from .admin_import_users_request import AdminImportUsersRequest
+from .admin_list_realm_trust_policies_response_200 import (
+    AdminListRealmTrustPoliciesResponse200,
+)
 from .admin_move_realm_users_body import AdminMoveRealmUsersBody
 from .admin_move_realm_users_response_200 import AdminMoveRealmUsersResponse200
 from .admin_organization import AdminOrganization
 from .admin_organization_attributes import AdminOrganizationAttributes
+from .admin_organization_invitation import AdminOrganizationInvitation
+from .admin_organization_invitation_page import AdminOrganizationInvitationPage
+from .admin_organization_invitation_status import AdminOrganizationInvitationStatus
+from .admin_organization_member import AdminOrganizationMember
+from .admin_organization_member_page import AdminOrganizationMemberPage
 from .admin_organization_page import AdminOrganizationPage
+from .admin_organization_role import AdminOrganizationRole
 from .admin_organization_status import AdminOrganizationStatus
 from .admin_patch_user_required_actions_body import AdminPatchUserRequiredActionsBody
 from .admin_remove_group_member_type import AdminRemoveGroupMemberType
@@ -54,6 +69,9 @@ from .admin_role_status import AdminRoleStatus
 from .admin_subject import AdminSubject
 from .admin_subject_type import AdminSubjectType
 from .admin_update_group_request import AdminUpdateGroupRequest
+from .admin_update_organization_member_request import (
+    AdminUpdateOrganizationMemberRequest,
+)
 from .admin_update_organization_request import AdminUpdateOrganizationRequest
 from .admin_update_organization_request_attributes import (
     AdminUpdateOrganizationRequestAttributes,
@@ -62,7 +80,9 @@ from .admin_update_organization_request_status import (
     AdminUpdateOrganizationRequestStatus,
 )
 from .admin_update_role_request import AdminUpdateRoleRequest
+from .admin_update_role_request_scope_kind import AdminUpdateRoleRequestScopeKind
 from .admin_update_webhook_body import AdminUpdateWebhookBody
+from .cross_realm_trust_policy import CrossRealmTrustPolicy
 from .protobuf_any import ProtobufAny
 from .rpc_status import RpcStatus
 from .v1_access_token_authorization import V1AccessTokenAuthorization
@@ -87,6 +107,7 @@ from .v1_resolve_effective_permissions_response import (
 from .v1_revoke_consent_response import V1RevokeConsentResponse
 from .v1_send_password_email_response import V1SendPasswordEmailResponse
 from .v1_update_client_request import V1UpdateClientRequest
+from .v1_update_client_request_jwks_type_0 import V1UpdateClientRequestJwksType0
 from .v1_update_user_request import V1UpdateUserRequest
 from .v1_update_user_request_attributes import V1UpdateUserRequestAttributes
 from .v1_user import V1User
@@ -100,6 +121,7 @@ __all__ = (
     "AdminAddAdditionalRoleRequest",
     "AdminAddGroupMemberRequest",
     "AdminAddGroupMemberRequestType",
+    "AdminAddOrganizationMemberRequest",
     "AdminAssignmentScope",
     "AdminAssignmentScopeType",
     "AdminAssignRoleRequest",
@@ -116,9 +138,12 @@ __all__ = (
     "AdminClusterMembers",
     "AdminClusterReplaceMemberRequest",
     "AdminCreateGroupRequest",
+    "AdminCreateOrganizationInvitationRequest",
     "AdminCreateOrganizationRequest",
     "AdminCreateOrganizationRequestAttributes",
+    "AdminCreateRealmTrustPolicyBody",
     "AdminCreateRoleRequest",
+    "AdminCreateRoleRequestScopeKind",
     "AdminCreateWebhookBody",
     "AdminExportUsersFormat",
     "AdminExportUsersStatus",
@@ -129,11 +154,18 @@ __all__ = (
     "AdminImportUserEntry",
     "AdminImportUserEntryAttributes",
     "AdminImportUsersRequest",
+    "AdminListRealmTrustPoliciesResponse200",
     "AdminMoveRealmUsersBody",
     "AdminMoveRealmUsersResponse200",
     "AdminOrganization",
     "AdminOrganizationAttributes",
+    "AdminOrganizationInvitation",
+    "AdminOrganizationInvitationPage",
+    "AdminOrganizationInvitationStatus",
+    "AdminOrganizationMember",
+    "AdminOrganizationMemberPage",
     "AdminOrganizationPage",
+    "AdminOrganizationRole",
     "AdminOrganizationStatus",
     "AdminPatchUserRequiredActionsBody",
     "AdminRemoveGroupMemberType",
@@ -149,11 +181,14 @@ __all__ = (
     "AdminSubject",
     "AdminSubjectType",
     "AdminUpdateGroupRequest",
+    "AdminUpdateOrganizationMemberRequest",
     "AdminUpdateOrganizationRequest",
     "AdminUpdateOrganizationRequestAttributes",
     "AdminUpdateOrganizationRequestStatus",
     "AdminUpdateRoleRequest",
+    "AdminUpdateRoleRequestScopeKind",
     "AdminUpdateWebhookBody",
+    "CrossRealmTrustPolicy",
     "ProtobufAny",
     "RpcStatus",
     "V1AccessTokenAuthorization",
@@ -176,6 +211,7 @@ __all__ = (
     "V1RevokeConsentResponse",
     "V1SendPasswordEmailResponse",
     "V1UpdateClientRequest",
+    "V1UpdateClientRequestJwksType0",
     "V1UpdateUserRequest",
     "V1UpdateUserRequestAttributes",
     "V1User",

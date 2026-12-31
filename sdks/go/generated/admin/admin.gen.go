@@ -98,6 +98,27 @@ func (e AdminClusterMemberRole) Valid() bool {
 	}
 }
 
+// Defines values for AdminCreateRoleRequestScopeKind.
+const (
+	AdminCreateRoleRequestScopeKindAny          AdminCreateRoleRequestScopeKind = "any"
+	AdminCreateRoleRequestScopeKindOrganization AdminCreateRoleRequestScopeKind = "organization"
+	AdminCreateRoleRequestScopeKindRealm        AdminCreateRoleRequestScopeKind = "realm"
+)
+
+// Valid indicates whether the value is a known member of the AdminCreateRoleRequestScopeKind enum.
+func (e AdminCreateRoleRequestScopeKind) Valid() bool {
+	switch e {
+	case AdminCreateRoleRequestScopeKindAny:
+		return true
+	case AdminCreateRoleRequestScopeKindOrganization:
+		return true
+	case AdminCreateRoleRequestScopeKindRealm:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminOrganizationStatus.
 const (
 	AdminOrganizationStatusActive    AdminOrganizationStatus = "active"
@@ -113,6 +134,51 @@ func (e AdminOrganizationStatus) Valid() bool {
 	case AdminOrganizationStatusArchived:
 		return true
 	case AdminOrganizationStatusSuspended:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminOrganizationInvitationStatus.
+const (
+	Accepted AdminOrganizationInvitationStatus = "accepted"
+	Expired  AdminOrganizationInvitationStatus = "expired"
+	Pending  AdminOrganizationInvitationStatus = "pending"
+	Revoked  AdminOrganizationInvitationStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the AdminOrganizationInvitationStatus enum.
+func (e AdminOrganizationInvitationStatus) Valid() bool {
+	switch e {
+	case Accepted:
+		return true
+	case Expired:
+		return true
+	case Pending:
+		return true
+	case Revoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminOrganizationRole.
+const (
+	Admin  AdminOrganizationRole = "admin"
+	Member AdminOrganizationRole = "member"
+	Owner  AdminOrganizationRole = "owner"
+)
+
+// Valid indicates whether the value is a known member of the AdminOrganizationRole enum.
+func (e AdminOrganizationRole) Valid() bool {
+	switch e {
+	case Admin:
+		return true
+	case Member:
+		return true
+	case Owner:
 		return true
 	default:
 		return false
@@ -188,6 +254,27 @@ func (e AdminUpdateOrganizationRequestStatus) Valid() bool {
 	case AdminUpdateOrganizationRequestStatusActive:
 		return true
 	case AdminUpdateOrganizationRequestStatusSuspended:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminUpdateRoleRequestScopeKind.
+const (
+	AdminUpdateRoleRequestScopeKindAny          AdminUpdateRoleRequestScopeKind = "any"
+	AdminUpdateRoleRequestScopeKindOrganization AdminUpdateRoleRequestScopeKind = "organization"
+	AdminUpdateRoleRequestScopeKindRealm        AdminUpdateRoleRequestScopeKind = "realm"
+)
+
+// Valid indicates whether the value is a known member of the AdminUpdateRoleRequestScopeKind enum.
+func (e AdminUpdateRoleRequestScopeKind) Valid() bool {
+	switch e {
+	case AdminUpdateRoleRequestScopeKindAny:
+		return true
+	case AdminUpdateRoleRequestScopeKindOrganization:
+		return true
+	case AdminUpdateRoleRequestScopeKindRealm:
 		return true
 	default:
 		return false
@@ -415,6 +502,12 @@ type AdminAddGroupMemberRequest struct {
 // AdminAddGroupMemberRequestType defines model for AdminAddGroupMemberRequest.Type.
 type AdminAddGroupMemberRequestType string
 
+// AdminAddOrganizationMemberRequest defines model for AdminAddOrganizationMemberRequest.
+type AdminAddOrganizationMemberRequest struct {
+	Role   AdminOrganizationRole `json:"role"`
+	UserId string                `json:"user_id"`
+}
+
 // AdminAssignRoleRequest defines model for AdminAssignRoleRequest.
 type AdminAssignRoleRequest struct {
 	// OrgId Assign inside this organization only; absent or null assigns realm-wide.
@@ -538,6 +631,12 @@ type AdminCreateGroupRequest struct {
 	Slug        string  `json:"slug"`
 }
 
+// AdminCreateOrganizationInvitationRequest defines model for AdminCreateOrganizationInvitationRequest.
+type AdminCreateOrganizationInvitationRequest struct {
+	Email string                `json:"email"`
+	Role  AdminOrganizationRole `json:"role"`
+}
+
 // AdminCreateOrganizationRequest defines model for AdminCreateOrganizationRequest.
 type AdminCreateOrganizationRequest struct {
 	Attributes  *map[string]string `json:"attributes,omitempty"`
@@ -553,7 +652,13 @@ type AdminCreateRoleRequest struct {
 	Name        string                `json:"name"`
 	ParentRoles *[]openapi_types.UUID `json:"parent_roles,omitempty"`
 	Permissions *[]string             `json:"permissions,omitempty"`
+
+	// ScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+	ScopeKind *AdminCreateRoleRequestScopeKind `json:"scope_kind,omitempty"`
 }
+
+// AdminCreateRoleRequestScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+type AdminCreateRoleRequestScopeKind string
 
 // AdminGroup defines model for AdminGroup.
 type AdminGroup struct {
@@ -638,11 +743,53 @@ type AdminOrganization struct {
 // AdminOrganizationStatus defines model for AdminOrganization.Status.
 type AdminOrganizationStatus string
 
+// AdminOrganizationInvitation defines model for AdminOrganizationInvitation.
+type AdminOrganizationInvitation struct {
+	// CreatedAt Microseconds since the Unix epoch.
+	CreatedAt int64  `json:"created_at"`
+	Email     string `json:"email"`
+
+	// EmailSent Only in the answer that created the invitation.
+	EmailSent *bool `json:"email_sent,omitempty"`
+
+	// ExpiresAt Microseconds since the Unix epoch.
+	ExpiresAt int64                             `json:"expires_at"`
+	Id        openapi_types.UUID                `json:"id"`
+	Role      AdminOrganizationRole             `json:"role"`
+	Status    AdminOrganizationInvitationStatus `json:"status"`
+}
+
+// AdminOrganizationInvitationStatus defines model for AdminOrganizationInvitation.Status.
+type AdminOrganizationInvitationStatus string
+
+// AdminOrganizationInvitationPage defines model for AdminOrganizationInvitationPage.
+type AdminOrganizationInvitationPage struct {
+	Items      []AdminOrganizationInvitation `json:"items"`
+	NextCursor *string                       `json:"next_cursor,omitempty"`
+}
+
+// AdminOrganizationMember defines model for AdminOrganizationMember.
+type AdminOrganizationMember struct {
+	// JoinedAt Microseconds since the Unix epoch.
+	JoinedAt int64                 `json:"joined_at"`
+	Role     AdminOrganizationRole `json:"role"`
+	UserId   openapi_types.UUID    `json:"user_id"`
+}
+
+// AdminOrganizationMemberPage defines model for AdminOrganizationMemberPage.
+type AdminOrganizationMemberPage struct {
+	Items      []AdminOrganizationMember `json:"items"`
+	NextCursor *string                   `json:"next_cursor,omitempty"`
+}
+
 // AdminOrganizationPage defines model for AdminOrganizationPage.
 type AdminOrganizationPage struct {
 	Items      []AdminOrganization `json:"items"`
 	NextCursor *string             `json:"next_cursor,omitempty"`
 }
+
+// AdminOrganizationRole defines model for AdminOrganizationRole.
+type AdminOrganizationRole string
 
 // AdminRole defines model for AdminRole.
 type AdminRole struct {
@@ -717,6 +864,11 @@ type AdminUpdateGroupRequest struct {
 	Slug        *string `json:"slug,omitempty"`
 }
 
+// AdminUpdateOrganizationMemberRequest defines model for AdminUpdateOrganizationMemberRequest.
+type AdminUpdateOrganizationMemberRequest struct {
+	Role AdminOrganizationRole `json:"role"`
+}
+
 // AdminUpdateOrganizationRequest Absent fields are unchanged. `slug` is immutable and is refused with 400.
 type AdminUpdateOrganizationRequest struct {
 	// Attributes Replaces the whole attribute map.
@@ -737,6 +889,26 @@ type AdminUpdateRoleRequest struct {
 	Name        *string               `json:"name,omitempty"`
 	ParentRoles *[]openapi_types.UUID `json:"parent_roles,omitempty"`
 	Permissions *[]string             `json:"permissions,omitempty"`
+
+	// ScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. An assignment that was made before stays.
+	ScopeKind *AdminUpdateRoleRequestScopeKind `json:"scope_kind,omitempty"`
+}
+
+// AdminUpdateRoleRequestScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. An assignment that was made before stays.
+type AdminUpdateRoleRequestScopeKind string
+
+// CrossRealmTrustPolicy defines model for CrossRealmTrustPolicy.
+type CrossRealmTrustPolicy struct {
+	AllowedCapabilities []string `json:"allowed_capabilities"`
+
+	// CreatedAt Microseconds since 1970
+	CreatedAt int64 `json:"created_at"`
+
+	// ExpiresAt Microseconds since 1970
+	ExpiresAt     *int64             `json:"expires_at,omitempty"`
+	PolicyId      string             `json:"policy_id"`
+	SourceRealmId openapi_types.UUID `json:"source_realm_id"`
+	TargetRealmId openapi_types.UUID `json:"target_realm_id"`
 }
 
 // ProtobufAny defines model for protobufAny.
@@ -803,8 +975,11 @@ type V1OAuthClient struct {
 	//  - INTROSPECTION: JWT carries only identity claims; resource servers call /introspect.
 	//  - DECISION: JWT carries only identity claims; resource servers call POST /oauth/authorize.
 	AccessTokenAuthorization *V1AccessTokenAuthorization `json:"access_token_authorization,omitempty"`
-	ClientId                 *string                     `json:"client_id,omitempty"`
-	ClientName               *string                     `json:"client_name,omitempty"`
+
+	// BackchannelLogoutUri Where Hearth sends a logout token when a session of this client ends.
+	BackchannelLogoutUri *string `json:"backchannel_logout_uri,omitempty"`
+	ClientId             *string `json:"client_id,omitempty"`
+	ClientName           *string `json:"client_name,omitempty"`
 
 	// ClientSecret The client secret Hearth generated for a confidential client. Present
 	// only in the response that created the client (token_endpoint_auth_method
@@ -814,20 +989,45 @@ type V1OAuthClient struct {
 	ClientSecret *string `json:"client_secret,omitempty"`
 	CreatedAt    *int64  `json:"created_at,omitempty"`
 
+	// DeclaredScopes The scopes this client may ask for. Empty means no limit of its own.
+	DeclaredScopes *[]string `json:"declared_scopes,omitempty"`
+
 	// DpopBoundAccessTokens RFC 9449 s5.2: when true, every token request from this client must carry
 	// a DPoP proof, and every token it gets is bound to the proof's key.
-	DpopBoundAccessTokens *bool     `json:"dpop_bound_access_tokens,omitempty"`
+	DpopBoundAccessTokens *bool `json:"dpop_bound_access_tokens,omitempty"`
+
+	// FrontchannelLogoutUri The page of this client that Hearth loads in the browser at sign-out.
+	FrontchannelLogoutUri *string   `json:"frontchannel_logout_uri,omitempty"`
 	GrantTypes            *[]string `json:"grant_types,omitempty"`
 
 	// IdTokenSignedResponseAlg The algorithm this client's ID tokens are signed with: "RS256" or "EdDSA".
-	IdTokenSignedResponseAlg *string   `json:"id_token_signed_response_alg,omitempty"`
-	IsConfidential           *bool     `json:"is_confidential,omitempty"`
-	RedirectUris             *[]string `json:"redirect_uris,omitempty"`
+	IdTokenSignedResponseAlg *string `json:"id_token_signed_response_alg,omitempty"`
+	IsConfidential           *bool   `json:"is_confidential,omitempty"`
+
+	// PostLogoutRedirectUris The addresses this client may send a user to after sign-out.
+	PostLogoutRedirectUris *[]string `json:"post_logout_redirect_uris,omitempty"`
+	RedirectUris           *[]string `json:"redirect_uris,omitempty"`
+
+	// RequireConsent Whether a user is asked for consent before this client gets a token.
+	RequireConsent *bool `json:"require_consent,omitempty"`
 
 	// RequirePkce When true (the default), every authorization request from this client
 	// must carry a PKCE S256 code_challenge. Only a confidential client can
 	// have false; a public client always needs PKCE. Always set in a response.
 	RequirePkce *bool `json:"require_pkce,omitempty"`
+
+	// Slug The name of this client in hearth.yaml and in claim rules.
+	Slug *string `json:"slug,omitempty"`
+
+	// TrustLevel Controls whether a client is trusted as a first-party application.
+	//
+	// FirstParty clients skip the consent screen and receive the full
+	// `permissions`, `roles`, and `groups` claims in issued JWTs.  ThirdParty
+	// clients are shown the consent screen and do not receive those claims.
+	// Unspecified defaults to ThirdParty on the DCR path; on the authenticated
+	// admin path the caller must pass FIRST_PARTY explicitly to grant first-party
+	// trust.
+	TrustLevel *V1ClientTrustLevel `json:"trust_level,omitempty"`
 }
 
 // V1OAuthClientPage A cursor-based page of OAuth clients.
@@ -954,12 +1154,45 @@ type V1UpdateClientRequest struct {
 	//  - INTROSPECTION: JWT carries only identity claims; resource servers call /introspect.
 	//  - DECISION: JWT carries only identity claims; resource servers call POST /oauth/authorize.
 	AccessTokenAuthorization *V1AccessTokenAuthorization `json:"access_token_authorization,omitempty"`
-	ClientName               *string                     `json:"client_name,omitempty"`
-	GrantTypes               *[]string                   `json:"grant_types,omitempty"`
+
+	// AssertionPublicKey The Ed25519 public key (base64url) for `private_key_jwt`. Null removes it.
+	AssertionPublicKey *string `json:"assertion_public_key,omitempty"`
+
+	// BackchannelLogoutUri Where Hearth sends a logout token when a session of this client ends. Null removes it.
+	BackchannelLogoutUri *string `json:"backchannel_logout_uri,omitempty"`
+	ClientName           *string `json:"client_name,omitempty"`
+
+	// CorsOrigins The web origins that may call Hearth from a browser for this client
+	CorsOrigins *[]string `json:"cors_origins,omitempty"`
+
+	// DpopBoundAccessTokens Whether every token of this client must be bound to a DPoP key
+	DpopBoundAccessTokens *bool `json:"dpop_bound_access_tokens,omitempty"`
+
+	// FrontchannelLogoutUri The page of this client that Hearth loads in the browser at sign-out. Null removes it.
+	FrontchannelLogoutUri *string   `json:"frontchannel_logout_uri,omitempty"`
+	GrantTypes            *[]string `json:"grant_types,omitempty"`
 
 	// IdTokenSignedResponseAlg ID-token signing algorithm: "RS256" or "EdDSA". Omit to leave unchanged.
-	IdTokenSignedResponseAlg *string   `json:"id_token_signed_response_alg,omitempty"`
-	RedirectUris             *[]string `json:"redirect_uris,omitempty"`
+	IdTokenSignedResponseAlg *string `json:"id_token_signed_response_alg,omitempty"`
+
+	// Jwks A JSON Web Key Set for `private_key_jwt`. Null removes it.
+	Jwks *map[string]interface{} `json:"jwks,omitempty"`
+
+	// MfaRequired Whether a sign-in to this client needs a second factor
+	MfaRequired *bool `json:"mfa_required,omitempty"`
+
+	// PostLogoutRedirectUris The addresses this client may send a user to after sign-out
+	PostLogoutRedirectUris *[]string `json:"post_logout_redirect_uris,omitempty"`
+	RedirectUris           *[]string `json:"redirect_uris,omitempty"`
+
+	// RequireConsent Whether a user is asked for consent before this client gets a token
+	RequireConsent *bool `json:"require_consent,omitempty"`
+
+	// RequirePkce Whether an authorization request must carry a PKCE S256 challenge
+	RequirePkce *bool `json:"require_pkce,omitempty"`
+
+	// TokenExchangeClients The clients that may exchange a token of this client
+	TokenExchangeClients *[]string `json:"token_exchange_clients,omitempty"`
 
 	// TrustLevel Controls whether a client is trusted as a first-party application.
 	//
@@ -1068,6 +1301,18 @@ type AdminListOrganizationsParams struct {
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
+// AdminListOrganizationInvitationsParams defines parameters for AdminListOrganizationInvitations.
+type AdminListOrganizationInvitationsParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// AdminListOrganizationMembersParams defines parameters for AdminListOrganizationMembers.
+type AdminListOrganizationMembersParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
 // IdentityAdminServiceListRealmsParams defines parameters for IdentityAdminServiceListRealms.
 type IdentityAdminServiceListRealmsParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
@@ -1103,6 +1348,15 @@ type AdminReplaceSamlKeyParamsStep string
 type AdminRotateRealmSigningKeyParams struct {
 	// GracePeriodSecs Seconds the retired key stays valid. Omit, or pass 0, to revoke it immediately. A value that is not a non-negative integer is rejected with 400.
 	GracePeriodSecs *int64 `form:"grace_period_secs,omitempty" json:"grace_period_secs,omitempty"`
+}
+
+// AdminCreateRealmTrustPolicyJSONBody defines parameters for AdminCreateRealmTrustPolicy.
+type AdminCreateRealmTrustPolicyJSONBody struct {
+	AllowedCapabilities []string `json:"allowed_capabilities"`
+	ExpiresInSecs       *int64   `json:"expires_in_secs,omitempty"`
+
+	// SourceRealmId The system realm, `00000000-0000-0000-0000-000000000000`
+	SourceRealmId openapi_types.UUID `json:"source_realm_id"`
 }
 
 // AdminPatchUserRequiredActionsJSONBody defines parameters for AdminPatchUserRequiredActions.
@@ -1216,11 +1470,23 @@ type AdminCreateOrganizationJSONRequestBody = AdminCreateOrganizationRequest
 // AdminUpdateOrganizationJSONRequestBody defines body for AdminUpdateOrganization for application/json ContentType.
 type AdminUpdateOrganizationJSONRequestBody = AdminUpdateOrganizationRequest
 
+// AdminCreateOrganizationInvitationJSONRequestBody defines body for AdminCreateOrganizationInvitation for application/json ContentType.
+type AdminCreateOrganizationInvitationJSONRequestBody = AdminCreateOrganizationInvitationRequest
+
+// AdminAddOrganizationMemberJSONRequestBody defines body for AdminAddOrganizationMember for application/json ContentType.
+type AdminAddOrganizationMemberJSONRequestBody = AdminAddOrganizationMemberRequest
+
+// AdminUpdateOrganizationMemberJSONRequestBody defines body for AdminUpdateOrganizationMember for application/json ContentType.
+type AdminUpdateOrganizationMemberJSONRequestBody = AdminUpdateOrganizationMemberRequest
+
 // AdminAddAdditionalRoleJSONRequestBody defines body for AdminAddAdditionalRole for application/json ContentType.
 type AdminAddAdditionalRoleJSONRequestBody = AdminAddAdditionalRoleRequest
 
 // AdminMoveRealmUsersJSONRequestBody defines body for AdminMoveRealmUsers for application/json ContentType.
 type AdminMoveRealmUsersJSONRequestBody AdminMoveRealmUsersJSONBody
+
+// AdminCreateRealmTrustPolicyJSONRequestBody defines body for AdminCreateRealmTrustPolicy for application/json ContentType.
+type AdminCreateRealmTrustPolicyJSONRequestBody AdminCreateRealmTrustPolicyJSONBody
 
 // AdminPatchUserRequiredActionsJSONRequestBody defines body for AdminPatchUserRequiredActions for application/json ContentType.
 type AdminPatchUserRequiredActionsJSONRequestBody = AdminPatchUserRequiredActionsJSONBody
@@ -1680,6 +1946,82 @@ type ClientInterface interface {
 	// Corresponds with PATCH /admin/organizations/{id} (the `AdminUpdateOrganization` operationId).
 	AdminUpdateOrganization(ctx context.Context, id string, body AdminUpdateOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// AdminListOrganizationInvitations List the invitations of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+	AdminListOrganizationInvitations(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateOrganizationInvitationWithBody Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitationWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateOrganizationInvitation Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitation(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminRevokeOrganizationInvitation Revoke an invitation
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+	AdminRevokeOrganizationInvitation(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminListOrganizationMembers List the members of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+	AdminListOrganizationMembers(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminAddOrganizationMemberWithBody Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMemberWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminAddOrganizationMember Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMember(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminRemoveOrganizationMember Remove a member from an organization
+	//
+	// The roles that the user held in this organization go too.
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+	AdminRemoveOrganizationMember(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminUpdateOrganizationMemberWithBody Change the organization role of a member
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMemberWithBody(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminUpdateOrganizationMember Change the organization role of a member
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMember(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// AdminListAdditionalRoles List a member's extra org roles
 	//
 	// Corresponds with GET /admin/organizations/{id}/members/{user_id}/roles (the `AdminListAdditionalRoles` operationId).
@@ -1787,6 +2129,36 @@ type ClientInterface interface {
 	//
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealm(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminListRealmTrustPolicies List the trust policies of a realm
+	//
+	// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListRealmTrustPolicies` operationId).
+	AdminListRealmTrustPolicies(ctx context.Context, realmId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateRealmTrustPolicyWithBody Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+	AdminCreateRealmTrustPolicyWithBody(ctx context.Context, realmId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateRealmTrustPolicy Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+	AdminCreateRealmTrustPolicy(ctx context.Context, realmId openapi_types.UUID, body AdminCreateRealmTrustPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminDeleteRealmTrustPolicy Delete a trust policy of a realm
+	//
+	// An operator needs a token from `hearth admin token`, made on the stopped server.
+	//
+	// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteRealmTrustPolicy` operationId).
+	AdminDeleteRealmTrustPolicy(ctx context.Context, realmId openapi_types.UUID, policyId string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminPatchUserRequiredActionsWithBody Patch required actions for a user
 	//
@@ -2747,6 +3119,182 @@ func (c *Client) AdminUpdateOrganization(ctx context.Context, id string, body Ad
 	return c.Client.Do(req)
 }
 
+// AdminListOrganizationInvitations List the invitations of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+func (c *Client) AdminListOrganizationInvitations(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListOrganizationInvitationsRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateOrganizationInvitationWithBody Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *Client) AdminCreateOrganizationInvitationWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateOrganizationInvitationRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateOrganizationInvitation Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *Client) AdminCreateOrganizationInvitation(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateOrganizationInvitationRequest(c.Server, id, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminRevokeOrganizationInvitation Revoke an invitation
+//
+// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+func (c *Client) AdminRevokeOrganizationInvitation(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminRevokeOrganizationInvitationRequest(c.Server, id, invitationId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminListOrganizationMembers List the members of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+func (c *Client) AdminListOrganizationMembers(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListOrganizationMembersRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminAddOrganizationMemberWithBody Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *Client) AdminAddOrganizationMemberWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminAddOrganizationMemberRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminAddOrganizationMember Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *Client) AdminAddOrganizationMember(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminAddOrganizationMemberRequest(c.Server, id, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminRemoveOrganizationMember Remove a member from an organization
+//
+// The roles that the user held in this organization go too.
+//
+// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+func (c *Client) AdminRemoveOrganizationMember(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminRemoveOrganizationMemberRequest(c.Server, id, userId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminUpdateOrganizationMemberWithBody Change the organization role of a member
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *Client) AdminUpdateOrganizationMemberWithBody(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminUpdateOrganizationMemberRequestWithBody(c.Server, id, userId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminUpdateOrganizationMember Change the organization role of a member
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *Client) AdminUpdateOrganizationMember(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminUpdateOrganizationMemberRequest(c.Server, id, userId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // AdminListAdditionalRoles List a member's extra org roles
 //
 // Corresponds with GET /admin/organizations/{id}/members/{user_id}/roles (the `AdminListAdditionalRoles` operationId).
@@ -3015,6 +3563,76 @@ func (c *Client) IdentityAdminServiceSuspendRealm(ctx context.Context, id string
 // Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 func (c *Client) IdentityAdminServiceUnsuspendRealm(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewIdentityAdminServiceUnsuspendRealmRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminListRealmTrustPolicies List the trust policies of a realm
+//
+// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListRealmTrustPolicies` operationId).
+func (c *Client) AdminListRealmTrustPolicies(ctx context.Context, realmId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListRealmTrustPoliciesRequest(c.Server, realmId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateRealmTrustPolicyWithBody Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+func (c *Client) AdminCreateRealmTrustPolicyWithBody(ctx context.Context, realmId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateRealmTrustPolicyRequestWithBody(c.Server, realmId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateRealmTrustPolicy Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+func (c *Client) AdminCreateRealmTrustPolicy(ctx context.Context, realmId openapi_types.UUID, body AdminCreateRealmTrustPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateRealmTrustPolicyRequest(c.Server, realmId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminDeleteRealmTrustPolicy Delete a trust policy of a realm
+//
+// An operator needs a token from `hearth admin token`, made on the stopped server.
+//
+// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteRealmTrustPolicy` operationId).
+func (c *Client) AdminDeleteRealmTrustPolicy(ctx context.Context, realmId openapi_types.UUID, policyId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminDeleteRealmTrustPolicyRequest(c.Server, realmId, policyId)
 	if err != nil {
 		return nil, err
 	}
@@ -5095,6 +5713,382 @@ func NewAdminUpdateOrganizationRequestWithBody(server string, id string, content
 	return req, nil
 }
 
+// NewAdminListOrganizationInvitationsRequest constructs an http.Request for the AdminListOrganizationInvitations method
+func NewAdminListOrganizationInvitationsRequest(server string, id string, params *AdminListOrganizationInvitationsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/invitations", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminCreateOrganizationInvitationRequest calls the generic AdminCreateOrganizationInvitation builder with application/json body
+func NewAdminCreateOrganizationInvitationRequest(server string, id string, body AdminCreateOrganizationInvitationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminCreateOrganizationInvitationRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminCreateOrganizationInvitationRequestWithBody constructs an http.Request for the AdminCreateOrganizationInvitation method, with any body, and a specified content type
+func NewAdminCreateOrganizationInvitationRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/invitations", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminRevokeOrganizationInvitationRequest constructs an http.Request for the AdminRevokeOrganizationInvitation method
+func NewAdminRevokeOrganizationInvitationRequest(server string, id string, invitationId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "invitation_id", invitationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/invitations/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminListOrganizationMembersRequest constructs an http.Request for the AdminListOrganizationMembers method
+func NewAdminListOrganizationMembersRequest(server string, id string, params *AdminListOrganizationMembersParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminAddOrganizationMemberRequest calls the generic AdminAddOrganizationMember builder with application/json body
+func NewAdminAddOrganizationMemberRequest(server string, id string, body AdminAddOrganizationMemberJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminAddOrganizationMemberRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminAddOrganizationMemberRequestWithBody constructs an http.Request for the AdminAddOrganizationMember method, with any body, and a specified content type
+func NewAdminAddOrganizationMemberRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminRemoveOrganizationMemberRequest constructs an http.Request for the AdminRemoveOrganizationMember method
+func NewAdminRemoveOrganizationMemberRequest(server string, id string, userId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "user_id", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminUpdateOrganizationMemberRequest calls the generic AdminUpdateOrganizationMember builder with application/json body
+func NewAdminUpdateOrganizationMemberRequest(server string, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminUpdateOrganizationMemberRequestWithBody(server, id, userId, "application/json", bodyReader)
+}
+
+// NewAdminUpdateOrganizationMemberRequestWithBody constructs an http.Request for the AdminUpdateOrganizationMember method, with any body, and a specified content type
+func NewAdminUpdateOrganizationMemberRequestWithBody(server string, id string, userId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "user_id", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewAdminListAdditionalRolesRequest constructs an http.Request for the AdminListAdditionalRoles method
 func NewAdminListAdditionalRolesRequest(server string, id string, userId string) (*http.Request, error) {
 	var err error
@@ -5734,6 +6728,128 @@ func NewIdentityAdminServiceUnsuspendRealmRequest(server string, id string) (*ht
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminListRealmTrustPoliciesRequest constructs an http.Request for the AdminListRealmTrustPolicies method
+func NewAdminListRealmTrustPoliciesRequest(server string, realmId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/cross-realm-policies", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminCreateRealmTrustPolicyRequest calls the generic AdminCreateRealmTrustPolicy builder with application/json body
+func NewAdminCreateRealmTrustPolicyRequest(server string, realmId openapi_types.UUID, body AdminCreateRealmTrustPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminCreateRealmTrustPolicyRequestWithBody(server, realmId, "application/json", bodyReader)
+}
+
+// NewAdminCreateRealmTrustPolicyRequestWithBody constructs an http.Request for the AdminCreateRealmTrustPolicy method, with any body, and a specified content type
+func NewAdminCreateRealmTrustPolicyRequestWithBody(server string, realmId openapi_types.UUID, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/cross-realm-policies", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminDeleteRealmTrustPolicyRequest constructs an http.Request for the AdminDeleteRealmTrustPolicy method
+func NewAdminDeleteRealmTrustPolicyRequest(server string, realmId openapi_types.UUID, policyId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "policy_id", policyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/cross-realm-policies/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -7582,6 +8698,90 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with PATCH /admin/organizations/{id} (the `AdminUpdateOrganization` operationId).
 	AdminUpdateOrganizationWithResponse(ctx context.Context, id string, body AdminUpdateOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationResponse, error)
 
+	// AdminListOrganizationInvitationsWithResponse List the invitations of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+	AdminListOrganizationInvitationsWithResponse(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationInvitationsResponse, error)
+
+	// AdminCreateOrganizationInvitationWithBodyWithResponse Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitationWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error)
+
+	// AdminCreateOrganizationInvitationWithResponse Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitationWithResponse(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error)
+
+	// AdminRevokeOrganizationInvitationWithResponse Revoke an invitation
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+	AdminRevokeOrganizationInvitationWithResponse(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*AdminRevokeOrganizationInvitationResponse, error)
+
+	// AdminListOrganizationMembersWithResponse List the members of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+	AdminListOrganizationMembersWithResponse(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationMembersResponse, error)
+
+	// AdminAddOrganizationMemberWithBodyWithResponse Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error)
+
+	// AdminAddOrganizationMemberWithResponse Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMemberWithResponse(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error)
+
+	// AdminRemoveOrganizationMemberWithResponse Remove a member from an organization
+	//
+	// The roles that the user held in this organization go too.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+	AdminRemoveOrganizationMemberWithResponse(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*AdminRemoveOrganizationMemberResponse, error)
+
+	// AdminUpdateOrganizationMemberWithBodyWithResponse Change the organization role of a member
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error)
+
+	// AdminUpdateOrganizationMemberWithResponse Change the organization role of a member
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMemberWithResponse(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error)
+
 	// AdminListAdditionalRolesWithResponse List a member's extra org roles
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -7715,6 +8915,40 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealmWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*IdentityAdminServiceUnsuspendRealmResponse, error)
+
+	// AdminListRealmTrustPoliciesWithResponse List the trust policies of a realm
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListRealmTrustPolicies` operationId).
+	AdminListRealmTrustPoliciesWithResponse(ctx context.Context, realmId openapi_types.UUID, reqEditors ...RequestEditorFn) (*AdminListRealmTrustPoliciesResponse, error)
+
+	// AdminCreateRealmTrustPolicyWithBodyWithResponse Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+	AdminCreateRealmTrustPolicyWithBodyWithResponse(ctx context.Context, realmId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateRealmTrustPolicyResponse, error)
+
+	// AdminCreateRealmTrustPolicyWithResponse Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+	AdminCreateRealmTrustPolicyWithResponse(ctx context.Context, realmId openapi_types.UUID, body AdminCreateRealmTrustPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateRealmTrustPolicyResponse, error)
+
+	// AdminDeleteRealmTrustPolicyWithResponse Delete a trust policy of a realm
+	//
+	// An operator needs a token from `hearth admin token`, made on the stopped server.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteRealmTrustPolicy` operationId).
+	AdminDeleteRealmTrustPolicyWithResponse(ctx context.Context, realmId openapi_types.UUID, policyId string, reqEditors ...RequestEditorFn) (*AdminDeleteRealmTrustPolicyResponse, error)
 
 	// AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
 	//
@@ -9604,6 +10838,279 @@ func (r AdminUpdateOrganizationResponse) ContentType() string {
 	return ""
 }
 
+type AdminListOrganizationInvitationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminOrganizationInvitationPage
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListOrganizationInvitationsResponse) GetJSON200() *AdminOrganizationInvitationPage {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListOrganizationInvitationsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListOrganizationInvitationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListOrganizationInvitationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListOrganizationInvitationsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminCreateOrganizationInvitationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminOrganizationInvitation
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON201() *AdminOrganizationInvitation {
+	return r.JSON201
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminCreateOrganizationInvitationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminCreateOrganizationInvitationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminCreateOrganizationInvitationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminCreateOrganizationInvitationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminRevokeOrganizationInvitationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminRevokeOrganizationInvitationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminRevokeOrganizationInvitationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminRevokeOrganizationInvitationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminRevokeOrganizationInvitationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminListOrganizationMembersResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminOrganizationMemberPage
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListOrganizationMembersResponse) GetJSON200() *AdminOrganizationMemberPage {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListOrganizationMembersResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListOrganizationMembersResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListOrganizationMembersResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListOrganizationMembersResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminAddOrganizationMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminOrganizationMember
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON201() *AdminOrganizationMember {
+	return r.JSON201
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminAddOrganizationMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminAddOrganizationMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminAddOrganizationMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminAddOrganizationMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminRemoveOrganizationMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminRemoveOrganizationMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminRemoveOrganizationMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminRemoveOrganizationMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminRemoveOrganizationMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminUpdateOrganizationMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminOrganizationMember
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON200() *AdminOrganizationMember {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminUpdateOrganizationMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminUpdateOrganizationMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminUpdateOrganizationMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminUpdateOrganizationMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type AdminListAdditionalRolesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -10213,6 +11720,126 @@ func (r IdentityAdminServiceUnsuspendRealmResponse) StatusCode() int {
 
 // ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
 func (r IdentityAdminServiceUnsuspendRealmResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminListRealmTrustPoliciesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items *[]CrossRealmTrustPolicy `json:"items,omitempty"`
+	}
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListRealmTrustPoliciesResponse) GetJSON200() *struct {
+	Items *[]CrossRealmTrustPolicy `json:"items,omitempty"`
+} {
+	return r.JSON200
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListRealmTrustPoliciesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListRealmTrustPoliciesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListRealmTrustPoliciesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListRealmTrustPoliciesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminCreateRealmTrustPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *CrossRealmTrustPolicy
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminCreateRealmTrustPolicyResponse) GetJSON201() *CrossRealmTrustPolicy {
+	return r.JSON201
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminCreateRealmTrustPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminCreateRealmTrustPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminCreateRealmTrustPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminCreateRealmTrustPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminDeleteRealmTrustPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminDeleteRealmTrustPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminDeleteRealmTrustPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminDeleteRealmTrustPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminDeleteRealmTrustPolicyResponse) ContentType() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Header.Get("Content-Type")
 	}
@@ -11996,6 +13623,150 @@ func (c *ClientWithResponses) AdminUpdateOrganizationWithResponse(ctx context.Co
 	return ParseAdminUpdateOrganizationResponse(rsp)
 }
 
+// AdminListOrganizationInvitationsWithResponse List the invitations of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+func (c *ClientWithResponses) AdminListOrganizationInvitationsWithResponse(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationInvitationsResponse, error) {
+	rsp, err := c.AdminListOrganizationInvitations(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListOrganizationInvitationsResponse(rsp)
+}
+
+// AdminCreateOrganizationInvitationWithBodyWithResponse Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *ClientWithResponses) AdminCreateOrganizationInvitationWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error) {
+	rsp, err := c.AdminCreateOrganizationInvitationWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateOrganizationInvitationResponse(rsp)
+}
+
+// AdminCreateOrganizationInvitationWithResponse Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *ClientWithResponses) AdminCreateOrganizationInvitationWithResponse(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error) {
+	rsp, err := c.AdminCreateOrganizationInvitation(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateOrganizationInvitationResponse(rsp)
+}
+
+// AdminRevokeOrganizationInvitationWithResponse Revoke an invitation
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+func (c *ClientWithResponses) AdminRevokeOrganizationInvitationWithResponse(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*AdminRevokeOrganizationInvitationResponse, error) {
+	rsp, err := c.AdminRevokeOrganizationInvitation(ctx, id, invitationId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminRevokeOrganizationInvitationResponse(rsp)
+}
+
+// AdminListOrganizationMembersWithResponse List the members of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+func (c *ClientWithResponses) AdminListOrganizationMembersWithResponse(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationMembersResponse, error) {
+	rsp, err := c.AdminListOrganizationMembers(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListOrganizationMembersResponse(rsp)
+}
+
+// AdminAddOrganizationMemberWithBodyWithResponse Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminAddOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error) {
+	rsp, err := c.AdminAddOrganizationMemberWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminAddOrganizationMemberResponse(rsp)
+}
+
+// AdminAddOrganizationMemberWithResponse Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminAddOrganizationMemberWithResponse(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error) {
+	rsp, err := c.AdminAddOrganizationMember(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminAddOrganizationMemberResponse(rsp)
+}
+
+// AdminRemoveOrganizationMemberWithResponse Remove a member from an organization
+//
+// The roles that the user held in this organization go too.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminRemoveOrganizationMemberWithResponse(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*AdminRemoveOrganizationMemberResponse, error) {
+	rsp, err := c.AdminRemoveOrganizationMember(ctx, id, userId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminRemoveOrganizationMemberResponse(rsp)
+}
+
+// AdminUpdateOrganizationMemberWithBodyWithResponse Change the organization role of a member
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminUpdateOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error) {
+	rsp, err := c.AdminUpdateOrganizationMemberWithBody(ctx, id, userId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminUpdateOrganizationMemberResponse(rsp)
+}
+
+// AdminUpdateOrganizationMemberWithResponse Change the organization role of a member
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminUpdateOrganizationMemberWithResponse(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error) {
+	rsp, err := c.AdminUpdateOrganizationMember(ctx, id, userId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminUpdateOrganizationMemberResponse(rsp)
+}
+
 // AdminListAdditionalRolesWithResponse List a member's extra org roles
 //
 // Returns a wrapper object for the known response body format(s).
@@ -12230,6 +14001,64 @@ func (c *ClientWithResponses) IdentityAdminServiceUnsuspendRealmWithResponse(ctx
 		return nil, err
 	}
 	return ParseIdentityAdminServiceUnsuspendRealmResponse(rsp)
+}
+
+// AdminListRealmTrustPoliciesWithResponse List the trust policies of a realm
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListRealmTrustPolicies` operationId).
+func (c *ClientWithResponses) AdminListRealmTrustPoliciesWithResponse(ctx context.Context, realmId openapi_types.UUID, reqEditors ...RequestEditorFn) (*AdminListRealmTrustPoliciesResponse, error) {
+	rsp, err := c.AdminListRealmTrustPolicies(ctx, realmId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListRealmTrustPoliciesResponse(rsp)
+}
+
+// AdminCreateRealmTrustPolicyWithBodyWithResponse Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+func (c *ClientWithResponses) AdminCreateRealmTrustPolicyWithBodyWithResponse(ctx context.Context, realmId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateRealmTrustPolicyResponse, error) {
+	rsp, err := c.AdminCreateRealmTrustPolicyWithBody(ctx, realmId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateRealmTrustPolicyResponse(rsp)
+}
+
+// AdminCreateRealmTrustPolicyWithResponse Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateRealmTrustPolicy` operationId).
+func (c *ClientWithResponses) AdminCreateRealmTrustPolicyWithResponse(ctx context.Context, realmId openapi_types.UUID, body AdminCreateRealmTrustPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateRealmTrustPolicyResponse, error) {
+	rsp, err := c.AdminCreateRealmTrustPolicy(ctx, realmId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateRealmTrustPolicyResponse(rsp)
+}
+
+// AdminDeleteRealmTrustPolicyWithResponse Delete a trust policy of a realm
+//
+// An operator needs a token from `hearth admin token`, made on the stopped server.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteRealmTrustPolicy` operationId).
+func (c *ClientWithResponses) AdminDeleteRealmTrustPolicyWithResponse(ctx context.Context, realmId openapi_types.UUID, policyId string, reqEditors ...RequestEditorFn) (*AdminDeleteRealmTrustPolicyResponse, error) {
+	rsp, err := c.AdminDeleteRealmTrustPolicy(ctx, realmId, policyId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminDeleteRealmTrustPolicyResponse(rsp)
 }
 
 // AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
@@ -13854,6 +15683,204 @@ func ParseAdminUpdateOrganizationResponse(rsp *http.Response) (*AdminUpdateOrgan
 	return response, nil
 }
 
+// ParseAdminListOrganizationInvitationsResponse parses an HTTP response from a AdminListOrganizationInvitationsWithResponse call
+func ParseAdminListOrganizationInvitationsResponse(rsp *http.Response) (*AdminListOrganizationInvitationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListOrganizationInvitationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminOrganizationInvitationPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case rsp.StatusCode == 404:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminCreateOrganizationInvitationResponse parses an HTTP response from a AdminCreateOrganizationInvitationWithResponse call
+func ParseAdminCreateOrganizationInvitationResponse(rsp *http.Response) (*AdminCreateOrganizationInvitationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminCreateOrganizationInvitationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminOrganizationInvitation
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 409:
+		break // No content-type
+
+	case rsp.StatusCode == 429:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminRevokeOrganizationInvitationResponse parses an HTTP response from a AdminRevokeOrganizationInvitationWithResponse call
+func ParseAdminRevokeOrganizationInvitationResponse(rsp *http.Response) (*AdminRevokeOrganizationInvitationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminRevokeOrganizationInvitationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseAdminListOrganizationMembersResponse parses an HTTP response from a AdminListOrganizationMembersWithResponse call
+func ParseAdminListOrganizationMembersResponse(rsp *http.Response) (*AdminListOrganizationMembersResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListOrganizationMembersResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminOrganizationMemberPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case rsp.StatusCode == 404:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminAddOrganizationMemberResponse parses an HTTP response from a AdminAddOrganizationMemberWithResponse call
+func ParseAdminAddOrganizationMemberResponse(rsp *http.Response) (*AdminAddOrganizationMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminAddOrganizationMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminOrganizationMember
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case rsp.StatusCode == 403:
+		break // No content-type
+
+	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 409:
+		break // No content-type
+
+	case rsp.StatusCode == 422:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminRemoveOrganizationMemberResponse parses an HTTP response from a AdminRemoveOrganizationMemberWithResponse call
+func ParseAdminRemoveOrganizationMemberResponse(rsp *http.Response) (*AdminRemoveOrganizationMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminRemoveOrganizationMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseAdminUpdateOrganizationMemberResponse parses an HTTP response from a AdminUpdateOrganizationMemberWithResponse call
+func ParseAdminUpdateOrganizationMemberResponse(rsp *http.Response) (*AdminUpdateOrganizationMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminUpdateOrganizationMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminOrganizationMember
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case rsp.StatusCode == 403:
+		break // No content-type
+
+	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 409:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
 // ParseAdminListAdditionalRolesResponse parses an HTTP response from a AdminListAdditionalRolesWithResponse call
 func ParseAdminListAdditionalRolesResponse(rsp *http.Response) (*AdminListAdditionalRolesResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -14245,6 +16272,85 @@ func ParseIdentityAdminServiceUnsuspendRealmResponse(rsp *http.Response) (*Ident
 	return response, nil
 }
 
+// ParseAdminListRealmTrustPoliciesResponse parses an HTTP response from a AdminListRealmTrustPoliciesWithResponse call
+func ParseAdminListRealmTrustPoliciesResponse(rsp *http.Response) (*AdminListRealmTrustPoliciesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListRealmTrustPoliciesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items *[]CrossRealmTrustPolicy `json:"items,omitempty"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case rsp.StatusCode == 403:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminCreateRealmTrustPolicyResponse parses an HTTP response from a AdminCreateRealmTrustPolicyWithResponse call
+func ParseAdminCreateRealmTrustPolicyResponse(rsp *http.Response) (*AdminCreateRealmTrustPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminCreateRealmTrustPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest CrossRealmTrustPolicy
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case rsp.StatusCode == 400:
+		break // No content-type
+
+	case rsp.StatusCode == 403:
+		break // No content-type
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminDeleteRealmTrustPolicyResponse parses an HTTP response from a AdminDeleteRealmTrustPolicyWithResponse call
+func ParseAdminDeleteRealmTrustPolicyResponse(rsp *http.Response) (*AdminDeleteRealmTrustPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminDeleteRealmTrustPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
 // ParseAdminPatchUserRequiredActionsResponse parses an HTTP response from a AdminPatchUserRequiredActionsWithResponse call
 func ParseAdminPatchUserRequiredActionsResponse(rsp *http.Response) (*AdminPatchUserRequiredActionsResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -14395,6 +16501,9 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 		break // No content-type
 
 	case rsp.StatusCode == 404:
+		break // No content-type
+
+	case rsp.StatusCode == 409:
 		break // No content-type
 
 	case rsp.StatusCode == 413:

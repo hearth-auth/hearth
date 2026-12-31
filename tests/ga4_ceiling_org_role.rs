@@ -135,7 +135,7 @@ impl Fixture {
                     description: None,
                     permissions: vec![Permission::new("docs.read").expect("perm")],
                     parent_roles,
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("role")
@@ -190,20 +190,18 @@ impl Fixture {
     }
 
     fn assign_in(&self, org: &OrganizationId, subject: Subject, role: &RoleId) {
-        self.h
-            .rbac()
-            .assign_role(
-                &self.realm,
-                &AssignRoleRequest {
-                    subject,
-                    role_id: role.clone(),
-                    scope: Scope::Org {
-                        org_id: org.clone(),
-                    },
-                    assigned_by: None,
+        common::holds_since_an_older_version(
+            self.h.rbac(),
+            &self.realm,
+            &AssignRoleRequest {
+                subject,
+                role_id: role.clone(),
+                scope: Scope::Org {
+                    org_id: org.clone(),
                 },
-            )
-            .expect("organization-scoped assignment");
+                assigned_by: None,
+            },
+        );
     }
 
     fn sub_admin(&self, role: &str) -> String {
@@ -521,7 +519,7 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_role_definition() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![admin_role.clone()],
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("child role")
@@ -537,7 +535,7 @@ async fn rest_realm_sub_admin_cannot_demote_through_a_role_definition() {
                     description: None,
                     permissions: vec![Permission::new("docs.read").expect("perm")],
                     parent_roles: vec![],
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("plain role")
@@ -607,9 +605,13 @@ async fn rest_realm_sub_admin_cannot_demote_an_additional_role_holder() {
     let org = f.org("acme");
     let root = f.user("root");
     f.join(&org, &root);
-    f.h.rbac()
-        .add_additional_role(&f.realm, &org, &root, "realm.admin", None)
-        .expect("additional role");
+    common::holds_an_extra_role_since_an_older_version(
+        f.h.rbac(),
+        &f.realm,
+        &org,
+        &root,
+        "realm.admin",
+    );
     assert!(
         f.holds_superuser(&root, Some(&org)),
         "fixture: superuser in the org"
@@ -835,7 +837,7 @@ impl Fixture {
                     description: None,
                     permissions: vec![Permission::new("docs.read").expect("perm")],
                     parent_roles: vec![],
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("role")
@@ -848,7 +850,7 @@ impl Fixture {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![role.clone()],
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("child")
@@ -966,7 +968,7 @@ async fn rest_role_delete_refuses_references_or_cascades_them() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![],
-                    scope_kind: RoleScopeKind::default(),
+                    scope_kind: RoleScopeKind::Any,
                 },
             )
             .expect("role")
@@ -1059,19 +1061,18 @@ async fn non_member_org_scoped_authority_counts_for_the_ceiling() {
     f.h.rbac()
         .add_group_member(&f.realm, &group, &GroupMember::User(grouped.clone()))
         .expect("group member");
-    f.h.rbac()
-        .assign_role(
-            &f.realm,
-            &AssignRoleRequest {
-                subject: Subject::Group(group),
-                role_id: f.role_id("realm.admin"),
-                scope: Scope::Org {
-                    org_id: org.clone(),
-                },
-                assigned_by: None,
+    common::holds_since_an_older_version(
+        f.h.rbac(),
+        &f.realm,
+        &AssignRoleRequest {
+            subject: Subject::Group(group),
+            role_id: f.role_id("realm.admin"),
+            scope: Scope::Org {
+                org_id: org.clone(),
             },
-        )
-        .expect("org-scoped group assignment");
+            assigned_by: None,
+        },
+    );
     assert!(!f.is_member(&org, &granted) && !f.is_member(&org, &grouped));
 
     let (status, body) = f
@@ -1219,7 +1220,7 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
                 description: None,
                 permissions: vec![],
                 parent_roles: vec![admin_role.clone()],
-                scope_kind: RoleScopeKind::default(),
+                scope_kind: RoleScopeKind::Any,
             },
         )
         .expect("role")
@@ -1227,10 +1228,10 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
     f.assign(&heir, &lead);
     let extra = f.user("extra");
     f.join(&org, &extra);
-    rbac.add_additional_role(&f.realm, &org, &extra, "realm.admin", None)
-        .expect("extra role");
+    common::holds_an_extra_role_since_an_older_version(rbac, &f.realm, &org, &extra, "realm.admin");
     let scoped = f.user("scoped");
-    rbac.assign_role(
+    common::holds_since_an_older_version(
+        rbac,
         &f.realm,
         &AssignRoleRequest {
             subject: Subject::User(scoped.clone()),
@@ -1240,8 +1241,7 @@ async fn admin_holder_set_covers_every_source_of_admin_permission() {
             },
             assigned_by: None,
         },
-    )
-    .expect("org-scoped assignment");
+    );
     let granted = f.user("granted");
     rbac.seed_user_permission_unchecked(
         &f.realm,
@@ -1337,19 +1337,18 @@ async fn an_admin_role_held_in_one_organization_opens_no_admin_route() {
     let user_uri = format!("/admin/users/{}", other.as_uuid());
     let rename = json!({"display_name": "Renamed"});
 
-    f.h.rbac()
-        .assign_role(
-            &f.realm,
-            &AssignRoleRequest {
-                subject: Subject::User(member.clone()),
-                role_id: f.role_id("realm.admin"),
-                scope: Scope::Org {
-                    org_id: org.clone(),
-                },
-                assigned_by: None,
+    common::holds_since_an_older_version(
+        f.h.rbac(),
+        &f.realm,
+        &AssignRoleRequest {
+            subject: Subject::User(member.clone()),
+            role_id: f.role_id("realm.admin"),
+            scope: Scope::Org {
+                org_id: org.clone(),
             },
-        )
-        .expect("organization-scoped assignment");
+            assigned_by: None,
+        },
+    );
     f.h.identity()
         .update_realm(
             &f.realm,
@@ -1439,8 +1438,13 @@ async fn every_way_to_hold_an_admin_role_in_one_organization_opens_no_admin_rout
     );
 
     let extra_role = member("extra");
-    rbac.add_additional_role(&f.realm, &org, &extra_role, "hearth.users.admin", None)
-        .expect("extra role");
+    common::holds_an_extra_role_since_an_older_version(
+        rbac,
+        &f.realm,
+        &org,
+        &extra_role,
+        "hearth.users.admin",
+    );
 
     let edited_later = member("edited");
     let harmless = f.role("reader", vec![]);
@@ -1591,6 +1595,7 @@ async fn an_admin_with_more_permissions_than_a_token_holds_keeps_the_admin_api()
         permissions: (0..101)
             .map(|n| Permission::new(format!("docs.p{n}")).expect("permission"))
             .collect(),
+        scope_kind: hearth::rbac::RoleScopeKind::Any,
         ..CreateRoleRequest::default()
     };
     let many = f.h.rbac().create_role(&f.realm, &many).expect("role").id;

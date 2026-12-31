@@ -505,6 +505,8 @@ pub struct SeedUserYamlConfig {
     pub roles: Vec<String>,
     #[serde(default = "SeedUserYamlConfig::default_email_verified")]
     pub email_verified: bool,
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, String>,
 }
 
 impl SeedUserYamlConfig {
