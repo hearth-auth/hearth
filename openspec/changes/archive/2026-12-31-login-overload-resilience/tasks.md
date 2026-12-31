@@ -64,7 +64,7 @@
 - [x] 10.1 Run `login`, `refresh`, `mix` and `login-flood` on `c-2` and on `c-4` with the same build and a `dd`-checked disk. Record logins per second per vCPU on both sizes and both new budgets in the run reports. (`login-flood` with its ramps ran on a local virtual machine only: `design.md` D7. No `c-2` or `c-4` was rented, and `mix` was not run.)
 - [x] 10.2 Update `docs/guides/configuration-reference.md` (`security.password.kdf` new keys, `security.device_cookies`, `security.captcha.kdf_pressure`, the changed meaning of `hearth_kdf_compute_seconds`, the new metrics).
 - [x] 10.3 Add `CHANGELOG.md` entries under `[Unreleased]`: Added (device cookies, KDF pressure challenge, new config keys and metrics), Changed (`hearth_kdf_compute_seconds` measures the hash only; Argon2id runs on dedicated lower-priority threads), Security (account-owner sign-in survives an attacker's lockout). (The entries are in the text of the pull request; the release collects them.)
-- [ ] 10.4 Run `make check`, `make test-detached`, `make ui-test-smoke` and `make ui-test-accessibility` against `make dev`.
+- [x] 10.4 Run `make check`, `make test-detached`, `make ui-test-smoke` and `make ui-test-accessibility` against `make dev`.
 
 ## 11. Work factor of imported hashes
 
