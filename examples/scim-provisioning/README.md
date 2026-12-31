@@ -61,11 +61,10 @@ prints the offending HTTP status and body before exiting non-zero.
 
 ## What the demo does NOT do
 
-Deliberate omissions that match the deferred-hardening list for
-[gap #7 in `docs/gaps/FEATURE_GAPS.md`](../../docs/gaps/FEATURE_GAPS.md#7-scim-20-provisioning--completed--phase-1--requires-hardening):
+The demo leaves out some parts of SCIM, and Hearth does not support others:
 
-- **No production auth.** The demo uses `/admin/bootstrap` (only available under `--dev`) to mint an admin Bearer. Production deployments should issue a scope-limited SCIM token — that work is called out as hardening in `src/protocol/scim/mod.rs`.
-- **No `If-Match` enforcement.** Hearth emits weak ETags on every response, but inbound `If-Match` headers are accepted and ignored. Two racing PUTs both win-last.
+- **No production auth.** The demo uses `/admin/bootstrap` (only available under `--dev`) to mint an admin Bearer. In production, give each realm its own SCIM token: see the [SCIM guide](../../docs/guides/scim-provisioning.md).
+- **No `If-Match` requests.** Hearth sends a weak ETag with every resource. A write with an `If-Match` header that names an older version gets `412`. The demo sends no such header, so its last write wins.
 - **No `/Bulk`.** Okta and Azure provision without it; adding the endpoint is straightforward follow-up work.
 - **No sorting or attribute projection.** List responses always return the full resource representation.
 - **No bracketed filter paths.** The demo exercises the rejection path so you can see where the boundary lives.
