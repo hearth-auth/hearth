@@ -101,7 +101,7 @@ async function act1_fetchSpMetadata() {
   if (!xml.includes("AssertionConsumerService"))
     throw new Error("metadata missing AssertionConsumerService");
   console.log(ok(`SP metadata served (${xml.length} bytes)`));
-  const doc = new DOMParser().parseFromString(xml);
+  const doc = new DOMParser().parseFromString(xml, "text/xml");
   const acs = doc
     .getElementsByTagName("md:AssertionConsumerService")[0]
     ?.getAttribute("Location");
@@ -124,12 +124,18 @@ async function act2_postAssertionToAcs({ privateKeyPem, certificatePem }, acsUrl
   if (!loc) throw new Error("no Location header on begin redirect");
   const relayState = new URL(loc).searchParams.get("RelayState");
   if (!relayState) throw new Error("no RelayState in redirect");
+  // Hearth ties the sign-in to the browser that began it with a cookie, and
+  // refuses an assertion that comes back without it.
+  const cookie = beginRes.headers
+    .getSetCookie()
+    .map((c) => c.split(";")[0])
+    .join("; ");
 
   // The begin handler persists a SamlStateBag keyed by RelayState; it
   // also chose the AuthnRequest ID for us. Decode that ID from the
   // deflated SAMLRequest so our InResponseTo matches.
   const samlRequestEnc = new URL(loc).searchParams.get("SAMLRequest");
-  const { deflateRawSync, inflateRawSync } = await import("node:zlib");
+  const { inflateRawSync } = await import("node:zlib");
   const authnRequestXml = inflateRawSync(
     Buffer.from(samlRequestEnc, "base64"),
   ).toString("utf8");
@@ -169,7 +175,7 @@ async function act2_postAssertionToAcs({ privateKeyPem, certificatePem }, acsUrl
   });
   const acsRes = await fetch(acsUrl, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie },
     body,
     redirect: "manual",
   });
@@ -187,7 +193,7 @@ async function act2_postAssertionToAcs({ privateKeyPem, certificatePem }, acsUrl
   });
   const replayRes = await fetch(acsUrl, {
     method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    headers: { "Content-Type": "application/x-www-form-urlencoded", Cookie: cookie },
     body: replayBody,
     redirect: "manual",
   });

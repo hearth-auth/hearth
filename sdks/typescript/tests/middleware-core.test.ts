@@ -16,6 +16,12 @@ import {
   hearthMiddleware,
   requirePermission,
 } from "../src/middleware.js";
+import type {
+  FastifyReplyLike,
+  FastifyRequestLike,
+  MiddlewareRequest,
+  MiddlewareResponse,
+} from "../src/middleware.js";
 import { getHearthClaims } from "../src/nextjs/index.js";
 import { hearthEdgeMiddleware } from "../src/nextjs/edge.js";
 import { makeIssuer } from "./issuer.js";
@@ -191,10 +197,50 @@ describe("getHearthClaims follows the client's mode", () => {
   });
 
   it("introspection: returns the claims of an active token", async () => {
-    const claims = verifiesAs({});
+    verifiesAs({ sub: "user7", oid: "org1" });
     introspectsAs({ active: true, mode: "introspection" });
     const client = makeClient({ expectedMode: "introspection" });
-    expect(await getHearthClaims(request("t"), client)).toBe(claims);
+    const claims = await getHearthClaims(request("t"), client);
+    expect(claims?.raw()).toMatchObject({ sub: "user7", iss: ISSUER, oid: "org1" });
+  });
+
+  /** What the route gets as `hearthClaims` from each adapter, in introspection mode. */
+  const adapters: Record<string, () => Promise<Claims>> = {
+    getHearthClaims: async () => {
+      const client = makeClient({ expectedMode: "introspection" });
+      return (await getHearthClaims(request("t"), client))!;
+    },
+    hearthMiddleware: async () => {
+      const req = { headers: { authorization: "Bearer t" } } as MiddlewareRequest;
+      await hearthMiddleware({ client: makeClient(), mode: "introspection" })(
+        req,
+        {} as MiddlewareResponse,
+        () => {},
+      );
+      return req.hearthClaims!;
+    },
+    hearthFastifyHook: async () => {
+      const req = { headers: { authorization: "Bearer t" } } as FastifyRequestLike;
+      const hook = hearthFastifyHook({ client: makeClient(), mode: "introspection" });
+      await new Promise<void>((done) => hook(req, {} as FastifyReplyLike, () => done()));
+      return req.hearthClaims!;
+    },
+  };
+
+  it.each(Object.keys(adapters))("%s: the route gets the live roles", async (name) => {
+    verifiesAs({
+      roles: ["admin"],
+      groups: ["eng"],
+      permissions: ["docs.write"],
+      org_groups: ["/acme/eng"],
+    });
+    introspectsAs({ active: true, mode: "introspection", roles: ["viewer"], groups: [] });
+    const claims = await adapters[name]();
+    expect(claims.subject()).toBe("user1");
+    expect([claims.hasRole("admin"), claims.hasRole("viewer")]).toEqual([false, true]);
+    // A list that the answer lacks is empty, not the one of the token.
+    expect([claims.hasPermission("docs.write"), claims.inGroup("eng")]).toEqual([false, false]);
+    expect(claims.orgGroups()).toEqual([]);
   });
 
   it("decision: asks the server for the permission it is given", async () => {

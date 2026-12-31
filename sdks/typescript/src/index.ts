@@ -11,6 +11,7 @@ export {
 export type {
   BuildAuthorizationUrlOptions,
   AuthorizationUrlResult,
+  LoginOptions,
   StartLoginOptions,
   StartLoginResult,
 } from "./pkce.js";

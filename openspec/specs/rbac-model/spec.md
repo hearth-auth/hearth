@@ -29,12 +29,16 @@ Hearth SHALL NOT provide graph-structured ACLs, delegated sharing, or per-object
 - **THEN** Hearth offers no per-object grant, and the claims remain realm- or organization-wide
 
 ### Requirement: Permission changes take effect on the next token issue
-A change to roles, groups or assignments SHALL reach a token at the next access-token issue or refresh. Hearth SHALL NOT push permission changes to connected clients in real time. Session revocation is the emergency mechanism: Hearth's own token validation SHALL refuse every token of a revoked session at once. A resource server that verifies an `embedded` token locally keeps accepting it until it expires. Operators choose the access-token TTL per security posture.
+A change to roles, groups or assignments SHALL reach a token at the next access-token issue or refresh. Hearth SHALL NOT push permission changes to connected clients in real time. Hearth's own admin access is stricter: it SHALL end at the next request after the permission is gone (`rbac-admin-api`). Session revocation is the emergency mechanism for everything else: Hearth's own token validation SHALL refuse every token of a revoked session at once. A resource server that verifies an `embedded` token locally keeps accepting it until it expires. Operators choose the access-token TTL per security posture.
 
 #### Scenario: A role is revoked
 - **WHEN** an admin removes a role from a user who holds an unexpired access token
 - **THEN** the existing token still carries the old permissions
 - **AND** the next token issued for that user does not carry them
+
+#### Scenario: An admin role is revoked
+- **WHEN** an admin removes an admin role from a user who holds an unexpired access token
+- **THEN** Hearth's admin API refuses that token from the next request on
 
 #### Scenario: A session is revoked
 - **WHEN** an admin revokes a session while one of its access tokens is unexpired
@@ -48,7 +52,7 @@ Every user, organization, group, role, role assignment and group membership SHAL
 - **THEN** the lookup finds nothing
 
 ### Requirement: Roles compose through parent roles
-A role MAY include one or more parent roles. A role's effective permission set SHALL be the union of its own permissions and the effective permission sets of its parents. Hearth SHALL reject a parent chain that forms a cycle with a `CycleDetected` error. A parent chain SHALL be at most 10 hops deep; a deeper chain SHALL be rejected with a `DepthExceeded` error. Duplicate permissions reached through several parents SHALL appear once.
+A role MAY include one or more parent roles. A role's effective permission set SHALL be the union of its own permissions and the effective permission sets of its parents. Hearth SHALL reject a parent chain that forms a cycle with a `CycleDetected` error. A parent chain SHALL be at most 10 hops deep; a write that makes a deeper chain SHALL be rejected with a `DepthExceeded` error. The write SHALL count the longest way through the changed role, the roles above it and the roles below it, through the API and from `hearth.yaml` alike. A role in an existing chain that is already deeper MAY change its parents when the way above it does not get longer. A parent named more than once SHALL be stored once. Duplicate permissions reached through several parents SHALL appear once.
 
 #### Scenario: Transitive composition
 - **WHEN** role `A` has parent `B` and `B` has parent `C`, and a user holds `A`
@@ -66,8 +70,20 @@ A role MAY include one or more parent roles. A role's effective permission set S
 - **WHEN** a parent chain 11 roles deep is resolved
 - **THEN** the operation fails with `DepthExceeded`
 
+#### Scenario: A write would make a chain too deep
+- **WHEN** an admin gives a role a parent, and the longest chain through that role would then be more than 10 hops deep
+- **THEN** the write is rejected with `DepthExceeded`, and every holder's permissions still resolve
+
+#### Scenario: A file role would make a chain too deep
+- **WHEN** a reload of `hearth.yaml` gives a role a parent that would make such a chain with roles created through the API
+- **THEN** that role keeps its earlier definition, and the log names the role and the reason
+
+#### Scenario: An old chain that is too deep
+- **WHEN** an admin replaces a parent in an existing chain of 15 roles with a parent that has a shorter chain above it
+- **THEN** the write is accepted
+
 ### Requirement: Groups nest and resolve transitively
-A group MAY contain users, other groups, or both. Membership SHALL resolve transitively: when user U is a member of group A and group A is a member of group B, U is a member of B for resolution. Hearth SHALL detect group cycles and reject them with a `CycleDetected` error. Group nesting SHALL be at most 10 hops deep. A user SHALL belong transitively to at most 1000 groups. Exceeding the depth or the breadth bound SHALL fail with the corresponding error (`DepthExceeded` or `BreadthExceeded`).
+A group MAY contain users, other groups, or both. Membership SHALL resolve transitively: when user U is a member of group A and group A is a member of group B, U is a member of B for resolution. Hearth SHALL detect group cycles and reject them with a `CycleDetected` error. Group nesting SHALL be at most 10 hops deep. A write that nests a group SHALL count the longest way through both groups, and resolution SHALL count the shortest, so every nesting that a write accepts resolves. A user SHALL belong transitively to at most 1000 groups. Exceeding the depth or the breadth bound SHALL fail with the corresponding error (`DepthExceeded` or `BreadthExceeded`).
 
 #### Scenario: Three-level nesting
 - **WHEN** a user is in `G1`, `G1` is in `G2`, and `G2` is in `G3`
@@ -80,6 +96,10 @@ A group MAY contain users, other groups, or both. Membership SHALL resolve trans
 #### Scenario: Group bounds exceeded
 - **WHEN** a user's group graph is more than 10 levels deep, or reaches more than 1000 groups
 - **THEN** resolution fails with the corresponding error
+
+#### Scenario: Nesting would be too deep
+- **WHEN** an admin nests a group so that the longest way through both groups would be more than 10 levels deep
+- **THEN** the write is rejected with `DepthExceeded`
 
 ### Requirement: Permission strings are flat
 A permission SHALL be an atomic string. The dotted notation is a readability convention, not a hierarchy: Hearth SHALL NOT grant one permission because another permission is a prefix of it. Each fully qualified name is an independent permission, at any nesting depth. Related permissions are grouped through roles or scope bundles, not through the name hierarchy.
@@ -205,4 +225,78 @@ Hearth MAY memoize the unnarrowed permission set per realm, user and organizatio
 #### Scenario: A mutation races a resolution
 - **WHEN** a resolution reads storage while a mutation of the same realm commits
 - **THEN** that resolution's result is not stored as the current cached value
+
+### Requirement: Simultaneous changes to roles, groups and assignments keep every effect
+A change of a role or a group SHALL apply to the record as it is at the moment of the write, on every node of a cluster. A role name and a group slug SHALL have one owner. One combination of subject, role and scope SHALL be at most one assignment.
+
+#### Scenario: A permission is removed during another change
+- **WHEN** a permission is removed from a role while a change of its description is under way
+- **THEN** the role has the new description and does not have the permission
+
+#### Scenario: One role assigned twice at the same moment
+- **WHEN** two requests assign the same role to the same user at the same moment
+- **THEN** both answer with the same assignment, and removing it once removes the role from the user
+
+### Requirement: A deleted role or group leaves nothing behind
+A deleted role or group SHALL NOT receive an assignment, a member or an organization grant, and SHALL leave no name, membership or assignment behind. An extra organization role SHALL be stored only while the user is a member of the organization.
+
+#### Scenario: A role is assigned while it is deleted
+- **WHEN** a role is deleted while an assignment of it is under way
+- **THEN** either the assignment answers "not found", or the deletion answers that the role is in use
+
+#### Scenario: A role is renamed while an organization role is granted
+- **WHEN** a role is renamed while an extra organization role with its old name is being granted
+- **THEN** the member either holds the role under its new name, or the grant answers "not found"
+
+#### Scenario: A member leaves while an extra role is granted
+- **WHEN** a member is removed from an organization while an extra organization role is being granted to that member
+- **THEN** the grant is refused and no extra role stays stored
+
+### Requirement: Simultaneous changes cannot close a circle
+Groups SHALL NOT become members of each other in a circle, and roles SHALL NOT become parents of each other in a circle, also when the changes that would close the circle are made at the same moment.
+
+#### Scenario: Two groups added to each other at the same moment
+- **WHEN** one request adds group A to group B while another adds group B to group A
+- **THEN** one of them succeeds and the other is refused as a circle
+
+### Requirement: A declared role does not change a role made by hand
+When `hearth.yaml` declares a role whose name belongs to a role made by hand, Hearth SHALL take that role over only if it is active, has the same scope kind and grants the same permissions, those of its parents included. A role that left the file and was then changed by hand SHALL count as made by hand. The file SHALL NOT declare a built-in role.
+
+#### Scenario: Other permissions
+- **WHEN** the file declares `cashier` with `payments.refund`, and somebody has made a role `cashier` without it
+- **THEN** the holders of the existing role get no new permission, and the role stays as it was
+
+#### Scenario: The same permissions
+- **WHEN** the file declares a role with the permissions and the scope kind that the role made by hand has
+- **THEN** the role follows the file from then on, and its holders keep it
+
+#### Scenario: A role that the file manages
+- **WHEN** the file changes the permissions of a role that it already manages, also at the first start after an upgrade
+- **THEN** the role has the permissions of the file
+
+#### Scenario: A role that left the file
+- **WHEN** a role leaves the file, somebody renames it, and the file then declares the new name with other permissions
+- **THEN** the role is not taken over
+
+### Requirement: A role that is not taken over is reported
+Hearth SHALL apply the rest of the file when it does not take a role over, and SHALL report that role as a failure of the start or reload. The message SHALL name the role and the ways out.
+
+#### Scenario: A start with such a role
+- **WHEN** a single server starts with a file whose role `cashier` meets a different role made by hand
+- **THEN** the server starts and says that the file is not applied, its log names `roles.cashier`, and the other roles of the file are stored
+
+### Requirement: What the file builds on a role waits for that role
+Hearth SHALL apply a declared role only after every parent that the same file declares is applied in the same run, whatever their order in the file. A role that still waits at the end SHALL stay as it was and SHALL be reported as a failure that names the parent. Hearth SHALL NOT create a declared seed user while a role of that user that the file declares is not applied, and SHALL report the user.
+
+#### Scenario: A child of a role that is not taken over
+- **WHEN** the file declares `viewer` and `editor` with the parent `viewer`, and a different role `viewer` was made by hand
+- **THEN** `editor` keeps its earlier parents and permissions, and the start names `roles.viewer` and `roles.editor`
+
+#### Scenario: A child listed before its parent
+- **WHEN** the file lists a role before its parent
+- **THEN** both are applied in one run
+
+#### Scenario: A parent that the file does not declare
+- **WHEN** a declared role names a built-in role as its parent, and the file does not declare that role
+- **THEN** the role inherits from the built-in role
 
