@@ -607,8 +607,7 @@ If the cluster has no leader, recover from a backup instead:
    upgrading guide's [rebuild procedure](./upgrading.md#cluster-purged-log-upgrade):
    restore once into one empty data directory and copy that directory to
    every node before the new cluster first starts. Or restore the backup
-   onto one node and run it as a single node, which is the supported
-   deployment shape.
+   onto one node and run it as a single node.
 
 Writes made after that backup are lost (see [RPO](#recovery-point-objective-rpo--how-much-data-you-can-lose)).
 
@@ -620,11 +619,9 @@ Writes made after that backup are lost (see [RPO](#recovery-point-objective-rpo-
 
 ## Raft divergence and split-brain
 
-> **Cluster mode is experimental and not supported for production**
-> ([Clustering Guide](./clustering.md)). The supported deployment is one
-> node with tested backups. This section tells you how to get back to a
-> known state from a cluster that diverged. It does not repair the cluster
-> in place: Hearth has no operation that does.
+> This section tells you how to get back to a known state from a cluster
+> that diverged. It does not repair the cluster in place: Hearth has no
+> operation that does.
 
 ### Failure shape
 
@@ -702,10 +699,10 @@ node's data.
 
 4. **Start again from the authoritative node's backup.** Choose one:
 
-   - **One node (supported).** Restore the backup onto one node and run it
+   - **One node.** Restore the backup onto one node and run it
      without a `cluster:` section, as described in
      [Restoring to a new node](./backup.md#restoring-to-a-new-node).
-   - **A new cluster (experimental).** Follow the upgrading guide's
+   - **A new cluster.** Follow the upgrading guide's
      [rebuild procedure](./upgrading.md#cluster-purged-log-upgrade):
      every node starts with an empty data directory, you restore the
      backup once into one empty data directory, and you copy that directory
@@ -1013,8 +1010,9 @@ directory, is truncated in place on rotation rather than retained as
 history, and is never shipped off-host. It recovers a crashed process, not
 a lost disk.
 
-Cluster mode is experimental and is not a recovery plan: plan your RPO on
-backups alone.
+A cluster keeps every acknowledged write while a majority of its nodes
+lives. It is not a recovery plan: a wrong change or the loss of the
+majority reaches every copy, so plan your RPO on backups alone.
 
 An archive reflects one point in time across all its realms: the exporter
 reads one storage snapshot, taken when the backup starts — see [Referential
@@ -1076,8 +1074,9 @@ shorter for a large deployment:
 
 ### Supported deployment shape
 
-The supported deployment is **one node, with backups to off-host storage
-and a restore you have tested** (see the drill below). Your RPO is your
+The supported deployments are one node and a [cluster](./clustering.md)
+of three or five nodes, each **with backups to off-host storage and a
+restore you have tested** (see the drill below). Without a cluster, your RPO is your
 backup interval plus one run. Your RTO is the time to restore the latest
 backup onto a new node and start it.
 
@@ -1087,10 +1086,9 @@ runner, one backup run took 9.7 s, and the restore and start took 10 min 28 s
 one hour. The RTO is about 11 minutes, plus the time to get a host and to
 copy the archive to it.
 
-Cluster mode is experimental and gives you no shorter RTO today. Hearth has
-no operation that promotes a follower, and per-node state does not survive
-a node switch ([Clustering Guide](./clustering.md)). A failed node can be
-replaced by a new node ID while the other nodes keep a quorum
+A cluster goes on without a restore while a majority of its nodes runs:
+when the leader fails, the others elect a new one after 4.5 to 6 s. Replace
+a failed node by a new node ID while the other nodes keep a quorum
 ([Replace a dead voter](./clustering.md#replace-a-dead-voter)). A cluster
 that has lost its quorum is restored from backup, as for one node.
 

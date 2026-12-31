@@ -28,10 +28,8 @@ image:
   tag: ""          # defaults to v<Chart appVersion>; pin to a release tag in production
 
 # -- Replicas --------------------------------------------------------------------
-# Hearth 1.x is single-node only. Keep replicaCount=1.
-# Multi-node clustering is EXPERIMENTAL and NOT production-supported — known
-# defects include follower RBAC cache staleness (C-5). See
-# docs/guides/clustering.md.
+# This chart runs one node. Keep replicaCount=1. It does not deploy a cluster:
+# see docs/guides/clustering.md.
 replicaCount: 1
 
 # -- Ingress ---------------------------------------------------------------------

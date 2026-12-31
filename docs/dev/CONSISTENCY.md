@@ -1,6 +1,6 @@
 # Cluster Consistency
 
-Status: **Reference. Cluster mode is incomplete.** The normative promises — the ones Hearth
+Status: **Reference.** The normative promises — the ones Hearth
 meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R2, R3, R4 and V2
 (`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27, and W6
 (`cluster-membership-changes`, archived 2026-12-04), all under `openspec/changes/archive/`. The

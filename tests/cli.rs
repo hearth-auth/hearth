@@ -260,7 +260,6 @@ fn serve_cluster_init_failure_is_fatal() {
     let cfg_yaml = r#"
 cluster:
   node_id: 1
-  experimental_opt_in: true
   peer_address: "127.0.0.1:19001"
   peers:
     - id: 2
@@ -336,7 +335,7 @@ fn serve_exits_when_the_peer_server_cannot_bind() {
         &cfg_path,
         format!(
             "server:\n  port: {http_port}\nstorage:\n  data_dir: \"{tls}/data\"\n\
-             cluster:\n  node_id: 1\n  experimental_opt_in: true\n  \
+             cluster:\n  node_id: 1\n  \
              peer_address: \"{peer_address}\"\n  peers:\n    \
              - id: 2\n      address: \"127.0.0.1:{peer_port}\"\n  \
              tls_cert_path: \"{tls}/node.crt\"\n  tls_key_path: \"{tls}/node.key\"\n  \
@@ -376,58 +375,6 @@ fn serve_exits_when_the_peer_server_cannot_bind() {
     assert!(
         output.contains(&peer_address.to_string()),
         "the error must name the peer address {peer_address}; output ends: {tail}"
-    );
-}
-
-#[test]
-fn serve_refuses_cluster_mode_without_the_experimental_opt_in() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    write_peer_tls(dir.path());
-    let cfg_path = dir.path().join("hearth.yaml");
-    let tls = dir.path().display();
-    std::fs::write(
-        &cfg_path,
-        format!(
-            "server:\n  port: {http_port}\nstorage:\n  data_dir: \"{tls}/data\"\n\
-             cluster:\n  node_id: 1\n  peer_address: \"127.0.0.1:{own_port}\"\n  peers:\n    \
-             - id: 2\n      address: \"127.0.0.1:{peer_port}\"\n  \
-             tls_cert_path: \"{tls}/node.crt\"\n  tls_key_path: \"{tls}/node.key\"\n  \
-             tls_ca_cert_path: \"{tls}/ca.crt\"\n",
-            http_port = free_port(),
-            own_port = free_port(),
-            peer_port = free_port(),
-        ),
-    )
-    .expect("write config");
-
-    let mut server = ServerGuard {
-        child: Command::new(hearth_bin())
-            .args([
-                "serve",
-                "--dev",
-                "--config",
-                cfg_path.to_str().expect("path"),
-            ])
-            .stdout(std::fs::File::create(dir.path().join("out.log")).expect("stdout file"))
-            .stderr(std::fs::File::create(dir.path().join("err.log")).expect("stderr file"))
-            .spawn()
-            .expect("spawn hearth serve"),
-    };
-    let status = poll::blocking::eventually(Duration::from_secs(20), || {
-        server
-            .child
-            .try_wait()
-            .expect("try_wait")
-            .ok_or(StillRunning(dir.path()))
-    });
-    let (output, tail) = logged_output(dir.path());
-    assert!(
-        !status.success(),
-        "serve must exit non-zero; output ends: {tail}"
-    );
-    assert!(
-        output.contains("cluster.experimental_opt_in"),
-        "the error must name the key; output ends: {tail}"
     );
 }
 
