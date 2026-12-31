@@ -525,7 +525,7 @@ When `attribute_definitions.users` or `attribute_definitions.organizations` is d
 
 - **Unknown keys rejected** — any key not listed in `attribute_definitions` returns `400 Invalid attribute`.
 - **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`. A user attribute that also has `ask_user: true` may be missing: the user is created with the required action `COMPLETE_PROFILE` and fills in the value at the first sign-in.
-- **Enum values validated** — `type: enum` attributes reject values not in `enum_values`.
+- **Values checked against the type** — `type: enum` attributes reject values not in `enum_values`, `type: number` accepts only a number such as `3` or `-1.5` (not `1,000`), and `type: boolean` accepts only `true` and `false`. The check covers every attribute in a create or update, so correct older values that do not fit before you change the attributes of that record.
 - **Update semantics** — on update, omitting a required key leaves the existing value unchanged (required enforcement only applies at create time).
 
 ### Configuring attribute schemas
@@ -576,15 +576,15 @@ realms:
 
 See `hearth.example.yaml` for a commented full example with all four type variants.
 
-### Type hints
+### Types
 
-All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and performs lightweight validation:
+All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and which values are accepted at create and update:
 
 | Type | Admin UI input | Extra validation |
 |---|---|---|
 | `string` | `<input type="text">` | None beyond length limit |
-| `number` | `<input type="number">` | None (value stored as string) |
-| `boolean` | Checkbox | None (stored as `"true"` or `"false"`) |
+| `number` | `<input type="number">` | Must be a number, such as `3` or `-1.5` |
+| `boolean` | `<select>` | Must be `true` or `false` |
 | `enum` | `<select>` | Value must be in `enum_values` |
 
 ---

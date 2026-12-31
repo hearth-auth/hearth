@@ -4,11 +4,12 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{Form, State};
 use axum::http::HeaderMap;
-use axum::response::Response;
+use axum::response::{IntoResponse, Redirect, Response};
 
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
+use crate::identity::ra_token::RaClaims;
 use crate::identity::{AttributeDefinition, RequiredAction};
 use crate::protocol::client_info::PeerAddr;
 
@@ -17,11 +18,45 @@ use super::super::{handlers_common, WebState};
 
 const FIELD_PREFIX: &str = "attr.";
 
+struct AskedField {
+    def: AttributeDefinition,
+    id: String,
+    typed: String,
+    problem: Option<String>,
+    described_by: String,
+}
+
+impl AskedField {
+    fn new(
+        number: usize,
+        def: AttributeDefinition,
+        answers: Option<&BTreeMap<String, String>>,
+    ) -> Self {
+        let id = format!("attr-{number}");
+        let typed = answers
+            .and_then(|a| a.get(&def.key))
+            .cloned()
+            .unwrap_or_default();
+        let problem = answers.and_then(|_| def.check_answer(&typed).err());
+        let notes = [
+            problem.as_ref().map(|_| format!("{id}-error")),
+            def.description_str().map(|_| format!("{id}-hint")),
+        ];
+        Self {
+            described_by: notes.into_iter().flatten().collect::<Vec<_>>().join(" "),
+            def,
+            id,
+            typed,
+            problem,
+        }
+    }
+}
+
 #[derive(Template)]
 #[template(path = "ui/required_action/complete_profile.html")]
 struct CompleteProfileTemplate {
     error: Option<String>,
-    fields: Vec<(AttributeDefinition, String)>,
+    fields: Vec<AskedField>,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -49,7 +84,7 @@ pub async fn complete_profile_page(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
-    if let Some(next) = super::unless_pending(&claims, RequiredAction::CompleteProfile) {
+    if let Some(next) = unless_only_this_is_left(&claims) {
         return next;
     }
     let asked = match asked_of(&state, &realm, &user_id).await {
@@ -70,7 +105,7 @@ pub async fn complete_profile_page(
         )
         .await;
     }
-    render_form(&state, &headers, asked, &BTreeMap::new(), None)
+    render_form(&state, &headers, asked, None, None)
 }
 
 pub async fn complete_profile_submit(
@@ -92,7 +127,7 @@ pub async fn complete_profile_submit(
         Ok(user_id) => user_id,
         Err(response) => return response,
     };
-    if let Some(next) = super::unless_pending(&claims, RequiredAction::CompleteProfile) {
+    if let Some(next) = unless_only_this_is_left(&claims) {
         return next;
     }
     let answers: BTreeMap<String, String> = form
@@ -105,10 +140,11 @@ pub async fn complete_profile_submit(
         .complete_profile(&realm, &user_id, &answers)
         .await
     {
-        Ok(_) => {}
+        Ok(true) => record_completed(&state, &realm, &user_id),
+        Ok(false) => {}
         Err(IdentityError::InvalidAttribute { reason }) => {
             return match asked_of(&state, &realm, &user_id).await {
-                Ok(asked) => render_form(&state, &headers, asked, &answers, Some(reason)),
+                Ok(asked) => render_form(&state, &headers, asked, Some(&answers), Some(reason)),
                 Err(response) => response,
             };
         }
@@ -117,7 +153,6 @@ pub async fn complete_profile_submit(
             return handlers_common::server_error();
         }
     }
-    record_completed(&state, &realm, &user_id);
     super::advance_flow(
         &state,
         &realm,
@@ -128,6 +163,18 @@ pub async fn complete_profile_submit(
         now,
     )
     .await
+}
+
+fn unless_only_this_is_left(claims: &RaClaims) -> Option<Response> {
+    let this = RequiredAction::CompleteProfile;
+    let mut pending = claims.pending_actions.iter().copied();
+    match pending.find(|action| action.priority() < this.priority()) {
+        Some(earlier) => {
+            let page = format!("/required-action/{}", earlier.as_path_segment());
+            Some(Redirect::to(&page).into_response())
+        }
+        None => super::unless_pending(claims, this),
+    }
 }
 
 async fn asked_of(
@@ -153,16 +200,18 @@ fn render_form(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     asked: Vec<AttributeDefinition>,
-    typed: &BTreeMap<String, String>,
-    error: Option<String>,
+    answers: Option<&BTreeMap<String, String>>,
+    reason: Option<String>,
 ) -> Response {
-    let fields = asked
-        .into_iter()
-        .map(|def| {
-            let value = typed.get(&def.key).cloned().unwrap_or_default();
-            (def, value)
-        })
+    let fields: Vec<AskedField> = (1..)
+        .zip(asked)
+        .map(|(number, def)| AskedField::new(number, def, answers))
         .collect();
+    let error = if fields.iter().any(|field| field.problem.is_some()) {
+        Some("Check the marked details.".to_string())
+    } else {
+        reason
+    };
     render(&CompleteProfileTemplate {
         error,
         fields,

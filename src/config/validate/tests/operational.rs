@@ -163,27 +163,78 @@ fn an_audit_retention_of_more_than_a_hundred_years_is_refused() {
     }
 }
 
+fn ask_user_issues(attributes: &str) -> Vec<String> {
+    let yaml = format!("realms:\n  acme:\n    attribute_definitions:\n{attributes}");
+    let config = Config::from_yaml_str_unchecked(&yaml).expect("parse");
+    let issues = config.validate_all().into_iter();
+    issues
+        .map(|i| i.field)
+        .filter(|field| field.contains("ask_user"))
+        .collect()
+}
+
 #[test]
 fn ask_user_needs_a_required_user_attribute() {
-    let refused = |attribute: &str| -> Vec<String> {
-        let yaml = format!("realms:\n  acme:\n    attribute_definitions:\n{attribute}");
-        let config = Config::from_yaml_str_unchecked(&yaml).expect("parse");
-        let issues = config.validate_all().into_iter();
-        issues
-            .map(|i| i.field)
-            .filter(|field| field.contains("ask_user"))
-            .collect()
-    };
     assert_eq!(
-        refused("      users: [{ key: phone, required: true, ask_user: true }]\n"),
+        ask_user_issues("      users: [{ key: phone, required: true, ask_user: true }]\n"),
         Vec::<String>::new()
     );
     assert_eq!(
-        refused("      users: [{ key: phone, ask_user: true }]\n"),
+        ask_user_issues("      users: [{ key: phone, ask_user: true }]\n"),
         ["realms.acme.attribute_definitions.users.phone.ask_user"]
     );
     assert_eq!(
-        refused("      organizations: [{ key: crm, required: true, ask_user: true }]\n"),
+        ask_user_issues("      organizations: [{ key: crm, required: true, ask_user: true }]\n"),
         ["realms.acme.attribute_definitions.organizations.crm.ask_user"]
     );
+}
+
+#[test]
+fn ask_user_needs_a_question_that_a_user_can_answer() {
+    let asked = |attribute: &str| {
+        ask_user_issues(&format!(
+            "      users: [{{ {attribute}, required: true, ask_user: true }}]\n"
+        ))
+        .len()
+    };
+    for good in [
+        "key: phone",
+        "key: a.b_c-1",
+        "key: n, type: number",
+        "key: b, type: boolean",
+        "key: e, type: enum, enum_values: [free, on request]",
+    ] {
+        assert_eq!(asked(good), 0, "{good}");
+    }
+    let long_key = format!("key: {}", "k".repeat(65));
+    let long_value = format!("key: e, type: enum, enum_values: [{}]", "v".repeat(1025));
+    for bad in [
+        "key: cost centre",
+        "key: \"\"",
+        long_key.as_str(),
+        "key: e, type: enum",
+        "key: e, type: enum, enum_values: [free, \"\"]",
+        "key: e, type: enum, enum_values: [free, \" pro \"]",
+        "key: e, type: enum, enum_values: [\"a\\nb\"]",
+        "key: e, type: enum, enum_values: [\"\\u200b\"]",
+        long_value.as_str(),
+    ] {
+        assert_eq!(asked(bad), 1, "{bad}");
+    }
+}
+
+#[test]
+fn ask_user_needs_keys_that_fit_in_one_account() {
+    let twice = "      users: [{ key: a, type: number }, \
+                 { key: a, required: true, ask_user: true }]\n";
+    assert_eq!(ask_user_issues(twice).len(), 1);
+    let many = |n: usize| {
+        let more: Vec<String> = (1..n).map(|i| format!("{{ key: k{i} }}")).collect();
+        format!(
+            "      users: [{{ key: a, required: true, ask_user: true }}, {}]\n",
+            more.join(", ")
+        )
+    };
+    assert_eq!(ask_user_issues(&many(50)).len(), 0);
+    assert_eq!(ask_user_issues(&many(51)).len(), 1);
 }

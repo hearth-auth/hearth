@@ -579,8 +579,7 @@ oidc:
 #     # 50 keys per record, 64-byte keys, 1024-byte values).
 #     #
 #     # All values are stored as UTF-8 strings regardless of declared type.
-#     # The type field is a UI hint (drives input type in the admin UI) and
-#     # a lightweight format validator — it is not enforced on raw string input.
+#     # A value of another type than the declared one is refused.
 #     #
 #     attribute_definitions:
 #       users:

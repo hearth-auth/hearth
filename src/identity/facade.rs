@@ -194,7 +194,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             answers: &std::collections::BTreeMap<String, String>,
-        ) -> Result<User, IdentityError>;
+        ) -> Result<bool, IdentityError>;
         fn delete_user_attributed(
             realm_id: &RealmId,
             user_id: &UserId,

@@ -22,6 +22,7 @@ const EMAIL: &str = "ada@example.com";
 const PAGE: &str = "/required-action/COMPLETE_PROFILE";
 const LOGIN: &str = "/ui/realms/acme/login";
 const REGISTER: &str = "/ui/realms/acme/register";
+const UPDATE_PASSWORD: &str = "/required-action/UPDATE_PASSWORD";
 const VERIFY: &str = "/ui/realms/acme/verify-email";
 const SECOND_FACTOR: &str = "/ui/mfa-challenge";
 const INVITATION: &str = "/ui/realms/acme/accept-invitation";
@@ -64,7 +65,10 @@ fn asked_attributes() -> Vec<AttributeDefinition> {
     vec![
         phone,
         plan,
-        attribute("desks", AttributeType::Number),
+        AttributeDefinition {
+            label: Some("Number of desks".to_string()),
+            ..attribute("desks", AttributeType::Number)
+        },
         attribute("remote", AttributeType::Boolean),
         clearance,
     ]
@@ -317,17 +321,33 @@ async fn an_answer_that_does_not_fit_shows_the_page_again_with_what_was_typed() 
     let rig = Rig::new().await;
     rig.new_user();
     let (mut browser, html) = rig.at_the_page().await;
-    for (key, value, message) in [
+    assert!(!html.contains("aria-invalid"), "{html}");
+    for (key, value, label) in [
         ("attr.phone", "  ", "Phone number"),
         ("attr.plan", "gold", "plan"),
-        ("attr.desks", "two", "desks"),
+        ("attr.desks", "two", "Number of desks"),
         ("attr.remote", "", "remote"),
     ] {
         let resp = submit(&mut browser, &html, PAGE, &replaced(key, value)).await;
         let again = body_text(resp).await;
-        let alert = again.split("role=\"alert\"").nth(1).expect("a message");
-        let alert = alert.split("</div>").next().unwrap_or_default();
-        assert!(alert.contains(message), "{key}: {alert}");
+        assert!(again.contains("role=\"alert\""), "{again}");
+        assert_eq!(again.matches("aria-invalid=\"true\"").count(), 1);
+        let marked = again
+            .split(['<', '>'])
+            .find(|tag| tag.contains("aria-invalid"))
+            .expect("the field is marked");
+        assert!(marked.contains(&format!("name=\"{key}\"")), "{marked}");
+        let note = marked
+            .split("aria-describedby=\"")
+            .nth(1)
+            .and_then(|rest| rest.split(['"', ' ']).next())
+            .expect("the field names its message");
+        let message = again
+            .split(&format!("id=\"{note}\""))
+            .nth(1)
+            .and_then(|rest| rest.split("</p>").next())
+            .expect("the message is on the page");
+        assert!(message.contains(label), "{key}: {message}");
         if key != "attr.phone" {
             assert!(again.contains("+1 555 0100"), "{again}");
         }
@@ -336,6 +356,46 @@ async fn an_answer_that_does_not_fit_shows_the_page_again_with_what_was_typed() 
     let resp = submit(&mut browser, &html, PAGE, &ANSWERS).await;
     assert!(location(&resp).is_some(), "the same page still works");
     assert_eq!(*rig.user().attributes(), stored(&ANSWERS));
+}
+
+#[tokio::test]
+async fn the_page_waits_for_the_earlier_actions() {
+    let rig = Rig::new().await;
+    let user_id = rig.new_user();
+    let earlier = UpdateUserRequest {
+        add_required_actions: vec![RequiredAction::UpdatePassword],
+        ..Default::default()
+    };
+    let identity = rig.h.identity();
+    identity
+        .update_user(&rig.realm, &user_id, &earlier)
+        .expect("assign");
+    let (mut browser, next) = rig.sign_in().await;
+    assert_eq!(next, UPDATE_PASSWORD);
+    let html = body_text(browser.get(UPDATE_PASSWORD).await).await;
+    let early = location(&browser.get(PAGE).await);
+    assert_eq!(early.as_deref(), Some(UPDATE_PASSWORD));
+    let mut fields = hidden_fields(&html, UPDATE_PASSWORD);
+    fields.extend(ANSWERS.map(|(k, v)| (k.to_string(), v.to_string())));
+    let early = location(&browser.post_form(PAGE, &fields).await);
+    assert_eq!(early.as_deref(), Some(UPDATE_PASSWORD));
+    assert!(rig.user().attributes().is_empty());
+}
+
+#[tokio::test]
+async fn a_second_submission_is_not_recorded_again() {
+    let rig = Rig::new().await;
+    rig.new_user();
+    let (mut browser, html) = rig.at_the_page().await;
+    let mut second_click = browser.clone();
+    submit(&mut browser, &html, PAGE, &ANSWERS).await;
+    submit(&mut second_click, &html, PAGE, &ANSWERS).await;
+    let query = AuditQuery {
+        action: Some(AuditAction::RequiredActionCompleted),
+        ..AuditQuery::for_realm(rig.realm.clone())
+    };
+    let events = rig.h.audit().query(&query).expect("audit");
+    assert_eq!(events.len(), 1, "{events:?}");
 }
 
 #[tokio::test]

@@ -1010,7 +1010,7 @@ impl UserEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         answers: &BTreeMap<String, String>,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<bool, IdentityError> {
         self.complete_profile_impl(realm_id, user_id, answers)
     }
 

@@ -1,6 +1,9 @@
 use crate::config::types::{
-    parse_duration_to_micros, RealmAuthYaml, RealmTokenYaml, RealmYamlConfig, ValidationIssue,
+    parse_duration_to_micros, AttributeDefinitionYaml, AttributeTypeYaml, RealmAuthYaml,
+    RealmTokenYaml, RealmYamlConfig, ValidationIssue,
 };
+
+use crate::identity::validation::MAX_ATTRIBUTE_COUNT;
 
 use super::{
     check_mfa_methods, validate_webauthn_preference, ACCESS_TOKEN_TTL_MAX_MICROS,
@@ -38,31 +41,63 @@ fn validate_asked_attributes(name: &str, cfg: &RealmYamlConfig, issues: &mut Vec
     let Some(definitions) = &cfg.attribute_definitions else {
         return;
     };
-    for (kind, attributes, reason) in [
-        (
-            "users",
-            &definitions.users,
-            "Hearth asks a user only for a required value: set 'required: true' as well",
-        ),
-        (
+    let mut refuse = |kind: &str, def: &AttributeDefinitionYaml, reason: &str| {
+        issues.push(ValidationIssue {
+            field: format!(
+                "realms.{name}.attribute_definitions.{kind}.{}.ask_user",
+                def.key
+            ),
+            reason: reason.to_string(),
+        });
+    };
+    for def in definitions.organizations.iter().filter(|d| d.ask_user) {
+        refuse(
             "organizations",
-            &definitions.organizations,
+            def,
             "Hearth asks only users for a value: remove 'ask_user' here",
-        ),
-    ] {
-        for def in attributes {
-            if def.ask_user && (kind == "organizations" || !def.required) {
-                issues.push(ValidationIssue {
-                    field: format!(
-                        "realms.{name}.attribute_definitions.{kind}.{}.ask_user",
-                        def.key
-                    ),
-                    reason: reason.to_string(),
-                });
-            }
+        );
+    }
+    for def in definitions.users.iter().filter(|d| d.ask_user) {
+        if let Some(reason) = why_not_asked(def, &definitions.users) {
+            refuse("users", def, reason);
         }
     }
 }
+
+fn why_not_asked(
+    def: &AttributeDefinitionYaml,
+    all: &[AttributeDefinitionYaml],
+) -> Option<&'static str> {
+    if !def.required {
+        return Some("Hearth asks a user only for a required value: set 'required: true' as well");
+    }
+    if all.iter().filter(|other| other.key == def.key).count() > 1 {
+        return Some("two attributes have this key, so an answer could not fit both");
+    }
+    if all.len() > MAX_ATTRIBUTE_COUNT {
+        return Some("the realm defines more attributes than one user can hold (50)");
+    }
+    let asked = def.to_domain();
+    let accepted = |value: &str| asked.check_answer(value).as_deref() == Ok(value);
+    match def.type_ {
+        AttributeTypeYaml::Enum => {
+            let answerable =
+                !def.enum_values.is_empty() && def.enum_values.iter().all(|value| accepted(value));
+            (!answerable).then_some(
+                "the user must be able to choose each value: list 'enum_values', without empty \
+                 values, spaces at the ends or control characters, up to 1024 bytes each, and \
+                 use a key of letters, digits, '.', '_' and '-'",
+            )
+        }
+        AttributeTypeYaml::Boolean => (!accepted("true")).then_some(BAD_KEY),
+        AttributeTypeYaml::String | AttributeTypeYaml::Number => {
+            (!accepted("1")).then_some(BAD_KEY)
+        }
+    }
+}
+
+const BAD_KEY: &str =
+    "an answer could not be stored under this key: use up to 64 letters, digits, '.', '_' and '-'";
 
 fn validate_realm_auth_methods(
     name: &str,

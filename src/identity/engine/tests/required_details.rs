@@ -76,7 +76,7 @@ fn employee() -> AttributeDefinition {
     definition("employee", AttributeType::String, false)
 }
 
-fn refusal(result: Result<User, IdentityError>) -> String {
+fn refusal<T: std::fmt::Debug>(result: Result<T, IdentityError>) -> String {
     match result {
         Err(IdentityError::InvalidAttribute { reason }) => reason,
         other => panic!("expected a refused attribute, got {other:?}"),
@@ -170,20 +170,18 @@ fn the_answers_fill_only_the_missing_asked_values() {
         ("nickname", "Al"),
         ("unknown", "x"),
     ]);
-    let done = engine
-        .complete_profile(&realm, user.id(), &answers)
-        .expect("complete");
+    let completed = engine.complete_profile(&realm, user.id(), &answers);
+    assert!(completed.expect("complete"));
+    let stored = || engine.get_user(&realm, user.id()).expect("read");
+    let done = stored().expect("user");
     let expected = values(&[("phone", "555 01"), ("employee", "E-1"), ("title", "Dr")]);
     assert_eq!(done.attributes(), &expected);
     assert!(done.required_actions().is_empty());
-    let stored = engine.get_user(&realm, user.id()).expect("read");
-    assert_eq!(stored.expect("user"), done);
 
     let again = values(&[("phone", "666")]);
-    let same = engine
-        .complete_profile(&realm, user.id(), &again)
-        .expect("nothing left to do");
-    assert_eq!(same, done);
+    let completed = engine.complete_profile(&realm, user.id(), &again);
+    assert!(!completed.expect("nothing is left to do"));
+    assert_eq!(stored(), Some(done));
 }
 
 #[test]
@@ -208,6 +206,7 @@ fn an_answer_that_does_not_fit_changes_nothing() {
     for (key, bad) in [
         ("phone", ""),
         ("phone", " \t "),
+        ("phone", "\u{200b}"),
         ("phone", "555\u{0}"),
         ("phone", "555\n666"),
         ("phone", long.as_str()),
@@ -218,7 +217,8 @@ fn an_answer_that_does_not_fit_changes_nothing() {
         let mut answers = values(&good);
         answers.insert(key.to_string(), bad.to_string());
         let reason = refusal(engine.complete_profile(&realm, user.id(), &answers));
-        assert!(reason.contains(key), "{key}={bad:?}: {reason}");
+        let label = format!("Your {key}");
+        assert!(reason.contains(&label), "{key}={bad:?}: {reason}");
     }
     let mut answers = values(&good);
     answers.remove("phone");
@@ -231,7 +231,9 @@ fn an_answer_that_does_not_fit_changes_nothing() {
     assert_eq!(stored.required_actions(), ASKED);
 
     let done = engine.complete_profile(&realm, user.id(), &values(&good));
-    assert_eq!(done.expect("complete").attributes(), &values(&good));
+    assert!(done.expect("complete"));
+    let stored = engine.get_user(&realm, user.id()).expect("read");
+    assert_eq!(stored.expect("user").attributes(), &values(&good));
 }
 
 #[test]
@@ -242,8 +244,29 @@ fn an_answer_without_a_pending_question_changes_nothing() {
         .create_user(&realm, &request("old@example.com", &[]))
         .expect("create");
     define(&engine, &realm, vec![phone()]);
-    let same = engine
-        .complete_profile(&realm, user.id(), &values(&[("phone", "555")]))
-        .expect("nothing is pending");
-    assert_eq!(same, user);
+    let completed = engine.complete_profile(&realm, user.id(), &values(&[("phone", "555")]));
+    assert!(!completed.expect("nothing is pending"));
+    let stored = engine.get_user(&realm, user.id()).expect("read");
+    assert_eq!(stored, Some(user));
+}
+
+#[test]
+fn an_empty_value_is_a_missing_one() {
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = realm_with(&engine, vec![phone()]);
+    for (email, blank) in [("a@example.com", ""), ("b@example.com", " \u{200b}")] {
+        let user = engine
+            .create_user(&realm, &request(email, &[("phone", blank)]))
+            .expect("create");
+        assert_eq!(user.required_actions(), ASKED, "{blank:?}");
+        let same = engine.update_user(&realm, user.id(), &with_attributes(&[("phone", blank)]));
+        assert_eq!(same.expect("update").required_actions(), ASKED);
+
+        engine
+            .complete_profile(&realm, user.id(), &values(&[("phone", "555")]))
+            .expect("complete");
+        let blanked = engine.update_user(&realm, user.id(), &with_attributes(&[("phone", blank)]));
+        let reason = refusal(blanked);
+        assert!(reason.contains("'phone' is missing"), "{reason}");
+    }
 }

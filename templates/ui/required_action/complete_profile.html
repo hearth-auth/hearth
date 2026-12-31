@@ -25,28 +25,31 @@
           <input type="hidden" name="_csrf" value="{{ token }}">
         {% when None %}
       {% endmatch %}
-      {% for (def, value) in fields %}
+      {% for field in fields %}
       <div>
-        <label for="attr-{{ loop.index }}" class="block text-sm font-medium text-ht-content-secondary mb-1">{{ def.display_label() }}</label>
-        {% if let Some(desc) = def.description_str() %}
-          <p id="attr-{{ loop.index }}-hint" class="mt-0.5 text-xs text-ht-content-muted">{{ desc }}</p>
+        <label for="{{ field.id }}" class="block text-sm font-medium text-ht-content-secondary mb-1">{{ field.def.display_label() }}</label>
+        {% if let Some(desc) = field.def.description_str() %}
+          <p id="{{ field.id }}-hint" class="mt-0.5 text-xs text-ht-content-muted">{{ desc }}</p>
         {% endif %}
-        {% if def.is_boolean() %}
-          <select id="attr-{{ loop.index }}" name="attr.{{ def.key }}" required class="mt-1 input"{% if def.description_str().is_some() %} aria-describedby="attr-{{ loop.index }}-hint"{% endif %}>
+        {% if field.def.is_boolean() %}
+          <select id="{{ field.id }}" name="attr.{{ field.def.key }}" required class="mt-1 input"{% if !field.described_by.is_empty() %} aria-describedby="{{ field.described_by }}"{% endif %}{% if field.problem.is_some() %} aria-invalid="true"{% endif %}>
             <option value=""></option>
-            <option value="true"{% if value == "true" %} selected{% endif %}>Yes</option>
-            <option value="false"{% if value == "false" %} selected{% endif %}>No</option>
+            <option value="true"{% if field.typed == "true" %} selected{% endif %}>Yes</option>
+            <option value="false"{% if field.typed == "false" %} selected{% endif %}>No</option>
           </select>
-        {% else if def.is_enum() %}
-          <select id="attr-{{ loop.index }}" name="attr.{{ def.key }}" required class="mt-1 input"{% if def.description_str().is_some() %} aria-describedby="attr-{{ loop.index }}-hint"{% endif %}>
+        {% else if field.def.is_enum() %}
+          <select id="{{ field.id }}" name="attr.{{ field.def.key }}" required class="mt-1 input"{% if !field.described_by.is_empty() %} aria-describedby="{{ field.described_by }}"{% endif %}{% if field.problem.is_some() %} aria-invalid="true"{% endif %}>
             <option value=""></option>
-            {% for option in def.enum_values %}
-            <option value="{{ option }}"{% if value == option.as_str() %} selected{% endif %}>{{ option }}</option>
+            {% for option in field.def.enum_values %}
+            <option value="{{ option }}"{% if field.typed == option.as_str() %} selected{% endif %}>{{ option }}</option>
             {% endfor %}
           </select>
         {% else %}
-          <input id="attr-{{ loop.index }}" name="attr.{{ def.key }}" value="{{ value }}" required class="mt-1 input"
-            {% if def.is_number() %}type="number" step="any"{% else %}type="text" maxlength="1024"{% endif %}{% if def.description_str().is_some() %} aria-describedby="attr-{{ loop.index }}-hint"{% endif %} />
+          <input id="{{ field.id }}" name="attr.{{ field.def.key }}" value="{{ field.typed }}" required class="mt-1 input"
+            {% if field.def.is_number() %}type="number" step="any"{% else %}type="text" maxlength="1024"{% endif %}{% if !field.described_by.is_empty() %} aria-describedby="{{ field.described_by }}"{% endif %}{% if field.problem.is_some() %} aria-invalid="true"{% endif %} />
+        {% endif %}
+        {% if let Some(problem) = field.problem %}
+          <p id="{{ field.id }}-error" class="mt-1 text-xs text-danger-fg">{{ problem }}</p>
         {% endif %}
       </div>
       {% endfor %}

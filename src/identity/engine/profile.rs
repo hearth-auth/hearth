@@ -1,11 +1,12 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use crate::audit::{Actor, AuditContext};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
-use crate::identity::types::{AttributeDefinition, AttributeDefinitions, RequiredAction, User};
+use crate::identity::types::{AttributeDefinitions, RequiredAction, User};
 use crate::identity::validation;
-use crate::identity::RealmEngine;
+use crate::identity::{RealmEngine, UserEngine};
 
 use super::access_cut::RowChange;
 use super::EmbeddedIdentityEngine;
@@ -25,18 +26,29 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         answers: &BTreeMap<String, String>,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<bool, IdentityError> {
         self.require_active_realm(realm_id)?;
+        let user = self
+            .get_user(realm_id, user_id)?
+            .ok_or(IdentityError::UserNotFound)?;
+        if !is_asked(&user) {
+            return Ok(false);
+        }
         let definitions = self.attribute_definitions(realm_id)?.unwrap_or_default();
+        let ended_here = Cell::new(false);
         let fill_in = |user: &mut User| {
+            ended_here.set(is_asked(user));
             if !is_asked(user) {
                 return Ok(());
             }
-            let asked: Vec<AttributeDefinition> =
-                definitions.to_ask(user.attributes()).cloned().collect();
-            let given = answers_to(&asked, answers)?;
             let mut attributes = user.attributes().clone();
-            attributes.extend(given);
+            for def in definitions.to_ask(user.attributes()) {
+                let typed = answers.get(&def.key).map_or("", String::as_str);
+                let value = def
+                    .check_answer(typed)
+                    .map_err(|reason| IdentityError::InvalidAttribute { reason })?;
+                attributes.insert(def.key.clone(), value);
+            }
             validation::validate_attributes(&attributes, None)?;
             user.set_attributes(attributes);
             stop_asking_when_complete(user, Some(&definitions));
@@ -54,26 +66,9 @@ impl EmbeddedIdentityEngine {
             || Ok(RowChange::default()),
             Some(&by_the_user),
         )?
-        .answer()
+        .answer()?;
+        Ok(ended_here.get())
     }
-}
-
-fn answers_to(
-    asked: &[AttributeDefinition],
-    answers: &BTreeMap<String, String>,
-) -> Result<BTreeMap<String, String>, IdentityError> {
-    let mut given = BTreeMap::new();
-    for def in asked {
-        let value = answers.get(&def.key).map_or("", |value| value.trim());
-        if value.is_empty() || value.chars().any(char::is_control) {
-            return Err(IdentityError::InvalidAttribute {
-                reason: format!("Enter a value: {}", def.display_label()),
-            });
-        }
-        given.insert(def.key.clone(), value.to_string());
-    }
-    validation::validate_attributes(&given, Some(asked))?;
-    Ok(given)
 }
 
 fn is_asked(user: &User) -> bool {
@@ -109,7 +104,7 @@ pub(super) fn keep_asked_details(
 ) -> Result<(), IdentityError> {
     let dropped = definitions.and_then(|d| {
         d.to_ask(attributes)
-            .find(|def| user.attributes().contains_key(&def.key))
+            .find(|def| def.has_value_in(user.attributes()))
     });
     match dropped {
         Some(def) => Err(IdentityError::InvalidAttribute {

@@ -1995,7 +1995,7 @@ Each list entry declares one attribute:
 |-------|------|---------|-------------|
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
-| `type` | string | `"string"` | Data type hint for validation and UI rendering: `"string"`, `"number"`, `"boolean"`, or `"enum"`. |
+| `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
 | `required` | bool | `false` | When `true`, the attribute must be present when creating a record. For a value that the user can supply, see `ask_user`. |
 | `ask_user` | bool | `false` | Users only, and only with `required: true`. When a new user lacks the value, Hearth creates the account and asks the user for the value at the first sign-in. See [Ask the user for a value](#ask-the-user-for-a-value). |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
@@ -2042,6 +2042,8 @@ realms:
 Hearth then creates the account with the required action `COMPLETE_PROFILE`. At the first sign-in, the page `/required-action/COMPLETE_PROFILE` asks for each missing value and then continues to the application. See [Required actions](required-actions.md).
 
 - Set `ask_user` only on values that a user may choose freely. Hearth does not check that a phone number belongs to the user. An application that trusts the attribute, for example as a token claim, trusts what the user typed.
+- Hearth refuses the configuration when a user could not answer the question: a `key` that another attribute also has or that holds other characters than letters, digits, `.`, `_` and `-`, a `type: enum` without `enum_values`, an enum value that is empty or has spaces at its ends, or more than 50 attributes.
+- An empty value counts as missing. Nobody can empty the value later.
 - A required attribute without `ask_user` still stops the sign-up. The page never shows it, and a user cannot set it.
 - The action is added when an account is created, whichever way: sign-up, invitation, provider, mail link, SCIM, CSV, import or the admin API. Existing users are not asked. To ask one, assign `COMPLETE_PROFILE` to the user.
 - Until the user has filled in the page, the user gets no tokens. An application without a browser sign-in gets `required_actions_pending`.
