@@ -8,9 +8,11 @@ use serde::Deserialize;
 
 use crate::audit::CreateAuditEvent;
 
-use super::super::{check_export_rate_limit, emit_export_watermark, AppState};
+use super::super::{
+    check_export_rate_limit, emit_export_watermark, identity_error_to_response, AppState,
+};
 use super::common::authorize_export_realms;
-use super::gate::{Admin, BackupCreator, BackupRestorer};
+use super::gate::{token_made_on_the_server, Admin, BackupCreator, BackupRestorer};
 use super::webhooks::require_webhook_engine;
 
 #[derive(Debug, Deserialize)]
@@ -202,10 +204,13 @@ pub(super) async fn admin_backup_restore(
             .into_response();
     }
 
-    let allowed_realm = if auth.realm_id.as_uuid().is_nil() {
-        None
+    let (allowed_realm, obey_operator_limits) = if auth.realm_id.as_uuid().is_nil() {
+        match token_made_on_the_server(&state, &auth) {
+            Ok(on_the_server) => (None, !on_the_server),
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        }
     } else {
-        Some(auth.realm_id.clone())
+        (Some(auth.realm_id.clone()), false)
     };
 
     let result = state
@@ -221,6 +226,7 @@ pub(super) async fn admin_backup_restore(
             verify_key: verify_key_bytes,
             allow_unsigned,
             allowed_realm,
+            obey_operator_limits,
             requested_by: crate::audit::AuditContext {
                 actor: crate::audit::Actor::User(auth.user_id.clone()),
                 metadata: None,

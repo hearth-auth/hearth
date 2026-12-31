@@ -405,7 +405,11 @@ impl RecordEngine for EmbeddedIdentityEngine {
             }
         }
         let mut policies = self.load_cross_realm_policies(realm_id)?;
-        policies.sort_by_key(|policy| !policy.permits_operators(self.clock.now()));
+        let now = self.clock.now();
+        policies.sort_by_key(|policy| {
+            let ends = policy.expires_at.map_or(i64::MAX, |end| end.as_micros());
+            (!policy.permits_operators(now), std::cmp::Reverse(ends))
+        });
         for policy in policies {
             if visit(RevocationExport::TrustPolicy { policy }).is_break() {
                 break;

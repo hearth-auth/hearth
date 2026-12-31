@@ -132,6 +132,7 @@ pub struct ImportOptions {
     pub allow_missing_signing_key: bool,
     pub accept_broken_audit_chain: bool,
     pub allowed_realm: Option<RealmId>,
+    pub obey_operator_limits: bool,
     pub replace_live_system_signing_key: bool,
 }
 

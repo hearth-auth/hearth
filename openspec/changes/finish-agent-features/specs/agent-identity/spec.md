@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: Rate anomalies suspend the agent
-Hearth SHALL count the requests that serve an agent: a sign-in and a token exchange with its login, a tool call with its token, an AAT that is issued, derived or validated for it, an approval request, and a transaction token that it requests or consumes. One request SHALL count once. Hearth SHALL suspend the agent when more of them arrive in 60 seconds, on one node, than `agent_auth.requests_per_minute` allows. The default SHALL be 1,000. The setting SHALL hold for every agent of the server, and `0` SHALL be refused at the start, so it cannot switch the suspension off. A request that fails to authenticate, or that a rate limiter refuses, SHALL NOT count, so a stranger cannot get an agent suspended. The request that passes the threshold SHALL be refused with `429` and `agent_rate_limit_exceeded`, and the suspension SHALL write one audit event. When an administrator reactivates the agent, its count SHALL start again. When Hearth suspends an agent because of its request rate, the agent SHALL enter the `Suspended` status, so every token-issuing path refuses it.
+Hearth SHALL count the requests that serve an agent: a sign-in and a token exchange with its login, a tool call with its token, an AAT that is issued to it or that it derives or validates, an AAT of it that an administrator validates or derives from, an approval request, and a transaction token that it requests or consumes. One request SHALL count once, before the AAT in it is checked. A validation by another agent or by a service SHALL NOT count for the agent of the AAT. Hearth SHALL suspend the agent when more of them arrive in 60 seconds, on one node, than `agent_auth.requests_per_minute` allows. The default SHALL be 1,000. The setting SHALL hold for every agent of the server, and `0` SHALL be refused at the start, so it cannot switch the suspension off. A request that fails to authenticate, or that a rate limiter refuses, SHALL NOT count, so a stranger cannot get an agent suspended. The request that passes the threshold SHALL be refused with `429` and `agent_rate_limit_exceeded`, and the suspension SHALL write one audit event. When an administrator reactivates the agent, its count SHALL start again. When Hearth suspends an agent because of its request rate, the agent SHALL enter the `Suspended` status, so every token-issuing path refuses it.
 
 #### Scenario: An agent exceeds its threshold
 - **WHEN** an agent exceeds its rate threshold and Hearth suspends it
@@ -24,6 +24,10 @@ Hearth SHALL count the requests that serve an agent: a sign-in and a token excha
 #### Scenario: The operator sets another limit
 - **WHEN** `agent_auth.requests_per_minute` is `50` and an agent sends 51 requests in 60 seconds
 - **THEN** the last one is refused with `429`, and the agent is suspended
+
+#### Scenario: Another agent validates an AAT
+- **WHEN** an agent validates the AAT of another agent, or a string that is no AAT, more often than the limit
+- **THEN** the agent that validates is suspended, and the other agent stays `Active`
 
 ## ADDED Requirements
 

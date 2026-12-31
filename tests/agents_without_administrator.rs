@@ -1,9 +1,9 @@
 use hearth::core::{AgentId, RealmId, UserId};
 use hearth::identity::tokens::decode_claims_unverified;
 use hearth::identity::{
-    AgentAatRequest, ClientTrustLevel, CreateUserRequest, DeriveAatRequest, IdentityError,
-    RegisterClientRequest, SessionContext, TokenClaims, TokenIssuanceContext, UpdateUserRequest,
-    UserStatus,
+    AgentAatRequest, AgentStatus, ClientTrustLevel, CreateUserRequest, DeriveAatRequest,
+    IdentityError, RegisterClientRequest, SessionContext, TokenClaims, TokenIssuanceContext,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, RoleId, Scope, Subject};
 use hearth_test_support::{approvals, common};
@@ -641,4 +641,45 @@ async fn an_agent_cannot_store_large_tokens() {
     let body = json!({"target_agent_id": agent.id, "txn_id": "a".repeat(256)});
     let (status, body) = f.post("/v1/transaction-tokens", &own, &body).await;
     assert_eq!(status, StatusCode::CREATED, "{body}");
+}
+
+#[tokio::test]
+async fn an_agent_that_checks_an_aat_uses_its_own_requests() {
+    const LIMIT: u64 = 10;
+    let h = common::TestHarness::server_with_agent_request_limit(LIMIT);
+    let f = fixture_on(h.await.unwrap());
+    let status_of = |agent: &Agent| {
+        let agent = f.h.identity().get_agent(&f.realm, &agent.id).unwrap();
+        agent.unwrap().status()
+    };
+    for garbage in [false, true] {
+        let (subject, caller) = (f.agent().await, f.agent().await);
+        let aat = f.issued(&f.own(&subject).await, &[], &[]).await;
+        let own = f.own(&caller).await;
+        let sent = if garbage { "no-token" } else { &aat };
+        let body = json!({"aat": sent});
+        let mut last = StatusCode::OK;
+        for _ in 0..LIMIT {
+            last = f.post("/v1/aats/validate", &own, &body).await.0;
+        }
+        assert_eq!(last, StatusCode::TOO_MANY_REQUESTS, "garbage: {garbage}");
+        assert_eq!(status_of(&caller), AgentStatus::Suspended);
+        assert_eq!(status_of(&subject), AgentStatus::Active);
+    }
+}
+
+#[tokio::test]
+async fn an_aat_of_a_suspended_agent_makes_no_other() {
+    let f = fixture().await;
+    let (subject, caller) = (f.agent().await, f.agent().await);
+    let aat = f.issued(&f.own(&subject).await, &[], &[]).await;
+    let own = f.own(&caller).await;
+    let body = json!({"parent_aat": aat, "tools": [], "scope": []});
+    let (status, answer) = f.post("/v1/aats/derive", &own, &body).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    f.h.identity()
+        .suspend_agent(&f.realm, &subject.id, None)
+        .unwrap();
+    let (status, answer) = f.post("/v1/aats/derive", &own, &body).await;
+    assert_ne!(status, StatusCode::OK, "{answer}");
 }

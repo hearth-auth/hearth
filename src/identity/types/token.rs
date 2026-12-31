@@ -766,8 +766,15 @@ impl CrossRealmTrustPolicy {
     }
 
     #[must_use]
+    pub fn is_of_operators(&self) -> bool {
+        crate::identity::keys::is_system_realm(&self.source_realm_id)
+    }
+
+    #[must_use]
     pub fn permits_operators(&self, now: Timestamp) -> bool {
-        self.allows(CROSS_REALM_ADMIN_CAPABILITY, now)
+        self.is_of_operators()
+            && self.is_of_operators()
+            && self.allows(CROSS_REALM_ADMIN_CAPABILITY, now)
     }
 }
 

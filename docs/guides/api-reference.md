@@ -230,10 +230,9 @@ One approval covers one call with exactly these parameters. Hearth compares them
 keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
 than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool,
 when the agent was suspended after the approval, or when the user withdrew the consent for the
-application. That also holds when the user consents again later: the application must ask again.
+application, or the application was switched off. That also holds when the user consents again later: the application must ask again.
 
-One application can have 100 requests waiting for one user. The next one answers `400` until the user
-decides one or one expires. A service that is no agent cannot ask with a token from a token exchange.
+One application can ask one user 100 times in 24 hours. After that it gets `429`. A service that is no agent cannot ask with a token from a token exchange.
 
 ### Short-lived tokens for agents
 
@@ -302,7 +301,8 @@ Tokens that the agent already has do not change.
 ### The request limit of an agent
 
 Hearth counts the requests of each agent: sign-ins, token exchanges, tool calls, approval requests, and
-AATs and transaction tokens that it gets, checks or uses. One agent may send 1,000 in 60 seconds on one
+AATs and transaction tokens that it gets, checks or uses. When another agent or a service checks an AAT,
+that does not count for the agent of the AAT. One agent may send 1,000 in 60 seconds on one
 node. The setting `agent_auth.requests_per_minute` changes this number for all agents.
 
 The request above the limit answers `429` with `agent_rate_limit_exceeded`, and Hearth **suspends the
@@ -365,8 +365,9 @@ curl -s -X POST https://auth.example.com/v1/cross-realm-policies \
 - As soon as the realm has a policy, only the realm's own administrators can add or delete one. An
   operator gets `403 realm_limits_operators`.
 - Delete the last policy to return to the default: `DELETE /v1/cross-realm-policies/{id}`.
-- A backup contains the policies, and a restore brings them back. A restore into a realm that already
-  limits the operators never lifts that limit.
+- A backup contains the policies, and a restore brings them back. An operator can restore an archive into
+  a realm that has a policy only with a token made on the server, or with `hearth backup restore` while
+  the server is stopped. Such a restore adds no permission for the operators to a realm that has a policy.
 
 A policy limits the administration of the realm. It does not limit what a person does with the server
 itself: the configuration file, backups, the cluster and the files on the disk. Operators still see the

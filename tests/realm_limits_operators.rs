@@ -386,23 +386,50 @@ async fn the_onboarding_wizard_obeys_the_limit() {
     assert!(made.expect("lookup").is_none(), "nobody was invited");
 }
 
+fn sources(folder: &std::path::Path) -> Vec<String> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).expect("folder") {
+        let path = entry.expect("entry").path();
+        if path.is_dir() {
+            found.extend(sources(&path));
+        } else if path.extension().is_some_and(|e| e == "rs") {
+            found.push(std::fs::read_to_string(&path).expect("source"));
+        }
+    }
+    found
+}
+
 #[test]
 fn a_console_page_without_a_realm_in_its_address_is_known() {
-    let routes = include_str!("../src/protocol/web/routes.rs");
-    let mut found: Vec<&str> = routes
-        .split('"')
-        .filter(|text| text.starts_with("/admin") && !text.contains("{realm}"))
-        .collect();
-    found.sort_unstable();
-    found.dedup();
-    let the_realm_is_in_the_form_and_checked =
-        ["/admin/onboarding/app", "/admin/onboarding/invite"];
-    let of_no_other_realm = OF_NO_OTHER_REALM;
-    let unknown: Vec<&&str> = found
+    let web = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/protocol/web");
+    let mut found = std::collections::BTreeSet::new();
+    for source in sources(&web) {
+        for route in source.split(".route(").skip(1) {
+            let Some((path, rest)) = route
+                .trim_start()
+                .strip_prefix('"')
+                .and_then(|route| route.split_once('"'))
+            else {
+                continue;
+            };
+            let of_the_console = path.starts_with("/admin") || rest.contains("admin::");
+            if of_the_console && !path.contains("{realm}") {
+                found.insert(path.to_string());
+            }
+        }
+    }
+    let the_realm_is_in_the_form_and_checked = [
+        "/admin/onboarding/app",
+        "/admin/onboarding/complete",
+        "/admin/onboarding/email",
+        "/admin/onboarding/invite",
+    ];
+    assert!(found.contains(the_realm_is_in_the_form_and_checked[0]));
+    let unknown: Vec<&String> = found
         .iter()
         .filter(|path| {
-            !the_realm_is_in_the_form_and_checked.contains(path)
-                && !of_no_other_realm.contains(path)
+            !the_realm_is_in_the_form_and_checked.contains(&path.as_str())
+                && !OF_NO_OTHER_REALM.contains(&path.as_str())
         })
         .collect();
     assert!(

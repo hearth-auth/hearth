@@ -10,7 +10,7 @@ use axum::Json;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::RealmId;
-use crate::identity::{keys::is_system_realm, IdentityFacade};
+use crate::identity::{keys::is_system_realm, IdentityError, IdentityFacade};
 use crate::protocol::admin_auth::{
     check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
     check_user_admin_ceiling, operator_limit, OperatorLimit, RoleChange, UserCeilingError,
@@ -191,6 +191,17 @@ impl RealmRule for RecoveryRealm {
     }
 }
 
+pub(super) fn token_made_on_the_server(
+    state: &AppState,
+    auth: &AdminAuth,
+) -> Result<bool, IdentityError> {
+    let Some(id) = &auth.session_id else {
+        return Ok(false);
+    };
+    let session = state.identity.get_session(&auth.realm_id, id)?;
+    Ok(session.is_some_and(|s| s.is_of_a_token_made_on_the_server()))
+}
+
 async fn require_server_token_where_limited(
     state: &AppState,
     auth: &AdminAuth,
@@ -201,12 +212,7 @@ async fn require_server_token_where_limited(
     if limit.map_err(refused)? == OperatorLimit::NoPolicy {
         return Ok(());
     }
-    let session = match &auth.session_id {
-        Some(id) => state.identity.get_session(&auth.realm_id, id),
-        None => Ok(None),
-    };
-    let session = session.map_err(refused)?;
-    if session.is_some_and(|s| s.is_of_a_token_made_on_the_server()) {
+    if token_made_on_the_server(state, auth).map_err(refused)? {
         return Ok(());
     }
     Err((

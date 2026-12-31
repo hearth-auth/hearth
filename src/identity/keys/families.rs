@@ -31,6 +31,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("agt:dpop:nonce-secret", REALM),
     ("agt:id:", AGENT),
     ("agt:owner:", AGENT),
+    ("appreq:asked:", Swept("sweep_approval_requests")),
     ("appreq:cap-jti:", Swept("sweep_approval_records")),
     ("appreq:id:", Swept("sweep_approval_records")),
     ("appreq:indexed-by-user", SETTING),

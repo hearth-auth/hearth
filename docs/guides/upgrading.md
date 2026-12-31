@@ -692,6 +692,9 @@ This concerns you if a realm has a policy at `/v1/cross-realm-policies`.
   realm can, or a token made on the server with `hearth admin token`.
 - To add or delete a policy, an administrator of the realm needs `hearth.realm.admin`.
   `hearth.agents.admin` alone is no longer enough.
+- An operator can restore an archive into a realm that has a policy only with a token made on the
+  server, or with `hearth backup restore` while the server is stopped. Otherwise the answer is
+  `403 realm_limits_operators`.
 - Backups now contain the policies. An archive from an earlier version has none: after you restore one,
   add the policies again.
 

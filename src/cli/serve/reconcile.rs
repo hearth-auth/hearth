@@ -230,8 +230,7 @@ fn warn_about_system_sourced_policies(engines: &Engines<'_>) {
             allowed_capabilities = ?legacy.allowed_capabilities,
             "cross-realm trust policy names the system realm as its source in a \
              tenant realm. It gates what the platform operator may do inside that \
-             realm and predates the guard that would now refuse to write it. \
-             Review it. If it was not intended, an administrator of that realm deletes it, \
+             realm. Review it. If it was not intended, an administrator of that realm deletes it, \
              or an operator with a token from `hearth admin token`: DELETE \
              /admin/realms/<realm_id>/cross-realm-policies/<policy_id>."
         );

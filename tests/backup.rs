@@ -1918,6 +1918,33 @@ async fn a_restore_keeps_the_limit_of_a_realm_and_never_widens_it() {
 }
 
 #[tokio::test]
+async fn a_restore_does_not_make_a_timed_permission_permanent() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let (realm, _email, _password) = seeded_realm(&h);
+    let permit = |expires_in_secs| {
+        let request = hearth::identity::CreateCrossRealmPolicyRequest {
+            source_realm_id: hearth::core::RealmId::new(uuid::Uuid::nil()),
+            allowed_capabilities: vec!["hearth.admin".to_string()],
+            expires_in_secs,
+        };
+        h.identity()
+            .create_cross_realm_policy(&realm, &request)
+            .expect("policy")
+    };
+    let permanent = permit(None);
+    let archive = export_realm_to_file(&h, &realm, &ExportOptions::default());
+    h.identity()
+        .delete_cross_realm_policy(&realm, &permanent.policy_id)
+        .expect("delete");
+    let timed = permit(Some(3600));
+
+    restore_into(&h, &archive, &realm_slug(&h, &realm));
+
+    let policies = h.identity().list_cross_realm_policies(&realm);
+    assert_eq!(policies.expect("list"), [timed]);
+}
+
+#[tokio::test]
 async fn restore_carries_agents_whose_logins_still_work() {
     let src = common::TestHarness::in_process()
         .await

@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{AgentId, ClientId, RealmId, Timestamp, TokenSubject, UserId};
 use crate::identity::prelude::*;
@@ -21,7 +23,8 @@ const DEFAULT_APPROVAL_EXPIRY_SECS: i64 = 3600;
 const NOTICE_INTERVAL_MICROS: i64 = 5 * 60 * 1_000_000;
 const MAX_CONTEXT_BYTES: usize = 2 * 1024;
 const MAX_NAME_BYTES: usize = 256;
-const MAX_WAITING_OF_AN_APP: usize = 100;
+const REQUESTS_OF_AN_APP_PER_DAY: u32 = 100;
+const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 const CAPABILITY_AUDIENCE: &str = "hearth:capability";
 
 impl EmbeddedIdentityEngine {
@@ -38,8 +41,7 @@ impl EmbeddedIdentityEngine {
         ) else {
             return Err(IdentityError::InvalidToken);
         };
-        let of_an_app = matches!(caller, ToolCaller::App(_));
-        if of_an_app && claims.act.is_some() {
+        if matches!(caller, ToolCaller::App(_)) && claims.act.is_some() {
             return Err(IdentityError::Unauthorized);
         }
         let call = &input.call;
@@ -58,8 +60,8 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if of_an_app {
-            self.refuse_too_many_waiting(realm_id, &user_id, &caller)?;
+        if let ToolCaller::App(app) = &caller {
+            self.count_request_of_app(realm_id, &user_id, app)?;
         }
 
         let now = self.clock.now();
@@ -115,24 +117,37 @@ impl EmbeddedIdentityEngine {
         Ok(record)
     }
 
-    fn refuse_too_many_waiting(
+    fn count_request_of_app(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        caller: &ToolCaller,
+        app: &ClientId,
     ) -> Result<(), IdentityError> {
-        let pending = Some(ApprovalRequestStatus::Pending);
-        let waiting =
-            self.list_approval_requests(realm_id, Some(user_id), pending, None, usize::MAX - 1)?;
-        let of_caller = waiting.items.iter().filter(|r| r.asked_by() == *caller);
-        if of_caller.count() < MAX_WAITING_OF_AN_APP {
-            return Ok(());
+        let key = keys::encode_approvals_asked(user_id, app);
+        let lock = self.approval_request_lock(&String::from_utf8_lossy(&key));
+        let _turn = lock.hold();
+        let now = self.clock.now();
+        let row = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        let asked = row
+            .and_then(|row| serde_json::from_slice::<Asked>(&row).ok())
+            .filter(|asked| asked.counts_at(now))
+            .unwrap_or(Asked {
+                since: now,
+                requests: 0,
+            });
+        if asked.requests >= REQUESTS_OF_AN_APP_PER_DAY {
+            return Err(IdentityError::RateLimited);
         }
-        Err(IdentityError::InvalidInput {
-            reason: format!(
-                "{MAX_WAITING_OF_AN_APP} requests of this app already wait for the user"
-            ),
-        })
+        let row = Asked {
+            requests: asked.requests + 1,
+            ..asked
+        };
+        self.storage
+            .put(realm_id, &key, &encode(&row)?)
+            .map_err(Self::storage_err)
     }
 
     pub(super) fn tool_caller(
@@ -357,18 +372,25 @@ impl EmbeddedIdentityEngine {
     }
 
     fn forget_old_approval_notices(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
-        let prefix = keys::approval_notice_scan_prefix();
-        let rows = self
-            .storage
-            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
-            .map_err(Self::storage_err)?;
         let now = self.clock.now();
         let mut removed = 0;
-        for row in rows.iter().filter(|row| !notice_is_recent(&row.value, now)) {
-            self.storage
-                .delete(realm_id, &row.key)
+        for (prefix, counts) in [
+            (
+                keys::approval_notice_scan_prefix(),
+                notice_is_recent as fn(&[u8], Timestamp) -> bool,
+            ),
+            (keys::approvals_asked_scan_prefix(), row_of_asked_counts),
+        ] {
+            let rows = self
+                .storage
+                .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
                 .map_err(Self::storage_err)?;
-            removed += 1;
+            for row in rows.iter().filter(|row| !counts(&row.value, now)) {
+                self.storage
+                    .delete(realm_id, &row.key)
+                    .map_err(Self::storage_err)?;
+                removed += 1;
+            }
         }
         Ok(removed)
     }
@@ -429,7 +451,9 @@ impl EmbeddedIdentityEngine {
 
     fn stopped_since_approval(&self, realm_id: &RealmId, record: &ApprovalRequest) -> bool {
         record.resolved_at.is_none_or(|at| {
-            self.agent_token_is_cut_off(realm_id, &record.agent_id, at.as_micros() / 1_000_000)
+            let at = at.as_micros() / 1_000_000;
+            self.agent_token_is_cut_off(realm_id, &record.agent_id, at)
+                || self.is_client_uuid_cut_off(realm_id, *record.agent_id.as_uuid(), at)
         })
     }
 
@@ -488,10 +512,26 @@ fn after_secs(now: Timestamp, secs: i64) -> Timestamp {
     Timestamp::from_micros((now.as_micros() / 1_000_000 + secs) * 1_000_000)
 }
 
-fn encode(record: &ApprovalRequest) -> Result<Vec<u8>, IdentityError> {
+fn encode(record: &impl Serialize) -> Result<Vec<u8>, IdentityError> {
     serde_json::to_vec(record).map_err(|e| IdentityError::Serialization {
         reason: e.to_string(),
     })
+}
+
+#[derive(Serialize, Deserialize)]
+struct Asked {
+    since: Timestamp,
+    requests: u32,
+}
+
+impl Asked {
+    fn counts_at(&self, now: Timestamp) -> bool {
+        now.as_micros().saturating_sub(self.since.as_micros()) < DAY_MICROS
+    }
+}
+
+fn row_of_asked_counts(row: &[u8], now: Timestamp) -> bool {
+    serde_json::from_slice::<Asked>(row).is_ok_and(|asked| asked.counts_at(now))
 }
 
 fn notice_is_recent(row: &[u8], now: Timestamp) -> bool {
@@ -944,8 +984,8 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         aat: &str,
         expected_aud: Option<&str>,
     ) -> Result<crate::identity::types::AatClaims, IdentityError> {
-        self.active_agent_of_token(realm_id, token)?;
-        self.parse_and_validate_aat(realm_id, aat, expected_aud)
+        self.serve_agent_of_token(realm_id, token)?;
+        Ok(self.checked_aat(realm_id, aat, expected_aud)?.0)
     }
 
     fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError> {

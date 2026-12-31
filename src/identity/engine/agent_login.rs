@@ -420,7 +420,7 @@ impl EmbeddedIdentityEngine {
         Ok(Some(agent_id))
     }
 
-    fn count_agent_request(
+    pub(super) fn count_agent_request(
         &self,
         realm_id: &RealmId,
         agent_id: &AgentId,

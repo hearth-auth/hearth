@@ -1332,6 +1332,20 @@ pub(crate) fn approval_notice_scan_prefix() -> Vec<u8> {
     APPROVAL_NOTICE_PREFIX.as_bytes().to_vec()
 }
 
+const APPROVALS_ASKED_PREFIX: &str = "appreq:asked:";
+
+pub(crate) fn encode_approvals_asked(user_id: &UserId, app: &ClientId) -> Vec<u8> {
+    format!(
+        "{APPROVALS_ASKED_PREFIX}{}:{}",
+        user_id.as_uuid(),
+        app.as_uuid()
+    )
+    .into_bytes()
+}
+pub(crate) fn approvals_asked_scan_prefix() -> Vec<u8> {
+    APPROVALS_ASKED_PREFIX.as_bytes().to_vec()
+}
+
 const CAPABILITY_JTI_PREFIX: &str = "appreq:cap-jti:";
 
 pub(crate) fn encode_capability_jti(jti: &str) -> Vec<u8> {

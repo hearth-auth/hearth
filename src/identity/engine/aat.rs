@@ -178,11 +178,11 @@ impl EmbeddedIdentityEngine {
         expected_aud: Option<&str>,
     ) -> Result<AatClaims, IdentityError> {
         let (claims, agent_id) = self.checked_aat(realm_id, aat, expected_aud)?;
-        self.serve_agent(realm_id, &agent_id)?;
+        self.count_agent_request(realm_id, &agent_id)?;
         Ok(claims)
     }
 
-    fn checked_aat(
+    pub(super) fn checked_aat(
         &self,
         realm_id: &RealmId,
         aat: &str,
@@ -227,6 +227,7 @@ impl EmbeddedIdentityEngine {
         }
         check_chain_records(&claims, &records)?;
         self.require_live_source_of_aat(realm_id, &claims)?;
+        self.require_active_agent(realm_id, &agent_id)?;
         Ok((claims, agent_id))
     }
 

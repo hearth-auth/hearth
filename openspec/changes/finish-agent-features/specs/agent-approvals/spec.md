@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The approval request
-An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. A token from a token exchange whose outermost actor is not an agent SHALL be refused. One application SHALL have at most 100 pending requests for one user, and a further one SHALL be refused. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
+An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. A token from a token exchange whose outermost actor is not an agent SHALL be refused. One application SHALL create at most 100 requests for one user in 24 hours, whatever became of them, and a further one SHALL be refused with `429`. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -58,7 +58,7 @@ At the call, Hearth SHALL check all of these before it records the approval as s
 - the caller's token names the same user and has the same agent as its outermost actor;
 - the tool, the action and the parameters are the approved ones;
 - the agent and the user are active, and the delegation is not revoked;
-- the agent was not suspended or revoked after the decision;
+- the agent was not suspended or revoked after the decision, and the application was not switched off after it;
 - the user, at that moment, still holds a permission for the tool and holds no deny for it;
 - for an application, the user has not withdrawn the consent since the decision, even if the user consented again.
 

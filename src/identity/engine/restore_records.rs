@@ -441,8 +441,8 @@ impl EmbeddedIdentityEngine {
         if exists && !overwrite {
             return Ok(Staged::Skipped);
         }
-        let limited = !present.is_empty() && !present.iter().any(|p| p.permits_operators(now));
-        if limited && policy.permits_operators(now) {
+        let has_a_policy = present.iter().any(CrossRealmTrustPolicy::is_of_operators);
+        if has_a_policy && policy.permits_operators(now) {
             return Ok(Staged::Skipped);
         }
         let policy = CrossRealmTrustPolicy {
