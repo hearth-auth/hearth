@@ -65,3 +65,8 @@
 - [x] 10.2 Update `docs/guides/configuration-reference.md` (`security.password.kdf` new keys, `security.device_cookies`, `security.captcha.kdf_pressure`, the changed meaning of `hearth_kdf_compute_seconds`, the new metrics).
 - [x] 10.3 Add `CHANGELOG.md` entries under `[Unreleased]`: Added (device cookies, KDF pressure challenge, new config keys and metrics), Changed (`hearth_kdf_compute_seconds` measures the hash only; Argon2id runs on dedicated lower-priority threads), Security (account-owner sign-in survives an attacker's lockout). (The entries are in the text of the pull request; the release collects them.)
 - [ ] 10.4 Run `make check`, `make test-detached`, `make ui-test-smoke` and `make ui-test-accessibility` against `make dev`.
+
+## 11. Work factor of imported hashes
+
+- [x] 11.1 Test first: unit tests at the import limit and just above it for Argon2id, bcrypt, scrypt and PBKDF2-SHA256; an import through `POST /admin/users/import`; `hearth migrate`; and a restore that keeps a hash above the limit.
+- [x] 11.2 Apply the import limit in the identity engine for the admin user import and for `hearth migrate`. Sign-in and restore keep the existing ceilings.

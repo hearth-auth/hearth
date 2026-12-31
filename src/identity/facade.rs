@@ -994,6 +994,10 @@ identity_facade! {
             realm_id: &RealmId,
             run: types::RestoreRunId,
         ) -> Result<(), IdentityError>;
+        fn check_importable_hash(
+            realm_id: &RealmId,
+            phc_string: &str,
+        ) -> Result<(), IdentityError>;
         fn import_user(
             realm_id: &RealmId,
             request: &ImportUserRequest,

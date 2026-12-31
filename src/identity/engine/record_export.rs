@@ -713,6 +713,15 @@ impl RecordEngine for EmbeddedIdentityEngine {
         )
     }
 
+    fn check_importable_hash(
+        &self,
+        realm_id: &RealmId,
+        phc_string: &str,
+    ) -> Result<(), IdentityError> {
+        let config = self.credential_config_for_realm(realm_id)?;
+        crate::identity::credentials::check_importable_hash(phc_string, &config)
+    }
+
     fn import_user(
         &self,
         realm_id: &RealmId,
