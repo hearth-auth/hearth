@@ -592,7 +592,7 @@ pub(crate) fn check_importable_hash(
     hash_str: &str,
     config: &CredentialConfig,
 ) -> Result<(), IdentityError> {
-    importable_hash(hash_str, config).map_err(|e| match e {
+    usable_hash(hash_str, Some(config)).map_err(|e| match e {
         IdentityError::InvalidInput { reason } => IdentityError::InvalidInput {
             reason: format!(
                 "{reason}; import the user without this hash and send the user a password email"
@@ -602,7 +602,14 @@ pub(crate) fn check_importable_hash(
     })
 }
 
-fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), IdentityError> {
+pub(crate) fn check_hash_can_sign_in(hash_str: &str) -> Result<(), IdentityError> {
+    usable_hash(hash_str, None)
+}
+
+fn usable_hash(
+    hash_str: &str,
+    import_limit_of: Option<&CredentialConfig>,
+) -> Result<(), IdentityError> {
     let invalid = |reason: String| IdentityError::InvalidInput { reason };
     if hash_str.starts_with("$2a$") || hash_str.starts_with("$2b$") || hash_str.starts_with("$2y$")
     {
@@ -610,12 +617,18 @@ fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), Iden
             .parse::<bcrypt::HashParts>()
             .map_err(|_| invalid("malformed bcrypt hash".to_string()))?
             .get_cost();
+        if import_limit_of.is_none() {
+            return bcrypt_cost_within_limit(hash_str);
+        }
         return within_import_limit(cost, import_limit::BCRYPT_COST, || {
             format!("bcrypt cost {cost}")
         });
     }
     if hash_str.starts_with("$pbkdf2-sha256$") {
         let parsed = parse_pbkdf2_sha256(hash_str)?;
+        if import_limit_of.is_none() {
+            return parsed.within_sign_in_limits();
+        }
         for (name, bytes) in [("salt", parsed.salt.len()), ("digest", parsed.digest.len())] {
             within_import_limit(bytes, import_limit::PBKDF2_BYTES, || {
                 format!("pbkdf2-sha256 {name} of {bytes} bytes")
@@ -642,7 +655,9 @@ fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), Iden
             phc_param_within(&parsed, "p", work_factor::MAX_ARGON2_P, "argon2")?;
             let params = argon2::Params::try_from(&parsed)
                 .map_err(|e| invalid(format!("invalid argon2 parameters: {e}")))?;
-            argon2_within_import_limit(&params, config)?;
+            if let Some(config) = import_limit_of {
+                argon2_within_import_limit(&params, config)?;
+            }
             return argon2_params_within(&parsed);
         }
         let params = scrypt::Params::try_from(&parsed)
@@ -651,9 +666,11 @@ fn importable_hash(hash_str: &str, config: &CredentialConfig) -> Result<(), Iden
         let work = (1_u64 << log_n)
             .saturating_mul(r.into())
             .saturating_mul(p.into());
-        within_import_limit(work, import_limit::SCRYPT_N_R_P, || {
-            format!("scrypt cost ln={log_n}, r={r}, p={p} (N x r x p = {work})")
-        })?;
+        if import_limit_of.is_some() {
+            within_import_limit(work, import_limit::SCRYPT_N_R_P, || {
+                format!("scrypt cost ln={log_n}, r={r}, p={p} (N x r x p = {work})")
+            })?;
+        }
         return scrypt_params_within(&parsed);
     }
     Err(invalid(
