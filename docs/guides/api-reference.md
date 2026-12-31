@@ -417,7 +417,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | OAuth/OIDC | `POST` | `/revoke` | RFC 7009 revocation |
 | OAuth/OIDC | `POST` | `/introspect` | RFC 7662 introspection |
 | OAuth/OIDC | `GET` | `/userinfo` | OIDC UserInfo |
-| OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
+| OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start. `verification_uri_complete` is the page with the code filled in, for a link or a QR code |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
 | OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Ends the browser session and the sessions of every client signed in from it, and notifies their back-channel and front-channel URIs |
@@ -473,6 +473,35 @@ Every OAuth endpoint also answers under the realm's own address, `/realms/{realm
 The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
 
 `POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+
+An app redeems the token of the link at `/token` with
+`grant_type=urn:hearth:grant-type:magic-link` and `token`. It sends its `client_id`, and its secret
+if it has one, as for a code. The tokens belong to that app: `scope` and `mfa_required` count, and a
+DPoP proof binds them. The answer holds a refresh token only if the app may use the `refresh_token`
+grant. A link that does not work any more, and a user who needs a second factor, answer
+`400 invalid_grant`. Only a first-party app can use this grant, because no consent page is shown.
+
+---
+
+## Browser sign-in requests
+
+What `GET /authorize` does with some of the standard parameters. They work the same in the query, in a
+signed request object (JAR) and in a pushed request (PAR).
+
+| Parameter | What Hearth does |
+|---|---|
+| `login_hint` | Passes it on in the address of the sign-in page. The page does not fill in the e-mail field with it yet |
+| `prompt=login`, `prompt=select_account` | Shows the sign-in page to a signed-in user too, where they can also pick another account |
+| `prompt=consent` | Shows the consent page every time. A first-party app gets it too, but its decision is not stored |
+| `prompt=none` | Shows no page. The app gets a code, or `login_required`, `consent_required` or `interaction_required` |
+| `nonce` | Puts it in the ID token unchanged. Your app compares it with the one it sent. Hearth does not refuse a `nonce` that it saw before, so a sign-in link can be opened again; each code works once |
+
+A wrong request goes back to your app with `error`, and an `error_description` that says what to
+change: `unsupported_response_type` when `response_type` is not `code`, for example. Hearth shows its
+own error page when it cannot trust the address: an unknown `client_id`, or a `redirect_uri` that the
+client did not register. It also shows it for a request without `state`, `nonce` and PKCE, for a
+`resource` that the realm does not know, and for a signed or pushed request that is not valid, for
+example with a wrong `response_mode` or without a PKCE challenge that the client needs.
 
 ---
 
@@ -628,7 +657,9 @@ curl -s -X POST http://127.0.0.1:8420/register \
 `POST /realms/<realm-name>/register` does the same without `X-Realm-ID`. The answer holds a
 `client_secret`, shown once: without `token_endpoint_auth_method` a client is registered as
 `client_secret_basic`. An app that cannot keep a secret, such as a browser or native app, sends
-`"token_endpoint_auth_method": "none"`. Metadata that Hearth does not know is ignored.
+`"token_endpoint_auth_method": "none"`. The logout addresses `post_logout_redirect_uris`,
+`backchannel_logout_uri` and `frontchannel_logout_uri` are kept and returned. Metadata that Hearth
+does not know is ignored.
 The settings of an administrator (`require_pkce`, `trust_level`, `require_consent`,
 `access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required`,
 `cors_origins`) are refused with `400 invalid_client_metadata`.
@@ -778,10 +809,10 @@ confidential client authenticates with its secret, or — for a `private_key_jwt
 client presenting only its `client_id` receives `401 invalid_client`. `/revoke` revokes
 only a token **issued to the calling client**: for a token-exchange token, the client that
 performed the exchange (its `act.sub`); otherwise the client in the token's `azp`, the client
-that owns its grant family (access and refresh tokens from the `authorization_code` and `device_code`
-grants), or — for a `client_credentials` or `jwt-bearer` token — the client itself. Any
+that owns its grant family (access and refresh tokens from the `authorization_code`, `device_code` and
+magic-link grants), or — for a `client_credentials` or `jwt-bearer` token — the client itself. Any
 other token, including a Hearth first-party session token issued to no OAuth client
-(magic-link grants, console logins), is left untouched and the
+(console logins), is left untouched and the
 endpoint still answers `200` (RFC 7009 §2.2), so the response reveals nothing about the
 token. Revoking a token-exchange token blocklists that token alone; the subject's
 session stays live. Being named in a token's `aud` does not make a resource server its owner. To end

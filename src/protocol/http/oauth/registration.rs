@@ -18,6 +18,7 @@ use super::super::{
     extract_access_token, extract_realm_id, identity_error_to_response, proto_to_rest_json,
     validate_user_token_with_dpop, AppState,
 };
+use super::refused_body;
 
 #[derive(Default)]
 struct RegistrationExtras {
@@ -106,6 +107,9 @@ pub(crate) fn admin_registration_request(
             .into_response()
     };
     let mut raw = raw;
+    if let Some(serde_json::Value::String(mode)) = raw.get_mut("access_token_authorization") {
+        mode.make_ascii_uppercase();
+    }
     let trust_level = match raw.as_object_mut().and_then(|m| m.remove("trust_level")) {
         None | Some(serde_json::Value::Null) => None,
         Some(value) => {
@@ -267,6 +271,10 @@ pub(super) struct DynamicRegistration {
     jwks: Option<serde_json::Value>,
     jwks_uri: Option<String>,
     dpop_bound_access_tokens: Option<bool>,
+    #[serde(default)]
+    post_logout_redirect_uris: Vec<String>,
+    backchannel_logout_uri: Option<String>,
+    frontchannel_logout_uri: Option<String>,
     #[serde(flatten)]
     other: HashMap<String, Option<IgnoredAny>>,
 }
@@ -351,6 +359,12 @@ struct DcrResponse {
     dpop_bound_access_tokens: bool,
     client_id_issued_at: i64,
     id_token_signed_response_alg: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    post_logout_redirect_uris: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    backchannel_logout_uri: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    frontchannel_logout_uri: Option<String>,
 }
 
 const DCR_UNSUPPORTED_ID_TOKEN_ALG: &str = "id_token_signed_response_alg must be RS256 or EdDSA";
@@ -422,7 +436,10 @@ async fn authorize_dynamic_registration(
         crate::identity::DcrPolicy::Disabled => {
             return Err((
                 StatusCode::FORBIDDEN,
-                Json(serde_json::json!({"error": "dynamic client registration is disabled for this realm"})),
+                Json(serde_json::json!({
+                    "error": "dynamic client registration is disabled for this realm",
+                    "error_code": crate::protocol::error_codes::FORBIDDEN,
+                })),
             )
                 .into_response());
         }
@@ -499,7 +516,7 @@ pub(super) async fn register_client_dynamic(
                 std::error::Error::source(&e).map_or_else(|| e.body_text(), ToString::to_string)
             ));
         }
-        Err(rejection) => return rejection.into_response(),
+        Err(rejection) => return refused_body(rejection.status(), &rejection.body_text()),
     };
     if let Some(field) = ADMIN_ONLY_METADATA
         .iter()
@@ -547,6 +564,9 @@ pub(super) async fn register_client_dynamic(
                     .id_token_signed_response_alg()
                     .as_str()
                     .to_string(),
+                post_logout_redirect_uris: client.post_logout_redirect_uris().to_vec(),
+                backchannel_logout_uri: client.backchannel_logout_uri().map(str::to_string),
+                frontchannel_logout_uri: client.frontchannel_logout_uri().map(str::to_string),
             };
 
             (
@@ -602,6 +622,9 @@ async fn dcr_client_request(
         jwks_uri: metadata.jwks_uri,
         id_token_signed_response_alg: Some(id_token_signed_response_alg),
         dpop_bound_access_tokens: metadata.dpop_bound_access_tokens.unwrap_or_default(),
+        post_logout_redirect_uris: metadata.post_logout_redirect_uris,
+        backchannel_logout_uri: metadata.backchannel_logout_uri,
+        frontchannel_logout_uri: metadata.frontchannel_logout_uri,
         ..crate::identity::RegisterClientRequest::default()
     };
     Ok((auth_method, request))
@@ -642,6 +665,7 @@ fn dcr_invalid_metadata(description: &str) -> Response {
         Json(serde_json::json!({
             "error": "invalid_client_metadata",
             "error_description": description,
+            "error_code": crate::protocol::error_codes::INVALID_INPUT,
         })),
     )
         .into_response()

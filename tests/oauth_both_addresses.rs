@@ -291,7 +291,7 @@ async fn a_browser_app_on_another_origin_can_sign_in_and_refresh() {
             );
             assert_eq!(
                 reply.header("access-control-expose-headers"),
-                Some("DPoP-Nonce"),
+                Some("DPoP-Nonce, WWW-Authenticate"),
                 "{address:?}"
             );
             assert!(reply.header("dpop-nonce").is_some(), "{address:?}");

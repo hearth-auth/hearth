@@ -32,6 +32,7 @@ pub(super) struct AuthorizeParams {
     pub dpop_jkt: Option<String>,
     pub prompt: String,
     pub id_token_hint: Option<String>,
+    pub login_hint: Option<String>,
     pub response_mode: Option<ResponseMode>,
     pub resource: Option<String>,
     pub organization: Option<String>,
@@ -79,6 +80,7 @@ impl AuthorizeParams {
             dpop_jkt: p.dpop_jkt.clone(),
             prompt: p.prompt.clone(),
             id_token_hint: None,
+            login_hint: None,
             response_mode: parse_response_mode(p.response_mode.as_deref())?,
             resource: p.resource.clone(),
             organization: p.organization.clone(),
@@ -314,10 +316,9 @@ async fn consent_gate(
     )
     .join(" ");
     let mut granted_params = params.clone();
-    granted_params.organization = granted.org_id.map(|o| o.as_uuid().to_string());
+    granted_params.organization = granted.org_id.as_ref().map(|o| o.as_uuid().to_string());
     let params = &granted_params;
 
-    let requested_scopes = canonicalize_scopes(granted.scopes);
     let consent_required = granted.consent != ConsentState::NotRequired;
     let covered = granted.consent == ConsentState::Held;
 
@@ -344,9 +345,18 @@ async fn consent_gate(
         }
     }
 
-    let bypass = !consent_required || (covered && !force_prompt);
+    let bypass = !force_prompt && (!consent_required || covered);
     if bypass {
-        return issue_code(state, realm, user_id, params, &asked_scope, amr_values).await;
+        return issue_code(
+            state,
+            realm,
+            user_id,
+            params,
+            &asked_scope,
+            false,
+            amr_values,
+        )
+        .await;
     }
 
     if silent_only {
@@ -360,8 +370,7 @@ async fn consent_gate(
         .await;
     }
 
-    let pending =
-        pending_consent_request(realm, user_id, params, requested_scopes, amr_values, now);
+    let pending = pending_consent_request(realm, user_id, params, granted, amr_values, now);
     let ticket = match state
         .identity
         .put_pending_authorization(realm, &pending)
@@ -466,7 +475,7 @@ fn pending_consent_request(
     realm: &RealmId,
     user_id: &UserId,
     params: &AuthorizeParams,
-    requested_scopes: Vec<String>,
+    granted: crate::identity::AuthorizationScopes,
     amr_values: Vec<String>,
     now: Timestamp,
 ) -> PendingAuthorizationRequest {
@@ -476,7 +485,8 @@ fn pending_consent_request(
         user_id: user_id.clone(),
         client_id: params.client_id.clone(),
         redirect_uri: params.redirect_uri.clone(),
-        requested_scopes,
+        requested_scopes: canonicalize_scopes(granted.scopes),
+        scope_narrowed: granted.scope_narrowed,
         state: params.state.clone(),
         response_type: "code".to_string(),
         code_challenge: params.code_challenge.clone(),
@@ -501,6 +511,7 @@ pub(super) async fn issue_code(
     user_id: &UserId,
     params: &AuthorizeParams,
     scope: &str,
+    scope_narrowed: bool,
     amr_values: Vec<String>,
 ) -> Response {
     let request = AuthorizationRequest {
@@ -528,6 +539,7 @@ pub(super) async fn issue_code(
             params.mfa_proof,
             params.session_id.as_ref(),
             params.browser_address.as_deref(),
+            scope_narrowed,
         )
         .await
     {
@@ -539,18 +551,19 @@ pub(super) async fn issue_code(
             "invalid_target: resource is not a registered protected resource",
         ),
         Err(
-            e @ (crate::identity::IdentityError::InvalidGrant { .. }
-            | crate::identity::IdentityError::InvalidInput { .. }),
+            crate::identity::IdentityError::InvalidGrant { reason }
+            | crate::identity::IdentityError::InvalidInput { reason },
         ) => {
-            tracing::info!(error = %e, "authorize: the request was refused at code issuance");
+            tracing::info!(
+                reason,
+                "authorize: the request was refused at code issuance"
+            );
             let to = ErrorReturn {
                 redirect_uri: &params.redirect_uri,
                 state: &params.state,
                 response_mode: params.response_mode.as_ref(),
             };
-            let why = "the request cannot be used; its nonce was used already, or a parameter is \
-                       missing or invalid";
-            authorization_error_redirect(state, realm, &to, "invalid_request", why).await
+            authorization_error_redirect(state, realm, &to, "invalid_request", &reason).await
         }
         Err(e) => {
             tracing::warn!(error = %e, "authorize: code issuance failed");
@@ -576,6 +589,7 @@ mod tests {
             nonce: Some("n".to_string()),
             prompt: "consent".to_string(),
             id_token_hint: None,
+            login_hint: None,
             response_mode: Some(ResponseMode::Fragment),
             resource: Some("https://api.example.com".to_string()),
             mfa_proof: MfaProof::Proved,

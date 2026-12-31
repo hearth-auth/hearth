@@ -111,6 +111,10 @@ async fn end_session(
         .and_then(|s| s.parse::<uuid::Uuid>().ok())
         .map(crate::core::ClientId::new);
 
+    let hint_refusal = match params.id_token_hint {
+        Some(_) => "id_token_hint could not be parsed",
+        None => "id_token_hint is required",
+    };
     let request = crate::identity::oidc::RpLogoutRequest {
         id_token_hint: params.id_token_hint,
         session_id: None,
@@ -131,7 +135,7 @@ async fn end_session(
         Err(crate::identity::IdentityError::InvalidToken) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid_request", "error_description": "id_token_hint could not be parsed"})),
+                Json(serde_json::json!({"error": "invalid_request", "error_description": hint_refusal})),
             )
                 .into_response();
         }

@@ -268,6 +268,7 @@ fn jwt_bearer_accepts_an_assertion_lifetime_of_exactly_600_seconds() {
                 exp: now_secs + lifetime,
                 jti: Some(uuid::Uuid::new_v4().to_string()),
                 iat: Some(now_secs),
+                nbf: None,
             })
             .expect("sign assertion");
         engine.jwt_bearer_token(

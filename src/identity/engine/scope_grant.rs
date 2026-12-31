@@ -71,6 +71,7 @@ impl EmbeddedIdentityEngine {
                     resource: grant.resource,
                     mode: grant.mode,
                     narrowed: grant.narrowed,
+                    user_follows: grant.user_id.is_none() && !grant.issuing,
                     tool_groups: &tool_groups,
                 },
             )
@@ -222,6 +223,7 @@ impl EmbeddedIdentityEngine {
             scopes: granted.granted_scopes,
             consent,
             org_id,
+            scope_narrowed: granted.scope_narrowed,
         })
     }
 }

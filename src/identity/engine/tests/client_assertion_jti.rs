@@ -61,6 +61,7 @@ fn sign(
             exp,
             jti: Some(jti.to_string()),
             iat: Some(now),
+            nbf: None,
         })
         .expect("sign assertion");
     (jwt, exp)
@@ -230,5 +231,36 @@ fn an_assertion_used_in_one_way_cannot_be_used_in_the_other() {
     assert!(
         refused(engine.check_and_consume_jwt_bearer_jti(&realm, "jti-old", exp)),
         "an assertion spent before the update must stay spent"
+    );
+}
+
+#[test]
+fn an_assertion_counts_from_its_not_before_time() {
+    let (_dir, engine, clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    let (client_id, key) = register_pkjwt(&engine, &realm);
+    let now = now_secs(&clock);
+    let login = |jti: &str, nbf: i64| {
+        let id = client_id.as_uuid().to_string();
+        let assertion = key
+            .issue_assertion_jwt(&JwtAssertionClaims {
+                iss: id.clone(),
+                sub: id,
+                aud: Audience::single(engine.realm_issuer_url(&realm)),
+                exp: now + 200,
+                jti: Some(jti.to_string()),
+                iat: Some(now),
+                nbf: Some(nbf),
+            })
+            .expect("sign assertion");
+        engine.verify_client_assertion(&realm, &client_id, &assertion)
+    };
+
+    login("in-the-past", now - 10).expect("valid already");
+    login("clock-skew", now + CLOCK_SKEW_SECS).expect("within the clock tolerance");
+    let refused = login("early", now + CLOCK_SKEW_SECS + 1).expect_err("not valid yet");
+    assert!(
+        matches!(&refused, IdentityError::InvalidClientAssertion { reason } if reason.contains("nbf")),
+        "{refused:?}"
     );
 }

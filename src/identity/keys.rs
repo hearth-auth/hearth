@@ -661,16 +661,6 @@ pub(crate) fn jar_jti_scan_prefix() -> Vec<u8> {
     JAR_JTI_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn encode_oidc_nonce(client_id: &ClientId, nonce: &str) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    format!(
-        "{OIDC_NONCE_PREFIX}{}:{}",
-        client_id.as_uuid(),
-        hex::encode(Sha256::digest(nonce.as_bytes()))
-    )
-    .into_bytes()
-}
-
 pub(crate) fn oidc_nonce_scan_prefix() -> Vec<u8> {
     OIDC_NONCE_PREFIX.as_bytes().to_vec()
 }

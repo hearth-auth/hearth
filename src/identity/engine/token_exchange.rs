@@ -44,7 +44,8 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::EmptyScopeIntersection);
         }
 
-        let ttl = subject_remaining.min(self.config.token.access_token_ttl_secs);
+        let (access_ttl, _) = self.effective_token_ttl_secs(realm_id)?;
+        let ttl = subject_remaining.min(access_ttl);
         let exp = now_secs + ttl;
 
         let aud = self.exchange_audience(realm_id, request, &subject_claims)?;
@@ -134,25 +135,52 @@ impl EmbeddedIdentityEngine {
                 reason: "invalid or expired subject_token".into(),
                 oauth_error: "invalid_grant",
             })?;
-        if let Some(ref subject_cnf) = subject_claims.cnf {
-            match request.dpop_jkt {
-                Some(ref presented_jkt) if *presented_jkt == subject_cnf.jkt => {}
-                _ => {
-                    return Err(IdentityError::TokenExchangeRejected {
-                        reason: "subject_token is DPoP-bound; a DPoP proof matching \
-                                 cnf.jkt is required to exchange it"
-                            .to_string(),
-                        oauth_error: "invalid_grant",
-                    });
-                }
-            }
-        }
+        Self::require_proof_of_bound_token("subject_token", &subject_claims, request)?;
         self.require_exchange_allowed(realm_id, &request.client_id, &subject_claims)?;
+        self.check_subject_mfa_policy(realm_id, &subject_claims, &request.client_id)?;
         if let Some(ref jti) = request.dpop_jti {
             self.check_and_record_dpop_jti(realm_id, jti, now_secs)?;
         }
 
         Ok(subject_claims)
+    }
+
+    fn require_proof_of_bound_token(
+        name: &str,
+        claims: &TokenClaims,
+        request: &Rfc8693Request,
+    ) -> Result<(), IdentityError> {
+        match &claims.cnf {
+            Some(cnf) if request.dpop_jkt.as_ref() != Some(&cnf.jkt) => {
+                Err(IdentityError::TokenExchangeRejected {
+                    reason: format!(
+                        "{name} is DPoP-bound; a DPoP proof matching cnf.jkt is required to \
+                         exchange it"
+                    ),
+                    oauth_error: "invalid_grant",
+                })
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn check_subject_mfa_policy(
+        &self,
+        realm_id: &RealmId,
+        subject: &TokenClaims,
+        exchanger: &ClientId,
+    ) -> Result<(), IdentityError> {
+        let Some(session_id) = Self::parse_session_id_claim(subject)? else {
+            return Ok(());
+        };
+        let session = self
+            .get_session_arc(realm_id, &session_id)?
+            .ok_or(IdentityError::SessionNotFound)?;
+        let issued_to = subject.client_id().and_then(parse_issued_client_id);
+        for app in [issued_to.as_ref(), Some(exchanger)] {
+            self.check_grant_mfa_policy(realm_id, session.user_id(), app, session.mfa_proof())?;
+        }
+        Ok(())
     }
 
     fn require_exchange_allowed(
@@ -244,6 +272,7 @@ impl EmbeddedIdentityEngine {
                     oauth_error: "invalid_grant",
                 });
             }
+            Self::require_proof_of_bound_token("actor_token", &actor_claims, request)?;
 
             let actor_jti =
                 actor_claims

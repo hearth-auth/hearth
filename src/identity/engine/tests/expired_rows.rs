@@ -644,15 +644,18 @@ fn exchanging_client(rig: &Rig) -> crate::core::ClientId {
 fn a_revoked_delegation_stays_revoked_while_the_user_token_lives() {
     let rig = Rig::new();
     let engine = &rig.engine;
-    let two_hours = RealmConfig {
-        access_token_ttl_micros: Some(2 * HOUR * SECOND),
-        ..RealmConfig::default()
+    let token_lifetime = |secs: i64| {
+        let config = RealmConfig {
+            access_token_ttl_micros: Some(secs * SECOND),
+            ..RealmConfig::default()
+        };
+        let change = crate::identity::UpdateRealmRequest {
+            config: Some(config),
+            ..Default::default()
+        };
+        engine.update_realm(&rig.realm, &change).expect("lifetime");
     };
-    let change = crate::identity::UpdateRealmRequest {
-        config: Some(two_hours),
-        ..Default::default()
-    };
-    engine.update_realm(&rig.realm, &change).expect("lifetime");
+    token_lifetime(2 * HOUR);
     declare_test_scopes(engine, &rig.realm, &["mcp:tools:invoke"]);
     let user = create_test_user(engine, &rig.realm);
     let client_id = exchanging_client(&rig);
@@ -668,6 +671,7 @@ fn a_revoked_delegation_stays_revoked_while_the_user_token_lives() {
     let session = session.expect("session");
     let issued = engine.issue_tokens_with_context(&rig.realm, user.id(), session.id(), &context);
     let subject = issued.expect("token").access_token().to_string();
+    token_lifetime(HOUR / 4);
     let request = crate::identity::Rfc8693Request {
         client_id,
         subject_token: subject.clone(),

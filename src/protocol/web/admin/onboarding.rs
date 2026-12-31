@@ -218,6 +218,7 @@ fn wizard_register_client_request(
         dpop_bound_access_tokens: false,
         mfa_required: None,
         require_pkce: true,
+        ..Default::default()
     }
 }
 

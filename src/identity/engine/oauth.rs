@@ -76,6 +76,7 @@ impl EmbeddedIdentityEngine {
                         resource: None,
                         mode: ScopeMode::Reissue,
                         narrowed: false,
+                        user_follows: false,
                         tool_groups: &config.tool_groups,
                     },
                 )

@@ -325,6 +325,7 @@ fn jwt_bearer_assertion(key: &SigningKey, client: &ClientId, audience: &str) -> 
         exp: now + 60,
         jti: Some(uuid::Uuid::new_v4().to_string()),
         iat: Some(now),
+        nbf: None,
     })
     .expect("sign assertion")
 }

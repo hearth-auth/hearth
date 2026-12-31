@@ -38,6 +38,7 @@ struct Rig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
     audit: Arc<dyn AuditEngine>,
+    rbac: Arc<dyn RbacEngine>,
     realm_id: RealmId,
     alice_id: UserId,
     alice_session: SessionId,
@@ -138,7 +139,7 @@ fn build_rig() -> Rig {
     ));
     let state = WebState::new(
         Arc::clone(&identity),
-        authz,
+        Arc::clone(&authz),
         Arc::clone(&audit),
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
@@ -152,6 +153,7 @@ fn build_rig() -> Rig {
         app,
         identity,
         audit,
+        rbac: authz,
         realm_id: realm.id().clone(),
         alice_id: alice,
         alice_session,
@@ -1708,19 +1710,17 @@ async fn non_admin_cannot_access_admin_consent_page() {
 }
 
 #[tokio::test]
-async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() {
+async fn a_third_party_client_always_shows_the_consent_page_and_a_first_party_client_never() {
     let rig = build_rig();
     let set_require_consent = |require: bool| {
-        rig.identity
-            .update_client(
-                &rig.realm_id,
-                rig.untrusted_client.client_id(),
-                &UpdateClientRequest {
-                    require_consent: Some(require),
-                    ..Default::default()
-                },
-            )
-            .expect("update");
+        rig.identity.update_client(
+            &rig.realm_id,
+            rig.untrusted_client.client_id(),
+            &UpdateClientRequest {
+                require_consent: Some(require),
+                ..Default::default()
+            },
+        )
     };
     let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, "x");
     let authorize = || async {
@@ -1740,17 +1740,10 @@ async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() 
         location_header(&resp).expect("location")
     };
 
-    set_require_consent(false);
-    assert!(
-        authorize().await.contains("code="),
-        "with require_consent=false the code is issued without a prompt"
-    );
-    set_require_consent(true);
-    assert_eq!(
-        authorize().await,
-        "/ui/oauth/consent",
-        "now that require_consent=true, prompt should appear"
-    );
+    set_require_consent(false).expect_err("a third-party client always asks");
+    assert_eq!(authorize().await, "/ui/oauth/consent");
+    set_require_consent(true).expect("the rule itself");
+    assert_eq!(authorize().await, "/ui/oauth/consent");
 
     rig.identity
         .update_client(
@@ -2088,14 +2081,16 @@ async fn a_request_refused_at_the_last_step_goes_back_to_the_app() {
     let first = continue_target(&first).expect("first answer");
     assert!(first.contains("code="), "{first}");
 
-    let again = authorize_get(&rig, &cookie, &[("nonce", "n1")]).await;
-    let again = location_header(&again).expect("an answer for the app, not an error page");
-    assert!(again.starts_with("https://app.example.com/cb?"), "{again}");
+    let wrong = authorize_get(&rig, &cookie, &[("dpop_jkt", "short")]).await;
+    let wrong = location_header(&wrong).expect("an answer for the app, not an error page");
+    assert!(wrong.starts_with("https://app.example.com/cb?"), "{wrong}");
     assert_eq!(
-        query_param(&again, "error").as_deref(),
+        query_param(&wrong, "error").as_deref(),
         Some("invalid_request")
     );
-    assert_eq!(query_param(&again, "state").as_deref(), Some("xyz"));
+    let why = query_param(&wrong, "error_description").expect("a description");
+    assert!(why.starts_with("dpop_jkt%20must%20be"), "{why}");
+    assert_eq!(query_param(&wrong, "state").as_deref(), Some("xyz"));
 }
 
 #[tokio::test]
@@ -2137,5 +2132,103 @@ async fn a_decision_never_goes_to_an_address_the_app_no_longer_has() {
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{decision}");
         assert_eq!(location_header(&answer), None, "{decision}");
         assert_eq!(continue_target(&answer), None, "{decision}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_names_a_permission_gets_no_other_after_the_consent_page() {
+    let rig = build_rig();
+    let role = rig
+        .rbac
+        .create_role(
+            &rig.realm_id,
+            &hearth::rbac::CreateRoleRequest {
+                name: "reader".into(),
+                permissions: ["docs.view", "docs.erase"]
+                    .map(|p| hearth::rbac::Permission::new(p).expect("permission"))
+                    .into(),
+                ..Default::default()
+            },
+        )
+        .expect("role");
+    rig.rbac
+        .assign_role(
+            &rig.realm_id,
+            &hearth::rbac::AssignRoleRequest {
+                subject: hearth::rbac::Subject::User(rig.alice_id.clone()),
+                role_id: role.id,
+                scope: hearth::rbac::Scope::Realm,
+                assigned_by: None,
+            },
+        )
+        .expect("assignment");
+    rig.rbac
+        .create_role(
+            &rig.realm_id,
+            &hearth::rbac::CreateRoleRequest {
+                name: "unassigned".into(),
+                permissions: vec![hearth::rbac::Permission::new("docs.admin").expect("permission")],
+                ..Default::default()
+            },
+        )
+        .expect("role");
+    let csrf = "csrf-narrow";
+    let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, csrf);
+    let everything = vec!["docs.erase".to_string(), "docs.view".to_string()];
+
+    for (asked, ticked, expected) in [
+        ("openid docs.view", "&scope=openid", vec![]),
+        (
+            "openid docs.view",
+            "&scope=openid&scope=docs.view",
+            vec!["docs.view".to_string()],
+        ),
+        ("openid docs.admin", "&scope=openid", vec![]),
+        ("openid profile", "&scope=openid", everything),
+    ] {
+        let page = rig
+            .app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(authorize_url(
+                        &rig.trusted_client,
+                        asked,
+                        &[("prompt", "consent")],
+                    ))
+                    .header(header::COOKIE, &cookie)
+                    .body(Body::empty())
+                    .expect("req"),
+            )
+            .await
+            .expect("oneshot");
+        let ticket = ticket_from_response(&page).expect("the consent page");
+        let decision = format!("approve{ticked}");
+        let resp = decide(&rig, &cookie, csrf, &ticket, &decision).await;
+        let location = continue_target(&resp).expect("back to the app");
+        let code = query_param(&location, "code").expect("code");
+        let tokens = rig
+            .identity
+            .exchange_authorization_code(
+                &rig.realm_id,
+                &hearth::identity::TokenExchangeRequest {
+                    client_id: rig.trusted_client.client_id().clone(),
+                    code,
+                    redirect_uri: rig.trusted_client.redirect_uris()[0].clone(),
+                    code_verifier: Some(TEST_PKCE_VERIFIER.to_string()),
+                    dpop_jkt: None,
+                    client_assertion_type: None,
+                    client_assertion: None,
+                    resource: None,
+                },
+            )
+            .expect("tokens");
+        let claims = rig
+            .identity
+            .validate_token(&rig.realm_id, tokens.access_token())
+            .expect("claims");
+        let mut held = claims.permissions.clone();
+        held.sort();
+        assert_eq!(held, expected, "asked {asked}, ticked {ticked}");
     }
 }

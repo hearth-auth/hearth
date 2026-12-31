@@ -1522,6 +1522,7 @@ fn pending_authorization_ticket_is_single_use() {
     let (_dir, engine, clock, realm, user, client) = setup_consent_env();
     let now = clock.now();
     let pending = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
@@ -1558,6 +1559,7 @@ fn pending_authorization_ticket_expires() {
     let (_dir, engine, clock, realm, user, client) = setup_consent_env();
     let now = clock.now();
     let pending = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),

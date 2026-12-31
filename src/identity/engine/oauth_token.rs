@@ -72,6 +72,12 @@ impl EmbeddedIdentityEngine {
         self.check_code_exchange_request(realm_id, request, &stored_code, now)?;
 
         let (user, client) = self.code_exchange_parties(realm_id, request, &stored_code)?;
+        self.check_grant_mfa_policy(
+            realm_id,
+            &stored_code.user_id,
+            Some(client.client_id()),
+            stored_code.mfa_proof,
+        )?;
 
         let resource_uri = self.code_grant_resource(realm_id, request, &stored_code)?;
         let oid = stored_code.org_id.as_ref().map(|o| o.as_uuid().to_string());
@@ -188,7 +194,7 @@ impl EmbeddedIdentityEngine {
         if !client.allows_grant_type(crate::identity::oidc::GRANT_AUTHORIZATION_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
-        if !client.redirect_uris().contains(&stored_code.redirect_uri)
+        if !client.accepts_redirect_uri(&stored_code.redirect_uri)
             || self.is_client_uuid_cut_off(
                 realm_id,
                 *stored_code.client_id.as_uuid(),
@@ -796,9 +802,11 @@ impl EmbeddedIdentityEngine {
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
 
         let scope = request.scope.as_ref().map(|_| granted_scopes.join(" "));
+        let (ttl_secs, _) = self.effective_token_ttl_secs(realm_id)?;
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
+            ttl_secs,
             Audience::for_access(&self.config.token.audience, cc_resource.as_ref()),
             iat,
             scope.clone(),
@@ -816,7 +824,7 @@ impl EmbeddedIdentityEngine {
         Ok(crate::identity::oidc::ClientCredentialsResponse::new(
             access_token,
             "Bearer".to_string(),
-            self.config.token.access_token_ttl_secs,
+            ttl_secs,
             scope,
         ))
     }
@@ -894,9 +902,11 @@ impl EmbeddedIdentityEngine {
             .scope
             .as_ref()
             .map(|_| granted.granted_scopes.join(" "));
+        let (ttl_secs, _) = self.effective_token_ttl_secs(realm_id)?;
         let access_claims = self.client_access_claims(
             realm_id,
             &request.client_id,
+            ttl_secs,
             Audience::for_access(&self.config.token.audience, resource.as_ref()),
             iat,
             scope.clone(),
@@ -914,7 +924,7 @@ impl EmbeddedIdentityEngine {
         Ok(crate::identity::oidc::ClientCredentialsResponse::new(
             access_token,
             "Bearer".to_string(),
-            self.config.token.access_token_ttl_secs,
+            ttl_secs,
             scope,
         ))
     }
@@ -960,6 +970,11 @@ impl EmbeddedIdentityEngine {
                 reason: "assertion has expired".to_string(),
             });
         }
+        if assertion_claims.starts_after(now_secs) {
+            return Err(IdentityError::JwtBearerAssertionInvalid {
+                reason: "assertion is not valid yet (nbf)".to_string(),
+            });
+        }
 
         const MAX_ASSERTION_LIFETIME_SECS: i64 = 600;
         if assertion_claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {
@@ -981,6 +996,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         client_id: &ClientId,
+        ttl_secs: i64,
         aud: Audience,
         iat: i64,
         scope: Option<String>,
@@ -993,7 +1009,7 @@ impl EmbeddedIdentityEngine {
             sub: crate::core::TokenSubject::Client(client_id.clone()).to_string(),
             iss: self.realm_issuer_url(realm_id),
             aud,
-            exp: iat + self.config.token.access_token_ttl_secs,
+            exp: iat + ttl_secs,
             iat,
             nbf: None,
             sid: "none".to_string(),
