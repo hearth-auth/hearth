@@ -23,6 +23,9 @@ Read these before you choose a cluster:
   for itself (see below).
 - **A read can be a moment behind** a change on another node, up to `cluster.read_lag_threshold_ms`
   (1.25 s). A node that is out of contact for longer refuses reads.
+- **The nodes need synchronized clocks** (NTP). A record has the time of the node that handled the
+  request, so records from two nodes can be out of order by the difference between their clocks. Hearth
+  accepts 60 s in expiry checks ([Prerequisites](#prerequisites)).
 - **Some upgrades need a stop of the whole cluster.** The `CHANGELOG.md` entry of such a release says so
   ([Cluster upgrades](./upgrading.md#cluster-upgrades)).
 - **The key-encryption key cannot be rotated** in a running cluster
