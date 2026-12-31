@@ -499,6 +499,42 @@ async fn the_front_channel_page_keeps_state() {
 }
 
 #[tokio::test]
+async fn the_front_channel_page_with_nowhere_to_go_says_signed_out() {
+    let rig = build_rig();
+    rig.identity
+        .update_client(
+            &rig.realm_id,
+            rig.client.client_id(),
+            &UpdateClientRequest {
+                frontchannel_logout_uri: Some(Some(FCL_URI.to_string())),
+                ..Default::default()
+            },
+        )
+        .expect("front-channel logout URI");
+    let (mut browser, _) = signed_in(&rig);
+    let id_token = sign_in_to_the_client(&rig, &mut browser).await;
+
+    let resp = end_session(
+        &rig,
+        true,
+        &[("id_token_hint", &id_token)],
+        Some("text/html"),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let csp = resp.headers()[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .expect("text")
+        .to_string();
+    assert!(csp.contains("default-src 'none'"), "no script: {csp}");
+    assert!(csp.contains("style-src 'self'"), "its own style: {csp}");
+    let html = text(resp).await;
+    assert!(html.contains(FCL_URI), "the front-channel iframe: {html}");
+    assert!(html.contains("You are signed out"), "{html}");
+    assert!(!html.contains("Signing out"), "{html}");
+}
+
+#[tokio::test]
 async fn a_refused_logout_keeps_the_browsers_cookies() {
     let rig = build_rig();
     for hint in [&[][..], &[("id_token_hint", "not-a-token")][..]] {
