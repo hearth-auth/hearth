@@ -4,6 +4,13 @@ use crate::storage::StorageError;
 
 pub type EntryVisitor<'a> = dyn FnMut(&[u8], &[u8]) -> ControlFlow<()> + 'a;
 
+#[derive(Default)]
+pub(crate) struct Walk {
+    pub(crate) finished: bool,
+    pub(crate) dead: u64,
+    pub(crate) oldest_live_source: Option<usize>,
+}
+
 pub(crate) trait KeyCursor {
     fn current(&self) -> Option<(&[u8], bool)>;
 
@@ -12,17 +19,23 @@ pub(crate) trait KeyCursor {
     fn advance(&mut self) -> Result<(), StorageError>;
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DEAD_KEYS_PASSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn visit_merged(
     cursors: &mut [Box<dyn KeyCursor + '_>],
     visit: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
-) -> Result<(), StorageError> {
+) -> Result<Walk, StorageError> {
     visit_merged_entries(cursors, &mut |key, _| visit(key))
 }
 
 pub(crate) fn visit_merged_entries(
     cursors: &mut [Box<dyn KeyCursor + '_>],
     visit: &mut EntryVisitor<'_>,
-) -> Result<(), StorageError> {
+) -> Result<Walk, StorageError> {
+    let mut walk = Walk::default();
     loop {
         let mut winner: Option<usize> = None;
         for (i, cursor) in cursors.iter().enumerate() {
@@ -38,26 +51,34 @@ pub(crate) fn visit_merged_entries(
             }
         }
         let Some(w) = winner else {
-            return Ok(());
+            walk.finished = true;
+            return Ok(walk);
         };
 
         let [newest, older @ ..] = &mut cursors[w..] else {
-            return Ok(());
+            return Ok(walk);
         };
         let Some((key, alive)) = newest.current() else {
-            return Ok(());
+            return Ok(walk);
         };
-        for cursor in older.iter_mut() {
+        let mut oldest = w;
+        for (source, cursor) in (w + 1..).zip(older.iter_mut()) {
             if cursor.current().is_some_and(|(k, _)| k == key) {
+                oldest = source;
                 cursor.advance()?;
             }
         }
         if alive {
+            walk.oldest_live_source = walk.oldest_live_source.max(Some(oldest));
             if let Some(value) = newest.value() {
                 if visit(key, value).is_break() {
-                    return Ok(());
+                    return Ok(walk);
                 }
             }
+        } else {
+            walk.dead += 1;
+            #[cfg(test)]
+            DEAD_KEYS_PASSED.set(DEAD_KEYS_PASSED.get() + 1);
         }
         newest.advance()?;
     }

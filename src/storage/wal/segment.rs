@@ -158,6 +158,16 @@ pub(super) fn announce(
     manifest.commit(next)
 }
 
+pub(super) fn withdraw(manifest: Option<&Mutex<Manifest>>) -> Result<(), StorageError> {
+    let Some(manifest) = manifest else {
+        return Ok(());
+    };
+    let mut manifest = lock(manifest)?;
+    let mut next = manifest.listing().clone();
+    next.next_wal = None;
+    manifest.commit(next)
+}
+
 pub(super) fn settle(
     manifest: Option<&Mutex<Manifest>>,
     segment: &NewSegment,

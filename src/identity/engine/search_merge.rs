@@ -110,7 +110,11 @@ impl EmbeddedIdentityEngine {
         if !writer.flush().map_err(Self::storage_err)? {
             return Ok(0);
         }
-        cursors.insert(realm_id.clone(), last);
+        if merged < max_entries {
+            cursors.remove(realm_id);
+        } else {
+            cursors.insert(realm_id.clone(), last);
+        }
         Ok(merged)
     }
 

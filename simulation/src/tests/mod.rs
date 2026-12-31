@@ -6,6 +6,8 @@ mod cluster_chaos;
 mod cluster_failover;
 mod disk_reserve;
 mod failed_sst_write;
+mod log_steps;
+mod log_threads;
 mod master_key_rotation;
 mod migration_crash;
 mod power_loss;

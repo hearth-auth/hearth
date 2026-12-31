@@ -704,7 +704,16 @@ async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_l
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
 
-    f.transition(&login, "reactivate").await;
+    let reactivate = format!("/v1/agents/{}/reactivate", login.id);
+    let mut admin_pace = tokio::time::interval(std::time::Duration::from_millis(9));
+    let (status, body) = loop {
+        admin_pace.tick().await;
+        let (status, body) = f.admin(Method::POST, &reactivate, None).await;
+        if body["limiter"] != "shaper" {
+            break (status, body);
+        }
+    };
+    assert_eq!(status, StatusCode::OK, "reactivate: {body}");
     let (status, body) = sign_in(Some("docs:read")).await;
     assert_eq!(body["error_code"], "agent_not_ready", "{status}: {body}");
     let request = hearth::identity::IssueAatRequest {

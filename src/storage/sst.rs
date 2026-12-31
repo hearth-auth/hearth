@@ -39,7 +39,7 @@ const TRAILER_SIZE: usize = 12;
 
 const WRITE_CHUNK_BYTES: usize = 256 * 1024;
 
-const SYNC_EVERY_BYTES: usize = 4 * 1024 * 1024;
+const SYNC_EVERY_BYTES: usize = 1024 * 1024;
 
 const SST_MIN_ENTRY_BYTES: usize = 1 + 16 + 4 + 4;
 

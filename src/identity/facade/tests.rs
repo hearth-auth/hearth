@@ -417,3 +417,72 @@ async fn a_call_refused_after_a_write_of_its_request_has_an_unknown_outcome() {
         Some(RetryClass::OutcomeUnknown)
     );
 }
+
+#[cfg(target_os = "linux")]
+fn identity_threads() -> usize {
+    std::fs::read_dir("/proc/self/task")
+        .unwrap()
+        .filter_map(|task| std::fs::read_to_string(task.ok()?.path().join("comm")).ok())
+        .filter(|name| name.trim() == "identity-call")
+        .count()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread")]
+async fn the_threads_of_a_stall_end_under_a_steady_load() {
+    use super::off_thread::off_thread;
+    const STALLED: usize = 200;
+    let all_wait = Arc::new(std::sync::Barrier::new(STALLED));
+    let calls: Vec<_> = (0..STALLED)
+        .map(|_| {
+            let all_wait = Arc::clone(&all_wait);
+            tokio::spawn(off_thread("stalled", None, move || {
+                if all_wait.wait().is_leader() {
+                    assert!(identity_threads() >= STALLED);
+                }
+                all_wait.wait();
+                Ok(())
+            }))
+        })
+        .collect();
+    for call in calls {
+        call.await.unwrap().unwrap();
+    }
+    let give_up = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    while identity_threads() > 4 {
+        off_thread("steady", None, || Ok(())).await.unwrap();
+        assert!(
+            std::time::Instant::now() < give_up,
+            "{}",
+            identity_threads()
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_call_that_meets_a_thread_about_to_end_still_runs() {
+    use super::off_thread::off_thread;
+    let callers: Vec<_> = (0..8)
+        .map(|caller| {
+            tokio::spawn(async move {
+                for n in 0..2_000_u64 {
+                    assert_eq!(
+                        off_thread("near the end", None, move || Ok(n))
+                            .await
+                            .unwrap(),
+                        n
+                    );
+                    if n % 4 == 0 {
+                        std::thread::sleep(std::time::Duration::from_micros(900 + 30 * caller));
+                    }
+                }
+            })
+        })
+        .collect();
+    for caller in callers {
+        tokio::time::timeout(std::time::Duration::from_secs(60), caller)
+            .await
+            .expect("every call ends")
+            .unwrap();
+    }
+}

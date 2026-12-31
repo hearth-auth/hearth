@@ -172,9 +172,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
 - **Breaking:** a sign-in through an outside provider is refused when it lacks the user ID that you match people by: the claim that `claim_mappings` names for `sub`, or the attribute that `attribute_map` names for `external_sub`. Before, Hearth used the provider's own user ID instead, which can be the ID of another person. If your mapping never worked, for example because of a typing error, nobody can sign in through that provider after the upgrade. Before you upgrade, let the provider send the claim for every user, correct its name, or remove the mapping. See [Providers that match people by another user ID](docs/guides/upgrading.md#providers-that-match-people-by-another-user-id). (#1291)
 - A back-channel logout notice that did not arrive is sent again, at most three times within 42 seconds. An app can receive the same logout token more than once. (#1291)
+- The log of the storage engine is shortened at 3/4 of `storage.wal_max_size_bytes`, while writes go on. Before, the server stopped all writes when the log was full, for up to 13 disk syncs.
+- The default of `storage.max_writes_in_flight` is 128. It was 32, which one short pause of a healthy disk could fill. A stalled disk can hold up to 128 waiting writes, about 20 MB more memory. A value in your `hearth.yaml` stays as it is.
+- The threads that a stalled disk added for sign-ins and other requests end after 10 seconds without work, also under a steady load. They stayed until the load ended.
 
 ### Fixed
 
+- Fewer writes are refused with `503` and `HEARTH_CLUSTER_UNAVAILABLE` on a server that is not overloaded. The pauses of the storage engine filled `storage.max_writes_in_flight`, and more CPUs did not help. (#910, #937)
+- Token introspection does not stall every minute after many users were imported. A background job read one deleted row per imported user again each time. (#911)
 - The passkey button of the sign-in page works while the browser's passkey autofill waits in the background. (#1275)
 - A realm or server that has reached its session limit says so after the right password, with status `429`. It said that the credentials were wrong. (#1275)
 - A used or expired password link says so at once, before the person types a new password. (#1275)

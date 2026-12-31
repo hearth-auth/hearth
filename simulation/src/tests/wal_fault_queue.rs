@@ -89,7 +89,7 @@ fn a_node_starts_again_after_a_failed_rotation_with_writers_waiting() {
         let dir = tempfile::tempdir().expect("tempdir");
         let realm = RealmId::generate();
         let acked = write_until_fenced(dir.path(), &realm, 16 << 10, |faults, _| {
-            faults.arm_wal_header_sync_failure();
+            faults.arm_wal_rename_failure();
         });
         assert_restart_keeps(dir.path(), &realm, &acked);
     }
