@@ -1212,6 +1212,11 @@ impl Wal {
         Ok(())
     }
 
+    #[cfg(test)]
+    pub(crate) fn is_held(&self) -> bool {
+        self.file.try_lock().is_err()
+    }
+
     pub fn sync_count(&self) -> u64 {
         self.sync_count.load(Ordering::Relaxed)
     }

@@ -18,6 +18,7 @@ mod prefix_counts;
 mod reader_lists;
 mod scans;
 mod snapshots;
+mod write_stalls;
 
 fn setup_engine() -> (tempfile::TempDir, EmbeddedStorageEngine) {
     let dir = tempfile::tempdir().expect("tempdir");
