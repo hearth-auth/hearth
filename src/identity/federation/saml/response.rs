@@ -990,6 +990,20 @@ mod tests {
         );
     }
 
+    #[test]
+    fn parse_refuses_a_destination_that_cannot_be_read() {
+        let xml = build_response_xml(&sample_builder());
+        for bad in ["&#xFFFF;", "&#0;", "&foo;"] {
+            let damaged = xml.replacen("Destination=\"", &format!("Destination=\"{bad}"), 1);
+            assert_ne!(damaged, xml);
+            let res = parse_response(damaged.as_bytes());
+            assert!(
+                matches!(res, Err(IdentityError::Saml(SamlError::Parse { .. }))),
+                "{bad} must refuse the response, not read as no Destination, got {res:?}"
+            );
+        }
+    }
+
     fn response_with_assertion_tail(extra: &str) -> String {
         let xml = build_response_xml(&sample_builder());
         assert!(xml.contains("</saml:Assertion>"));

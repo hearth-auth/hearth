@@ -134,6 +134,7 @@ fn wrap_cert_pem(b64: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::identity::federation::saml::SamlError;
 
     #[test]
     fn parse_idp_metadata_ignores_certificates_inside_a_signature() {
@@ -182,6 +183,20 @@ mod tests {
             Some("https://idp.example/sso")
         );
         assert_eq!(parsed.signing_certs_pem.len(), 1);
+    }
+
+    #[test]
+    fn parse_idp_metadata_refuses_a_location_that_cannot_be_read() {
+        for bad in ["&#xFFFF;", "&foo;"] {
+            let xml = format!(
+                r#"<md:EntityDescriptor xmlns:md="urn:oasis:names:tc:SAML:2.0:metadata" entityID="https://idp.example"><md:IDPSSODescriptor><md:SingleLogoutService Location="https://idp.example/slo{bad}"/></md:IDPSSODescriptor></md:EntityDescriptor>"#
+            );
+            let res = parse_idp_metadata(xml.as_bytes());
+            assert!(
+                matches!(res, Err(IdentityError::Saml(SamlError::Parse { .. }))),
+                "{bad} must refuse the metadata, not drop the address, got {res:?}"
+            );
+        }
     }
 
     #[test]

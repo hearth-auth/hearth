@@ -90,8 +90,9 @@ impl NsScope {
         self.open();
         for a in e.attributes().with_checks(false) {
             let a = a.map_err(|err| parse_err(format!("bad attribute: {err}")))?;
+            let value = unescape_attr_value(&a)?;
             if let Some(prefix) = declared_prefix(a.key.as_ref().as_bytes()) {
-                self.declare(prefix, unescape_attr_value(&a)?.into_bytes())?;
+                self.declare(prefix, value.into_bytes())?;
             }
         }
         Ok(())
