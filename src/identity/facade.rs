@@ -1237,7 +1237,8 @@ identity_facade! {
         fn import_realm_saml_key(
             realm_id: &RealmId,
             plaintext_json: &[u8],
-        ) -> Result<(), IdentityError>;
+            overwrite: bool,
+        ) -> Result<ImportOutcome, IdentityError>;
         fn import_scim_mapping(
             realm_id: &RealmId,
             mapping: &ScimMappingExport,

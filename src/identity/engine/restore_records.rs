@@ -11,6 +11,7 @@ use crate::identity::types::{
     OrganizationInvitation, OrganizationMembership, RevocationExport, ScimMappingExport,
     ScimMappingKind,
 };
+use crate::identity::RecordEngine;
 use crate::storage::write_pipeline::WritePipeline;
 
 use super::control::{self, ControlOp};
@@ -43,6 +44,22 @@ impl Staged {
             },
             control: None,
         }
+    }
+}
+
+fn ra_user(user_id: &str) -> Result<UserId, IdentityError> {
+    uuid::Uuid::parse_str(user_id)
+        .map(UserId::new)
+        .map_err(|_| IdentityError::InvalidInput {
+            reason: "required-action generation names no user id".to_string(),
+        })
+}
+
+fn has_ended(revocation: &RevocationExport, now: i64) -> bool {
+    match revocation {
+        RevocationExport::Jti { exp, .. } => exp.is_some_and(|exp| exp <= now),
+        RevocationExport::RaConsumed { expires_at, .. } => *expires_at <= now,
+        _ => false,
     }
 }
 
@@ -101,7 +118,144 @@ impl EmbeddedIdentityEngine {
                     self.stage_revocation(pipeline, realm_id, revocation, overwrite)
                 })
             }
+            ImportRecords::IdentityProviders(providers) => providers
+                .iter()
+                .map(|idp| self.import_identity_provider(realm_id, idp, overwrite))
+                .collect(),
+            ImportRecords::RetiringSigningKeys(retiring) => retiring
+                .iter()
+                .map(|key| self.import_retiring_signing_key(realm_id, key, overwrite))
+                .collect(),
+            ImportRecords::RetiringIdTokenKeys(retiring) => retiring
+                .iter()
+                .map(|key| self.import_retiring_id_token_rsa_key(realm_id, key, overwrite))
+                .collect(),
         }
+    }
+
+    pub(super) fn preview_records_batch(
+        &self,
+        realm_id: &RealmId,
+        records: ImportRecords<'_>,
+        overwrite: bool,
+    ) -> Vec<Result<ImportOutcome, IdentityError>> {
+        let system_realm = keys::system_realm_id();
+        let now = self.clock.now().as_unix_secs();
+        let mut realm = realm_id;
+        let mut ended: Vec<bool> = Vec::new();
+        let keys: Vec<Vec<u8>> = match records {
+            ImportRecords::Organizations(orgs) => {
+                orgs.iter().map(|o| keys::encode_org_id(o.id())).collect()
+            }
+            ImportRecords::MfaFactors(factors) => factors
+                .iter()
+                .map(|factor| match factor {
+                    MfaFactorExport::Totp { user_id, .. } => keys::encode_mfa_totp_key(user_id),
+                    MfaFactorExport::Passkey {
+                        user_id,
+                        credential,
+                    } => keys::encode_webauthn_credential(user_id, &credential.credential_id_b64),
+                })
+                .collect(),
+            ImportRecords::OrganizationMemberships(memberships) => memberships
+                .iter()
+                .map(|m| keys::encode_membership_by_org(m.org_id(), m.user_id()))
+                .collect(),
+            ImportRecords::Consents(consents) => consents
+                .iter()
+                .map(|c| c.storage_key.as_bytes().to_vec())
+                .collect(),
+            ImportRecords::Agents(agents) => agents
+                .iter()
+                .map(|a| keys::encode_agent_id(a.agent.id()))
+                .collect(),
+            ImportRecords::FederationLinks(links) => links
+                .iter()
+                .map(|l| keys::encode_federation_ext_key(&l.idp_id, &l.external_sub))
+                .collect(),
+            ImportRecords::ScimMappings(mappings) => mappings
+                .iter()
+                .map(|m| match m.kind {
+                    ScimMappingKind::User => keys::encode_scim_ext_user_key(&m.external_id),
+                    ScimMappingKind::Group => keys::encode_scim_ext_group_key(&m.external_id),
+                })
+                .collect(),
+            ImportRecords::Invitations(invitations) => invitations
+                .iter()
+                .map(|i| keys::encode_invitation_id(i.id()))
+                .collect(),
+            ImportRecords::Revocations(revocations) => {
+                return revocations
+                    .iter()
+                    .map(|revocation| self.preview_revocation(realm_id, revocation, overwrite))
+                    .collect()
+            }
+            ImportRecords::IdentityProviders(providers) => providers
+                .iter()
+                .map(|idp| keys::encode_idp_key(&idp.id))
+                .collect(),
+            ImportRecords::RetiringSigningKeys(retiring) => {
+                realm = &system_realm;
+                ended = retiring.iter().map(|k| k.deadline_secs <= now).collect();
+                retiring
+                    .iter()
+                    .map(|k| keys::encode_realm_retiring_key(realm_id, k.deadline_secs, &k.key_id))
+                    .collect()
+            }
+            ImportRecords::RetiringIdTokenKeys(retiring) => {
+                realm = &system_realm;
+                ended = retiring.iter().map(|k| k.deadline_secs <= now).collect();
+                let key = keys::encode_realm_id_token_rsa_retiring_key;
+                retiring
+                    .iter()
+                    .map(|k| key(realm_id, k.deadline_secs, &k.key_id))
+                    .collect()
+            }
+        };
+        let preview = |(i, key): (usize, &Vec<u8>)| {
+            let exists = self.row_exists(realm, key)?;
+            Ok(match (exists, overwrite) {
+                _ if ended.get(i) == Some(&true) => ImportOutcome::Skipped,
+                (true, false) => ImportOutcome::Skipped,
+                (true, true) => ImportOutcome::Overwritten,
+                (false, _) => ImportOutcome::Created,
+            })
+        };
+        keys.iter().enumerate().map(preview).collect()
+    }
+
+    fn preview_revocation(
+        &self,
+        realm_id: &RealmId,
+        revocation: &RevocationExport,
+        overwrite: bool,
+    ) -> Result<ImportOutcome, IdentityError> {
+        let (key, replaces) = match revocation {
+            RevocationExport::Jti { jti, .. } => (keys::encode_revoked_jti(jti), overwrite),
+            RevocationExport::DpopJkt { jkt } => (keys::encode_blocked_dpop_jkt(jkt), overwrite),
+            RevocationExport::AatJti { jti } => (keys::encode_aat_revoked_jti(jti), overwrite),
+            RevocationExport::RaGeneration {
+                user_id,
+                generation,
+            } => {
+                let user_id = ra_user(user_id)?;
+                if self.ra_generation(realm_id, &user_id)? >= *generation {
+                    return Ok(ImportOutcome::Skipped);
+                }
+                (keys::encode_ra_generation(&user_id), true)
+            }
+            RevocationExport::RaConsumed { marker, hash, .. } => {
+                (keys::encode_consumed_ra(marker, hash), false)
+            }
+        };
+        if has_ended(revocation, self.clock.now().as_micros() / 1_000_000) {
+            return Ok(ImportOutcome::Skipped);
+        }
+        Ok(match (self.row_exists(realm_id, &key)?, replaces) {
+            (false, _) => ImportOutcome::Created,
+            (true, false) => ImportOutcome::Skipped,
+            (true, true) => ImportOutcome::Overwritten,
+        })
     }
 
     pub(super) fn import_one_record(
@@ -455,10 +609,8 @@ impl EmbeddedIdentityEngine {
                 reason: "revocation identifier is empty or too long".to_string(),
             });
         }
-        if let RevocationExport::Jti { exp: Some(exp), .. } = revocation {
-            if self.clock.now().as_micros() / 1_000_000 >= *exp {
-                return Ok(Staged::Skipped);
-            }
+        if has_ended(revocation, self.clock.now().as_micros() / 1_000_000) {
+            return Ok(Staged::Skipped);
         }
         let exists = self.row_exists(realm_id, &key)?;
         if exists && !overwrite {
@@ -524,11 +676,7 @@ impl EmbeddedIdentityEngine {
         user_id: &str,
         generation: u64,
     ) -> Result<Staged, IdentityError> {
-        let user_id = uuid::Uuid::parse_str(user_id)
-            .map(UserId::new)
-            .map_err(|_| IdentityError::InvalidInput {
-                reason: "required-action generation names no user id".to_string(),
-            })?;
+        let user_id = ra_user(user_id)?;
         let lock = self.token_redemption_lock(&format!(
             "ra-gen:{}:{}",
             realm_id.as_uuid(),

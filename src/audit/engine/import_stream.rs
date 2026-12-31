@@ -4,9 +4,7 @@ use crate::audit::types::AuditEvent;
 use crate::core::{LockUnpoisoned, RealmId, Timestamp};
 
 use super::append::{Row, MAX_HEAD_CHANGES};
-use super::{
-    encode_event, lock_off_worker, restore_marked_metadata, ChainHead, EmbeddedAuditEngine,
-};
+use super::{encode_event, held_events, lock_off_worker, ChainHead, EmbeddedAuditEngine};
 
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct ImportChunk {
@@ -65,7 +63,7 @@ impl EmbeddedAuditEngine {
                 Some(seq) => head.seq != seq,
             };
             let import_time = restamped.then(|| self.clock.now());
-            let mut rows = Vec::with_capacity(chunk.events.len() * 3 + 1);
+            let mut rows = Vec::with_capacity(chunk.events.len() * 4 + 1);
             for source in &chunk.events {
                 let timestamp = import_time.unwrap_or(source.timestamp);
                 let event = imported_event(source, realm_id, timestamp);
@@ -109,6 +107,9 @@ fn stage_event(
         keys::encode_action_index(event.action.as_str(), event.timestamp, &event.id),
         primary_key,
     ));
+    if let Some(row) = held_events::restored_row(&event) {
+        rows.push((row, Vec::new()));
+    }
     Ok(EmbeddedAuditEngine::signed_head(
         hmac_key,
         head.anchor.clone(),
@@ -127,7 +128,7 @@ fn imported_event(source: &AuditEvent, realm_id: &RealmId, timestamp: Timestamp)
         resource_type: source.resource_type.clone(),
         resource_id: source.resource_id.clone(),
         timestamp,
-        metadata: Some(restore_marked_metadata(
+        metadata: Some(held_events::restore_marked_metadata(
             source.metadata.as_ref(),
             source.timestamp,
         )),

@@ -622,8 +622,50 @@ async fn backup_restore_dry_run_returns_counts() {
     assert!(json["errors"].is_array(), "errors must be an array");
     assert_eq!(json["records_not_restored"], 0, "{json}");
     let counts = &json["counts"][realm_slug(&h, &realm)];
-    assert!(counts["roles"]["created"].as_u64() > Some(0), "{json}");
-    assert_eq!(counts["assignments"]["created"], 1, "{json}");
+    assert!(counts["roles"]["skipped"].as_u64() > Some(0), "{json}");
+    assert_eq!(counts["assignments"]["skipped"], 1, "{json}");
+    assert_eq!(
+        counts["roles"]["created"], 0,
+        "the realm holds them: {json}"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_lists_a_thousand_conflicts_of_one_kind_and_counts_the_rest() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    for i in 0..1_002 {
+        h.identity()
+            .create_user(
+                &realm,
+                &hearth::identity::CreateUserRequest {
+                    email: format!("listed{i}@example.com"),
+                    display_name: "Listed".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("user");
+    }
+    let archive = export_archive(&h, &realm, &token).await;
+
+    let (status, json) = post_restore(&h, "/admin/backup/restore", &token, &realm, &archive).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let skipped = json["counts"][realm_slug(&h, &realm)]["users"]["skipped"].as_u64();
+    let of_users = |list: &serde_json::Value| -> Vec<serde_json::Value> {
+        let list = list.as_array().expect("a list").iter();
+        list.filter(|e| e["entity_type"] == "user")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(of_users(&json["errors"]).len(), 1_000);
+    let more = of_users(&json["errors_not_listed"]);
+    assert_eq!(more.len(), 1, "{more:?}");
+    assert_eq!(more[0]["count"].as_u64(), skipped.map(|n| n - 1_000));
+    assert!(more[0]["count"].as_u64() >= Some(2), "{more:?}");
 }
 
 #[tokio::test]

@@ -388,6 +388,10 @@ impl StorageEngine for HookedStorage {
         self.inner.await_batch_durable(handle)
     }
 
+    fn await_writes_so_far(&self) -> Result<(), StorageError> {
+        self.inner.await_writes_so_far()
+    }
+
     fn write_batch(
         &self,
         realm_id: &RealmId,

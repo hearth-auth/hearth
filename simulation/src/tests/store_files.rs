@@ -58,6 +58,99 @@ fn store_with_a_deleted_user(dir: &Path) -> RealmId {
     realm
 }
 
+fn copy_of(dir: &Path) -> tempfile::TempDir {
+    let copy = tempfile::tempdir().expect("tempdir");
+    for entry in std::fs::read_dir(dir).expect("read dir") {
+        let entry = entry.expect("entry");
+        std::fs::copy(entry.path(), copy.path().join(entry.file_name())).expect("copy");
+    }
+    copy
+}
+
+fn log_header(dir: &Path) -> Vec<u8> {
+    const VERSION_AND_WRAPPED_KEY: usize = 82;
+    let mut log = std::fs::read(dir.join("hearth.wal")).expect("read the log");
+    log.truncate(VERSION_AND_WRAPPED_KEY);
+    log
+}
+
+#[test]
+fn every_start_gives_the_log_a_key_of_its_own() {
+    for flushed in [false, true] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let realm = RealmId::generate();
+        let engine = open(dir.path());
+        engine.put(&realm, b"user", b"active").expect("put");
+        if flushed {
+            engine.flush_memtable().expect("flush");
+        }
+        drop(engine);
+        let stopped = log_header(dir.path());
+        let copy = copy_of(dir.path());
+
+        let first = open(dir.path());
+        let second = open(copy.path());
+        for (engine, row) in [(&first, b"one"), (&second, b"two")] {
+            engine.put(&realm, b"later", row).expect("put");
+        }
+
+        let headers = [stopped, log_header(dir.path()), log_header(copy.path())];
+        for (a, b) in [(0, 1), (0, 2), (1, 2)] {
+            assert_ne!(headers[a], headers[b], "flushed {flushed}: {a} and {b}");
+        }
+        drop((first, second));
+        for (dir, later) in [(dir.path(), b"one"), (copy.path(), b"two")] {
+            let engine = open(dir);
+            let get = |key: &[u8]| engine.get(&realm, key).expect("get");
+            assert_eq!(get(b"user").as_deref(), Some(b"active".as_slice()));
+            assert_eq!(get(b"later").as_deref(), Some(later.as_slice()));
+        }
+    }
+}
+
+#[test]
+fn a_start_takes_the_records_out_of_the_log_that_are_in_an_sst() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let log = dir.path().join("hearth.wal");
+    let size = || std::fs::metadata(&log).expect("log").len();
+    let engine = open(dir.path());
+    engine.put(&realm, b"flushed", &[7; 4096]).expect("put");
+    engine.flush_memtable().expect("flush");
+    engine.put(&realm, b"in the log", b"row").expect("put");
+    drop(engine);
+    assert!(size() > 4096, "setup: the flushed record is in the log");
+
+    let engine = open(dir.path());
+
+    assert!(size() < 1024, "the log still holds {} bytes", size());
+    let get = |key: &[u8]| engine.get(&realm, key).expect("get");
+    assert_eq!(get(b"flushed"), Some(vec![7; 4096]));
+    assert_eq!(get(b"in the log").as_deref(), Some(b"row".as_slice()));
+}
+
+#[test]
+fn a_store_starts_when_the_log_cannot_be_written_again() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    open(dir.path())
+        .put(&realm, b"user", b"active")
+        .expect("put");
+    let before = std::fs::read(dir.path().join("hearth.wal")).expect("read the log");
+    for writes_that_work in 0..2 {
+        let fs = FaultFs::new();
+        let faults = fs.config.clone();
+        faults.fail_write_after(writes_that_work);
+        let engine = EmbeddedStorageEngine::open_with_fs(config(dir.path()), Arc::new(fs))
+            .unwrap_or_else(|e| panic!("{writes_that_work} writes, then a full disk: {e}"));
+        let user = engine.get(&realm, b"user").expect("get");
+        assert_eq!(user.as_deref(), Some(b"active".as_slice()));
+        let log = std::fs::read(dir.path().join("hearth.wal")).expect("read the log");
+        assert_eq!(log, before, "{writes_that_work} writes: the log is kept");
+    }
+    open(dir.path()).put(&realm, b"later", b"row").expect("put");
+}
+
 #[test]
 fn a_missing_sst_stops_the_start() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -75,11 +168,7 @@ fn a_missing_sst_stops_the_start() {
 fn an_sst_from_another_copy_of_the_store_stops_the_start() {
     let dir = tempfile::tempdir().expect("tempdir");
     let realm = store_with_a_deleted_user(dir.path());
-    let copy = tempfile::tempdir().expect("tempdir");
-    for entry in std::fs::read_dir(dir.path()).expect("read dir") {
-        let entry = entry.expect("entry");
-        std::fs::copy(entry.path(), copy.path().join(entry.file_name())).expect("copy");
-    }
+    let copy = copy_of(dir.path());
     flushed_put(&open(copy.path()), &realm, b"user", b"active");
     flushed_put(&open(dir.path()), &realm, b"later", b"row");
 

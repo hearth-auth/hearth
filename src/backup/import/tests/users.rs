@@ -304,3 +304,40 @@ fn a_restored_user_is_in_the_user_lists() {
     let missing = crate::identity::migration::realm_with_unlisted_users(&*rig.storage);
     assert_eq!(missing.expect("read the store"), None);
 }
+
+#[test]
+fn a_restore_names_the_user_whose_password_the_server_refuses_to_verify() {
+    let user = |i: u32, hash: &str| {
+        let mut line: serde_json::Value =
+            serde_json::from_str(&numbered_user_line(i)).expect("user");
+        line["credential"] = serde_json::json!({ "user_id": line["id"], "phc_string": hash });
+        format!("{line}\n")
+    };
+    let digest = "A".repeat(43);
+    let costly = format!("$argon2id$v=19$m=4194304,t=100,p=1$c29tZXNhbHQ${digest}");
+    let normal = format!("$argon2id$v=19$m=19456,t=2,p=1$c29tZXNhbHQ${digest}");
+    let lines = user(1, &costly) + &user(2, &normal);
+    let rig = make_rig();
+
+    let (report, realm, _) = restore_users(&rig, &lines, RestoreMode::Skip);
+
+    assert_eq!((report.users.created, report.users.errored), (2, 0));
+    let listed: Vec<_> = report
+        .conflicts
+        .iter()
+        .filter(|c| c.entity_type == "password")
+        .collect();
+    assert_eq!(listed.len(), 1, "{:?}", report.conflicts);
+    assert_eq!(listed[0].identifier, "user00001@example.com");
+    assert!(
+        listed[0].reason.contains("must reset"),
+        "{}",
+        listed[0].reason
+    );
+    let realm = rig
+        .identity
+        .get_realm(&realm)
+        .expect("read")
+        .expect("realm");
+    assert_eq!(realm.status(), crate::identity::RealmStatus::Active);
+}

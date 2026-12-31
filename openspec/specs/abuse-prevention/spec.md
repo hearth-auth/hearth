@@ -2,7 +2,9 @@
 
 ## Purpose
 Every live abuse guard, by its A-N or P-N identifier: limits, defaults, configuration and failure behaviour. `scripts/check-abuse-coverage.sh` requires a `tests/abuse_*.rs` test for every A-N id in this spec.
+
 ## Requirements
+
 ### Requirement: Abuse guards are opt-in and run before password hashing
 The guards listed below, except A-12, SHALL be off by default. A-12 SHALL always be on for `POST /ui/device`. A disabled guard SHALL be constructed in its no-op form and SHALL allow every request, so upgrading changes no behaviour until an operator enables a guard. The login-form guards SHALL run before a permit is taken from the Argon2 admission gate, so rejected traffic consumes no hashing capacity. Every refusal by a login-form guard SHALL render the one generic sign-in failure page, so no guard is an account-enumeration oracle. A-9 is no login-form guard: it SHALL answer `403` before any account is looked up, the same for every address with or without an account. One exception applies: when a CAPTCHA provider is configured, a caller that A-3 or A-16 challenges SHALL see the login page again with the provider's widget (see A-16). That page SHALL be the same whether or not the submitted address has an account.
 
@@ -1447,3 +1449,38 @@ A provider sign-in into a realm that is not active, or into a disabled account, 
 - **THEN** the browser returns to the login page with an error and gets no session
 - **AND** the audit log holds a failed sign-in with the reason `realm_suspended` and no completed one
 
+### Requirement: An expired invitation does not block a new one
+Inviting an address that has an open invitation of the same organization SHALL be refused with `HEARTH_INVITATION_DUPLICATE`. An invitation that expired SHALL NOT count as open. Revoking an expired invitation SHALL leave a newer open invitation of the same address unchanged. An invitation SHALL be deleted 90 days after its `expires_at`.
+
+#### Scenario: A new invitation after the first expired
+- **WHEN** an administrator invites an address whose earlier invitation expired
+- **THEN** the new invitation is created
+
+#### Scenario: The first invitation is still open
+- **WHEN** an administrator invites an address that has an open invitation
+- **THEN** the server refuses
+
+### Requirement: Deleting a user deletes the links mailed to the user
+Deleting a user SHALL delete the sign-in, password, verification and address-change links of that user. After the deletion only the reservation of the address (A-20) and the audit log SHALL hold the address.
+
+#### Scenario: A user with open links is deleted
+- **WHEN** a user who asked for a password link is deleted
+- **THEN** no row of the realm except the reservation holds the address
+
+### Requirement: A clock far ahead deletes nothing by age
+The server SHALL store the time of its cleanup. When the clock is more than one day ahead of that time, the cleanup and the audit prune SHALL delete nothing until the server has run for about 24 hours. Without a stored time, the newest audit event from before the start SHALL take its place. In a cluster the leader decides. Each start in such a pause SHALL log a warning that names both times.
+
+#### Scenario: A start with a clock 100 days ahead
+- **WHEN** a server starts with a clock 100 days ahead
+- **THEN** no audit event and no expired row is deleted for about 24 hours
+
+### Requirement: A pause of the cleanup ends
+The server SHALL store how long a pause has lasted, so that a restart does not begin it again. The pause SHALL end when the clock is corrected.
+
+#### Scenario: Daily restarts after a long stop
+- **WHEN** a server that was switched off for three days restarts after every 23 hours
+- **THEN** the cleanup goes on in the second run
+
+#### Scenario: The clock is corrected
+- **WHEN** the clock is corrected during the pause
+- **THEN** the next run deletes only what is expired by the right clock
