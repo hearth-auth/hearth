@@ -62,8 +62,6 @@ impl Wal {
         })
     }
 
-    // INVARIANT: the caller holds the claim of `claim_early_flush`, and a rotation by size takes
-    // the same claim, so no other segment is announced or put in place meanwhile.
     pub(crate) fn drop_records_before(
         &self,
         mark: WalMark,
@@ -92,6 +90,8 @@ impl Wal {
         segment::announce(listed, &tail.segment, first)?;
 
         {
+            // INVARIANT: the caller holds the claim of `claim_early_flush`, which a rotation by size
+            // takes too, so no other segment is announced or put in place meanwhile.
             let mut file = self.file.lock_or_refuse()?;
             self.refuse_if_fenced()?;
             let end = file.seek(SeekFrom::End(0))?;

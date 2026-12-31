@@ -140,6 +140,64 @@ fn percentile(sorted: &[Duration], per_mille: usize) -> f64 {
         .map_or(0.0, |d| millis(*d))
 }
 
+fn watch_rotations(log: &Path, start: Instant, end: Instant) -> Vec<Duration> {
+    let (mut last, mut seen) = (0, Vec::new());
+    while Instant::now() < end {
+        let len = std::fs::metadata(log).map_or(0, |m| m.len());
+        if len < last {
+            seen.push(start.elapsed());
+        }
+        last = len;
+        thread::sleep(Duration::from_micros(500));
+    }
+    seen
+}
+
+fn report(setting: &str, answers: &[Answer], rotations: &[Duration]) -> io::Result<()> {
+    let mut took: Vec<Duration> = answers
+        .iter()
+        .filter(|a| !a.refused)
+        .map(|a| a.took)
+        .collect();
+    took.sort();
+    let refused = answers.iter().filter(|a| a.refused).count();
+    let mut out = io::stdout().lock();
+    writeln!(
+        out,
+        "{setting}: refused {refused} of {}, p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms, {} log rotations, {} disk syncs",
+        answers.len(),
+        percentile(&took, 500),
+        percentile(&took, 990),
+        percentile(&took, 1000),
+        rotations.len(),
+        SYNCS.load(Ordering::Relaxed),
+    )?;
+    let mut burst: Option<(Duration, Duration, u32)> = None;
+    let mut bursts = Vec::new();
+    for a in answers.iter().filter(|a| a.refused) {
+        match &mut burst {
+            Some((_, last, n)) if a.due.saturating_sub(*last) < Duration::from_millis(500) => {
+                *last = a.due;
+                *n += 1;
+            }
+            other => bursts.extend(other.replace((a.due, a.due, 1))),
+        }
+    }
+    bursts.extend(burst);
+    for at in rotations {
+        writeln!(out, "  log rotated at {:.3} s", at.as_secs_f64())?;
+    }
+    for (from, to, n) in bursts {
+        writeln!(
+            out,
+            "  refused {n} from {:.3} s to {:.3} s",
+            from.as_secs_f64(),
+            to.as_secs_f64()
+        )?;
+    }
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let sync_delay = Duration::from_micros(env_or("FSYNC_DELAY_US", 3300));
     let disk_mb: f64 = env_or("DISK_MB_PER_S", 125.0);
@@ -201,21 +259,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         })
         .collect();
 
-    let log = dir.join("hearth.wal");
     let rotations = {
-        let end = start + Duration::from_secs(u64::from(seconds));
-        thread::spawn(move || {
-            let (mut last, mut seen) = (0, Vec::new());
-            while Instant::now() < end {
-                let len = std::fs::metadata(&log).map_or(0, |m| m.len());
-                if len < last {
-                    seen.push(start.elapsed());
-                }
-                last = len;
-                thread::sleep(Duration::from_micros(500));
-            }
-            seen
-        })
+        let (log, end) = (
+            dir.join("hearth.wal"),
+            start + Duration::from_secs(u64::from(seconds)),
+        );
+        thread::spawn(move || watch_rotations(&log, start, end))
     };
     for i in 0..rate * seconds {
         thread::sleep((start + gap * i).saturating_duration_since(Instant::now()));
@@ -229,48 +278,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut answers = std::mem::take(&mut *answers.lock().map_err(|_| "answers")?);
     answers.sort_by_key(|a| a.due);
-    let mut took: Vec<Duration> = answers
-        .iter()
-        .filter(|a| !a.refused)
-        .map(|a| a.took)
-        .collect();
-    took.sort();
-    let refused = answers.iter().filter(|a| a.refused).count();
-    let mut out = io::stdout().lock();
-    writeln!(
-        out,
-        "{rate}/s, disk {disk_mb} MB/s, sync {} ms, limit {limit}, log {wal_mib} MiB: refused {refused} of {}, \
-         p50 {:.1} ms, p99 {:.1} ms, max {:.1} ms, {} log rotations, {} disk syncs",
-        millis(sync_delay),
-        answers.len(),
-        percentile(&took, 500),
-        percentile(&took, 990),
-        percentile(&took, 1000),
-        rotations.len(),
-        SYNCS.load(Ordering::Relaxed),
-    )?;
-    let mut burst: Option<(Duration, Duration, u32)> = None;
-    let mut bursts = Vec::new();
-    for a in answers.iter().filter(|a| a.refused) {
-        match &mut burst {
-            Some((_, last, n)) if a.due.saturating_sub(*last) < Duration::from_millis(500) => {
-                *last = a.due;
-                *n += 1;
-            }
-            other => bursts.extend(other.replace((a.due, a.due, 1))),
-        }
-    }
-    bursts.extend(burst);
-    for at in rotations {
-        writeln!(out, "  log rotated at {:.3} s", at.as_secs_f64())?;
-    }
-    for (from, to, n) in bursts {
-        writeln!(
-            out,
-            "  refused {n} from {:.3} s to {:.3} s",
-            from.as_secs_f64(),
-            to.as_secs_f64()
-        )?;
-    }
+    let setting = format!(
+        "{rate}/s, disk {disk_mb} MB/s, sync {} ms, limit {limit}, log {wal_mib} MiB",
+        millis(sync_delay)
+    );
+    report(&setting, &answers, &rotations)?;
     Ok(())
 }
