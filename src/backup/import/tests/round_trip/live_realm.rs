@@ -123,5 +123,8 @@ fn a_restore_into_a_live_realm_keeps_the_saml_key_of_the_realm() {
     let empty = make_rig();
     let report = restore_with(&empty, &with_key, &opts_with_passphrase()).expect("restore");
     assert_eq!(report.saml_signing_key.created, 1);
-    assert!(saml_key(&empty, &source.realm) == saml_key(&source.rig, &source.realm));
+    assert_eq!(
+        saml_key(&empty, &source.realm),
+        saml_key(&source.rig, &source.realm)
+    );
 }
