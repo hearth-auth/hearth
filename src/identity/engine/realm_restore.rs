@@ -91,10 +91,18 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let claimed = self.claimed_restore(start);
         let result = self.modify_realm(realm_id, |realm| {
-            if self.may_claim(realm, start.run)?.archive != claimed.archive {
+            let stopped = self.may_claim(realm, start.run)?;
+            if stopped.archive != claimed.archive {
                 return Err(IdentityError::RealmRestoreLost);
             }
-            realm.begin_restore(claimed.clone());
+            realm.begin_restore(UnfinishedRestore {
+                suspended_before_archive: stopped.was_suspended(),
+                status: match realm.status() {
+                    RealmStatus::Archived => RealmStatus::Archived,
+                    _ => stopped.status,
+                },
+                ..claimed.clone()
+            });
             Ok(())
         });
         self.claim_written(start.run, result)
@@ -164,6 +172,9 @@ impl EmbeddedIdentityEngine {
             Self::holds_restore(realm, start.run)?;
             realm.set_name(request.name.clone());
             realm.set_config(request.config.clone().unwrap_or_default());
+            if let Some(created_at) = start.created_at {
+                realm.set_created_at(created_at);
+            }
             realm.begin_restore(self.claimed_restore(start));
             Ok(())
         })?

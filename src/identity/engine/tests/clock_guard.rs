@@ -1,3 +1,4 @@
+use super::expired_rows::Follower;
 use super::*;
 
 use std::time::Duration;
@@ -6,7 +7,8 @@ use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::identity::clock_guard::{ClockGuard, PAUSE};
 
 const SECOND: i64 = 1_000_000;
-const DAY: i64 = 86_400;
+const HOUR: i64 = 3_600;
+const DAY: i64 = 24 * HOUR;
 const START: i64 = 2_000_000_000;
 
 struct Host {
@@ -199,4 +201,73 @@ async fn a_corrected_clock_forgets_how_long_the_pause_was() {
     assert!(!ahead.may_delete_by_age());
     tokio::time::advance(PAUSE.saturating_sub(Duration::from_secs(1))).await;
     assert!(!ahead.may_delete_by_age(), "a whole new pause");
+}
+
+#[test]
+fn a_revocation_with_a_clock_ahead_forgets_no_other_revocation() {
+    let host = Host::new();
+    let realm = create_test_realm(&host.engine);
+    let revoke = |id: &str, exp: i64| host.engine.insert_revoked_jti_cache(&realm, id, exp);
+    let revoked = |id: &str| {
+        let key = super::super::control::revoked_jti_cache_key(&realm, id);
+        host.engine.revoked_jti_cache.contains_key(&key)
+    };
+    revoke("early", START + 900);
+
+    host.set_clock(START + 100 * DAY);
+    for n in 0..2_000 {
+        revoke(&format!("ahead-{n}"), START + 101 * DAY);
+    }
+    host.set_clock(START + 1);
+
+    assert!(revoked("early"), "the token is still valid");
+}
+
+#[test]
+fn the_cleanup_takes_expired_revocations_out_of_memory() {
+    let host = Host::new();
+    let realm = create_test_realm(&host.engine);
+    let other = create_test_realm(&host.engine);
+    let rows = [
+        (&realm, "ended", START + 900),
+        (&realm, "valid", START + DAY),
+        (&realm, "for ever", i64::MAX),
+        (&other, "ended", START + 900),
+    ];
+    for (realm, id, exp) in rows {
+        let row = (keys::encode_revoked_jti(id), exp.to_le_bytes().to_vec());
+        let stored = host.engine.storage.put_batch(realm, &[row]);
+        stored.expect("revocation");
+        host.engine.insert_revoked_jti_cache(realm, id, exp);
+    }
+
+    host.set_clock(START + 1_000);
+    host.engine.sweep_expired(&realm).expect("sweep");
+
+    let in_memory = rows.map(|(realm, id, _)| {
+        let key = super::super::control::revoked_jti_cache_key(realm, id);
+        host.engine.revoked_jti_cache.contains_key(&key)
+    });
+    assert_eq!(in_memory, [false, true, true, true]);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_node_that_becomes_the_leader_with_a_clock_ahead_already_pauses() {
+    let host = Host::new();
+    assert!(host.start().may_delete_by_age());
+    let known = host.stored_time();
+    let storage = Arc::new(Follower(Arc::clone(&host.engine.storage)));
+    let follower = ClockGuard::new(
+        storage,
+        Arc::clone(&host.engine) as Arc<dyn IdentityEngine>,
+        Arc::clone(&host.audit) as Arc<dyn AuditEngine>,
+        Arc::clone(&host.clock) as Arc<dyn Clock>,
+    );
+    assert!(follower.may_delete_by_age());
+
+    host.set_clock(START + 100 * DAY);
+    assert!(!follower.may_delete_by_age());
+    host.set_clock(START + 2 * HOUR);
+    assert!(follower.may_delete_by_age(), "the clock was corrected");
+    assert_eq!(host.stored_time(), known, "only the leader stores the time");
 }

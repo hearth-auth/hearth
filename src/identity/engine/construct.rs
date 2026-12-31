@@ -70,8 +70,7 @@ impl EmbeddedIdentityEngine {
         signing_key: Arc<SigningKey>,
     ) -> Self {
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
-        let control =
-            control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
+        let control = control::ControlPlane::new(Arc::clone(&storage), caches.clone());
         Self {
             storage,
             clock,
@@ -156,8 +155,7 @@ impl EmbeddedIdentityEngine {
     ) -> Self {
         let dummy_hash = credentials::compute_dummy_hash(&config.credential);
         let caches = control::ControlCaches::new(config.token.claims_cache_max);
-        let control =
-            control::ControlPlane::new(Arc::clone(&storage), Arc::clone(&clock), caches.clone());
+        let control = control::ControlPlane::new(Arc::clone(&storage), caches.clone());
         let mut engine = Self {
             storage,
             clock,

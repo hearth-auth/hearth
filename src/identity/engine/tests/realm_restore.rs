@@ -42,6 +42,7 @@ fn restore_of(archive: &str) -> RealmRestoreStart {
         archive: archive.to_string(),
         status: RealmStatus::Active,
         suspended_before_archive: false,
+        created_at: None,
     }
 }
 
@@ -227,4 +228,80 @@ fn an_operator_opens_a_realm_whose_restore_stopped() {
         .expect("open");
 
     assert_eq!(status(&one, &realm), RealmStatus::Active);
+}
+
+fn stopped_restore(node: &EmbeddedIdentityEngine, status: RealmStatus) -> RealmId {
+    let restore = RealmRestoreStart {
+        status,
+        ..restore_of("a")
+    };
+    let realm = begin(node, &restore);
+    node.stop_realm_restore(&realm, restore.run).expect("stop");
+    realm
+}
+
+fn finish_with_the_same_archive(
+    node: &EmbeddedIdentityEngine,
+    realm: &RealmId,
+    from_backup: RealmStatus,
+) {
+    let again = RealmRestoreStart {
+        status: from_backup,
+        ..restore_of("a")
+    };
+    node.continue_realm_restore(realm, &again)
+        .expect("continue");
+    node.finish_realm_restore(realm, again.run).expect("finish");
+}
+
+fn back_in_the_file(node: &EmbeddedIdentityEngine, realm: &RealmId) -> RealmStatus {
+    let back = UpdateRealmRequest {
+        status: Some(RealmStatus::Active),
+        only_from_status: Some(RealmStatus::Archived),
+        ..UpdateRealmRequest::default()
+    };
+    let updated = node.update_realm(realm, &back).expect("back");
+    updated.status()
+}
+
+#[test]
+fn an_archived_realm_that_was_backed_up_suspended_does_not_open_after_a_stopped_restore() {
+    for from_backup in [RealmStatus::Suspended, RealmStatus::Active] {
+        let nodes = Nodes::new();
+        let crashed = nodes.start(1);
+        let restore = RealmRestoreStart {
+            status: from_backup,
+            ..restore_of("a")
+        };
+        let realm = begin(&crashed, &restore);
+        drop(crashed);
+        nodes.clock.advance(RESTORE_LEASE_MICROS);
+        let node = nodes.start(2);
+        archive_realm(&node, &realm);
+
+        assert_eq!(back_in_the_file(&node, &realm), from_backup);
+    }
+}
+
+#[test]
+fn a_realm_archived_after_its_restore_stopped_stays_archived_when_the_restore_is_finished() {
+    for from_backup in [RealmStatus::Suspended, RealmStatus::Active] {
+        let nodes = Nodes::new();
+        let node = nodes.start(1);
+        let realm = stopped_restore(&node, from_backup);
+        archive_realm(&node, &realm);
+
+        let interrupted = RealmRestoreStart {
+            status: from_backup,
+            ..restore_of("a")
+        };
+        node.continue_realm_restore(&realm, &interrupted)
+            .expect("continue");
+        node.stop_realm_restore(&realm, interrupted.run)
+            .expect("stop");
+        finish_with_the_same_archive(&node, &realm, from_backup);
+
+        assert_eq!(status(&node, &realm), RealmStatus::Archived);
+        assert_eq!(back_in_the_file(&node, &realm), from_backup);
+    }
 }

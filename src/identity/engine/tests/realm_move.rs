@@ -534,6 +534,7 @@ fn a_move_waits_for_a_restore_that_is_not_finished() {
             archive: "a".to_string(),
             status: RealmStatus::Active,
             suspended_before_archive: false,
+            created_at: None,
         };
         let request = CreateRealmRequest {
             name: "half".to_string(),
