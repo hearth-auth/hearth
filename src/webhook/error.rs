@@ -1,10 +1,14 @@
 use crate::core::WebhookId;
+use crate::storage::RetryClass;
 
 #[non_exhaustive]
 #[derive(Debug, thiserror::Error)]
 pub enum WebhookError {
     #[error("storage error: {reason}")]
     Storage { reason: String },
+
+    #[error("storage error: {reason}")]
+    Unavailable { class: RetryClass, reason: String },
 
     #[error("serialization error: {reason}")]
     Serialization { reason: String },
@@ -32,8 +36,10 @@ impl From<crate::storage::kek::KeyEnvelopeError> for WebhookError {
 
 impl From<crate::storage::StorageError> for WebhookError {
     fn from(e: crate::storage::StorageError) -> Self {
-        Self::Storage {
-            reason: e.to_string(),
+        let reason = e.to_string();
+        match e.retry_class() {
+            Some(class) => Self::Unavailable { class, reason },
+            None => Self::Storage { reason },
         }
     }
 }

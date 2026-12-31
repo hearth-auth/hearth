@@ -147,13 +147,12 @@ impl EmbeddedIdentityEngine {
         }
         let candidate = SamlStoredKey::generate(issuer_cn, self.clock.now())?;
         let wrapped = self.sealed_saml_key(&candidate.to_json()?)?;
-        self.storage
-            .put_if_absent(
-                &keys::system_realm_id(),
-                &keys::encode_realm_saml_key(realm_id),
-                &wrapped,
-            )
-            .map_err(Self::storage_err)?;
+        let key = keys::encode_realm_saml_key(realm_id);
+        crate::storage::WriteTrace::beside_the_change(|| {
+            self.storage
+                .put_if_absent(&keys::system_realm_id(), &key, &wrapped)
+        })
+        .map_err(Self::storage_err)?;
         self.load_saml_key(realm_id)?
             .ok_or_else(|| IdentityError::Internal {
                 reason: "the realm's SAML key is missing right after it was stored".to_string(),

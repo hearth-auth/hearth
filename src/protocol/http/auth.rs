@@ -11,6 +11,8 @@ use crate::rbac::RbacError;
 
 use super::state::AppState;
 
+mod unavailable;
+
 #[derive(Debug, Clone)]
 pub struct AdminAuth {
     pub(crate) realm_id: RealmId,
@@ -823,30 +825,9 @@ pub(crate) fn credential_unavailable_response(
 pub(crate) fn cluster_unavailable_response(
     class: crate::storage::RetryClass,
 ) -> (StatusCode, Json<serde_json::Value>) {
-    use crate::protocol::error_codes::{
-        CLUSTER_UNAVAILABLE, CLUSTER_WRITE_OUTCOME_UNKNOWN, DISK_FULL,
-    };
-    let (error, description, code) = match class {
-        crate::storage::RetryClass::OutcomeUnknown => (
-            "write_outcome_unknown",
-            "The write may or may not have been applied. Re-read before retrying.",
-            CLUSTER_WRITE_OUTCOME_UNKNOWN,
-        ),
-        crate::storage::RetryClass::DiskFull => (
-            "disk_full",
-            "The server is almost out of disk space, so nothing was written. \
-             Retry after an operator has freed space.",
-            DISK_FULL,
-        ),
-        _ => (
-            "cluster_unavailable",
-            "The server cannot serve this request right now and nothing was written. \
-             Retry shortly.",
-            CLUSTER_UNAVAILABLE,
-        ),
-    };
+    let (status, error, description, code) = unavailable::words_for(class);
     (
-        StatusCode::SERVICE_UNAVAILABLE,
+        status,
         Json(serde_json::json!({
             "error": error,
             "error_description": description,

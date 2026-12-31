@@ -6,7 +6,19 @@ pub const LIVE_SESSION_KEY_PREFIX: &[u8] = b"ses:live:";
 
 pub const COUNTED_KEY_PREFIXES: &[&[u8]] = &[USER_RECORD_KEY_PREFIX, LIVE_SESSION_KEY_PREFIX];
 
+pub const REPEAT_MARK_KEY_PREFIX: &[u8] = b"req:done:";
+
 pub const NODE_LOCAL_KEY_PREFIX: &[u8] = b"rl:";
+
+pub const REPLICATED_TRACKER_KEY_PREFIXES: &[&[u8]] = &[b"rl:client_metadata:", b"rl:prompt_none:"];
+
+#[must_use]
+pub fn is_node_local_key(key: &[u8]) -> bool {
+    key.starts_with(NODE_LOCAL_KEY_PREFIX)
+        && !REPLICATED_TRACKER_KEY_PREFIXES
+            .iter()
+            .any(|replicated| key.starts_with(replicated))
+}
 
 pub const OWED_AUDIT_KEY_PREFIX: &[u8] = b"rl:audit_owed:";
 

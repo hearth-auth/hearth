@@ -214,14 +214,8 @@ identity_facade! {
             user_id: &UserId,
             password: CleartextPassword,
         ) -> Result<bool, IdentityError>;
-        fn password_has_expired(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<bool, IdentityError>;
-        fn has_password_credential(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<bool, IdentityError>;
+        fn password_has_expired(realm: &RealmId, user: &UserId) -> Result<bool, IdentityError>;
+        fn has_password_credential(realm: &RealmId, user: &UserId) -> Result<bool, IdentityError>;
         fn check_ip_login_rate_limit(realm_id: &RealmId, ip: &str) -> Result<(), IdentityError>;
         fn change_password(
             realm_id: &RealmId,
@@ -252,6 +246,10 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<(), IdentityError>;
+        fn session_to_end(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<Session>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -465,10 +463,7 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
-        fn start_totp_replacement(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<(), IdentityError>;
+        fn start_totp_replacement(realm: &RealmId, user: &UserId) -> Result<(), IdentityError>;
         fn pending_totp_replacement(
             realm_id: &RealmId,
             user_id: &UserId,

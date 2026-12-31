@@ -3,13 +3,14 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use crate::storage::{ScanEntry, StorageDurabilityHandle, StorageError};
+use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
 struct StickyReads {
     inner: Arc<dyn StorageEngine>,
     prefixes: Mutex<Vec<Vec<u8>>>,
     seen: Mutex<HashMap<Vec<u8>, Option<Vec<u8>>>>,
     behind: Mutex<HashMap<Vec<u8>, Vec<u8>>>,
+    not_yet_applied: Mutex<Vec<Vec<u8>>>,
 }
 
 impl StickyReads {
@@ -19,6 +20,7 @@ impl StickyReads {
             prefixes: Mutex::new(Vec::new()),
             seen: Mutex::new(HashMap::new()),
             behind: Mutex::new(HashMap::new()),
+            not_yet_applied: Mutex::new(Vec::new()),
         }
     }
 
@@ -36,6 +38,10 @@ impl StickyReads {
             .insert(row.key, row.value);
     }
 
+    fn is_missing_until_the_next_conditional_write(&self, rows: &[Vec<u8>]) {
+        *self.not_yet_applied.lock().expect("not applied") = rows.to_vec();
+    }
+
     fn disarm(&self) {
         self.prefixes.lock().expect("prefixes").clear();
         self.seen.lock().expect("seen").clear();
@@ -51,6 +57,11 @@ impl StorageEngine for StickyReads {
         if let Some(old) = self.behind.lock().expect("behind").remove(key) {
             return Ok(Some(old));
         }
+        let not_yet_applied = self.not_yet_applied.lock().expect("not applied");
+        if not_yet_applied.iter().any(|row| row == key) {
+            return Ok(None);
+        }
+        drop(not_yet_applied);
         let armed = self
             .prefixes
             .lock()
@@ -113,6 +124,20 @@ impl StorageEngine for StickyReads {
         value: &[u8],
     ) -> Result<bool, StorageError> {
         self.inner.put_if_absent(realm_id, key, value)
+    }
+
+    fn write_batch_if(
+        &self,
+        realm_id: &RealmId,
+        conditions: &[Precondition],
+        puts: &[(Vec<u8>, Vec<u8>)],
+        deletes: &[Vec<u8>],
+    ) -> Result<bool, StorageError> {
+        self.is_missing_until_the_next_conditional_write(&[]);
+        let written = self.enqueue_write_batch_if(realm_id, conditions, puts, deletes)?;
+        written.map_or(Ok(false), |handle| {
+            self.await_batch_durable(handle).map(|()| true)
+        })
     }
 
     fn increment_u64(&self, realm_id: &RealmId, key: &[u8]) -> Result<u64, StorageError> {
@@ -899,4 +924,117 @@ fn a_node_that_is_behind_does_not_take_the_newest_refresh_token_for_a_stolen_one
         .get_session(&f.realm, session.id())
         .expect("read")
         .is_none());
+}
+
+struct NewSignIn {
+    f: Fixture,
+    session: SessionId,
+    client: ClientId,
+    tokens: TokenPair,
+    rows: [Vec<u8>; 2],
+}
+
+fn a_sign_in_that_this_node_has_not_applied() -> NewSignIn {
+    let f = fixture();
+    let user = make_user(&f, "new@example.com");
+    let session = f
+        .engine
+        .create_session(&f.realm, &user, &SessionContext::default())
+        .expect("session")
+        .id()
+        .clone();
+    let tokens = f
+        .engine
+        .issue_tokens(&f.realm, &user, &session)
+        .expect("tokens");
+    let prefix = keys::grant_family_scan_prefix();
+    let end = keys::prefix_end(&prefix);
+    let row = f.storage.scan(&f.realm, &prefix, &end).expect("scan");
+    let [ScanEntry { key, value }] = <[_; 1]>::try_from(row).expect("one family");
+    let client = ClientId::generate();
+    let mut family: StoredGrantFamily = serde_json::from_slice(&value).expect("family");
+    family.client_id = Some(client.clone());
+    let family = serde_json::to_vec(&family).expect("family");
+    f.storage.put(&f.realm, &key, &family).expect("put");
+    let rows = [key, keys::encode_session_id(&session)];
+    NewSignIn {
+        f,
+        session,
+        client,
+        tokens,
+        rows,
+    }
+}
+
+#[test]
+fn a_token_revoked_on_a_node_that_is_behind_is_revoked() {
+    for (refresh, rows_applied) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+        let new = a_sign_in_that_this_node_has_not_applied();
+        let (engine, realm) = (&new.f.engine, &new.f.realm);
+        let token = if refresh {
+            new.tokens.refresh_token()
+        } else {
+            new.tokens.access_token()
+        };
+        let request = crate::identity::oidc::TokenRevocationRequest {
+            token: token.to_string(),
+            token_type_hint: None,
+            revoking_client_id: Some(new.client.clone()),
+        };
+        let storage = &new.f.storage;
+        storage.is_missing_until_the_next_conditional_write(&new.rows[rows_applied..]);
+
+        engine.revoke_token(realm, &request).expect("revoked");
+
+        storage.is_missing_until_the_next_conditional_write(&[]);
+        let session = engine.get_session(realm, &new.session).expect("read");
+        assert!(session.is_none(), "{refresh} {rows_applied}: {session:?}");
+        let refreshed = engine.refresh_tokens(realm, new.tokens.refresh_token(), None, None);
+        assert!(refreshed.is_err(), "{refresh} {rows_applied}");
+    }
+}
+
+#[test]
+fn a_session_ended_on_a_node_that_is_behind_has_ended() {
+    let new = a_sign_in_that_this_node_has_not_applied();
+    let (engine, realm) = (&new.f.engine, &new.f.realm);
+    let storage = &new.f.storage;
+    storage.is_missing_until_the_next_conditional_write(&new.rows[1..]);
+    let owned = engine.session_to_end(realm, &new.session).expect("read");
+    assert!(
+        owned.is_some(),
+        "an administrator is checked against its owner"
+    );
+    storage.is_missing_until_the_next_conditional_write(&new.rows[1..]);
+    engine
+        .revoke_session(realm, &new.session)
+        .expect("the session exists on the leader");
+    let session = engine.get_session(realm, &new.session).expect("read");
+    assert!(session.is_none());
+}
+
+#[test]
+fn a_new_refresh_token_is_good_on_a_node_that_is_behind() {
+    let f = fixture();
+    let user = make_user(&f, "quick@example.com");
+    let session = f
+        .engine
+        .create_session(&f.realm, &user, &SessionContext::default())
+        .expect("session");
+    let issued = f.engine.issue_tokens(&f.realm, &user, session.id());
+    let mut tokens = issued.expect("tokens");
+    let prefix = keys::grant_family_scan_prefix();
+    let end = keys::prefix_end(&prefix);
+    let families = f.storage.scan(&f.realm, &prefix, &end).expect("scan");
+    for row in [
+        keys::encode_session_id(session.id()),
+        families[0].key.clone(),
+    ] {
+        f.storage
+            .is_missing_until_the_next_conditional_write(&[row]);
+        let refreshed = f
+            .engine
+            .refresh_tokens(&f.realm, tokens.refresh_token(), None, None);
+        tokens = refreshed.expect("the token was issued a moment ago");
+    }
 }

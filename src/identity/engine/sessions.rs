@@ -65,6 +65,15 @@ impl EmbeddedIdentityEngine {
             .map(|(session, _)| session))
     }
 
+    pub(super) fn session_or_agreed_absence(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        self.row_or_agreed_absence(realm_id, keys::encode_session_id(session_id))?;
+        self.load_session_raw(realm_id, session_id)
+    }
+
     pub(super) fn load_session_row(
         &self,
         realm_id: &RealmId,
@@ -1224,6 +1233,14 @@ impl SessionEngine for EmbeddedIdentityEngine {
         Ok(self
             .get_session_arc(realm_id, session_id)?
             .map(|arc| (*arc).clone()))
+    }
+
+    fn session_to_end(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        self.session_or_agreed_absence(realm_id, session_id)
     }
 
     fn require_new_sign_in(

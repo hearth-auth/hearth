@@ -261,7 +261,28 @@ Unavailable`** with a `Retry-After` header (2 s) and one of two stable codes
 | `error_code` | When | What to do |
 |---|---|---|
 | `HEARTH_CLUSTER_UNAVAILABLE` | No leader reachable within the bound, a limit of writes at once is reached, or this node's reads fenced by replication lag. Nothing was written. | Retry after `Retry-After`. |
-| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, the write committed but this node has not applied it yet, or the request had made a write before the node lost the cluster. If the write does take effect, it does so before any write you send after this answer. | Re-read, then retry only if the write is absent. |
+| `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | The leader died or the connection dropped mid-call, a commit wait expired, the write committed but this node has not applied it yet, or the request had made a write before the node lost the cluster. If the write does take effect, it does so before any write you send after this answer. | Send the same request again with the same [`Idempotency-Key`](#repeat-a-request-safely). Without a key: re-read, then retry only if the write is absent. |
+
+#### Repeat a request safely
+
+A `PUT` or a `DELETE` can simply be sent again: the result is the same. For a `POST` or a `PATCH` to
+`/admin/` or SCIM, send an `Idempotency-Key` header. Use a new random value, such as a UUID, for each change, and the same value when you repeat
+the request after an unknown outcome, a `504` or a lost connection. Any node may get the repeat.
+
+| Answer to the repeat | Meaning |
+|---|---|
+| `409` with `HEARTH_REQUEST_REPEATED` | The first request made its change, or at least the first step of it. This one changed nothing. Read the current state. If a part is missing, for example sessions that a suspended realm should no longer have, send the request with a new key. Do the same when the first request ended with an error after its first step: a SCIM group that could not be filled is removed again, and a password email that could not be sent (`502`) was not sent. A client secret that was in the lost answer is not shown again: make a new one. |
+| Another refusal, such as `409` for a user that exists or `404` for one that is deleted | The state already holds the change, or another client changed it. This request changed nothing. |
+| A success | The first request had changed nothing, and this one made the change. Or there was nothing left to change: giving a role that the user already has answers `201`, and a `PATCH` with the values that are already stored answers `200`. `/admin/users/bulk` answers `200` with one result for each user: read them. |
+| `503` | As above. Repeat it again. |
+
+A key is one value of 1 to 255 visible ASCII characters; another value answers `400`. It belongs to
+one method, path and `X-Realm-ID`, not to the caller or the content, so two programs that send the
+same simple key, such as `1`, block each other. Hearth remembers it for 24 hours after the change. Without
+the header nothing changes. The header also works on a server with one node.
+
+Four kinds of requests do not take the header and answer `400` to it: `/admin/users/import`,
+`/admin/realms/{id}/move-users`, `/admin/backup/restore` and `/admin/cluster/`. Read the state before you repeat one of them.
 
 **Many writes at once.** Each node runs at most 256 write requests to `/admin/` and `/ui/` and 512
 identity calls at the same time, and 1,024 more of each wait. The leader has at most 200 writes in
@@ -378,12 +399,21 @@ so that no message a node builds exceeds what its peers accept (`src/cluster/wir
 |---|---|---|
 | Peer gRPC message (server and client, both directions) | 16 MiB | Hard ceiling on any peer message. |
 | One replicated write | 4 MiB (estimated before proposing) | A larger write is refused up front, on the leader or a follower, instead of stalling replication. |
-| One `AppendEntries` batch | 2 MiB, less on a slow link | openraft batches up to 300 entries; a batch over the limit is cut and the rest sent next (openraft's partial success). When a follower does not answer in time, the next batch to it is half as large (at least 64 KiB); each answer adds 64 KiB again. An entry over the limit travels alone. |
+| One `AppendEntries` batch | 2 MiB, less on a slow link | openraft batches up to 300 entries; a batch over the limit is cut and the rest sent next (openraft's partial success). When a follower does not answer in time, the next batch to it is half as large (at least 64 KiB); each answer adds 64 KiB again. An entry over the limit travels alone, or in pieces if the link is too slow for it. |
 | Snapshot chunk | 4 MiB | A snapshot of any size is sent in chunks. |
 | One write of the user-search index | 256 KiB | A merge after an import or a restore is sent in several writes. |
 
-Each send to a follower must be answered within 250 ms. An entry that needs longer is sent again and
-again, and nothing after it is copied. Plan the links between nodes for your largest single write.
+Each send to a follower must be answered within 250 ms. An entry that needs longer, such as a write
+of 4 MiB on a link below about 150 Mbit/s, is sent in pieces, each with a heartbeat of the leader.
+After the first piece that does not arrive in time, the pieces are 64 KiB and grow only while they
+arrive quickly.
+The follower puts it together before it writes it to its log, so a large write on a slow link takes
+longer but does not stop the copy or cost the leader its place. The smallest piece is 64 KiB, so each
+link needs at least 3 Mbit/s. Measured with a write of 4 MiB in a three-node cluster on one machine
+with 4 cores: at 5, 10 and 20 Mbit/s no node refused a read, and the leader waited at most 0.65 s for the
+answer of a majority. At 5 Mbit/s the write takes longer than `cluster.write_timeout_ms` and answers
+`503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. A follower that cannot be reached is
+tried again after a pause of 50 ms, which grows to 500 ms.
 
 Measured with three nodes, 60,000 users and 1 ms delay: at 60 Mbit/s a follower that was away for
 40 s under writes was ready again after 19 s, at 100 Mbit/s after 9 s and at 1000 Mbit/s after 3 s.
@@ -425,11 +455,26 @@ This lock is process-scoped and cannot be shared across nodes. Each node in a cl
 
 **In Kubernetes:** Use `accessMode: ReadWriteOnce` and a separate PVC per pod. A `ReadWriteMany` mount shared between pods will trigger the lock and prevent startup.
 
-### P-1 — Replicated write throughput is low
+### P-1 — The write rate depends on the disk
 
-Every Raft entry a node applies is synced to disk on its own; applies are not batched into one sync. On the development machine used for the 2026-09-30 measurement this capped cluster writes at about **27 writes per second**. Logins, token issuance and admin changes are all writes, so a cluster handles far less write traffic than a single node.
+A write is answered after a majority of nodes has it in the log on disk and the node that answers
+has applied it. A node syncs its disk once for all entries that it applies together, so many
+writes at the same time share the syncs. Up to 6.0.0 each entry had its own sync.
 
-**Consequence:** size cluster evaluations for low write rates. A single node does not have this limit.
+Measured on 2026-12-31: three nodes, the load program and all disks on one machine with 4 cores.
+Each request creates a group, with its audit event, on one of the three nodes in turn.
+
+| Requests at the same time | Fast disk, 6.0.0 | Fast disk, now | Sync takes 10 ms longer, 6.0.0 | Sync takes 10 ms longer, now |
+|---|---|---|---|---|
+| 1 | 112 per second | 109 per second | 11 per second | 11 per second |
+| 16 | 449 per second | 455 per second | 36 per second | 49 per second |
+| 64 | 541 per second | 589 per second | 45 per second | 73 per second |
+
+One node with 6.0.0 on the same fast disk: 400, 862 and 853 per second.
+
+**Consequence:** a cluster takes fewer writes than one node, and a slow disk sync limits it most.
+Logins, token issuance and admin changes are all writes. Use local SSDs or volumes with a sync time
+of about 1 ms or less, and measure your own load.
 
 ### ~~P-2 — Raft snapshots are kept in memory only~~ (fixed)
 
@@ -456,11 +501,12 @@ The Wave 5 roadmap items covering clustering are:
 - **HEA-2177 (W5-1)** — RBAC/claims cache invalidation on followers (C-5; partially addressed — RBAC, audit, revoked-token and control-epoch rows are now forwarded, see C-5)
 - ~~**HEA-2178 (W5-2)** — Online membership changes via `add_learner` / `change_membership` (C-6)~~ — done (`cluster-membership-changes`)
 - ~~**HEA-2173 (W3-3)** — Follower-write 307 redirect to leader instead of HTTP 500 (H-3)~~ — superseded: followers forward writes to the leader inside the cluster (H-3, fixed)
-- **P-1** — Batch the disk sync per applied batch of Raft entries (group commit on apply)
+- ~~**P-1** — Batch the disk sync per applied batch of Raft entries (group commit on apply)~~ — done: one disk sync for all entries that are applied together
 - ~~**P-2** — Persist Raft snapshots to disk~~ — done (`cluster-file-snapshots`)
 
-Hearth ships **no supported multi-node path** until these items and the open items in
-[CONSISTENCY.md](../dev/CONSISTENCY.md) (G3–G9) are done.
+The open items of [CONSISTENCY.md](../dev/CONSISTENCY.md) (G1 to G9) are done too. What is left: the check of
+every cached type (C-5), and a cluster has not been part of an external penetration test. Hearth ships
+**no supported multi-node path** until its label changes.
 
 Until then, the production deployment model is a single node with external backups and a tested restore ([Disaster Recovery Guide](./disaster-recovery.md#supported-deployment-shape)). If your reliability requirements exceed what a single node provides, contact us to understand the timeline.
 
@@ -478,7 +524,7 @@ If you are evaluating cluster behaviour for integration work or contributing to 
 
 Before enabling cluster mode in a test environment:
 
-1. **NTP on every node.** Timestamps inside records come from the node that handled the request, and expiry checks use each node's clock (60 s tolerance). Each Raft log entry carries a `leader_timestamp`, but records are not yet stamped from it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G8). Clocks must be NTP-synchronized.
+1. **NTP on every node.** Every node stores the same time for a record: the time of the node that handled the request ([CONSISTENCY.md](../dev/CONSISTENCY.md) C3). Records from two nodes can thus be out of order by the offset between their clocks, and expiry checks use each node's clock (60 s tolerance). Clocks must be NTP-synchronized.
 
 2. **Mutual TLS certificates.** All inter-node gRPC connections (the internal Raft peer transport, `cluster.peer_address`; Hearth has no public gRPC API) are mTLS — plaintext is unconditionally rejected. You need:
    - A CA certificate shared by all nodes
@@ -583,6 +629,10 @@ server:
   tls_key_path:  "/etc/hearth/certs/https-node1.key"
 
 security:
+  # The names clients may use for a node. Without this list a node answers only the
+  # host of `oidc.issuer`, and refuses the commands below, which call one node by its
+  # address. Keep the list the same on every node.
+  allowed_hosts: ["auth.example.com", "10.0.0.1", "10.0.0.2", "10.0.0.3"]
   # REQUIRED in production, and IDENTICAL on every node — see Prerequisites §5.
   # Prefer the HEARTH_KEK environment variable to putting it in YAML.
   key_encryption_key: "<64 lowercase hex chars, generated once for the cluster>"
@@ -767,8 +817,11 @@ password that was stored with one. Restart the nodes shortly after each other.
 `00000000-0000-0000-0000-000000000000`) that carries `hearth.admin`, sent with that UUID as
 `X-Realm-ID`.
 
-**On a running cluster, mint it in the admin console** of any node: sign in at
-`/ui/admin/login` with an operator-console account holding `realm.admin`, open **API Tokens**
+**On a running cluster, mint it in the admin console**, at the public address: the host of
+`oidc.issuer`, for example `https://auth.example.com/ui/admin/login`. The console refuses a sign-in
+at the address of one node (`https://10.0.0.1:8420`), because the page belongs to another site
+there. It does not matter which node answers. Sign in with an operator-console account holding
+`realm.admin`, open **API Tokens**
 (`/ui/admin/api-tokens`), pick a lifetime (1 to 60 minutes, default 15) and confirm with your
 password and your second factor (see the [realm admin API](./admin-api.md#realms)). The token's
 session and its audit record are ordinary writes, proposed through Raft: once they commit, the
@@ -832,7 +885,7 @@ Bootstrapping initializes the cluster's initial membership and generates its clu
 > lowest-ID node initialises the cluster itself ([G-1](#g-1--a-cold-cluster-could-not-be-bootstrapped-fixed)).
 
 ```bash
-curl -s -X POST http://10.0.0.1:8420/admin/cluster/bootstrap \
+curl -s --cacert /etc/hearth/certs/https-ca.crt -X POST https://10.0.0.1:8420/admin/cluster/bootstrap \
   -H "Authorization: Bearer <system-admin-token>" \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 ```
@@ -879,6 +932,11 @@ rather than being retried — re-read before retrying it.
 
 A majority (quorum) of nodes must be reachable for writes to succeed.
 
+**When the leader fails**, the others elect a new one after 4.5 to 6 s. Until then writes wait, and
+reads are refused once `cluster.read_lag_threshold_ms` has passed. **A node that was cut off, frozen
+or restarted comes back without an election**: a node starts one only after a majority of the voters
+has answered that it has no leader either, so the leader stays and nobody notices.
+
 **If a node fails permanently:** replace it by a new node ID ([Replace a dead voter](#replace-a-dead-voter)). Removing it from `peers` does not remove it from the cluster. Never start a node under the failed node's ID on an empty data directory: it has forgotten its Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
 
 A membership change needs a leader and a quorum. A cluster that has lost its quorum cannot change its membership: recover from a backup. Run one node from it, or rebuild the whole cluster from it with the [upgrading guide's rebuild procedure](./upgrading.md#cluster-purged-log-upgrade).
@@ -890,12 +948,24 @@ A membership change needs a leader and a quorum. A cluster that has lost its quo
 Needs a system-realm token — see [System-realm tokens](#system-realm-tokens).
 
 ```bash
-curl -s http://10.0.0.1:8420/admin/cluster/status \
+curl -s --cacert /etc/hearth/certs/https-ca.crt https://10.0.0.1:8420/admin/cluster/status \
   -H "Authorization: Bearer <system-admin-token>" \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 ```
 
 `role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map. `peers_drift` is `true` when this node's `cluster.peers` names other voters than its Raft membership (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)). `settings_not_ready` and `settings_differ` name the settings that differ from the other nodes (see [Settings that every node must share](#settings-that-every-node-must-share)).
+
+**Watch the cluster on `/metrics`.** Each node exports its own view, updated every 250 ms, or about every 2 s while it has no leader:
+
+| Metric | Alert when |
+|---|---|
+| `hearth_cluster_has_leader` | it is `0` on a node for more than 10 s: that node takes no writes, and soon no reads |
+| `hearth_cluster_is_leader` | its sum over all nodes is not `1` for more than 10 s |
+| `hearth_cluster_silent_voters` | it is above `0` on the leader for more than a minute: a voter is down or cut off |
+| `hearth_cluster_last_log_index` − `hearth_cluster_applied_index` | it grows: the node applies the log more slowly than it arrives. Compare `hearth_cluster_applied_index` with the leader's to see how far a follower is behind |
+| `hearth_cluster_term` | it rises often: each new term is an election |
+
+`hearth_cluster_voters` is the number of voters in the membership the node knows.
 
 **Alert on `hearth_control_epoch_bumps_owed` staying above 0.** A control — a token or session
 revocation, a DPoP key block, a realm status change, a user deletion — is applied on the node that
@@ -996,9 +1066,8 @@ change, update `cluster.peers` on every node to name the other voters (see
    [Prerequisites](#prerequisites)). With another key-encryption key,
    `promote` is refused with `kek_mismatch`. Start it. It logs the `add` command that adds it.
 3. Add it, and promote it once it has caught up. Do this at a low write rate:
-   a learner applies about 27 log entries per second
-   ([P-1](#p-1--replicated-write-throughput-is-low)), so under more writes it
-   falls behind, and `promote` waits.
+   under more writes than its disk takes ([P-1](#p-1--the-write-rate-depends-on-the-disk)) a
+   learner falls behind, and `promote` waits.
 
    ```bash
    export SYSTEM_TOKEN=...   # a system-realm hearth.admin token
@@ -1075,43 +1144,48 @@ with `"cluster": "removed"`, also after a restart. Stop it, and update
 `cluster.peers` on the other nodes. Its node ID is retired for the life of the
 cluster.
 
+To cut off a node that you no longer trust, stop its process or its network
+first. The removal alone leaves a short window: the removed node gets no more
+revocations, but it answers until its last contact is
+`cluster.read_lag_threshold_ms` old (1.25 s by default).
+
 ---
 
 ### Graceful Shutdown
 
-Before shutting down the leader node, step it down so the cluster elects a
-replacement while the old leader is still reachable:
+Stop a node with `SIGTERM`, as `systemctl stop hearth` does. **A leader hands over first**: it asks a
+follower that holds the whole log to take over, and keeps serving and answering its peers until
+that follower leads. Reads go on. Writes, sign-ins included, wait for the new leader and are sent
+to it, in general for less than a second. A probe of `/readyz` in that moment can answer `503` with
+`no_leader`. Then the node drains its requests and stops.
+
+The hand-over takes at most 5 s, and at most half of `operational.shutdown_timeout_secs`. When no
+follower takes over in that time, for example because the other voters are down, the node logs
+`this node stops as the leader` at `WARN` and stops. The others then elect a leader 4.5 to 6 s after
+they last heard from it.
+
+To move the leadership without stopping the node, call:
 
 ```bash
-# Step this node down before stopping the process
-curl -s -X POST http://10.0.0.1:8420/admin/cluster/transfer-leadership \
+curl -s --cacert /etc/hearth/certs/https-ca.crt -X POST https://10.0.0.1:8420/admin/cluster/transfer-leadership \
   -H "Authorization: Bearer <system-admin-token>" \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 # => {"new_leader_id": 2, "exact_target": false}
-
-# Then stop the process
-systemctl stop hearth
 ```
 
-> **This is a step-down, not a targeted transfer.** openraft 0.9.25 — the
-> version Hearth pins — has no API for handing leadership to a *chosen* peer;
-> `Trigger::transfer_leader` arrived in 0.10. A request body that names a
-> `target_node_id` is therefore **refused with `422`** and nothing changes —
-> the server will not step down and then report success for a handover it did
-> not perform. Send no body (or `{}`) and read `new_leader_id` to find out
+> **This is a step-down, not a targeted transfer.** You cannot choose the new
+> leader: openraft 0.9.25, the version Hearth pins, has no API for it. A request
+> body that names a `target_node_id` is therefore **refused with `422`** and
+> nothing changes. Send no body (or `{}`) and read `new_leader_id` to find out
 > which voter won the election. Any other field in the body is refused with
 > `400`, so a misspelled target (`targetNodeId`, `target`) is never silently
 > dropped. `exact_target` is **deprecated** and always `false`; it stays in
 > the response for older clients.
 
-> **It is not instantaneous, and it is not free.** The endpoint works by
-> letting the followers' leader leases expire, so the cluster has **no leader**
-> for `leader_lease + election_timeout` — 4.5 to 6 seconds under Hearth's Raft
-> configuration. Writes during that window wait for the new leader, up to
-> `cluster.write_timeout_ms` plus 2 s. The call returns once a different node
-> has won and this node has accepted that it no longer leads, or fails after
-> 20 s. A second call meanwhile is refused with `409`. When the call fails or
-> its client goes away, the node sends heartbeats again.
+> The call returns once a different node has won and this node has accepted that
+> it no longer leads, or fails after 20 s. A second call meanwhile is refused
+> with `409`. When the call fails or its client goes away, the node stays the
+> leader and takes writes again.
 
 ---
 

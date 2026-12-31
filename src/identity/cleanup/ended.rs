@@ -15,6 +15,8 @@ const TRANSACTION_ID_KEPT_SECS: i64 = 86_400;
 
 const WEBHOOK_DELIVERY_KEPT_MICROS: i64 = 30 * DAY_MICROS;
 
+const REPEAT_MARK_KEPT_MICROS: i64 = DAY_MICROS;
+
 fn kept_long_enough(ended_at: Timestamp, now: Timestamp) -> bool {
     now.as_micros().saturating_sub(ended_at.as_micros()) >= ENDED_RECORD_KEPT_MICROS
 }
@@ -101,6 +103,27 @@ pub(super) fn sweep_webhook_deliveries(
             Ok(crate::webhook::delivery_time_micros(key)
                 .filter(|at| *at <= kept_since)
                 .map(|_| ()))
+        },
+        |key, (), batch| Ok(delete_row(key, batch)),
+    )
+}
+
+pub(super) fn sweep_repeat_marks(
+    realm_id: &RealmId,
+    storage: &dyn StorageEngine,
+    now: Timestamp,
+    max_per_type: usize,
+) -> Result<u64, StorageError> {
+    let kept_since = now.as_micros().saturating_sub(REPEAT_MARK_KEPT_MICROS);
+    sweep_prefix(
+        realm_id,
+        storage,
+        crate::core::REPEAT_MARK_KEY_PREFIX,
+        max_per_type,
+        |_, written_at| {
+            Ok(<[u8; 8]>::try_from(written_at)
+                .map_or(true, |at| i64::from_be_bytes(at) <= kept_since)
+                .then_some(()))
         },
         |key, (), batch| Ok(delete_row(key, batch)),
     )

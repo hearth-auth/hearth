@@ -6,16 +6,17 @@ use std::time::Duration;
 
 use axum::body::Body;
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::Router;
+use sha2::{Digest, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio_stream::StreamExt as _;
 
 use super::conn_guard::{LastAnswer, PerIpLimiter};
 use super::AppState;
-use crate::core::LockUnpoisoned;
+use crate::core::{LockUnpoisoned, REPEAT_MARK_KEY_PREFIX};
 use crate::protocol::client_info::{extract_client_ip, rate_limit_key, FALLBACK_PEER};
 use crate::storage::WriteTrace;
 
@@ -309,6 +310,14 @@ fn too_many_writes_response() -> Response {
         .into_response()
 }
 
+const IDEMPOTENCY_KEY: &str = "idempotency-key";
+const IDEMPOTENCY_KEY_MAX: usize = 255;
+const NOT_ONCE_ONLY: [&str; 3] = [
+    "/admin/backup/restore",
+    "/admin/cluster/",
+    "/admin/users/import",
+];
+
 pub(crate) fn apply_request_timeout(app: Router) -> Router {
     let timeout = request_timeout();
     app.layer(axum::middleware::from_fn(
@@ -321,7 +330,11 @@ pub(crate) fn apply_request_timeout(app: Router) -> Router {
             let exempt = TIMEOUT_EXEMPT_PREFIXES
                 .iter()
                 .any(|prefix| path.starts_with(prefix));
-            let run = WriteTrace::over_request(next.run(req));
+            let repeat_mark = match repeat_mark_of(&req) {
+                Ok(mark) => mark,
+                Err(refused) => return refused,
+            };
+            let run = WriteTrace::over_repeatable_request(repeat_mark, next.run(req));
             let response = if exempt {
                 run.await
             } else if let Ok(response) = tokio::time::timeout(timeout, run).await {
@@ -342,6 +355,50 @@ pub(crate) fn apply_request_timeout(app: Router) -> Router {
             }
             response
         },
+    ))
+}
+
+fn repeat_mark_of(req: &Request) -> Result<Option<Vec<u8>>, Response> {
+    let path = req.uri().path();
+    let takes_a_key = (path.starts_with("/admin/") || path.contains("/scim/v2/"))
+        && matches!(*req.method(), Method::POST | Method::PATCH);
+    let mut keys = req.headers().get_all(IDEMPOTENCY_KEY).iter();
+    let Some(key) = keys.next().filter(|_| takes_a_key) else {
+        return Ok(None);
+    };
+    let usable = key.to_str().is_ok_and(|key| {
+        (1..=IDEMPOTENCY_KEY_MAX).contains(&key.len()) && key.bytes().all(|b| b.is_ascii_graphic())
+    });
+    let moves_users = path.starts_with("/admin/realms/") && path.ends_with("/move-users");
+    if moves_users || NOT_ONCE_ONLY.iter().any(|route| path.starts_with(route)) {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"invalid_request","error_description":"This request does not take an Idempotency-Key: Hearth cannot promise that a repeat changes nothing"}"#,
+        )
+            .into_response());
+    }
+    if !usable || keys.next().is_some() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            r#"{"error":"invalid_request","error_description":"Idempotency-Key must be one value of 1 to 255 visible ASCII characters"}"#,
+        )
+            .into_response());
+    }
+    let realm = req.headers().get("x-realm-id");
+    let mut hash = Sha256::new();
+    for part in [
+        req.method().as_str().as_bytes(),
+        path.as_bytes(),
+        realm.map_or(&[][..], axum::http::HeaderValue::as_bytes),
+        key.as_bytes(),
+    ] {
+        hash.update(part.len().to_be_bytes());
+        hash.update(part);
+    }
+    Ok(Some(
+        [REPEAT_MARK_KEY_PREFIX, hash.finalize().as_slice()].concat(),
     ))
 }
 
@@ -452,6 +509,57 @@ mod tests {
             !gb.charge(1),
             "a neighbour in the same /64 shares the cap, so an attacker cannot split across addresses"
         );
+    }
+
+    #[test]
+    fn only_a_changing_admin_request_with_one_usable_key_gets_a_mark() {
+        let mark = |method: &str, path: &str, realm: &str, keys: &[&str]| {
+            let mut req = Request::builder().method(method).uri(path);
+            for key in keys {
+                req = req.header("Idempotency-Key", *key);
+            }
+            let req = req.header("X-Realm-ID", realm).body(Body::empty());
+            repeat_mark_of(&req.expect("request")).map_err(|refused| refused.status())
+        };
+        let first = mark("POST", "/admin/users", "a", &["k"]).expect("usable");
+        assert!(first
+            .as_ref()
+            .is_some_and(|m| m.starts_with(REPEAT_MARK_KEY_PREFIX)));
+        assert_eq!(mark("POST", "/admin/users", "a", &["k"]), Ok(first.clone()));
+        for (method, path, realm, key) in [
+            ("PATCH", "/admin/users", "a", "k"),
+            ("POST", "/admin/groups", "a", "k"),
+            ("POST", "/admin/users", "b", "k"),
+            ("POST", "/admin/users", "a", "l"),
+            ("POST", "/realms/acme/scim/v2/Users", "a", "k"),
+        ] {
+            let other = mark(method, path, realm, &[key]).expect("usable");
+            assert!(other.is_some() && other != first, "{method} {path} {realm}");
+        }
+        for (method, path, keys) in [
+            ("POST", "/admin/users", &[][..]),
+            ("GET", "/admin/users", &["k"]),
+            ("PUT", "/admin/users/1", &["k"]),
+            ("DELETE", "/admin/users/1", &["k"]),
+            ("POST", "/oauth/token", &["k"]),
+        ] {
+            assert_eq!(mark(method, path, "a", keys), Ok(None), "{method} {path}");
+        }
+        for path in [
+            "/admin/users/import",
+            "/admin/backup/restore",
+            "/admin/cluster/transfer-leadership",
+            "/admin/realms/acme/move-users",
+        ] {
+            let refused = mark("POST", path, "a", &["k"]);
+            assert_eq!(refused, Err(StatusCode::BAD_REQUEST), "{path}");
+            assert_eq!(mark("POST", path, "a", &[]), Ok(None), "{path}");
+        }
+        let long = "k".repeat(IDEMPOTENCY_KEY_MAX + 1);
+        for keys in [&[""][..], &["two words"], &[&long], &["k", "k"]] {
+            let refused = mark("POST", "/admin/users", "a", keys);
+            assert_eq!(refused, Err(StatusCode::BAD_REQUEST), "{keys:?}");
+        }
     }
 
     #[tokio::test]

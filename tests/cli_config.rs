@@ -321,6 +321,10 @@ fn certificate_pem(name: &str) -> String {
 fn run_validate(config: &str) -> std::process::Output {
     let dir = tempfile::tempdir().expect("tempdir");
     let config_path = dir.path().join("hearth.yaml");
+    for name in ["peer.crt", "peer.key", "ca.crt"] {
+        std::fs::write(dir.path().join(name), "").expect("write a TLS file");
+    }
+    let config = config.replace("/etc/hearth", &dir.path().display().to_string());
     std::fs::write(&config_path, config).expect("write config");
     Command::new(hearth_bin())
         .args([
@@ -330,6 +334,18 @@ fn run_validate(config: &str) -> std::process::Output {
         ])
         .output()
         .expect("spawn hearth")
+}
+
+#[test]
+fn validate_returns_1_for_a_missing_peer_certificate() {
+    let config = config_with_peer_address("10.0.0.1:8421").replace("peer.crt", "absent.crt");
+    let output = run_validate(&config);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(1), "stderr: {stderr}");
+    assert!(
+        stderr.contains("cluster.tls_cert_path") && stderr.contains("absent.crt"),
+        "the report must name the key and the file: {stderr}"
+    );
 }
 
 #[test]

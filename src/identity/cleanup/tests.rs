@@ -1422,3 +1422,21 @@ fn a_row_that_is_renewed_between_the_read_and_the_delete_stays() {
     assert_eq!(deleted.expect("sweep"), 1);
     assert_eq!(reserved(&s, &realm), ["renewed"]);
 }
+
+#[test]
+fn a_repeat_mark_is_kept_for_a_day_and_then_deleted() {
+    let (s, _dir) = storage();
+    let realm = RealmId::generate();
+    let mark = |name: &str| [crate::core::REPEAT_MARK_KEY_PREFIX, name.as_bytes()].concat();
+    let a_day_later = fake_clock(T0 + 24 * ONE_HOUR + EXPIRY_MARGIN_MICROS);
+    s.put(&realm, &mark("old"), &T0.to_be_bytes()).expect("put");
+    s.put(&realm, &mark("new"), &(T0 + 1).to_be_bytes())
+        .expect("put");
+
+    let config = CleanupConfig::default();
+    let stats = sweep_expired(&realm, &s, &a_day_later, &config, &[]);
+    assert_eq!(stats.repeat_marks_deleted, 1);
+    assert_eq!(s.get(&realm, &mark("old")).expect("get"), None);
+    let kept = s.get(&realm, &mark("new")).expect("get");
+    assert_eq!(kept, Some((T0 + 1).to_be_bytes().to_vec()));
+}
