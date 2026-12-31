@@ -584,10 +584,7 @@ identity_facade! {
             user_id: &UserId,
             signed_in: SignedIn,
         ) -> Result<bool, IdentityError>;
-        fn dismiss_passkey_prompt(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<(), IdentityError>;
+        fn dismiss_passkey_prompt(realm: &RealmId, user: &UserId) -> Result<(), IdentityError>;
         fn revoke_webauthn_credential(
             realm_id: &RealmId,
             user_id: &UserId,
