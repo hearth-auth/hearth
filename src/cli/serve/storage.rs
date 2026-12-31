@@ -80,13 +80,10 @@ pub(super) async fn open_storage(
                 let handle =
                     spawn_peer_server(cluster_cfg, Arc::clone(&engine), shutdown.clone()).await?;
                 raft_server = Some(handle);
-                warn!(
+                info!(
                     node_id = cluster_cfg.node_id,
                     peer_address = %cluster_cfg.peer_address,
-                    "EXPERIMENTAL: Raft cluster mode active. Multi-node clustering is NOT \
-                     production-supported: docs/dev/CONSISTENCY.md lists what does not hold \
-                     yet. The supported production topology is single-node: omit the \
-                     `cluster:` section. See docs/guides/clustering.md."
+                    "Raft cluster mode active"
                 );
                 engine
             }

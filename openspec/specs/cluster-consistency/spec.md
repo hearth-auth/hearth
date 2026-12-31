@@ -1,7 +1,7 @@
 # cluster-consistency Specification
 
 ## Purpose
-What a client of a multi-node Hearth cluster may rely on for writes, reads, revocations and clocks. Cluster mode is experimental; `docs/dev/CONSISTENCY.md` keeps the target model and the open items.
+What a client of a multi-node Hearth cluster may rely on for writes, reads, revocations and clocks. `docs/dev/CONSISTENCY.md` keeps the model and the evidence.
 ## Requirements
 ### Requirement: Scope and terms
 This capability SHALL apply in cluster mode only. Cluster mode is on when `hearth.yaml` has a `cluster:` section. Single-node mode has one copy of the data, and every read there sees every acknowledged write.

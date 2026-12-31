@@ -49,7 +49,7 @@ The server SHALL NOT open a gRPC listener for clients. The Raft peer listener (`
 - **THEN** the only listening TCP port is the HTTP port
 
 #### Scenario: Cluster peers still replicate
-- **WHEN** a three-node experimental cluster starts
+- **WHEN** a three-node cluster starts
 - **THEN** the nodes elect a leader and replicate a write over the peer transport
 
 ### Requirement: Removed configuration keys stop startup with a named error

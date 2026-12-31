@@ -75,7 +75,7 @@ fn catch_all_and_overly_broad_trusted_proxies_are_refused() {
 
 fn peer_address_issues(addr: &str) -> Vec<ValidationIssue> {
     let yaml = format!(
-        "cluster:\n  node_id: 1\n  experimental_opt_in: true\n  \
+        "cluster:\n  node_id: 1\n  \
          peer_address: \"{addr}\"\n  peers:\n    \
          - id: 2\n      address: \"hearth-2.internal:8421\"\n  \
          tls_cert_path: \"/etc/hearth/peer.crt\"\n  \
@@ -92,7 +92,7 @@ fn peer_address_issues(addr: &str) -> Vec<ValidationIssue> {
 
 fn wildcard_issues(node_id: u64, extra: &str, own: &str, peer: &str) -> Vec<String> {
     let yaml = format!(
-        "cluster:\n  node_id: {node_id}\n  experimental_opt_in: true\n{extra}  \
+        "cluster:\n  node_id: {node_id}\n{extra}  \
          peer_address: \"{own}\"\n  peers:\n    \
          - id: 2\n      address: \"{peer}\"\n  \
          tls_cert_path: \"/etc/hearth/peer.crt\"\n  \
@@ -132,35 +132,16 @@ fn a_wildcard_that_would_become_a_dial_address_is_refused() {
     }
 }
 
-fn cluster_opt_in_issues(extra: &str) -> Vec<ValidationIssue> {
-    let yaml = format!(
-        "cluster:\n  node_id: 1\n{extra}  peer_address: \"10.0.0.1:8421\"\n  peers:\n    \
-         - id: 2\n      address: \"hearth-2.internal:8421\"\n  \
-         tls_cert_path: \"/etc/hearth/peer.crt\"\n  \
-         tls_key_path: \"/etc/hearth/peer.key\"\n  \
-         tls_ca_cert_path: \"/etc/hearth/ca.crt\"\n"
-    );
-    let config = Config::from_yaml_str_unchecked(&yaml).expect("parses");
-    config
-        .validate_all()
-        .into_iter()
-        .filter(|i| i.field == "cluster.experimental_opt_in")
-        .collect()
-}
-
 #[test]
-fn a_cluster_without_the_experimental_opt_in_is_refused() {
-    for extra in ["", "  experimental_opt_in: false\n"] {
-        let issues = cluster_opt_in_issues(extra);
-        assert_eq!(issues.len(), 1, "{extra:?} must be refused: {issues:?}");
-        let reason = &issues[0].reason;
-        assert!(
-            reason.contains("experimental") && reason.contains("docs/guides/clustering.md"),
-            "the reason says why and where to read: {reason}"
-        );
+fn a_cluster_needs_no_opt_in_and_an_old_file_with_it_still_starts() {
+    for old_key in [
+        "",
+        "  experimental_opt_in: true\n",
+        "  experimental_opt_in: false\n",
+    ] {
+        let issues = wildcard_issues(1, old_key, "10.0.0.1:8421", "10.0.0.2:8421");
+        assert!(issues.is_empty(), "{old_key:?}: {issues:?}");
     }
-    let issues = cluster_opt_in_issues("  experimental_opt_in: true\n");
-    assert!(issues.is_empty(), "the opt-in is accepted: {issues:?}");
 }
 
 #[test]

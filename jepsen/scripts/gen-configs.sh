@@ -109,7 +109,6 @@ EOF
 cluster_block() {
   echo "cluster:"
   echo "  node_id: ${1#n}"
-  echo "  experimental_opt_in: true"
   echo "  peer_address: \"$(peer_addr "$1")\""
   if [ "$2" = voter ]; then
     echo "  peers:"

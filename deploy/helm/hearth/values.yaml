@@ -302,11 +302,8 @@ podDisruptionBudget:
 # Hearth uses an embedded storage engine with an exclusive data_dir lock:
 # only one replica may be running at a time.
 #
-# IMPORTANT — Multi-node clustering is EXPERIMENTAL and NOT production-supported
-# in Hearth 1.x. Known defects include follower RBAC cache staleness (C-5).
-# Writes to follower nodes are forwarded to the leader (H-3 is fixed), and
-# membership changes online (C-6 is fixed). The supported production
-# topology is replicaCount=1 with a ReadWriteOnce PVC.
+# This chart does not deploy a cluster, which needs one volume for each node:
+# see docs/guides/clustering.md. Keep replicaCount=1 with a ReadWriteOnce PVC.
 #
 # Rollouts use strategy.type=Recreate (set in deployment.yaml): the old pod
 # stops before the new one starts, so every upgrade or config change has a

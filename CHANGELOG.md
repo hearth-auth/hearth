@@ -166,6 +166,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - TypeScript SDK: in introspection mode, the claims that a route gets hold the live roles, permissions and groups. In all three SDKs they hold no organization groups in that mode. (#1257)
 - TypeScript SDK: the message of a failed request names the reason, and `cause` holds the original error. (#1257)
 - Python SDK: `HearthError` is a `HearthSdkError`. A realm name with characters that Hearth does not allow raises `ConfigurationError`. (#1257)
+- **Cluster mode is supported.** It was experimental. Read [the limits of a cluster](docs/guides/clustering.md#limits-of-a-cluster) first. A `cluster:` section no longer needs `experimental_opt_in: true`, and a file that still has the key starts as before. (#650)
 - **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
 - **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.

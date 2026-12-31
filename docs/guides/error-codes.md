@@ -74,7 +74,7 @@ For an internal server error, `error_code` is `null` — internal detail is neve
 
 ### Cluster Availability
 
-Cluster mode only (experimental). Each answers `503 Service Unavailable` with a `Retry-After`
+Cluster mode only. Each answers `503 Service Unavailable` with a `Retry-After`
 header. See the
 [clustering guide](./clustering.md#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed).
 
@@ -98,7 +98,7 @@ header. See the
 
 ### Cluster Membership
 
-The `/admin/cluster/members` routes (cluster mode only, experimental) answer `409 Conflict` with
+The `/admin/cluster/members` routes (cluster mode only) answer `409 Conflict` with
 one of these codes when the leader refuses a change. A refused change changes nothing. A call
 whose target state already holds is not refused: it answers success.
 
