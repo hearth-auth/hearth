@@ -540,6 +540,12 @@ impl Session {
         self.user_agent_raw.as_deref()
     }
 
+    #[must_use]
+    pub fn is_of_a_token_made_on_the_server(&self) -> bool {
+        let made_by = crate::identity::OperatorTokenIssuer::HostCli.issued_via();
+        self.origin == SessionOrigin::OperatorToken && self.user_agent_raw() == Some(made_by)
+    }
+
     pub fn device_label(&self) -> Option<&str> {
         self.device_label.as_deref()
     }

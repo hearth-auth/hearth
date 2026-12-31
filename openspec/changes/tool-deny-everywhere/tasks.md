@@ -6,4 +6,4 @@
 - [x] 1.4 Leave denies out of the permission limit of a token.
 - [x] 1.5 Decide a tool call from the token and the current permissions.
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] 1.6 Compare the requirements with the code again: what a token exchange carries, what leaving an organization ends, and what the token of a third-party application may leave out

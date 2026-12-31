@@ -42,8 +42,10 @@ curl -X POST http://127.0.0.1:8420/admin/bootstrap
 # → { "realm_id": "…", "access_token": "…" }
 ```
 
-`--dev` starts Hearth with in-memory storage and a built-in mailcatcher at
-`http://127.0.0.1:8420/dev/mail`.
+`make dev` builds Hearth and keeps its data in `./data/dev`; captured email is at
+`http://127.0.0.1:8420/dev/mail`. Without the repository and a Rust toolchain, start the published
+program as in [Getting Started](../getting-started.mdx#1-run-hearth): its `hearth.yaml` also registers the
+client, and you can skip the next section.
 
 ## Register an OAuth client
 
@@ -51,15 +53,36 @@ curl -X POST http://127.0.0.1:8420/admin/bootstrap
 export REALM_ID=<realm_id>
 export TOKEN=<access_token>
 
-curl -X POST "http://127.0.0.1:8420/admin/realms/$REALM_ID/clients" \
+curl -X POST "http://127.0.0.1:8420/clients" \
   -H "Authorization: Bearer $TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
   -H "Content-Type: application/json" \
   -d '{
     "client_name": "my-app",
-    "redirect_uris": ["http://localhost:3000/callback"]
+    "redirect_uris": ["http://localhost:3000/callback"],
+    "trust_level": "first_party"
   }'
 # → { "client_id": "…" }
 ```
+
+`first_party` is for your own apps: there is no consent page, and the tokens carry the user's roles and permissions.
+A token of a third-party client, the default, does not carry them, so the RBAC checks below would all say no.
+
+**A browser app also needs `cors_origins`**, the origins of its pages. Without them the browser blocks the token
+request after the login, with `TypeError: Failed to fetch`. `POST /clients` does not take the field, and
+neither do the types of the SDK's `AdminClient`:
+
+```bash
+curl -X PATCH "http://127.0.0.1:8420/admin/applications/<client_id>" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"cors_origins": ["http://localhost:3000"]}'
+```
+
+In production, declare the client in `hearth.yaml` (see
+[Browser SPA Token Handling](../browser-spa-tokens.md#allow-the-origin-of-your-app)), or use the same calls with a
+[token for the realm](../api-reference.md#get-an-admin-token-for-a-realm).
 
 ## Initialize the client
 
@@ -643,7 +666,7 @@ client.
 ### Admin API
 
 `AdminClient` wraps the `/admin/*` endpoints. Use a bearer token that carries the
-`hearth.admin` permission.
+`hearth.admin` permission, see [Get an admin token for a realm](../api-reference.md#get-an-admin-token-for-a-realm).
 
 ```typescript
 import { AdminClient } from "@hearth-auth/sdk";

@@ -60,3 +60,31 @@ A leader SHALL copy a log entry of the largest allowed size to a follower over a
 - **WHEN** a client writes almost 4 MiB and the links to the followers carry a fraction of it per heartbeat
 - **THEN** every node has the write
 - **AND** the term does not change
+
+### Requirement: Pages of users from different nodes
+A client that reads the user list by position SHALL get every user when no user is removed during the read, also when different nodes answer the pages. A user MAY come twice when users were removed before.
+
+#### Scenario: The pages come from two nodes
+- **WHEN** node B served a page of users, node A then created users, and a client reads the first page from node A and the next one from node B
+- **THEN** no user is missing and none is listed twice
+
+## MODIFIED Requirements
+
+### Requirement: V1 Revocations reach every node in contact
+After a revocation of a session, a token (JTI) or a permission is acknowledged, every node in contact SHALL reject the revoked item. It SHALL do so within the replication delay plus `400 ms` (the `200 ms` reload spacing plus the `200 ms` epoch sync interval) plus the time that the node needs to read its control rows again. Access tokens issued before the revocation stay valid until they expire, as the `rbac-token-claims` capability states.
+
+#### Scenario: A session revoked on the leader
+- **WHEN** an operator revokes a session on the leader and the revocation is acknowledged
+- **THEN** each follower in contact rejects the session within the replication delay plus `400 ms` plus the time of one reload
+
+### Requirement: V3 An owed revocation epoch bump is never forgotten
+A revocation that cannot bump the control epoch at once SHALL be retried until the bump succeeds, also when the node is told that it is not the leader. A node that applies the end of a session, a change of a realm record or a change of a blocked DPoP key, and sees no bump after it, SHALL start to reload its control caches by itself within `2 s`.
+
+#### Scenario: The bump fails during a leader change
+- **WHEN** a session revocation commits but the epoch bump that follows it fails
+- **THEN** the node retries the bump with backoff
+- **AND** if a new leader is elected first, its election bump makes every node drop its session caches
+
+#### Scenario: The node stops between the revocation and the bump
+- **WHEN** a session revocation commits and the node that made it stops before the epoch bump
+- **THEN** every other node in contact rejects the session within `2 s` plus the time of one reload after it applied the revocation

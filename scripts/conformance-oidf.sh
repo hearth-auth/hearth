@@ -77,7 +77,7 @@ info() { echo "conformance-oidf: $*"; }
 # KEK. Pure text checks, so the self-test can run them anywhere.
 check_config() {
     local compose="${CONFIG_DIR}/compose.yaml" yaml="${CONFIG_DIR}/hearth.yaml" f
-    for f in "$compose" "$yaml" "${CONFIG_DIR}/runner.Dockerfile" "${CONFIG_DIR}/render-plans.py" "${CONFIG_DIR}/check-export.py" \
+    for f in "$compose" "$yaml" "${CONFIG_DIR}/runner.Dockerfile" "${CONFIG_DIR}/requirements.txt" "${CONFIG_DIR}/render-plans.py" "${CONFIG_DIR}/check-export.py" \
              "${CONFIG_DIR}/expected-warnings.json" "${CONFIG_DIR}/expected-skips.json" \
              "${CONFIG_DIR}/plans/browser.json" "${CONFIG_DIR}/plans/overrides.json"; do
         [[ -f "$f" ]] || die "missing stack file: ${f}"

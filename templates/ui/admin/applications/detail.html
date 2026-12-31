@@ -10,7 +10,7 @@
   </div>
   <div class="flex items-center gap-2">
     {% if app.is_agent() %}
-    <span class="text-sm text-ht-content-muted">This is the login of an agent. Change it through <code class="font-mono text-xs">/v1/agents</code>.</span>
+    <span class="text-sm text-ht-content-muted">This is the login of an agent. {% if agent_pages %}<a href="/ui/admin/realms/{{ realm_name }}/agents/{{ app.client_id().as_uuid() }}" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">Open the agent</a>{% else %}Change it through <code class="font-mono text-xs">/v1/agents</code>.{% endif %}</span>
     {% else if app.is_yaml_managed() %}
     <span title="Defined in hearth.yaml — edit the configuration file to change this."
           class="inline-flex cursor-not-allowed items-center gap-1.5 rounded border border-divider bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-muted">

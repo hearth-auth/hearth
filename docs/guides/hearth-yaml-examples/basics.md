@@ -19,8 +19,8 @@ Start with:
 hearth serve --dev
 ```
 
-`--dev` enables in-memory storage (nothing is persisted), disables `fsync`, and binds to
-`127.0.0.1:8420`.
+`--dev` keeps the data in a temporary directory that a later start does not use, disables `fsync`,
+and binds to `127.0.0.1:8420`.
 
 The bootstrap endpoint is **not** part of a default build. `POST /admin/bootstrap` (and the
 `/dev/seed-*` routes) are compiled in only with the opt-in `dev-endpoints` cargo feature —
@@ -64,10 +64,22 @@ storage:
 oidc:
   issuer: "https://auth.example.com"
 
+email:
+  transport: smtp
+  from: "Auth <auth@example.com>"
+  smtp:
+    host: "smtp.example.com"
+    port: 587
+    encryption: starttls
+    username: "${SMTP_USERNAME}"
+    password: "${SMTP_PASSWORD}"
+
 token:
   audience: "my-app"
 ```
 
+- Production also needs an email transport: without one, `hearth config validate` and the start
+  refuse the file. See [Email Transports](./email.md) for the other providers.
 - `oidc.issuer` populates the `iss` claim in all JWTs and the OIDC Discovery document
   at `/.well-known/openid-configuration`. Must be reachable by clients.
 - `token.audience` is the `aud` claim. Set it to match your application's expected audience.
@@ -154,10 +166,10 @@ realms:
 ```
 
 - Rate limit fields live under `realms.<name>.auth.rate_limit`, not at the top level.
-- Lockout is per-account (not per-IP). Combine with a WAF or reverse proxy for IP-level rate
-  limiting.
+- This lockout is per account. Hearth also limits failed sign-ins per IP address: see
+  [Per-IP login rate limit](../security-hardening.md#per-ip-login-rate-limit).
 - After the lockout ends the count starts again from zero.
-- To unlock an account sooner, send `PATCH /admin/users/{id}` with `{"status": "active"}`, or have
+- To unlock an account sooner, send `PATCH /admin/users/{id}` with `{"status": "USER_STATUS_ACTIVE"}`, or have
   the user complete a password reset.
 
 ---

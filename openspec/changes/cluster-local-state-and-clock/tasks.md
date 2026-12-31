@@ -19,8 +19,13 @@
 - [x] 4.1 Tests first: one disk sync per batch; the pause before the next try; a 4 MiB entry over a slow link, with an old and a new peer; a node forgets a realm that another node deleted; a follower that comes back far behind is ready.
 - [x] 4.2 The implementation of each.
 
-## 5. Close-out
+## 5. What a node keeps in memory (V1, V3)
 
-- [x] 5.1 `CHANGELOG.md`, `docs/dev/CONSISTENCY.md`, `docs/dev/ARCHITECTURE.md`, `docs/guides/clustering.md`, `docs/guides/error-codes.md`.
-- [ ] 5.2 Jepsen: `register`, `set`, `same-node` and `single-use` with 600 s of faults each.
-- [x] 5.3 The write rate, measured again (`docs/guides/clustering.md` P-1).
+- [x] 5.1 Tests first, `src/identity/engine/tests/control_reload.rs` and `tests/cluster_three_node_control_coherence.rs`: a control whose bump never comes binds on every node; a bump refused as "not the leader" is retried; a suspension is announced again after its sessions ended; pages of users from two nodes; a retired key that another node restores; each kind of control on a follower.
+- [x] 5.2 The implementation of each.
+
+## 6. Close-out
+
+- [x] 6.1 `CHANGELOG.md`, `docs/dev/CONSISTENCY.md`, `docs/dev/ARCHITECTURE.md`, `docs/guides/clustering.md`, `docs/guides/error-codes.md`.
+- [x] 6.2 Jepsen: `register`, `set`, `same-node` and `single-use` with 600 s of faults each.
+- [x] 6.3 The write rate, measured again (`docs/guides/clustering.md` P-1).

@@ -170,6 +170,11 @@ fn an_agent_capability_needs_agent_identities() {
                 &[advanced, approval],
             ),
             ("{ capabilities: { approval: true } }", &[approval]),
+            (
+                "{ requests_per_minute: 0 }",
+                &["agent_auth.requests_per_minute"],
+            ),
+            ("{ requests_per_minute: 1 }", &[]),
         ],
     );
 }

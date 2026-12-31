@@ -3,6 +3,7 @@ use crate::core::RealmId;
 use crate::identity::types::{CreateCrossRealmPolicyRequest, CrossRealmTrustPolicy};
 use crate::identity::{keys, IdentityError};
 
+use super::user_write::Row;
 use super::EmbeddedIdentityEngine;
 
 impl EmbeddedIdentityEngine {
@@ -42,20 +43,9 @@ impl EmbeddedIdentityEngine {
             created_at: now,
         };
 
-        let primary_key = keys::encode_cross_realm_policy(&policy_id);
-        let from_index_key =
-            keys::encode_cross_realm_from_index(&request.source_realm_id, &policy_id);
-        let bytes = serde_json::to_vec(&policy).map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-
         self.storage
-            .put_batch(
-                realm_id,
-                &[(primary_key, bytes), (from_index_key, b"1".to_vec())],
-            )
+            .put_batch(realm_id, &Self::trust_policy_rows(&policy)?)
             .map_err(Self::storage_err)?;
-
         self.record_audit(
             realm_id,
             None,
@@ -65,6 +55,22 @@ impl EmbeddedIdentityEngine {
         )?;
 
         Ok(policy)
+    }
+
+    pub(super) fn trust_policy_rows(
+        policy: &CrossRealmTrustPolicy,
+    ) -> Result<Vec<Row>, IdentityError> {
+        let id = &policy.policy_id;
+        let bytes = serde_json::to_vec(policy).map_err(|e| IdentityError::Serialization {
+            reason: e.to_string(),
+        })?;
+        Ok(vec![
+            (keys::encode_cross_realm_policy(id), bytes),
+            (
+                keys::encode_cross_realm_from_index(&policy.source_realm_id, id),
+                b"1".to_vec(),
+            ),
+        ])
     }
 
     pub(super) fn load_cross_realm_policy(
@@ -160,16 +166,7 @@ impl EmbeddedIdentityEngine {
             let policy_id = key_str.rsplit(':').next().unwrap_or(key_str);
 
             if let Ok(Some(policy)) = self.load_cross_realm_policy(target_realm, policy_id) {
-                if let Some(exp) = policy.expires_at {
-                    if now >= exp {
-                        continue;
-                    }
-                }
-                if policy
-                    .allowed_capabilities
-                    .iter()
-                    .any(|c| c == capability || c == "*")
-                {
+                if policy.allows(capability, now) {
                     return Ok(true);
                 }
             }

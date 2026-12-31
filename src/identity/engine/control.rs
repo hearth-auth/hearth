@@ -28,6 +28,8 @@ pub(super) const MAX_PARKED_LOCAL_EPOCHS: usize = 1024;
 
 const IDLE_RECHECK: Duration = Duration::from_secs(1);
 
+const BUMP_GRACE: Duration = Duration::from_millis(500);
+
 pub(super) type SessionCache = EpochCell<HashMap<(RealmId, SessionId), Arc<Session>>>;
 
 pub(super) enum ControlOp {
@@ -105,6 +107,7 @@ pub(super) struct ControlPlane {
     parked_overflow_reported: AtomicBool,
     owed_bumps: AtomicU64,
     election_bump_due: AtomicBool,
+    rows_due: Mutex<Option<Instant>>,
     journal: Mutex<Journal>,
     reload_exclusive: Mutex<()>,
     worker: OnceLock<Thread>,
@@ -167,6 +170,7 @@ impl ControlPlane {
             parked_overflow_reported: AtomicBool::new(false),
             owed_bumps: AtomicU64::new(0),
             election_bump_due: AtomicBool::new(false),
+            rows_due: Mutex::new(None),
             journal: Mutex::new(Journal::default()),
             reload_exclusive: Mutex::new(()),
             worker: OnceLock::new(),
@@ -238,6 +242,10 @@ impl ControlPlane {
         LocalBump { plane: self }
     }
 
+    pub(super) fn expect_a_bump_for_this_row(&self) {
+        lock(&self.rows_due).get_or_insert_with(|| Instant::now() + BUMP_GRACE);
+    }
+
     pub(super) fn owe_bump(&self) {
         self.owed_bumps.fetch_add(1, Ordering::AcqRel);
         owed_gauge_add(1);
@@ -291,15 +299,7 @@ impl ControlPlane {
                 election_guard.settle();
                 Ok(())
             }
-            Err(err) if crate::cluster::is_not_leader(&err) => {
-                self.settle_owed(owed);
-                if owed > 0 {
-                    tracing::info!(
-                        dropped = owed,
-                        "owed control epoch bumps dropped: this node is no longer the Raft \
-                         leader, and the new leader's election bump makes every node reload"
-                    );
-                }
+            Err(err) if owed == 0 && crate::cluster::is_not_leader(&err) => {
                 election_guard.settle();
                 Ok(())
             }
@@ -630,6 +630,7 @@ impl ControlPlane {
     fn reload_wanted(&self) -> bool {
         self.force.load(Ordering::Acquire)
             || self.target.load(Ordering::Acquire) > self.applied.load(Ordering::Acquire)
+            || lock(&self.rows_due).is_some_and(|due| due <= Instant::now())
     }
 
     fn pause_until(&self, deadline: Instant) -> bool {
@@ -686,8 +687,8 @@ impl ControlPlane {
                         error = %err,
                         owed = self.owed_bumps(),
                         retry_in_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
-                        "could not make up an owed control epoch bump; other nodes do not yet \
-                         enforce the controls it is owed for"
+                        "could not make up an owed control epoch bump; this node cannot write \
+                         to the cluster"
                     );
                     if !self.pause_until(Instant::now() + backoff) {
                         return;
@@ -725,6 +726,7 @@ impl ControlPlane {
             }
             let forced = self.force.swap(false, Ordering::AcqRel);
             let reset = forced && self.reset.swap(false, Ordering::AcqRel);
+            let rows_due = lock(&self.rows_due).take();
             last_start = Some(Instant::now());
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 self.reload_inner(self.storage.as_ref(), reset)
@@ -743,6 +745,9 @@ impl ControlPlane {
                     );
                 }
                 Err(err) => {
+                    if let Some(due) = rows_due {
+                        lock(&self.rows_due).get_or_insert(due);
+                    }
                     if forced {
                         if reset {
                             self.reset.store(true, Ordering::Release);

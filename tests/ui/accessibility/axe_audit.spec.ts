@@ -208,6 +208,14 @@ test.describe('Accessibility audit — admin sections', () => {
     { label: 'admin-settings', url: () => `${BASE_URL}/ui/admin/settings` },
     // Widened coverage — new / detail pages.
     {
+      label: 'admin-agents',
+      url: (s) => `${BASE_URL}/ui/admin/realms/${s.realmName}/agents`,
+    },
+    {
+      label: 'admin-agents-new',
+      url: (s) => `${BASE_URL}/ui/admin/realms/${s.realmName}/agents/new`,
+    },
+    {
       label: 'admin-applications-new',
       url: (s) => `${BASE_URL}/ui/admin/realms/${s.realmName}/applications/new`,
     },

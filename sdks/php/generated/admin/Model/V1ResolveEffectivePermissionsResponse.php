@@ -28,6 +28,12 @@ class V1ResolveEffectivePermissionsResponse implements AdditionalPropertiesInter
      */
     protected $permissions;
     /**
+     * The `scope` of the request, when it named one
+     *
+     * @var string|null
+     */
+    protected $scope;
+    /**
      * @return list<string>|null
      */
     public function getRoles(): ?array
@@ -81,8 +87,30 @@ class V1ResolveEffectivePermissionsResponse implements AdditionalPropertiesInter
         $this->permissions = $permissions;
         return $this;
     }
+    /**
+     * The `scope` of the request, when it named one
+     *
+     * @return string|null
+     */
+    public function getScope(): ?string
+    {
+        return $this->scope;
+    }
+    /**
+     * The `scope` of the request, when it named one
+     *
+     * @param string|null $scope
+     *
+     * @return self
+     */
+    public function setScope(?string $scope): self
+    {
+        $this->initialized['scope'] = true;
+        $this->scope = $scope;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['roles' => ['roles', 'getRoles', 'setRoles'], 'groups' => ['groups', 'getGroups', 'setGroups'], 'permissions' => ['permissions', 'getPermissions', 'setPermissions']];
+        return ['roles' => ['roles', 'getRoles', 'setRoles'], 'groups' => ['groups', 'getGroups', 'setGroups'], 'permissions' => ['permissions', 'getPermissions', 'setPermissions'], 'scope' => ['scope', 'getScope', 'setScope']];
     }
 }

@@ -2,6 +2,10 @@
 
 ### A Purpose-Built, Open-Source Database for Identity and Authorization
 
+> **This is a vision, not a list of features.** It says why Hearth exists and where it could go. Parts of it
+> were never built, and some were removed. What Hearth has today is in [`docs/STATUS.md`](../STATUS.md).
+> To install it, follow [Getting Started](../guides/getting-started.mdx).
+
 ---
 
 ## 1. Executive Summary
@@ -440,18 +444,11 @@ And unlike Redis, which evicts data permanently when memory is exhausted, Hearth
 First impressions matter more than feature completeness. A developer evaluating Hearth should go from "never heard of it" to "running locally with a working login flow" in under five minutes:
 
 ```bash
-# Install (single binary, no dependencies)
-curl -fsSL https://hearth.dev/install | sh
-
 # Start the server (in-memory mode for development)
 hearth serve --dev
 
-# Open the admin console
+# Open the login page
 open http://localhost:8420
-
-# Or: create a realm and application programmatically
-hearth realm create --name "my-app"
-hearth app create --realm "my-app" --redirect-uri "http://localhost:3000/callback"
 ```
 
 The `--dev` flag starts Hearth in an opinionated development mode: in-memory storage (no persistence), relaxed security policies (localhost-only, no TLS required), pre-configured test users, and hot-reload for configuration changes. This mode is explicitly not for production — it's for getting started in seconds.
@@ -604,10 +601,10 @@ This path is not the only option. The project could remain community-funded and 
 - Automatic leader election *(shipped, experimental)*; failover for client traffic *(not yet — follower writes are forwarded to the leader (H-3, fixed), but state is per node; do not use as HA failover)*
 - Online membership changes (add/remove nodes without downtime) *(shipped, experimental — C-6)*
 - Snapshot-based recovery *(shipped)*
-- SAML 2.0 support (SP and IdP) *(shipped)*
+- SAML 2.0 support: SP *(shipped)*; IdP *(removed in 3.0.0)*
 - SCIM 2.0 provisioning *(shipped)*
-- Auth0 and Clerk import tools *(shipped)*
-- Python, Rust, and Java SDKs *(shipped)*
+- Auth0 import tool *(shipped)* and Clerk import tool
+- Python SDK *(shipped)*, Rust and Java SDKs
 - Shadow mode for zero-downtime migration *(not yet)*
 - Prometheus metrics and OpenTelemetry tracing *(shipped)*
 - Helm chart and systemd service file *(shipped)*

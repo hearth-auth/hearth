@@ -36,8 +36,10 @@ The background cleanup runs every 5 minutes, in every realm and in the system re
 | Marks of a used code, link, proof, assertion or sign-in step | Until the used thing is refused as expired | — | Cleanup |
 | IDs of agent transactions (`txn_id`) | 24 hours after the transaction token expired. Until then, a second token for the same ID is refused; after that, the ID can be used again | — | Cleanup |
 | Delegation grants, revoked ones too | Until the delegated token and the token it was made from have expired | — | Cleanup |
+| The time when a user revoked an agent or application (one row for each pair) | Until the user is deleted | — | Deletion of the user |
 | **Requests and invitations** | | | |
 | Approval requests | 90 days after the decision, or after the expiry when nobody answered | — | Cleanup |
+| The time of the last mail about a waiting approval (one row for each user) | 5 minutes | — | Cleanup, deletion of the user |
 | Invitations (with the invited address) | 90 days after the expiry (7 days after they were sent) | — | Cleanup |
 | **Other** | | | |
 | Webhook deliveries | 30 days | — | Cleanup, deletion of the webhook |
@@ -54,7 +56,7 @@ The background cleanup runs every 5 minutes, in every realm and in the system re
 
 ### How it works
 
-Every realm has an independent audit log protected by a SHA-256 hash chain. Events older than the configured window are pruned automatically by a background maintenance job; manual pruning is also available.
+Every realm has an independent audit log protected by a hash chain (HMAC-SHA256 with a key per realm). Events older than the configured window are pruned automatically by a background maintenance job; manual pruning is also available.
 
 ### Default
 
@@ -124,16 +126,17 @@ curl -X POST https://auth.example.com/ui/admin/api/realms/{realm}/audit/prune \
 
 ### How it works
 
-A session record is written when a user authenticates. It carries two deadlines:
+A session record is written when a user authenticates. It can end at three times:
 
-- **`absolute_deadline`** — the session expires at this timestamp regardless of activity, controlled by `auth.session_ttl`.
-- **`idle_deadline`** — the session expires after a period of inactivity (set at creation; renewing the session resets it).
+- **The expiry** — `auth.session_ttl` after the sign-in. Each token refresh moves it.
+- **The idle timeout** — the session expires when it was not used for `auth.session_idle_timeout_secs`. Off by default.
+- **The absolute timeout** — the session expires `auth.session_absolute_timeout_secs` after the sign-in, regardless of activity. Off by default.
 
-Sessions are not soft-expired. When either deadline elapses, the session record is deleted from storage.
+Hearth refuses a session from the first of these times on. The background cleanup then deletes its record.
 
 ### Default
 
-`24h` (`auth.session_ttl`).
+`24h` (`auth.session_ttl`), with no idle timeout and no absolute timeout.
 
 ### Configuring
 
@@ -142,6 +145,8 @@ In `hearth.yaml`:
 ```yaml
 auth:
   session_ttl: "8h"       # shorten for high-security environments
+  session_idle_timeout_secs: 1800      # 30 minutes without use
+  session_absolute_timeout_secs: 43200 # 12 hours after the sign-in
 ```
 
 Per-realm override:
@@ -149,13 +154,12 @@ Per-realm override:
 ```yaml
 realms:
   acme-corp:
-    auth:
-      session_ttl: "4h"
+    session_ttl: "4h"
 ```
 
 ### Compliance implications
 
-HIPAA §164.312(a)(2)(iii) requires automatic logoff after inactivity. Hearth's `idle_deadline` satisfies this. Set `session_ttl` and the idle window to values that meet your organization's Minimum Necessary Access policy. 30-minute idle timeout is a common HIPAA-aligned default.
+HIPAA §164.312(a)(2)(iii) requires automatic logoff after inactivity. Set `session_idle_timeout_secs` for this: without it, a session has no idle timeout. Set it and `session_ttl` to values that meet your organization's Minimum Necessary Access policy. 30-minute idle timeout is a common HIPAA-aligned default.
 
 ---
 
@@ -163,7 +167,7 @@ HIPAA §164.312(a)(2)(iii) requires automatic logoff after inactivity. Hearth's 
 
 ### Access tokens
 
-Access tokens are short-lived JWTs. They are **not stored** in Hearth — they are verified by signature alone. The server accepts them until they pass their `exp` claim. No background cleanup is needed.
+Access tokens are short-lived JWTs. They are **not stored** in Hearth. The server accepts them until they pass their `exp` claim, or until their session ends or the token is revoked. No background cleanup is needed.
 
 | Config key | Default | Per-realm override |
 |---|---|---|
@@ -187,7 +191,7 @@ Authorization codes are stored as SHA-256 hashes and expire after a short window
 
 ### Revoked JTI blocklist
 
-When a client-credentials access token is explicitly revoked (via `POST /oauth/revoke`), its JTI claim is added to the revocation blocklist under `oauth:revjti:{jti}`. This record carries a TTL equal to the originating token's remaining lifetime. Once the token would have expired naturally, the background cleanup removes the entry. No operator action is required.
+When a client-credentials access token is explicitly revoked (via `POST /realms/{realm}/revoke`), its JTI claim is added to the revocation blocklist under `oauth:revjti:{jti}`. This record carries a TTL equal to the originating token's remaining lifetime. Once the token would have expired naturally, the background cleanup removes the entry. No operator action is required.
 
 ### One-time tokens (password reset, magic link)
 
@@ -209,7 +213,7 @@ The `allow_unsafe_ttl: true` per-realm flag removes the hard caps for developmen
 
 ### Retention policy
 
-User records have **no automatic expiry**. A user account persists indefinitely until an operator explicitly deletes it via the Admin UI or API:
+User records have **no automatic expiry**. A user account persists indefinitely until an operator explicitly deletes it via the Admin UI or API (`$ADMIN_TOKEN` is an access token of an administrator of that realm):
 
 ```bash
 # Permanent deletion — irreversible
@@ -278,13 +282,15 @@ When `DELETE /admin/realms/{realm_id}` is called, Hearth performs a cascading de
 ```bash
 # Copy all events, one JSON object per line. The script is in the Audit Log Guide,
 # "Compliance exports"; it ends with an error if it could not read every event.
-REALM_ID={realm_id} HEARTH_ADMIN_TOKEN="$ADMIN_TOKEN" \
+# HEARTH_ADMIN_TOKEN is an access token of an administrator of that realm.
+REALM_ID={realm_id} HEARTH_ADMIN_TOKEN="$REALM_ADMIN_TOKEN" \
   ./hearth-audit-copy.sh "audit-{realm}-$(date -u +%F).ndjson" || exit 1
 
-# Then delete the realm, as an administrator of the system realm
+# Then take the realm out of `realms:` in hearth.yaml and reload: that archives it.
+# Delete it with a system-realm token (console page API Tokens).
 SYSTEM_REALM_ID=00000000-0000-0000-0000-000000000000
 curl -X DELETE https://auth.example.com/admin/realms/{realm_id} \
-  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "Authorization: Bearer $SYSTEM_TOKEN" \
   -H "X-Realm-ID: $SYSTEM_REALM_ID"
 ```
 
@@ -296,11 +302,11 @@ For frameworks with multi-year retention requirements (HIPAA, PCI DSS), maintain
 
 ### What is retained
 
-When a user changes their password, the previous Argon2id or PBKDF2 hash is appended to the credential history record (`cred:history:{user_uuid}`). Only hashes are stored; plaintext passwords are never retained.
+When a user changes their password, the previous password hash is appended to the credential history record (`cred:history:{user_uuid}`). Hearth does this only in a realm that sets `realms.<name>.auth.password_policy.history_depth`; by default no history is kept. Only hashes are stored; plaintext passwords are never retained.
 
 ### Retention duration
 
-Credential history has **no automatic expiry**. It is retained for the lifetime of the user account and is deleted as part of cascading user deletion. There is no per-realm configuration for credential history depth.
+Credential history has **no automatic expiry**. It is retained for the lifetime of the user account and is deleted as part of cascading user deletion. It holds at most `history_depth` hashes.
 
 ### Purpose
 
@@ -320,13 +326,13 @@ Use this checklist when preparing for an audit or completing a Data Protection I
 
 ### ISO 27001 (A.12.4 — Logging and monitoring)
 
-- [ ] Audit logs exported and archived externally for at least 1 year (Hearth keeps 90 days).
+- [ ] Audit logs exported and archived externally for at least 1 year (Hearth keeps 90 days by default).
 - [ ] Alerting configured on `login_failed` events exceeding threshold.
 
 ### HIPAA (§164.312)
 
-- [ ] Audit logs exported to external cold storage for 6-year compliance (Hearth keeps 90 days).
-- [ ] Session `idle_deadline` set to ≤30 minutes (`auth.session_ttl`).
+- [ ] Audit logs exported to external cold storage for 6-year compliance (Hearth keeps 90 days by default).
+- [ ] Session idle timeout set to ≤30 minutes (`auth.session_idle_timeout_secs: 1800`).
 - [ ] Automatic session logoff documented in your HIPAA policies.
 - [ ] Email tombstone disclosure added to Business Associate Agreement (BAA) and privacy notice.
 - [ ] User deletion procedure documented for responding to account-termination requests.

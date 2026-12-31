@@ -59,6 +59,7 @@ pub struct RestoreJob {
     pub verify_key: Option<[u8; 32]>,
     pub allow_unsigned: bool,
     pub allowed_realm: Option<RealmId>,
+    pub obey_operator_limits: bool,
     pub requested_by: AuditContext,
     pub requested_in: RealmId,
     pub data_dir: Option<PathBuf>,
@@ -303,6 +304,7 @@ fn restore_archive(
         allow_missing_signing_key: false,
         accept_broken_audit_chain: false,
         allowed_realm: job.allowed_realm,
+        obey_operator_limits: job.obey_operator_limits,
         replace_live_system_signing_key: false,
     };
 
@@ -321,9 +323,13 @@ fn restore_archive(
 
     let failed = |e: &BackupError, message, reports| RestoreRefusal {
         kind: error_kind(e),
-        code: None,
+        code: matches!(e, BackupError::RealmLimitsOperators { .. })
+            .then_some("realm_limits_operators"),
         message,
-        attempted: !matches!(e, BackupError::RealmNotPermitted { .. }),
+        attempted: !matches!(
+            e,
+            BackupError::RealmNotPermitted { .. } | BackupError::RealmLimitsOperators { .. }
+        ),
         reports,
     };
     let checked = BackupImporter::check_archive(&slugs, &reader, &opts)
@@ -351,7 +357,9 @@ fn restore_archive(
 
 fn error_kind(e: &BackupError) -> RestoreRefusalKind {
     match e {
-        BackupError::RealmNotPermitted { .. } => RestoreRefusalKind::Forbidden,
+        BackupError::RealmNotPermitted { .. } | BackupError::RealmLimitsOperators { .. } => {
+            RestoreRefusalKind::Forbidden
+        }
         BackupError::RealmExists { .. }
         | BackupError::AlreadyRestored { .. }
         | BackupError::RealmNameTaken { .. }

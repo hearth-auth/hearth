@@ -71,7 +71,7 @@ const canEdit = useHasPermission('docs.edit');
 // Server side (Node.js) — after verifyToken(); reads the claim locally, no network call
 const claims = await client.verifyToken(bearer);
 if (!claims.hasPermission('docs.edit')) {
-  res.status(403).end();
+  return res.status(403).end();
 }
 ```
 
@@ -105,7 +105,7 @@ The JWT carries only identity claims (`sub`, `tid`, etc.). Resource servers call
 
 The resource server must authenticate as a **confidential client** — `client_secret_basic`, `client_secret_post`, or `private_key_jwt`. Hearth refuses a public client (one registered without a secret) with `401 invalid_client`, because a `client_id` on its own is public information. Every SDK below therefore takes a client secret for introspection.
 
-A DPoP-bound token (one with a `cnf` claim) is also `active: true`, and the answer does not say that it is bound. The SDK middleware refuses such a token; code that calls introspection itself must do so too, or check the proof.
+A DPoP-bound token (one with a `cnf` claim) is also `active: true`. The answer says that it is bound: `token_type` is `DPoP`, and `cnf.jkt` names the key. The SDK middleware refuses such a token; code that calls introspection itself must do so too, or check the proof.
 
 **Introspection call:**
 
@@ -228,12 +228,12 @@ if not result.allowed:
 In `embedded` mode, revoking a session or role takes effect only after the access token expires (default 15 minutes). If you need immediate revocation:
 
 - Use `decision` or `introspection` mode on affected clients, or
-- Shorten the access token TTL (`access_token_ttl` in client config), or
+- Shorten the access token TTL for the realm (`realms.<name>.auth.token.access_token_ttl` in `hearth.yaml`; there is no setting per client), or
 - Subscribe to `session_revoked` webhooks and keep a local blocklist.
 
 ## Configuring the mode
 
-Set `access_token_authorization` when registering or updating a client via the Admin API.
+Set `access_token_authorization` when registering or updating a client via the Admin API, or on the application in `hearth.yaml`. For `<admin-token>`, see [Get an admin token for a realm](api-reference.md#get-an-admin-token-for-a-realm).
 
 **Register a new client with `decision` mode:**
 ```bash
@@ -274,10 +274,11 @@ compatibility.
 
 ## Org-scoped permission checks
 
-When a user acts for an organization, name it as `organization` in the authorization request:
+When a user is acting in an org context, name the organization (its ID or slug) in the `organization` parameter of the authorization request. The token request has no such parameter. See [Sign in to an organization](organizations.mdx#sign-in-to-an-organization).
 
 ```text
-http://127.0.0.1:8420/ui/realms/<realm-name>/oauth/authorize?response_type=code&client_id=<client-id>&redirect_uri=<uri>&code_challenge=<challenge>&code_challenge_method=S256&organization=<org uuid>
+GET /realms/<realm-name>/authorize?client_id=<client-id>&response_type=code&scope=openid
+    &organization=<org slug or uuid>&redirect_uri=...&state=...&code_challenge=...&code_challenge_method=S256
 ```
 
 The resulting token's `permissions` claim reflects only org-scoped assignments for that organization plus any realm-scoped assignments. The `oid` claim is set to the org ID.

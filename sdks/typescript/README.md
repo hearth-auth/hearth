@@ -893,7 +893,7 @@ The guard resolves to `undefined` when the request may proceed, or to a 401, 403
 
 Hearth supports AI agent identity and authorization via a set of REST endpoints and OAuth extensions. Enable with `agent_auth.capabilities.identity = true` (plus `advanced = true` for AATs and transaction tokens) in your `hearth.yaml`.
 
-The SDK has no methods for these routes. The samples below call them with this helper:
+The SDK has no methods for these routes. An agent can make AATs and transaction tokens with its own token, and then leaves out its ID. The samples below use an administrator's token, with this helper:
 
 ```typescript
 /** Send `body` as JSON with an admin bearer token, and return the decoded answer. */

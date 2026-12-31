@@ -56,6 +56,7 @@ class AdminListAuditEvents extends \Hearth\Generated\Admin\Runtime\Client\BaseEn
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminListAuditEventsBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListAuditEventsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminAuditEventList
      */
@@ -66,12 +67,15 @@ class AdminListAuditEvents extends \Hearth\Generated\Admin\Runtime\Client\BaseEn
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminAuditEventList', 'json');
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminListAuditEventsBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListAuditEventsBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListAuditEventsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

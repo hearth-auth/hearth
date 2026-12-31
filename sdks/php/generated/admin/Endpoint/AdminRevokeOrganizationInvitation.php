@@ -28,10 +28,15 @@ class AdminRevokeOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     /**
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationUnauthorizedException
      *
      * @return null
      */
@@ -42,12 +47,15 @@ class AdminRevokeOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
         if (204 === $status) {
             return null;
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRevokeOrganizationInvitationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

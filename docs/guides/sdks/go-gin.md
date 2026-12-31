@@ -11,16 +11,16 @@ description: >
 This guide is for **Gin developers** who want to protect routes with Hearth tokens. The Go SDK ships a dedicated Gin adapter in the `hearthgin` sub-package (`hearth/gin`) that extracts the bearer token from `Authorization: Bearer`, stores it in the Gin context, and provides a `RequirePermission` middleware for per-group permission gates.
 
 :::note[Dedicated adapter vs generic net/http middleware]
-This page covers the `hearthgin` adapter (`hearth/gin`), which works with Gin's `gin.HandlerFunc` type. For **net/http** `ServeMux`, Gorilla Mux, or any standard `http.Handler`-compatible router, use the generic [`hearth.RequirePermission`](./go.md#nethttp-middleware) from the base `hearth` package instead.
+This page covers the `hearthgin` adapter (`hearth/gin`), which works with Gin's `gin.HandlerFunc` type. For **net/http** `ServeMux`, Gorilla Mux, or any standard `http.Handler`-compatible router, use the generic [`hearth.RequirePermission`](./go.mdx#framework-middleware) from the base `hearth` package instead.
 :::
 
 ## Install
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6
+go get github.com/hearth-auth/hearth/sdks/go/v6/hearth/gin
 ```
 
-The Gin adapter lives inside the SDK module at `hearth/gin` — no separate `go get` is needed.
+The Gin adapter lives inside the SDK module at `hearth/gin`. This command also fetches the base package `hearth` and Gin itself.
 
 ## Set up the middleware
 
@@ -121,7 +121,7 @@ func main() {
 | Token passes the permission check | Calls `c.Next()` |
 
 :::info[Middleware ordering]
-`HearthMiddleware` must appear before `RequirePermission` in the chain. `HearthMiddleware` sets both `hearth_token` and `hearth_client` in the Gin context; `RequirePermission` reads both. If the client key is absent from context, `RequirePermission` aborts with `500 Internal Server Error` — the most common cause is mounting `RequirePermission` without `HearthMiddleware` at the parent level.
+`HearthMiddleware` must appear before `RequirePermission` in the chain. `HearthMiddleware` sets both `hearth_token` and `hearth_client` in the Gin context; `RequirePermission` reads both. Without `HearthMiddleware` in front of it, `RequirePermission` finds no token and answers `401 Unauthorized` to every request, also to one with a valid token.
 :::
 
 ## Functional options
@@ -220,6 +220,6 @@ A complete runnable example with dev bootstrap is at
 
 ## Next steps
 
-- [Go SDK quickstart](./go.md) — `NewClient`, PKCE login, RBAC helpers, and the `net/http` generic middleware
+- [Go SDK quickstart](./go.mdx) — `NewClient`, PKCE login, RBAC helpers, and the `net/http` generic middleware
 - [Echo adapter](./go-echo.md) — `hearthecho` for Echo v5 applications
 - [RBAC guide](/docs/rbac) — roles, groups, permissions, and JWT claim structure

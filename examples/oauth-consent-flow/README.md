@@ -35,7 +35,7 @@ You'll run two processes:
 
 - Rust toolchain (to build Hearth from source — workspace root has the
   Cargo project).
-- Node.js 18 or later (for the client app).
+- Node.js 22 or later (for the client app).
 - Two free local ports: **8420** (Hearth) and **3000** (client).
 
 > **Build time.** The first `cargo run --release` compiles the full

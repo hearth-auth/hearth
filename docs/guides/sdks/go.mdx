@@ -13,8 +13,10 @@ Get your first protected HTTP endpoint in under 5 minutes using the Hearth Go SD
 
 ## Install
 
+Name the package, not only the module: `go get` of the module alone leaves out the dependencies of the SDK, and the build then fails with `missing go.sum entry`. The Gin and Echo adapters are packages of their own: `.../sdks/go/v6/hearth/gin` and `.../sdks/go/v6/hearth/echo`.
+
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6
+go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
 ```
 
 The SDK needs Go 1.26.3 or later.
@@ -29,6 +31,9 @@ make dev
 curl -X POST http://127.0.0.1:8420/admin/bootstrap
 # → { "realm_id": "…", "access_token": "…", "refresh_token": "…" }
 ```
+
+Without the repository and a Rust toolchain, start the published program as in
+[Getting Started](../getting-started.mdx#1-run-hearth).
 
 ## Initialize the client
 
@@ -249,6 +254,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
 
     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
@@ -260,7 +266,7 @@ func main() {
         hearth.WithAudience("https://api.example.com"),
     )
 
-    claims, err := client.VerifyToken(ctx, accessToken)
+    claims, err := client.VerifyToken(ctx, os.Args[1]) // the access token
     if err != nil {
         var expired *hearth.TokenExpiredError
         var invalid *hearth.TokenInvalidError
@@ -417,7 +423,8 @@ if client.InGroup(ctx, accessToken, "engineering") {
 }
 
 // Returns true if the token verifies and its oid claim equals this org ID.
-if client.InOrg(ctx, accessToken, "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f") // the org's id {
+// The last argument is the org's ID, not its slug.
+if client.InOrg(ctx, accessToken, "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f") {
     renderAcmeContent()
 }
 ```
@@ -488,7 +495,8 @@ requireRead := hearth.RequirePermission(client, "docs.read", hearth.MiddlewareCo
 
 Introspection serves **confidential clients only**: Hearth answers a public client with
 `401 invalid_client`, and `Client.Introspect` returns a `*ConfigurationError` without sending a
-request when `ClientSecret` is empty.
+request when `ClientSecret` is empty. `RequirePermission` panics with a `*ConfigurationError` when
+`ClientID` or `ClientSecret` is empty, so the mistake shows at startup.
 
 </TabItem>
 <TabItem value="gin" label="Gin">
@@ -607,6 +615,8 @@ err = admin.AddMemberRole(ctx, org.Id.String(), userID, "billing-admin")
 roles, err := admin.ListMemberRoles(ctx, org.Id.String(), userID) // []string
 err = admin.RemoveMemberRole(ctx, org.Id.String(), userID, "billing-admin")
 ```
+
+For the token, see [Get an admin token for a realm](../api-reference.md#get-an-admin-token-for-a-realm).
 
 `ListOrganizations`, `GetOrganization`, `UpdateOrganization` and
 `DeleteOrganization` complete the set.

@@ -582,7 +582,8 @@ Each request calls `POST /introspect` (RFC 7662). The server re-resolves live
 RBAC and echoes the configured mode back in the response. If the echoed mode is
 missing or does not match `ExpectedMode` the middleware returns `403` without
 falling back to a local check. The claims in the request context hold the live
-roles, permissions and groups.
+roles, permissions and groups. `RequirePermission` panics with a `*ConfigurationError` without a
+`ClientID` or a `ClientSecret`, so the mistake shows at startup.
 
 ```go
 mw := hearth.RequirePermission(client, "docs.edit", hearth.MiddlewareConfig{
@@ -648,7 +649,7 @@ agent_auth:
     advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
-The SDK has no methods for these routes. The samples below call them with this helper:
+The SDK has no methods for these routes. An agent can make AATs and transaction tokens with its own token, and then leaves out its ID. The samples below use an administrator's token, with this helper:
 
 ```go
 // post sends body as JSON with an admin bearer token, and returns the decoded answer.

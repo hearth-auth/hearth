@@ -41,6 +41,7 @@ class AdminAddGroupMember extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException
+     * @throws \Hearth\Generated\Admin\Exception\AdminAddGroupMemberUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminGroupMembership
      */
@@ -51,21 +52,24 @@ class AdminAddGroupMember extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         if (is_null($contentType) === false && (201 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminGroupMembership', 'json');
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (413 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException($response);
+        if (is_null($contentType) === false && (413 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberRequestEntityTooLargeException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminAddGroupMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

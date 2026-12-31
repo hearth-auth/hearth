@@ -30,6 +30,16 @@ storage:
 
 oidc:
   issuer: "https://auth.example.com"
+
+email:
+  transport: smtp
+  from: "Auth <auth@example.com>"
+  smtp:
+    host: "smtp.example.com"
+    port: 587
+    encryption: starttls
+    username: "${SMTP_USERNAME}"
+    password: "${SMTP_PASSWORD}"
 ```
 
 - Both `tls_cert_path` and `tls_key_path` must be set together; specifying only one is a config
@@ -61,6 +71,16 @@ storage:
 
 oidc:
   issuer: "https://auth.example.com"
+
+email:
+  transport: smtp
+  from: "Auth <auth@example.com>"
+  smtp:
+    host: "smtp.example.com"
+    port: 587
+    encryption: starttls
+    username: "${SMTP_USERNAME}"
+    password: "${SMTP_PASSWORD}"
 ```
 
 - `tls_client_ca_path` sets the CA that signs client certificates. Hearth verifies the client

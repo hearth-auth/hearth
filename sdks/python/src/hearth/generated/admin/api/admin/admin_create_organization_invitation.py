@@ -12,6 +12,7 @@ from ...models.admin_create_organization_invitation_request import (
     AdminCreateOrganizationInvitationRequest,
 )
 from ...models.admin_organization_invitation import AdminOrganizationInvitation
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -39,22 +40,30 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminOrganizationInvitation | Any | None:
+) -> AdminOrganizationInvitation | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminOrganizationInvitation.from_dict(response.json())
 
         return response_201
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if response.status_code == 429:
-        response_429 = cast(Any, None)
+        response_429 = RpcStatus.from_dict(response.json())
+
         return response_429
 
     if client.raise_on_unexpected_status:
@@ -65,7 +74,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminOrganizationInvitation | Any]:
+) -> Response[AdminOrganizationInvitation | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -77,9 +86,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationInvitationRequest,
-) -> Response[AdminOrganizationInvitation | Any]:
+) -> Response[AdminOrganizationInvitation | RpcStatus]:
     """Invite a person to an organization by email
 
      Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
@@ -93,7 +102,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganizationInvitation | Any]
+        Response[AdminOrganizationInvitation | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -111,9 +120,9 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationInvitationRequest,
-) -> AdminOrganizationInvitation | Any | None:
+) -> AdminOrganizationInvitation | RpcStatus | None:
     """Invite a person to an organization by email
 
      Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
@@ -127,7 +136,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganizationInvitation | Any
+        AdminOrganizationInvitation | RpcStatus
     """
 
     return sync_detailed(
@@ -140,9 +149,9 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationInvitationRequest,
-) -> Response[AdminOrganizationInvitation | Any]:
+) -> Response[AdminOrganizationInvitation | RpcStatus]:
     """Invite a person to an organization by email
 
      Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
@@ -156,7 +165,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganizationInvitation | Any]
+        Response[AdminOrganizationInvitation | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -172,9 +181,9 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateOrganizationInvitationRequest,
-) -> AdminOrganizationInvitation | Any | None:
+) -> AdminOrganizationInvitation | RpcStatus | None:
     """Invite a person to an organization by email
 
      Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
@@ -188,7 +197,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganizationInvitation | Any
+        AdminOrganizationInvitation | RpcStatus
     """
 
     return (

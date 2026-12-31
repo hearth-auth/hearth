@@ -62,6 +62,8 @@ dev = [
     # Exact pin: a ruff upgrade changes the rule set and the formatter, so it
     # is a deliberate edit here, not something a fresh CI install picks up.
     "ruff==0.16.9",
+    # Type-checks the samples of the guides (scripts/check-doc-samples.py).
+    "mypy==1.19.1",
 ]
 
 [build-system]

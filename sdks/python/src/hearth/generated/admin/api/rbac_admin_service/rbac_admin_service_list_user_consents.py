@@ -45,6 +45,11 @@ def _parse_response(
 
         return response_200
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     response_default = RpcStatus.from_dict(response.json())
 
     return response_default
@@ -64,7 +69,7 @@ def _build_response(
 def sync_detailed(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> Response[RpcStatus | V1ListUserConsentsResponse]:
     """List all active consents for a user.
@@ -96,7 +101,7 @@ def sync_detailed(
 def sync(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> RpcStatus | V1ListUserConsentsResponse | None:
     """List all active consents for a user.
@@ -123,7 +128,7 @@ def sync(
 async def asyncio_detailed(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> Response[RpcStatus | V1ListUserConsentsResponse]:
     """List all active consents for a user.
@@ -153,7 +158,7 @@ async def asyncio_detailed(
 async def asyncio(
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
 ) -> RpcStatus | V1ListUserConsentsResponse | None:
     """List all active consents for a user.

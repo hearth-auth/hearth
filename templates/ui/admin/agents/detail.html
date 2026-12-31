@@ -1,0 +1,126 @@
+{% extends "ui/_layout.html" %}
+{% block title %}{{ product_name }} · {{ agent.name }}{% endblock %}
+{% block breadcrumb %}
+<nav class="flex items-center gap-2 text-sm" aria-label="Breadcrumb">
+  <a href="/ui/admin/realms" class="text-ht-content-muted hover:text-ht-content-primary">Realms</a>
+  <span class="text-ht-content-muted">›</span>
+  <a href="/ui/admin/realms/{{ realm_name }}" class="text-ht-content-secondary hover:text-ht-content-primary">{{ realm_name }}</a>
+  <span class="text-ht-content-muted">›</span>
+  <a href="/ui/admin/realms/{{ realm_name }}/agents" class="text-ht-content-secondary hover:text-ht-content-primary">Agents</a>
+  <span class="text-ht-content-muted">›</span>
+  <span class="font-medium text-ht-content-secondary" aria-current="page"><bdi>{{ agent.name }}</bdi></span>
+</nav>
+{% endblock %}
+{% block body %}
+{% include "ui/admin/realms/_workspace_tabs.html" %}
+
+<div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-start sm:justify-between">
+  <div>
+    <h1 class="font-display text-2xl font-medium text-ht-content-primary"><bdi>{{ agent.name }}</bdi></h1>
+    {% if !agent.description.is_empty() %}<p class="mt-1 text-sm text-ht-content-muted">{{ agent.description }}</p>{% endif %}
+  </div>
+  <div data-testid="agent-status">
+            <span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium {{ agent.status_class }}">{{ agent.status }}</span>
+            {% if let Some(reason) = agent.not_served %}<span class="mt-1 block text-xs text-warning-fg">{{ reason }}</span>{% endif %}
+  </div>
+</div>
+
+{% if let Some(secret) = client_secret %}
+<div class="mb-6 rounded-lg bg-success/[0.12] p-4" data-testid="agent-secret">
+  <p class="text-sm font-semibold text-success-fg">Client secret (shown once)</p>
+  <code class="mt-1 block break-all rounded bg-success/[0.2] px-3 py-2 font-mono text-sm text-success-fg">{{ secret }}</code>
+  <p class="mt-2 text-xs text-success-fg">Copy this now. It will not be shown again.</p>
+</div>
+{% endif %}
+
+<div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
+  <dl class="space-y-4">
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Owner</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary"><span class="break-all">{{ agent.owner }}</span></dd>
+    </div>
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Created</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary"><time datetime="{{ agent.created_iso }}">{{ agent.created }}</time></dd>
+    </div>
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Delegation depth</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary">{{ agent.max_delegation_depth }}</dd>
+    </div>
+    {% if let Some(url) = agent.endpoint_url %}
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Endpoint URL</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary"><code class="break-all rounded-sm bg-ht-surface-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ url }}</code></dd>
+    </div>
+    {% endif %}
+  </dl>
+</div>
+
+<div class="mt-6 rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle" data-testid="agent-login">
+  <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Login</h2>
+  {% if let Some(login) = login %}
+  <dl class="space-y-4">
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Client ID</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary"><code class="break-all rounded-sm bg-ht-surface-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ login.client_id }}</code></dd>
+    </div>
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Method</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary">{{ login.method }}</dd>
+    </div>
+    <div>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Scopes</dt>
+      <dd class="mt-1 text-sm text-ht-content-secondary">{% for scope in login.scopes %}<code class="break-all rounded-sm bg-ht-surface-base px-1.5 py-0.5 font-mono text-xs text-ht-content-secondary">{{ scope }}</code> {% endfor %}{% if login.scopes.is_empty() %}None{% endif %}</dd>
+    </div>
+  </dl>
+  {% else %}
+  <p class="text-sm text-ht-content-muted">This agent has no login yet. A new secret makes one.</p>
+  {% endif %}
+</div>
+
+<div class="mt-6 flex flex-wrap items-center gap-3" data-testid="agent-actions">
+  {% if agent.status != "Revoked" %}
+    {% if agent.status == "Active" %}
+    <form method="post" action="/ui/admin/realms/{{ realm_name }}/agents/{{ agent.id }}/suspend">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit" class="rounded border border-strong bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-secondary hover-bg-divider" data-component="two-step-confirm" data-confirm-label="Confirm suspend" data-confirm-class="btn-danger rounded px-4 py-2 text-sm font-medium">Suspend</button>
+    </form>
+    {% else %}
+    <form method="post" action="/ui/admin/realms/{{ realm_name }}/agents/{{ agent.id }}/reactivate">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit" class="rounded border border-strong bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-secondary hover-bg-divider">Reactivate</button>
+    </form>
+    {% endif %}
+    <form method="post" action="/ui/admin/realms/{{ realm_name }}/agents/{{ agent.id }}/secret">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit" class="rounded border border-strong bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-secondary hover-bg-divider" data-component="two-step-confirm" data-confirm-label="Confirm: the old secret stops now" data-confirm-class="btn-danger rounded px-4 py-2 text-sm font-medium">New secret</button>
+    </form>
+    <button type="button" data-component="show-dialog" data-target="#agent-revoke-dialog"
+            class="rounded border border-danger/30 bg-danger/[0.06] px-4 py-2 text-sm font-medium text-danger-fg hover:bg-danger/[0.12]">Revoke</button>
+    <dialog id="agent-revoke-dialog" class="w-full max-w-sm rounded-md bg-ht-surface-elevated p-6 shadow-md backdrop:bg-black/50">
+      <h3 class="text-lg font-semibold text-ht-content-primary">Revoke agent?</h3>
+      <p class="mt-2 text-sm text-ht-content-muted">The login of <strong><bdi>{{ agent.name }}</bdi></strong> stops for good. A revoked agent cannot be reactivated.</p>
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" data-component="show-dialog" data-action="close" class="rounded border border-strong px-4 py-2 text-sm font-medium text-ht-content-secondary hover-bg-divider">Cancel</button>
+        <form method="post" action="/ui/admin/realms/{{ realm_name }}/agents/{{ agent.id }}/revoke">
+          {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+          <button type="submit" class="rounded bg-danger px-4 py-2 text-sm font-semibold text-graphite-50">Revoke</button>
+        </form>
+      </div>
+    </dialog>
+  {% endif %}
+    <button type="button" data-component="show-dialog" data-target="#agent-delete-dialog"
+            class="rounded border border-danger/30 bg-danger/[0.06] px-4 py-2 text-sm font-medium text-danger-fg hover:bg-danger/[0.12]">Delete</button>
+    <dialog id="agent-delete-dialog" class="w-full max-w-sm rounded-md bg-ht-surface-elevated p-6 shadow-md backdrop:bg-black/50">
+      <h3 class="text-lg font-semibold text-ht-content-primary">Delete agent?</h3>
+      <p class="mt-2 text-sm text-ht-content-muted"><strong><bdi>{{ agent.name }}</bdi></strong> and its login are deleted for good.</p>
+      <div class="mt-6 flex justify-end gap-3">
+        <button type="button" data-component="show-dialog" data-action="close" class="rounded border border-strong px-4 py-2 text-sm font-medium text-ht-content-secondary hover-bg-divider">Cancel</button>
+        <form method="post" action="/ui/admin/realms/{{ realm_name }}/agents/{{ agent.id }}/delete">
+          {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+          <button type="submit" class="rounded bg-danger px-4 py-2 text-sm font-semibold text-graphite-50">Delete</button>
+        </form>
+      </div>
+    </dialog>
+</div>
+{% endblock %}

@@ -427,7 +427,7 @@ watch = ["src"]
 | Tier | Trigger | Tests | Time Budget |
 |------|---------|-------|-------------|
 | **Fast** | Every commit / PR | Unit + black box integration | < 5 min |
-| **Standard** | PR merge to main | + benchmarks (regression check) | < 15 min |
+| **Standard** | PR merge to main | + benchmarks (advisory) | < 15 min |
 | **Extended** | Nightly | + property tests (high iteration count), fuzz (time-boxed) | < 60 min |
 | **Full** | Weekly / pre-release | + simulation, extended fuzz, conformance suites | < 4 hrs |
 
@@ -441,9 +441,11 @@ On a pull request, CI runs the whole suite once: in the `leak-check` job, under 
 
 CI's `kani` job runs `make kani` on pull requests that touch `src/storage/**` or `src/core/**`, and on every push to `main`.
 
-**Standard** (merge to main): Adds benchmark gates. For RBAC, CI runs `make bench-gate`
-(`cargo bench --bench rbac_check`) and fails if either P0 latency threshold is
-breached: `resolve_permissions` p99 > 1 ms or `hasPermission` p99 > 1 us.
+**Standard** (merge to main): Adds benchmarks. The `Benchmark Regression Gate` workflow
+runs when a change touches the storage engine, identity or the benchmarks. Its result is
+advisory: it is not a required check. The RBAC limits (`resolve_permissions` p99 > 1 ms,
+`hasPermission` p99 > 1 us) are in `make bench-gate`, which runs before a release and on
+your machine, not on a pull request.
 
 **Extended** (nightly): Runs `proptest` with a high case count (10,000+), `cargo fuzz` time-boxed to 30 minutes per target, and simulation tests with a broad seed range. Failures file issues automatically.
 

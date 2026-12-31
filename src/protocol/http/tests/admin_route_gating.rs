@@ -521,6 +521,7 @@ async fn a_grant_is_judged_in_the_realm_it_is_made_in() {
     let caller = AdminAuth {
         realm_id: own.clone(),
         user_id: crate::core::UserId::generate(),
+        session_id: None,
         permissions: vec!["hearth.clients.admin".into()],
     };
     let held = role_in(&other, "hearth.clients.admin");

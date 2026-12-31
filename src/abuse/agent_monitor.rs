@@ -75,6 +75,16 @@ impl Default for AgentRateConfig {
     }
 }
 
+impl AgentRateConfig {
+    #[must_use]
+    pub fn per_minute(threshold: u64) -> Self {
+        Self {
+            threshold,
+            ..Self::default()
+        }
+    }
+}
+
 pub struct AgentRateMonitor {
     config: AgentRateConfig,
     // INVARIANT: guard released before method returns; no .await in scope.

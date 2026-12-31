@@ -9,7 +9,9 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_remove_group_member_type import AdminRemoveGroupMemberType
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
+from typing import cast
 
 
 def _get_kwargs(
@@ -43,12 +45,20 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> Any | RpcStatus | None:
     if response.status_code == 204:
-        return None
+        response_204 = cast(Any, None)
+        return response_204
 
     if response.status_code == 400:
-        return None
+        response_400 = RpcStatus.from_dict(response.json())
+
+        return response_400
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -58,7 +68,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[Any | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -71,9 +81,9 @@ def sync_detailed(
     id: str,
     member_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     type_: AdminRemoveGroupMemberType | Unset = AdminRemoveGroupMemberType.USER,
-) -> Response[Any]:
+) -> Response[Any | RpcStatus]:
     """Remove a member from a group
 
     Args:
@@ -86,7 +96,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[Any | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -102,13 +112,13 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     id: str,
     member_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     type_: AdminRemoveGroupMemberType | Unset = AdminRemoveGroupMemberType.USER,
-) -> Response[Any]:
+) -> Any | RpcStatus | None:
     """Remove a member from a group
 
     Args:
@@ -121,7 +131,37 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Any | RpcStatus
+    """
+
+    return sync_detailed(
+        id=id,
+        member_id=member_id,
+        client=client,
+        type_=type_,
+    ).parsed
+
+
+async def asyncio_detailed(
+    id: str,
+    member_id: str,
+    *,
+    client: AuthenticatedClient,
+    type_: AdminRemoveGroupMemberType | Unset = AdminRemoveGroupMemberType.USER,
+) -> Response[Any | RpcStatus]:
+    """Remove a member from a group
+
+    Args:
+        id (str):
+        member_id (str):
+        type_ (AdminRemoveGroupMemberType | Unset):  Default: AdminRemoveGroupMemberType.USER.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[Any | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -133,3 +173,35 @@ async def asyncio_detailed(
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    id: str,
+    member_id: str,
+    *,
+    client: AuthenticatedClient,
+    type_: AdminRemoveGroupMemberType | Unset = AdminRemoveGroupMemberType.USER,
+) -> Any | RpcStatus | None:
+    """Remove a member from a group
+
+    Args:
+        id (str):
+        member_id (str):
+        type_ (AdminRemoveGroupMemberType | Unset):  Default: AdminRemoveGroupMemberType.USER.
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Any | RpcStatus
+    """
+
+    return (
+        await asyncio_detailed(
+            id=id,
+            member_id=member_id,
+            client=client,
+            type_=type_,
+        )
+    ).parsed

@@ -25,6 +25,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Cluster:** the failed sign-ins that a node counts stay its own when it gets a snapshot. The counts of another node replaced them.
 - **Cluster:** a node forgets the keys and settings of a realm that another node deleted. They stayed in its memory until a restart. (#758)
 - **Cluster:** a step-down with `POST /admin/cluster/transfer-leadership` no longer stops the whole cluster. Reads go on, and writes, sign-ins included, wait less than a second for the new leader. All nodes answered `503` for about 4 s.
+- **Cluster:** the end of a session, a suspended realm, a shorter session limit or a blocked DPoP key reaches every node within about 2 s, also when the node that made the change stops or cannot reach the leader right after it. The other nodes could go on without it until the next such change or the next leader.
+- **Cluster:** a SCIM client that reads the user list page by page gets every user, also when different nodes answer the pages. Users could be missing when others had been added since an earlier read.
 - **Cluster:** a node that comes back after it was cut off or frozen no longer interrupts the healthy nodes for 1 to 2.5 s.
 - **Cluster:** a write on a follower that waits while the leader is elected again goes through when the same node wins. It hung for 12 s and failed.
 - **Cluster:** each webhook delivery is sent by one node. After a restart, every node sent the deliveries that were waiting, so a receiver got them several times.
