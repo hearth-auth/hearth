@@ -616,7 +616,8 @@ async fn served_routes(app: &axum::Router, realm: &str) -> BTreeSet<Route> {
             .expect("request");
         let resp = app.clone().oneshot(probe).await.expect("oneshot");
         let below = format!("{}/", path.trim_end_matches('/'));
-        let is_a_tree = paths.iter().any(|p| *p != path && p.starts_with(&below));
+        let is_a_tree =
+            path.contains("{*") || paths.iter().any(|p| *p != path && p.starts_with(&below));
         if is_a_tree && resp.status().as_u16() == 404 {
             continue;
         }
