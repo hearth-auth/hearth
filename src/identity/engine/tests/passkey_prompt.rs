@@ -1,6 +1,6 @@
 use super::user_write_races::Fixture;
 use super::*;
-use crate::identity::{MfaProof, PasskeyPrompt, SignInMethod, SignedIn};
+use crate::identity::{AuthTime, MfaProof, PasskeyPrompt, SignInMethod, SignedIn};
 
 const DAY_MICROS: i64 = 86_400 * 1_000_000;
 
@@ -17,11 +17,13 @@ fn use_policy(f: &Fixture, realm: &RealmId, prompt: PasskeyPrompt) {
 }
 
 fn signed_in(f: &Fixture) -> SignedIn {
-    SignedIn {
-        at: f.clock.now(),
-        proof: MfaProof::None,
-        sign_in: SignInMethod::Password,
-    }
+    let at = f.clock.now();
+    SignedIn::through(
+        at,
+        AuthTime::AtSignIn,
+        MfaProof::None,
+        SignInMethod::Password,
+    )
 }
 
 fn due(f: &Fixture, user: &UserId) -> bool {

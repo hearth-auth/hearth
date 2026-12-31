@@ -39,7 +39,7 @@ pub(crate) fn prompt_due(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::identity::{MfaProof, OfferedMethods};
+    use crate::identity::{AuthTime, MfaProof, OfferedMethods};
 
     const NOW: i64 = 1_000 * DAY_MICROS;
 
@@ -49,6 +49,11 @@ mod tests {
         has_password: bool,
         signed_in: SignedIn,
         dismissed: Option<Timestamp>,
+    }
+
+    fn signed_in_at(micros: i64, auth_time: AuthTime) -> SignedIn {
+        let at = Timestamp::from_micros(micros);
+        SignedIn::through(at, auth_time, MfaProof::None, SignInMethod::Password)
     }
 
     impl Case {
@@ -63,11 +68,7 @@ mod tests {
                     ..SecondFactors::default()
                 },
                 has_password: true,
-                signed_in: SignedIn {
-                    at: Timestamp::from_micros(NOW),
-                    proof: MfaProof::None,
-                    sign_in: SignInMethod::Password,
-                },
+                signed_in: signed_in_at(NOW, AuthTime::AtSignIn),
                 dismissed: None,
             }
         }
@@ -161,9 +162,19 @@ mod tests {
 
     #[test]
     fn an_old_sign_in_sees_none() {
-        let seconds_ago = |s: i64| Timestamp::from_micros(NOW - s * 1_000_000);
-        assert!(Case::with(|c| c.signed_in.at = seconds_ago(300)));
-        assert!(!Case::with(|c| c.signed_in.at = seconds_ago(301)));
+        let at_sign_in = |s: i64| signed_in_at(NOW - s * 1_000_000, AuthTime::AtSignIn);
+        assert!(Case::with(|c| c.signed_in = at_sign_in(300)));
+        assert!(!Case::with(|c| c.signed_in = at_sign_in(301)));
+    }
+
+    #[test]
+    fn an_old_sign_in_at_the_provider_sees_none() {
+        let long_ago = AuthTime::AtProvider(Timestamp::from_micros(NOW - 301 * 1_000_000));
+        assert!(!Case::with(|c| {
+            c.has_password = false;
+            c.signed_in = signed_in_at(NOW, long_ago);
+            c.signed_in.sign_in = SignInMethod::Federated;
+        }));
     }
 
     #[test]
