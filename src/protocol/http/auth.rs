@@ -344,7 +344,7 @@ pub(crate) fn check_export_rate_limit(
 pub(crate) fn emit_export_watermark(
     state: &AppState,
     realm_id: &RealmId,
-    user_id: &UserId,
+    actor: &str,
     export_type: &str,
     realm_slug: Option<&str>,
     export_id: &str,
@@ -360,7 +360,7 @@ pub(crate) fn emit_export_watermark(
         state.audit.as_ref(),
         &crate::audit::CreateAuditEvent {
             realm_id: realm_id.clone(),
-            actor: user_id.as_uuid().to_string(),
+            actor: actor.to_string(),
             action: crate::audit::AuditAction::RealmExportWatermarked,
             resource_type: "export".to_string(),
             resource_id: export_id.to_string(),

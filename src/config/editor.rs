@@ -30,7 +30,7 @@ pub(super) const SECRET_NAMES: &[&str] = &[
     "verify_key",
 ];
 
-const SECRET_MAPS: &[&str] = &["headers"];
+const SECRET_MAPS: &[&str] = &["headers", "tokens"];
 
 const SHORTEST_SECRET_TO_SEARCH: usize = 8;
 

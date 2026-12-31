@@ -160,6 +160,7 @@ fn applied_by_a_reload(path: &[String]) -> bool {
         Some("realms") => at(2) != Some("web"),
         Some("auth") | None => true,
         Some("email") => at(1) == Some("branding"),
+        Some("security") => at(1) == Some("backup") && at(2) == Some("tokens"),
         Some(_) => false,
     }
 }

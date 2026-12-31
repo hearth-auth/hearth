@@ -897,13 +897,16 @@ Generate a key pair with `hearth backup keygen`; sign archives with `hearth back
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `verify_key` | string | — | Base64url-encoded Ed25519 public key (32 bytes, URL-safe no-padding). When set, every restore must carry a matching `detached_signature_b64` in its manifest or it is rejected. **When unset, restore is refused outside dev mode** (the CLI accepts `--allow-unsigned`). `hearth backup restore` reads it from `--config`, or takes `--verify-key`. A value that does not decode to exactly 32 bytes is a startup error — a key that cannot verify is refused rather than silently ignored. |
-| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user per hour. Set to `0` to disable per-export rate limiting. |
+| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user, or per backup token, per hour. Set to `0` to disable per-export rate limiting. |
+| `tokens` | map | `{}` | Tokens that can only make backups: a name of your choice, and the SHA-256 of the token (64 hex characters). Create one with `hearth backup token`; never put the token itself in the file. `hearth config reload` applies a change, and removing the line revokes the token. Every node of a cluster needs the same tokens. See [Scheduled backups](./backup.md#scheduled-backups). |
 
 ```yaml
 security:
   backup:
     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
     export_rate_limit: 10
+    tokens:
+      nightly: "0000000000000000000000000000000000000000000000000000000000000000"
 ```
 
 #### `security.captcha`
@@ -920,7 +923,7 @@ CAPTCHA provider integration (P-1). When configured, Hearth renders a CAPTCHA ch
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `site_key` | string | *required* | Cloudflare Turnstile site key (public — safe to embed in HTML). Obtain from the Cloudflare Zero Trust dashboard. |
-| `secret_key` | string | — | Cloudflare Turnstile secret key (private). Set via the `HEARTH_TURNSTILE_SECRET_KEY` environment variable rather than embedding in the config file. |
+| `secret_key` | string | — | **Required**, here or in the environment: Hearth does not start without it. Cloudflare Turnstile secret key (private). Set via the `HEARTH_TURNSTILE_SECRET_KEY` environment variable rather than embedding in the config file. |
 | `verify_url` | string | Cloudflare default | Override for the Turnstile siteverify URL. Omit in production; useful only for testing with a mock server. |
 
 ```yaml

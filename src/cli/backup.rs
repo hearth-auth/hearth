@@ -5,7 +5,7 @@ use tracing::warn;
 use hearth::config::Config;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CredentialConfig, IdentityConfig, PepperConfig};
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, Fs as _, RealFs, StorageEngine};
 
 use crate::cli::engines::build_all_engines;
 use crate::cli::engines::build_all_engines_with;
@@ -532,8 +532,8 @@ pub(crate) fn run_backup_restore(
 
     let scratch = scratch_without_store(data_dir, dry_run)?;
     let data_dir = scratch.as_ref().map_or(data_dir, |dir| dir.path());
-    std::fs::create_dir_all(data_dir)?;
     if !dry_run && !data_dir.join("hearth.wal").exists() {
+        RealFs.create_dir_all(data_dir)?;
         restore_marker::begin(data_dir, &slugs)?;
     }
     let storage = Arc::new(open_store(cli_storage_config(data_dir))?);
@@ -813,12 +813,12 @@ pub(crate) fn run_backup_sign(
     Ok(())
 }
 
-pub(crate) fn run_backup_keygen(
-    output: &std::path::Path,
+fn write_new_private_file(
+    path: &std::path::Path,
+    contents: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write as _;
 
-    let (key, pem) = hearth::backup::BackupSigningKey::generate()?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -827,10 +827,38 @@ pub(crate) fn run_backup_keygen(
         options.mode(0o600);
     }
     let mut file = options
-        .open(output)
-        .map_err(|e| format!("cannot create '{}': {e}", output.display()))?;
-    file.write_all(pem.as_bytes())?;
+        .open(path)
+        .map_err(|e| format!("cannot create '{}': {e}", path.display()))?;
+    file.write_all(contents)?;
     file.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn run_backup_token(
+    name: &str,
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (token, sha256) = hearth::backup::new_backup_token();
+    hearth::config::BackupSecurityYaml::token_hash(name, &sha256)
+        .map_err(|e| format!("--name: {e}"))?;
+    write_new_private_file(output, token.as_bytes())?;
+    tracing::info!("Backup token written to: {}", output.display());
+    tracing::info!(
+        "Add its SHA-256 to hearth.yaml, on every node of a cluster, then run `hearth config \
+         reload`:\n\nsecurity:\n  backup:\n    tokens:\n      {name}: \"{sha256}\"\n"
+    );
+    tracing::info!(
+        "The token can only make backups, through `POST /admin/backup`. It works until you \
+         remove that line and reload."
+    );
+    Ok(())
+}
+
+pub(crate) fn run_backup_keygen(
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (key, pem) = hearth::backup::BackupSigningKey::generate()?;
+    write_new_private_file(output, pem.as_bytes())?;
     tracing::info!("Private signing key written to: {}", output.display());
     tracing::info!("verify_key: {}", key.verify_key_b64());
     tracing::info!(

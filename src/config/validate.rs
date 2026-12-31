@@ -1195,8 +1195,8 @@ fn validate_mfa_is_satisfiable(
     realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    let Some(realms) = realms else { return };
-    for (name, cfg) in realms {
+    let default_realm = HashMap::from([("default".to_string(), RealmYamlConfig::default())]);
+    for (name, cfg) in realms.unwrap_or(&default_realm) {
         let auth = cfg.auth.as_ref();
         let required = auth
             .and_then(|a| a.mfa_required)
