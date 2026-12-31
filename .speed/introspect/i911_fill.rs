@@ -3,7 +3,16 @@ use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 fn main() {
     let a: Vec<String> = std::env::args().collect();
     let engine = EmbeddedStorageEngine::open(StorageConfig::dev(a[1].clone().into())).expect("open");
-    let realm: RealmId = a[2].parse().expect("realm");
+    let users = |realm: &RealmId| {
+        let mut n = 0u64;
+        engine.visit_keys(realm, b"usr:", b"usr;", &mut |_| { n += 1; std::ops::ControlFlow::Continue(()) }).expect("count");
+        n
+    };
+    let realm = if a[2] == "largest" {
+        engine.list_realms().expect("realms").into_iter().max_by_key(users).expect("a realm")
+    } else {
+        a[2].parse().expect("realm")
+    };
     let rows: u64 = a[3].parse().expect("rows");
     let key = |i: u64| {
         let mut k = b"usr:srch:ob:".to_vec();
