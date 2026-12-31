@@ -14,6 +14,7 @@ pub struct ScimError {
     pub status: StatusCode,
     pub scim_type: Option<&'static str>,
     pub detail: String,
+    pub retry_after: bool,
 }
 
 impl ScimError {
@@ -22,14 +23,14 @@ impl ScimError {
             status,
             scim_type: None,
             detail: detail.into(),
+            retry_after: status == StatusCode::TOO_MANY_REQUESTS,
         }
     }
 
     pub fn bad_request(scim_type: &'static str, detail: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::BAD_REQUEST,
             scim_type: Some(scim_type),
-            detail: detail.into(),
+            ..Self::new(StatusCode::BAD_REQUEST, detail)
         }
     }
 
@@ -47,9 +48,8 @@ impl ScimError {
 
     pub fn uniqueness(detail: impl Into<String>) -> Self {
         Self {
-            status: StatusCode::CONFLICT,
             scim_type: Some("uniqueness"),
-            detail: detail.into(),
+            ..Self::new(StatusCode::CONFLICT, detail)
         }
     }
 
@@ -81,6 +81,14 @@ impl ScimError {
         Self::new(StatusCode::PAYLOAD_TOO_LARGE, detail)
     }
 
+    fn quota_exceeded(err: &crate::identity::IdentityError) -> Self {
+        let code = err.wire_error_code().unwrap_or_default();
+        Self {
+            retry_after: false,
+            ..Self::new(StatusCode::TOO_MANY_REQUESTS, format!("{code}: {err}"))
+        }
+    }
+
     pub fn internal() -> Self {
         Self::new(StatusCode::INTERNAL_SERVER_ERROR, "internal error")
     }
@@ -109,7 +117,7 @@ impl IntoResponse for ScimError {
         if self.status == StatusCode::UNAUTHORIZED {
             headers.insert(header::WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
         }
-        if self.status == StatusCode::TOO_MANY_REQUESTS {
+        if self.retry_after {
             let window = ADMIN_RATE_WINDOW_MICROS / 1_000_000;
             headers.insert(header::RETRY_AFTER, HeaderValue::from(window));
         }
@@ -166,8 +174,8 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::MemberLimitReached
         | IdentityError::OrganizationSuspended
         | IdentityError::LastOwner
-        | IdentityError::OrganizationAdministrator { .. }
-        | IdentityError::QuotaExceeded { .. } => ScimError::forbidden(err.to_string()),
+        | IdentityError::OrganizationAdministrator { .. } => ScimError::forbidden(err.to_string()),
+        IdentityError::QuotaExceeded { .. } => ScimError::quota_exceeded(err),
         IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } => {
             ScimError::invalid_value(reason.clone())
         }

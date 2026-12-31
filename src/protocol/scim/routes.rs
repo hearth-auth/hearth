@@ -1,12 +1,13 @@
 use std::sync::Arc;
 
+use axum::middleware::from_fn_with_state;
 use axum::routing::{any, get, patch, post};
 use axum::Router;
 
-use super::{discovery, error, groups, users};
+use super::{auth, discovery, error, groups, users};
 use crate::protocol::http::AppState;
 
-pub fn router() -> Router<Arc<AppState>> {
+pub fn router(state: &Arc<AppState>) -> Router<Arc<AppState>> {
     Router::new()
         .route(
             "/ServiceProviderConfig",
@@ -38,4 +39,5 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/", any(error::unknown_address))
         .route("/{*rest}", any(error::unknown_address))
         .method_not_allowed_fallback(error::unknown_method)
+        .route_layer(from_fn_with_state(Arc::clone(state), auth::enforce_dpop))
 }

@@ -122,13 +122,7 @@ async fn end_session(
 
     let result = match state.identity.initiate_logout(&realm_id, &request).await {
         Ok(r) => r,
-        Err(crate::identity::IdentityError::SessionNotFound) => {
-            return (
-                StatusCode::OK,
-                Json(serde_json::json!({"message": "logged out"})),
-            )
-                .into_response();
-        }
+        Err(crate::identity::IdentityError::SessionNotFound) => return logged_out(&headers, &[]),
         Err(crate::identity::IdentityError::InvalidToken) => {
             return (
                 StatusCode::BAD_REQUEST,
@@ -156,25 +150,22 @@ async fn end_session(
         );
     }
 
-    if !result.clients_not_told.is_empty() && result.post_logout_redirect_uri.is_none() {
-        let clients: Vec<String> = result
-            .clients_not_told
-            .iter()
-            .map(ToString::to_string)
-            .collect();
-        return (
-            StatusCode::OK,
-            Json(serde_json::json!({"message": "logged out", "clients_not_told": clients})),
-        )
-            .into_response();
+    match result.post_logout_redirect_uri {
+        Some(uri) => Redirect::to(&with_state(uri, result.state)).into_response(),
+        None => logged_out(&headers, &result.clients_not_told),
     }
+}
 
-    if result.post_logout_redirect_uri.is_none()
-        && crate::protocol::web::signed_out_page::accepts_html(&headers)
-    {
+fn logged_out(headers: &HeaderMap, not_told: &[crate::core::ClientId]) -> Response {
+    if crate::protocol::web::signed_out_page::accepts_html(headers) {
         return crate::protocol::web::signed_out_page::signed_out_page();
     }
-    end_session_redirect(result.post_logout_redirect_uri, result.state)
+    let mut body = serde_json::json!({"message": "logged out"});
+    if !not_told.is_empty() {
+        let clients: Vec<String> = not_told.iter().map(ToString::to_string).collect();
+        body["clients_not_told"] = clients.into();
+    }
+    (StatusCode::OK, Json(body)).into_response()
 }
 
 fn with_state(uri: String, state: Option<String>) -> String {
@@ -188,13 +179,31 @@ fn with_state(uri: String, state: Option<String>) -> String {
     }
 }
 
-fn end_session_redirect(uri: Option<String>, state: Option<String>) -> Response {
-    match uri {
-        None => (
-            StatusCode::OK,
-            Json(serde_json::json!({"message": "logged out"})),
-        )
-            .into_response(),
-        Some(base_uri) => Redirect::to(&with_state(base_uri, state)).into_response(),
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_browser_gets_the_page_also_when_an_app_could_not_be_told() {
+        let app = crate::core::ClientId::new(uuid::Uuid::new_v4());
+        let mut headers = HeaderMap::new();
+        let text = |answer: Response| async {
+            let body = axum::body::to_bytes(answer.into_body(), 1 << 20).await;
+            String::from_utf8(body.expect("body").to_vec()).expect("text")
+        };
+        let told = text(logged_out(&headers, &[])).await;
+        assert_eq!(told, r#"{"message":"logged out"}"#);
+        let json = text(logged_out(&headers, std::slice::from_ref(&app))).await;
+        assert!(
+            json.contains(&format!(r#""clients_not_told":["{app}"]"#)),
+            "{json}"
+        );
+
+        headers.insert(
+            axum::http::header::ACCEPT,
+            "text/html".parse().expect("header"),
+        );
+        let page = text(logged_out(&headers, &[app])).await;
+        assert!(page.contains("You are signed out"), "{page}");
     }
 }

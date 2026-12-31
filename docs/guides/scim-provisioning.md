@@ -395,4 +395,5 @@ The following SCIM features are deferred to a future hardening release:
 | `403 Forbidden` on a group `PUT` / `PATCH` that names an owner or administrator | SCIM cannot remove an owner or administrator of the organization. Change the member's role in Hearth, then retry. |
 | `400 Bad Request` / `invalidValue` that names `userName` | The IdP sends a `userName` that is not the primary email. Map both to the same attribute. |
 | `429 Too Many Requests` | Rate limit exceeded (100 requests per minute and realm by default). Wait for the seconds in `Retry-After`, or raise `security.rate_limiting.admin_per_minute`. |
+| `429 Too Many Requests` with `HEARTH_QUOTA_EXCEEDED` in `detail`, without `Retry-After` | The realm is full: `realms.<name>.quotas.max_users` or `max_orgs` is reached. Raise the limit or delete users or groups. Waiting does not help. |
 | User created but cannot log in | `active` was `false` on provisioning. Send a PATCH to set `active: true`. |

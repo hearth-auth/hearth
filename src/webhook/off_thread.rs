@@ -249,8 +249,17 @@ mod tests {
     use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
     use crate::webhook::EmbeddedWebhookEngine;
 
-    #[tokio::test]
-    async fn a_change_whose_request_is_cut_off_still_has_its_event() {
+    #[test]
+    fn a_change_whose_request_is_cut_off_still_has_its_event() {
+        tokio::runtime::Builder::new_current_thread()
+            .max_blocking_threads(1)
+            .enable_time()
+            .build()
+            .expect("runtime")
+            .block_on(cut_off_a_change());
+    }
+
+    async fn cut_off_a_change() {
         let dir = tempfile::tempdir().expect("temp dir");
         let storage = Arc::new(
             EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()))
@@ -279,12 +288,16 @@ mod tests {
             event_filters: Vec::new(),
         };
 
+        let (release, held) = std::sync::mpsc::channel::<()>();
+        let busy = tokio::task::spawn_blocking(move || held.recv());
         let mut request = Box::pin(create(&engine, log, req));
         let polled = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(std::future::Future::poll(request.as_mut(), cx).is_pending())
         });
-        assert!(polled.await, "the write runs on another thread");
+        assert!(polled.await, "the write waits for the only thread");
         drop(request);
+        release.send(()).expect("the thread waits");
+        busy.await.expect("join").expect("released");
 
         let mut poll = tokio::time::interval(std::time::Duration::from_millis(5));
         let events = tokio::time::timeout(std::time::Duration::from_secs(10), async {

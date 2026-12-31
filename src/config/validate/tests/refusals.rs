@@ -218,6 +218,14 @@ fn a_realm_whose_users_could_not_meet_its_second_factor_is_refused() {
         ),
         (
             format!(
+                "auth: {{ mfa_required: false, mfa_methods: [email_otp] }}, {} \
+                 mfa_required: true }} }}",
+                web.replace("applications", "oauth_clients")
+            ),
+            Some("realms.acme.oauth_clients.web.mfa_required"),
+        ),
+        (
+            format!(
                 "auth: {{ mfa_required: false, mfa_methods: [email_otp] }}, {web} \
                  mfa_required: false }} }}"
             ),

@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
-use axum::extract::FromRequestParts;
+use axum::extract::{FromRequestParts, Request, State};
 use axum::http::request::Parts;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::Next;
+use axum::response::{IntoResponse, Response};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
@@ -10,7 +12,7 @@ use crate::audit::{Actor, AuditContext, AuditMetadata};
 use crate::core::{RealmId, UserId};
 use crate::identity::{Realm, RealmStatus};
 use crate::protocol::admin_auth::{grants_admin_permission, RateLimitOutcome};
-use crate::protocol::http::{extract_admin_auth, AppState};
+use crate::protocol::http::{check_admin_dpop, extract_admin_auth, token_refusal, AppState};
 use crate::protocol::scim::error::ScimError;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +58,31 @@ impl ScimAuth {
             metadata: Some(AuditMetadata::of(&Via { via: "scim" })),
         }
     }
+}
+
+pub(crate) async fn enforce_dpop(
+    State(state): State<Arc<AppState>>,
+    req: Request,
+    next: Next,
+) -> Response {
+    let (parts, body) = req.into_parts();
+    let Err((status, answer)) = check_admin_dpop(&state, &parts).await else {
+        return next.run(Request::from_parts(parts, body)).await;
+    };
+    let detail = ["error_description", "error"]
+        .iter()
+        .find_map(|key| answer.0.get(key).and_then(serde_json::Value::as_str))
+        .unwrap_or("authentication failed");
+    let mut refusal = ScimError::new(status, detail).into_response();
+    let challenge = token_refusal(&parts.headers, (status, answer))
+        .headers_mut()
+        .remove(header::WWW_AUTHENTICATE);
+    if let Some(challenge) = challenge {
+        refusal
+            .headers_mut()
+            .insert(header::WWW_AUTHENTICATE, challenge);
+    }
+    refusal
 }
 
 pub async fn authenticate(
