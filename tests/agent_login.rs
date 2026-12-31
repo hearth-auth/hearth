@@ -1671,7 +1671,7 @@ async fn an_agent_can_be_made_to_prove_its_key() {
     let (_, seen) = f.admin(Method::GET, &path, None).await;
     assert_eq!(seen["dpop_bound_access_tokens"], true, "{seen}");
     let (status, body) = f.sign_in(&login, Some("docs:read")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
     assert_eq!(body["error"], "invalid_dpop_proof");
     let (status, body) = f.exchange(&login, &f.subject_token()).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
@@ -1710,7 +1710,7 @@ async fn an_agent_need_not_prove_its_key_unless_asked_to() {
         "another change keeps it"
     );
     let (status, _) = f.sign_in(&login, Some("docs:read")).await;
-    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(status, StatusCode::BAD_REQUEST);
 
     let changed: Vec<String> =
         f.h.audit()
