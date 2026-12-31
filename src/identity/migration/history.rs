@@ -75,14 +75,25 @@ pub(crate) fn record_round(
     now: Timestamp,
 ) -> Result<(), StorageError> {
     let kind = if opts.move_semantics { "move" } else { "copy" };
-    let key = keys::config_migration_history_key(&format!("{source}:{destination}:{kind}"));
+    let runs = format!("{source}:{destination}:{kind}:");
     let earlier = if opts.after.is_some() {
-        storage.get(&keys::system_realm_id(), &key)?
+        let prefix = keys::config_migration_history_key(&runs);
+        storage
+            .scan(
+                &keys::system_realm_id(),
+                &prefix,
+                &keys::prefix_end(&prefix),
+            )?
+            .pop()
     } else {
         None
     };
+    let key = earlier.as_ref().map_or_else(
+        || keys::config_migration_history_key(&format!("{runs}{:020}", now.as_micros())),
+        |row| row.key.clone(),
+    );
     let mut record = earlier
-        .and_then(|row| serde_json::from_slice(&row).ok())
+        .and_then(|row| serde_json::from_slice(&row.value).ok())
         .unwrap_or_else(|| MigrationHistoryRecord {
             source_slug: source.to_string(),
             destination_slug: destination.to_string(),
@@ -124,6 +135,7 @@ pub(crate) fn load(
     )?;
     let mut records: Vec<MigrationHistoryRecord> = rows
         .iter()
+        .rev()
         .filter_map(|row| serde_json::from_slice(&row.value).ok())
         .collect();
     records.sort_by(|a, b| b.completed_at.cmp(&a.completed_at));
