@@ -53,6 +53,7 @@ pub struct SecurityYaml {
     pub adaptive_backoff: AdaptiveBackoffYaml,
     #[serde(default)]
     pub device_cookies: DeviceCookiesYaml,
+    #[serde(default)]
     pub login_providers: LoginProvidersYaml,
 }
 
