@@ -194,6 +194,7 @@ impl EmbeddedIdentityEngine {
         if !polling_client.allows_grant_type(crate::identity::oidc::GRANT_DEVICE_CODE) {
             return Err(IdentityError::UnsupportedGrantType);
         }
+        self.check_grant_mfa_policy(realm_id, user_id, Some(client_id), stored.mfa_proof)?;
         let id_token_signer = self.id_token_signer(
             realm_id,
             Some(polling_client),

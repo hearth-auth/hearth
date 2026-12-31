@@ -1395,52 +1395,7 @@ const MACHINE_GRANTS: &[&str] = &[
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
 
-const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token[refresh_token]", Invariant::MfaPolicy, "#767"),
-    ("token[refresh_token, org]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token-realm[refresh_token]", Invariant::MfaPolicy, "#767"),
-    (
-        "token-realm[refresh_token, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-];
+const TRACKED: &[(&str, Invariant, &str)] = &[];
 
 const NO_ORG: &str = "issues in realm context: no organization is named";
 const NO_CLIENT: &str = "acts for no OAuth client";
