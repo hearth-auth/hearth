@@ -54,7 +54,7 @@ pub fn hide_secrets(yaml: &str) -> String {
             text = text.replace(&secret, HIDDEN_SECRET);
         }
     }
-    hide_backup_tokens(&text)
+    hide_backup_tokens(&text, HIDDEN_SECRET)
 }
 
 #[must_use]
@@ -337,7 +337,9 @@ fn path_of_hidden(node: &Value) -> Option<String> {
     match node {
         Value::String(s) if s.contains(HIDDEN_SECRET) => Some(String::new()),
         Value::Mapping(map) => map.iter().find_map(|(key, value)| {
-            path_of_hidden(value).map(|rest| join(key.as_str().unwrap_or("?").to_string(), rest))
+            path_of_hidden(key)
+                .or_else(|| path_of_hidden(value))
+                .map(|rest| join(key.as_str().unwrap_or("?").to_string(), rest))
         }),
         Value::Sequence(items) => items
             .iter()

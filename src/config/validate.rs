@@ -318,8 +318,8 @@ impl Config {
         }
 
         for issue in &mut issues {
-            issue.field = hide_backup_tokens(&issue.field);
-            issue.reason = hide_backup_tokens(&issue.reason);
+            issue.field = hide_backup_tokens(&issue.field, "***");
+            issue.reason = hide_backup_tokens(&issue.reason, "***");
         }
         issues
     }

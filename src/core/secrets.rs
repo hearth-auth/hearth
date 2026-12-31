@@ -8,6 +8,8 @@ pub const SECRET_BYTES: usize = 16;
 
 pub const BACKUP_TOKEN_PREFIX: &str = "hearth_backup_";
 
+const SHORTEST_TOKEN_PART_TO_HIDE: usize = 8;
+
 #[must_use]
 pub fn random_secret_bytes() -> [u8; SECRET_BYTES] {
     let mut buf = [0u8; SECRET_BYTES];
@@ -91,16 +93,14 @@ impl<'de> serde::Deserialize<'de> for FormSecret {
 }
 
 #[must_use]
-pub fn hide_backup_tokens(text: &str) -> String {
+pub fn hide_backup_tokens(text: &str, mask: &str) -> String {
     let mut parts = text.split(BACKUP_TOKEN_PREFIX);
     let mut out = parts.next().unwrap_or_default().to_string();
     for part in parts {
-        let rest = part.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
-        out.push_str(BACKUP_TOKEN_PREFIX);
-        if rest.len() < part.len() {
-            out.push_str("***");
-        }
-        out.push_str(rest);
+        let rest = part.trim_start_matches(|c: char| c.is_ascii_hexdigit());
+        let is_token = part.len() - rest.len() >= SHORTEST_TOKEN_PART_TO_HIDE;
+        out.push_str(if is_token { mask } else { BACKUP_TOKEN_PREFIX });
+        out.push_str(if is_token { rest } else { part });
     }
     out
 }
@@ -250,8 +250,8 @@ mod tests {
             "ab".repeat(32),
         );
         let (token, prefix) = (token.as_str(), BACKUP_TOKEN_PREFIX);
-        let text = format!("{token}: \"{token}\", {prefix} {hash}");
-        let hidden = format!("{prefix}***: \"{prefix}***\", {prefix} {hash}");
-        assert_eq!(hide_backup_tokens(&text), hidden);
+        let text = format!("{token}: \"{token}\", {prefix} {hash} {prefix}store {prefix}cafe");
+        let hidden = format!("***: \"***\", {prefix} {hash} {prefix}store {prefix}cafe");
+        assert_eq!(hide_backup_tokens(&text, "***"), hidden);
     }
 }

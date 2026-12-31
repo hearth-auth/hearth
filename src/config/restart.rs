@@ -29,7 +29,7 @@ impl RestartSettings {
         let keys: BTreeSet<&String> = self.0.keys().chain(running.0.keys()).collect();
         keys.into_iter()
             .filter(|key| self.0.get(*key) != running.0.get(*key))
-            .map(|key| hide_backup_tokens(key))
+            .map(|key| hide_backup_tokens(key, "***"))
             .collect()
     }
 

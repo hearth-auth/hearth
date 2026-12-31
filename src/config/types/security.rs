@@ -2,6 +2,8 @@ use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
+use crate::core::hide_backup_tokens;
+
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SecurityYaml {
@@ -439,7 +441,7 @@ impl BackupSecurityYaml {
         if name.is_empty() || name.len() > 64 || !name.bytes().all(word) {
             return Err("the name takes 1 to 64 letters, digits, '.', '_' and '-'");
         }
-        if name.starts_with(crate::core::BACKUP_TOKEN_PREFIX) {
+        if hide_backup_tokens(name, "") != name {
             return Err("the name must not be the token itself; choose a name for it");
         }
         hex::decode(sha256)

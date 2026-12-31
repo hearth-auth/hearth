@@ -29,19 +29,27 @@ pub enum ConfigError {
 
 impl fmt::Display for ConfigError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::FileRead(err) => write!(f, "failed to read configuration file: {err}"),
-            Self::ParseError(msg) => write!(f, "failed to parse configuration: {msg}"),
-            Self::MissingEnvVar { var_name } => {
+        f.write_str(&hide_backup_tokens(&Unmasked(self).to_string(), "***"))
+    }
+}
+
+struct Unmasked<'a>(&'a ConfigError);
+
+impl fmt::Display for Unmasked<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            ConfigError::FileRead(err) => write!(f, "failed to read configuration file: {err}"),
+            ConfigError::ParseError(msg) => write!(f, "failed to parse configuration: {msg}"),
+            ConfigError::MissingEnvVar { var_name } => {
                 write!(f, "environment variable not set: {var_name}")
             }
-            Self::DotenvParse { line, message } => {
+            ConfigError::DotenvParse { line, message } => {
                 write!(f, "failed to parse .env file at line {line}: {message}")
             }
-            Self::ValidationError { field, reason } => {
+            ConfigError::ValidationError { field, reason } => {
                 write!(f, "invalid configuration for '{field}': {reason}")
             }
-            Self::RemovedKey {
+            ConfigError::RemovedKey {
                 key,
                 feature,
                 removed_in,
@@ -57,7 +65,7 @@ impl fmt::Display for ConfigError {
                 }
                 Ok(())
             }
-            Self::RemovedKeys(keys) => {
+            ConfigError::RemovedKeys(keys) => {
                 write!(f, "{} keys are no longer supported:", keys.len())?;
                 keys.iter().try_for_each(|key| write!(f, "\n  - {key}"))
             }
@@ -81,7 +89,7 @@ impl std::error::Error for ConfigError {
 
 impl From<serde_norway::Error> for ConfigError {
     fn from(err: serde_norway::Error) -> Self {
-        Self::ParseError(hide_backup_tokens(&err.to_string()))
+        Self::ParseError(hide_backup_tokens(&err.to_string(), "***"))
     }
 }
 

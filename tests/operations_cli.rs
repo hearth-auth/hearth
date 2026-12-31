@@ -263,6 +263,25 @@ fn files_in(dir: &Path) -> Vec<PathBuf> {
 }
 
 #[test]
+fn a_token_in_a_broken_env_file_or_inside_a_name_is_not_printed() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (_, lines) = new_token(dir.path(), "nightly");
+    let token = std::fs::read_to_string(dir.path().join("nightly.token")).expect("read");
+    for (tokens, env) in [
+        (lines.replace("nightly", &format!("my_{token}")), ""),
+        (lines.clone(), token.as_str()),
+    ] {
+        std::fs::write(dir.path().join("hearth.yaml"), yaml(1, &tokens)).expect("write");
+        std::fs::write(dir.path().join(".env"), env).expect("write");
+        let args = ["config", "validate"];
+        let out = hearth(dir.path(), &args).output().expect("run");
+        let said = text(&out);
+        assert_eq!(out.status.code(), Some(1), "{said}");
+        assert!(!said.contains(&token), "{said}");
+    }
+}
+
+#[test]
 fn each_backup_token_has_its_own_hourly_limit() {
     let made = std::cell::OnceCell::new();
     let server = Server::start(|dir| {

@@ -218,3 +218,17 @@ fn a_backup_token_in_the_wrong_place_is_not_shown() {
         }
     }
 }
+
+#[test]
+fn a_harmless_value_that_looks_like_a_backup_token_stays_and_a_hidden_key_is_refused() {
+    let harmless = "storage:\n  data_dir: /srv/hearth_backup_store\nrealms:\n  acme:\n    \
+                    applications:\n      hearth_backup_job:\n        name: Job\n";
+    assert_eq!(hide_secrets(harmless), harmless);
+
+    let token = crate::backup::new_backup_token().0;
+    for key in ["realms", "security"] {
+        let shown = hide_secrets(&format!("{key}:\n  {}: {{}}\n", token.as_str()));
+        let issue = hidden_secret_issue(&shown).expect("a key that was hidden is not a name");
+        assert!(issue.to_string().contains(key), "{issue}");
+    }
+}
