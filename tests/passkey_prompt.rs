@@ -768,13 +768,27 @@ async fn a_ticket_that_cannot_be_marked_as_used_is_no_proof() {
 
 #[tokio::test]
 async fn the_prompt_keeps_every_cookie_of_the_sign_in() {
+    const DEVICE: &str = "__Host-hearth_device_";
     let rig = Rig::new(PasskeyPrompt::EveryLogin);
-    let names = |browser: &Browser| browser.cookies.keys().cloned().collect::<Vec<_>>();
+    let names = |browser: &Browser| -> Vec<String> {
+        let names = browser.cookies.keys().map(String::as_str);
+        names
+            .map(|name| {
+                if name.starts_with(DEVICE) {
+                    DEVICE
+                } else {
+                    name
+                }
+            })
+            .map(str::to_string)
+            .collect()
+    };
     let (prompted, _) = rig.sign_in("/ui/account").await;
     let off = Rig::new(PasskeyPrompt::Off);
     let (straight_on, _) = off.sign_in("/ui/account").await;
     let mut wanted = names(&straight_on);
     for name in [
+        DEVICE,
         "hearth_ui_session",
         "hearth_ui_csrf",
         "hearth_ui_last_realm",
