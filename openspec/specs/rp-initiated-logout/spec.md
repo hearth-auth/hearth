@@ -110,14 +110,6 @@ On a successful logout, Hearth SHALL notify every client that holds a grant fami
 - **THEN** the response is the iframe page
 - **AND** the page carries a 2-second meta refresh to `post_logout_redirect_uri` with `?state=xyz`
 
-### Requirement: Logout tokens are signed with EdDSA for every client
-Hearth SHALL sign logout tokens with `EdDSA` for every client, including a client that registered `id_token_signed_response_alg: RS256`. This is a known deviation from OIDC Back-Channel Logout 1.0 §2.4 and §2.6 step 3, which govern the logout token's `alg` by `id_token_signed_response_alg`. An `RS256` relying party that validates logout tokens strictly against its registered algorithm will reject Hearth's logout tokens; it must also accept `EdDSA` from the realm JWKS.
-
-#### Scenario: An RS256 client receives a logout token
-- **WHEN** a user of a client that registered `RS256` logs out and the client has a `backchannel_logout_uri`
-- **THEN** the logout token the client receives has `alg: EdDSA`
-- **AND** it verifies against the realm's Ed25519 key in the JWKS
-
 ### Requirement: Logout ends the browser session that signed the user in
 A token session that an authorization-code exchange opens SHALL be linked to the session that authorized the code: the browser session on the UI path, or the bearer token's session on the non-interactive surfaces. RP-initiated logout SHALL revoke the session that the hint names, and then the session linked to it, on both endpoints. A session that is already gone SHALL NOT fail the logout. A link SHALL be deleted when its token session is gone. Other token sessions that the same browser session authorized SHALL stay valid.
 
@@ -152,4 +144,51 @@ When an OAuth client's `post_logout_redirect_uris` are set — through the admin
 #### Scenario: A stored value is not re-validated
 - **WHEN** a client holds a `post_logout_redirect_uris` value stored before this check and is updated without sending the `post_logout_redirect_uris` field
 - **THEN** the update succeeds and the stored value is unchanged
+
+### Requirement: Logout parameters can come in a form body
+`POST /end_session` and `POST /realms/{realm}/end_session` SHALL read the logout parameters from an `application/x-www-form-urlencoded` body. A parameter in the body SHALL take precedence over the same parameter in the query.
+
+#### Scenario: A form logout
+- **WHEN** a client posts `id_token_hint` in a form body
+- **THEN** the session the hint names is revoked
+
+### Requirement: Every ended session notifies its clients
+Each time a live session ends by revocation or by deletion of its user, Hearth SHALL send a back-channel logout token to each client that holds a grant family in that session. When a user signs out in the Hearth UI or by RP-initiated logout, the clients of the other token sessions that the browser session authorized SHALL be notified too, each with its own `sid`, and once: a token session whose clients were notified SHALL NOT notify them again. Suspending a realm sends no notices. A failed notice SHALL NOT fail the revocation. Hearth SHALL send at most 64 notices at a time.
+
+#### Scenario: An administrator disables a user
+- **WHEN** an administrator disables a user who is signed in to a client with a `backchannel_logout_uri`
+- **THEN** that client receives a logout token
+
+#### Scenario: Two clients in one browser
+- **WHEN** a user signed in to clients A and B from one browser logs out at A
+- **THEN** A and B each receive a logout token with the `sid` of their own ID token
+
+### Requirement: A sign-out from the Hearth pages loads the logout frames
+When a user signs out in the Hearth UI and a client of that browser session has a `frontchannel_logout_uri`, the answer SHALL be a page with one hidden frame per client, and SHALL go on to the sign-in page after 2 seconds. Without such a client it SHALL redirect to the sign-in page at once.
+
+#### Scenario: A client with a front-channel address
+- **WHEN** a user who signed in to a client with a `frontchannel_logout_uri` signs out in the Hearth UI
+- **THEN** the page has a frame with that address, `iss` and `sid`
+
+### Requirement: Logout tokens expire
+A logout token SHALL carry `exp`, 120 seconds after `iat`.
+
+#### Scenario: Expiry
+- **WHEN** Hearth sends a logout token
+- **THEN** its `exp` is `iat` plus 120
+
+### Requirement: Logout tokens use the algorithm of the client's ID tokens
+Hearth SHALL sign a logout token with the algorithm and the key that sign the ID tokens of the same client (OIDC Back-Channel Logout 1.0 §2.4): `RS256` for a client that registered `id_token_signed_response_alg: RS256`, and `EdDSA` for every other client. When the key cannot be used, Hearth SHALL NOT use another one. It SHALL log the client, and the logout answer SHALL name the client in `clients_not_told` when it is a JSON answer.
+
+#### Scenario: Two clients with different algorithms
+- **WHEN** a user logs out of an `RS256` client and an `EdDSA` client in one browser
+- **THEN** each logout token has the `alg` and the `kid` of that client's ID token
+
+### Requirement: Only an ID token is a logout hint
+The `id_token_hint` of a logout request SHALL be an ID token. Hearth SHALL refuse any other kind of token there, and SHALL then end no session.
+
+#### Scenario: An access token as the hint
+- **WHEN** a client calls `/end_session` with a valid access token as `id_token_hint`
+- **THEN** the request is refused
+- **AND** the session of that token stays
 
