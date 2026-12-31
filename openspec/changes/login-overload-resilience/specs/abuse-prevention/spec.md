@@ -61,14 +61,14 @@ When the account's current password was set after the cookie was issued, the att
 
 In every other case a trusted attempt SHALL NOT change the count of `login_per_account`: a wrong password does not add to it, and a right password does not clear it. A wrong password on a trusted attempt SHALL still write the `login_failed` audit event.
 
-A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures in its lifetime, however slowly, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. A node SHALL remember the failures of at most `deny_list_capacity` cookies and SHALL drop the cookies that expire first. Each successful sign-in SHALL replace the cookie with a new one.
+A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures in its lifetime, however slowly, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. A node SHALL remember at most `deny_list_capacity` denied cookies, and separately the failures of as many other cookies, and SHALL drop the cookies that expire first. Thus failures that deny no cookie never push out a denied one. Each successful sign-in SHALL replace the cookie with a new one.
 
 | Key (`security.device_cookies.*`) | Default | Meaning |
 |-----|---------|---------|
 | `enabled` | `true` | Whether device cookies are issued and checked |
 | `ttl_days` | `90` | Lifetime of one device cookie |
 | `max_failures` | `5` | Wrong passwords per device cookie before it is denied |
-| `deny_list_capacity` | `100000` | Cookies with wrong passwords that a node remembers |
+| `deny_list_capacity` | `100000` | Denied cookies that a node remembers, and separately cookies with fewer failures |
 
 #### Scenario: A completed sign-in sets the cookie
 - **WHEN** a user completes a sign-in on the hosted login page

@@ -1116,7 +1116,9 @@ Password hashing is overloaded while the shared admission gate
 In that time the login page shows the widget to every password attempt without
 a valid device cookie (A-53), before the attempt takes hashing capacity. A solved
 CAPTCHA lets that one attempt continue. The admin console and the JSON sign-in
-endpoints are not challenged by this guard. Each challenge writes an
+endpoints are not challenged by this guard. The overload belongs to the node: a
+flood on one realm switches the challenge on for the login pages of every realm on
+that node. Each challenge writes an
 `AbuseDetected` audit event with `guard: "a54"`, at most one per realm in each
 `pressure_window_secs`; it names the IP and username of the first challenge. The
 widget needs JavaScript; a browser with a device cookie is not challenged.
@@ -1151,7 +1153,7 @@ Hearth asks for it before a sensitive change, and to change the password.
 | `enabled` | bool | `true` | Whether device cookies are issued and checked. |
 | `ttl_days` | integer | `90` | Lifetime of a cookie, `1` to `36500`. Each sign-in renews it. |
 | `max_failures` | integer | `5` | Wrong passwords with one cookie, however slowly, before the node ignores that cookie until it expires. The next completed sign-in sets a new cookie. |
-| `deny_list_capacity` | integer | `100000` | Cookies with wrong passwords that a node remembers. When the list is full, the cookies that expire first are dropped. |
+| `deny_list_capacity` | integer | `100000` | Ignored cookies that a node remembers, and separately the same number of cookies with fewer wrong passwords. When a list is full, the cookies that expire first are dropped. |
 
 Browsers accept the cookie only over HTTPS (and on `localhost`). The counts and
 the list of ignored cookies are kept in memory on each node, and a restart clears

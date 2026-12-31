@@ -449,11 +449,6 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
-        fn verify_recovery_code(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            code: &str,
-        ) -> Result<(), IdentityError>;
         fn disable_mfa(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn mfa_enabled(realm_id: &RealmId, user_id: &UserId) -> Result<bool, IdentityError>;
         fn second_factors(
@@ -1425,6 +1420,11 @@ identity_facade! {
             known_since: Timestamp,
         ) -> Result<bool, IdentityError>;
         fn verify_totp_enrollment(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            code: &str,
+        ) -> Result<(), IdentityError>;
+        fn verify_recovery_code(
             realm_id: &RealmId,
             user_id: &UserId,
             code: &str,

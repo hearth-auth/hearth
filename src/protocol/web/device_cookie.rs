@@ -99,6 +99,7 @@ struct Devices {
     trying: HashSet<Tag>,
     checks: ExpiringMap<Tag, Vec<i64>, i64>,
     failures: ExpiringMap<Tag, usize, i64>,
+    denied: ExpiringMap<Tag, (), i64>,
 }
 
 pub struct DeviceCookies {
@@ -116,6 +117,7 @@ impl DeviceCookies {
                 trying: HashSet::new(),
                 checks: ExpiringMap::new(capacity, SWEEP_INTERVAL),
                 failures: ExpiringMap::new(capacity, SWEEP_INTERVAL),
+                denied: ExpiringMap::new(capacity, SWEEP_INTERVAL),
             }),
         }
     }
@@ -175,9 +177,8 @@ impl DeviceCookies {
             let recent = |at: &&i64| at.plus(CHECKS_WINDOW) > now;
             checks.iter().filter(recent).count()
         });
-        let failures = devices.failures.get(&cookie.nonce).copied().unwrap_or(0);
         if checks >= MAX_CHECKS_PER_ACCOUNT
-            || failures >= self.config.max_failures
+            || devices.denied.get(&cookie.nonce).is_some()
             || !devices.trying.insert(account)
         {
             return None;
@@ -209,15 +210,20 @@ impl DeviceCookies {
                 ((), at.plus(CHECKS_WINDOW))
             });
         if !attempt.proved {
-            devices.failures.upsert(
+            let failures = devices.failures.upsert(
                 attempt.nonce,
                 at,
                 || 0,
                 |failures| {
                     *failures += 1;
-                    ((), attempt.expires_at)
+                    (*failures, attempt.expires_at)
                 },
             );
+            if failures >= self.config.max_failures {
+                devices.failures.remove(&attempt.nonce);
+                let denied = |(): &mut ()| ((), attempt.expires_at);
+                devices.denied.upsert(attempt.nonce, at, || (), denied);
+            }
         }
     }
 }
@@ -493,7 +499,20 @@ mod tests {
         let fresh = rig.value(ANN, START + 2 * DAY + 61 * SEC);
         rig.fail(&fresh, START + 2 * DAY + 61 * SEC);
         let devices = rig.cookies.devices.lock_unpoisoned();
-        assert_eq!(devices.failures.len(), 901, "only the expired one is gone");
+        assert_eq!(devices.denied.len(), 901, "only the expired one is gone");
+    }
+
+    #[test]
+    fn typing_errors_do_not_push_out_a_denied_cookie() {
+        let rig = rig("{ max_failures: 2, deny_list_capacity: 8 }");
+        let denied = rig.value(ANN, START);
+        rig.fail(&denied, START + SEC);
+        rig.fail(&denied, START + SEC);
+        for i in 1..100 {
+            let at = START + i * 91 * SEC;
+            rig.fail(&rig.value(ANN, at), at);
+        }
+        assert!(!rig.is_trusted(&denied, START + DAY));
     }
 
     #[test]
@@ -505,7 +524,7 @@ mod tests {
         for value in &values {
             rig.fail(value, START + SEC);
         }
-        assert_eq!(rig.cookies.devices.lock_unpoisoned().failures.len(), 8);
+        assert_eq!(rig.cookies.devices.lock_unpoisoned().denied.len(), 8);
         assert!(rig.is_trusted(&values[0], START + SEC));
         for value in &values[1..] {
             assert!(!rig.is_trusted(value, START + SEC));

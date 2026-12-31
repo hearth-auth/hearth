@@ -327,8 +327,8 @@ startup.
 The lockout does not apply to the sign-in form in a browser from which the user signed in before. That
 browser holds a device cookie, `__Host-hearth_device_<realm-id>` (`Secure`, `HttpOnly`, 90 days), so
 another person's wrong passwords do not keep the user out. The cookie gives no access by itself. After 5
-wrong passwords in 15 minutes a node ignores the cookie. After a password change the lockout applies again
-until the next completed sign-in. The per-IP limit always applies. Hearth does not end the cookie at sign-out. On shared computers, or if you
+wrong passwords, however slowly they come, a node ignores the cookie until it expires. After a password
+change the lockout applies again until the next completed sign-in. The per-IP limit always applies. Hearth does not end the cookie at sign-out. On shared computers, or if you
 want the lockout to hold for every browser, turn the cookies off with
 [`security.device_cookies.enabled: false`](configuration-reference.md#securitydevice_cookies-a-53).
 
@@ -337,7 +337,8 @@ want the lockout to hold for every browser, turn the cookies off with
 When more password sign-ins arrive than the node can hash, attempts with a device cookie go first and
 other attempts can get `503`. If you configure a CAPTCHA provider (`security.captcha`), other attempts
 get a CAPTCHA before they take hashing capacity
-([`kdf_pressure`](configuration-reference.md#securitycaptchakdf_pressure-a-54)).
+([`kdf_pressure`](configuration-reference.md#securitycaptchakdf_pressure-a-54)). All realms on a node
+share its hashing capacity, so a flood on one realm switches this CAPTCHA on for every realm on the node.
 
 ### Admin API rate limit
 

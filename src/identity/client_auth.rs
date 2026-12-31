@@ -434,7 +434,7 @@ mod tests {
         realm: &RealmId,
         client: &ClientId,
         secret: &str,
-    ) {
+    ) -> Result<(), IdentityError> {
         let declared = crate::identity::DeclaredClient {
             settings: crate::identity::UpdateClientRequest {
                 grant_types: Some(vec!["client_credentials".to_string()]),
@@ -444,7 +444,31 @@ mod tests {
         };
         engine
             .update_client_from_config(realm, client, &declared)
-            .unwrap();
+            .map(drop)
+    }
+
+    #[tokio::test]
+    async fn a_shed_check_of_the_declared_secret_changes_no_secret() {
+        assert!(crate::identity::init_gate(crate::identity::KdfGateConfig {
+            max_in_flight: 1,
+            ..Default::default()
+        }));
+        let (_dir, engine, realm) = engine();
+        let client = argon2_client(&engine, &realm);
+        assert!(argon2_runs(&engine, &realm, &client, SECRET).await.0);
+
+        let flood = crate::identity::gate().admit().await.unwrap();
+        let shed = declare_secret(&engine, &realm, &client, SECRET);
+        assert!(
+            matches!(shed, Err(IdentityError::KdfOverloaded { .. })),
+            "{shed:?}"
+        );
+        drop(flood);
+        assert_eq!(
+            argon2_runs(&engine, &realm, &client, SECRET).await,
+            (true, 0),
+            "the stored hash is still the remembered one"
+        );
     }
 
     #[tokio::test]
@@ -469,7 +493,7 @@ mod tests {
             (true, 0)
         );
 
-        declare_secret(&engine, &realm, &client, "another-secret-of-the-file");
+        declare_secret(&engine, &realm, &client, "another-secret-of-the-file").unwrap();
         assert_eq!(
             argon2_runs(&engine, &realm, &client, SECRET).await,
             (false, 1),

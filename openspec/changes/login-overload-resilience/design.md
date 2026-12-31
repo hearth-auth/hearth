@@ -67,7 +67,7 @@ The cookie is issued in the one function that makes the cookies of a new browser
 
 The check needs no storage read and no user lookup. Thus it runs before the gate at almost no cost, and it is the same for known and unknown addresses.
 
-Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures`, the node denies the nonce until it expires. The count has no window: somebody who guesses slowly with a stolen cookie gets `max_failures` guesses in all, and a person who mistypes gets a new cookie with the next sign-in. The counts are bounded (`deny_list_capacity`) and drop the cookies that expire first.
+Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures`, the node denies the nonce until it expires. The count has no window: somebody who guesses slowly with a stolen cookie gets `max_failures` guesses in all, and a person who mistypes gets a new cookie with the next sign-in. The denied cookies and the counts of the others are two lists, each bounded by `deny_list_capacity`, and each drops the cookies that expire first. So typing errors of many people never push out a denied cookie.
 
 *Alternatives considered:*
 

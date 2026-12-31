@@ -391,13 +391,33 @@ async fn whoever_opens_the_mail_elsewhere_can_choose_a_new_password() {
     assert!(rig.opens(NEW));
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_new_password_on_a_full_server_leaves_the_mailed_link_valid() {
+fn rig_with_one_permit() -> Rig {
     assert!(init_gate(KdfGateConfig {
         max_in_flight: 1,
         ..KdfGateConfig::default()
     }));
-    let rig = rig();
+    rig()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_that_a_full_server_refuses_is_not_counted() {
+    let rig = rig_with_one_permit();
+    let register = async || Browser::default().register(&rig, OWNER).await.status;
+
+    rig.lookup.starts_a_flood.store(true, Ordering::SeqCst);
+    assert_eq!(register().await, StatusCode::SERVICE_UNAVAILABLE);
+    rig.lookup.starts_a_flood.store(false, Ordering::SeqCst);
+    rig.lookup.flood.lock().expect("flood").take();
+
+    for n in 1..=3 {
+        assert_eq!(register().await, StatusCode::SEE_OTHER, "registration {n}");
+    }
+    assert_eq!(register().await, StatusCode::BAD_REQUEST, "the limit is 3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_on_a_full_server_leaves_the_mailed_link_valid() {
+    let rig = rig_with_one_permit();
     let (_, token) = rig.registered().await;
     let mut elsewhere = Browser::default();
     let page = elsewhere.open(&rig, &token).await;
