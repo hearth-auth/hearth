@@ -877,6 +877,7 @@ fn upstream_login(fx: &Fx, idp: &IdpId) -> Browser {
             expires_at: Timestamp::from_micros(i64::MAX),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         })
         .expect("seed federation state");
     let key = upstream_key();
@@ -990,6 +991,7 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
             fresh: None,
+            replaces: None,
         })
         .expect("seed SAML state");
     let sp = format!("http://localhost:8420/ui/realms/{}", fx.realm_name);

@@ -148,6 +148,7 @@ fn exchange(
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     };
     let http = Arc::clone(http) as Arc<_>;
     GenericOidcConnector::new(config, http, "https://hearth.example/cb".to_string()).exchange(

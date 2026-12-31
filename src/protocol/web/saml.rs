@@ -355,10 +355,11 @@ async fn accept_saml_assertion(
     };
 
     let secure = state.is_secure_request(headers);
+    let client = super::federation::client_since(state, headers, peer_addr, bag.replaces.as_ref());
     let response = super::federation::complete_federation_outcome(
         state,
         headers,
-        peer_addr,
+        &client,
         realm,
         realm_name,
         &bag.idp_id,
@@ -642,6 +643,7 @@ pub(super) async fn begin_sign_in(
         return_to: validated_return_to,
         created_at: now,
         fresh,
+        replaces: super::auth::session_in_cookie(headers, &state.cookie_secret),
     };
     if state.identity.put_saml_state(&bag).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "state persist failed").into_response();

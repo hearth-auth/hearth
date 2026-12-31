@@ -8,6 +8,7 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::core::FormSecret;
+use crate::identity::email::{LinkEmail, OutboundCheck};
 use crate::identity::Realm;
 use crate::identity::{gate_for_realm, CleartextPassword, IdentityError, KdfGateError};
 use crate::protocol::client_info::PeerAddr;
@@ -341,49 +342,45 @@ async fn forgot_password_submit_impl(
 
     let sent_url = format!("{action_prefix}/forgot-password/sent");
 
-    match state
-        .identity
-        .request_password_reset(realm.id(), email)
-        .await
-    {
-        Ok(Some(token)) => {
-            let base = state.public_base_url();
-            let reset_url = format!("{base}{action_prefix}/reset-password?token={token}");
-            if let Some(email_service) = state.email.clone() {
-                let realm_branding = realm.config().email_branding.clone();
-                let stored = realm
-                    .config()
-                    .email_templates
-                    .get("password_reset")
-                    .cloned();
-                email_service.send_password_reset_off_request_path(
-                    crate::identity::email::OutboundCheck {
-                        guards: Arc::clone(&state.abuse_guards),
-                        audit: Arc::clone(&state.audit),
-                        realm_id: realm.id().clone(),
-                    },
-                    crate::identity::email::LinkEmail {
-                        recipient: email.to_string(),
-                        url: reset_url,
-                        branding: realm_branding,
-                        stored,
-                    },
-                    realm.config().password_reset_lifetime(),
-                );
-            } else {
-                tracing::warn!(
-                    reset_url = %crate::protocol::redact::Redact(&reset_url),
-                    "password reset URL (no email transport configured)"
-                );
-            }
-        }
-        Ok(None) | Err(IdentityError::RateLimited) => {}
-        Err(e) => {
-            tracing::warn!(error = %e, "forgot_password: error requesting reset");
-        }
-    }
-
+    mail_reset_link(&state, realm, &action_prefix, email);
     Redirect::to(&sent_url).into_response()
+}
+
+fn mail_reset_link(state: &WebState, realm: Realm, action_prefix: &str, email: &str) {
+    let Some(service) = state.email.clone() else {
+        tracing::warn!(
+            "forgot_password: no email transport configured; the link cannot be delivered"
+        );
+        return;
+    };
+    let identity = state.identity.clone();
+    let page = format!("{}{action_prefix}/reset-password", state.public_base_url());
+    let recipient = email.to_string();
+    let lifetime = realm.config().password_reset_lifetime();
+    let check = OutboundCheck {
+        guards: Arc::clone(&state.abuse_guards),
+        audit: Arc::clone(&state.audit),
+        realm_id: realm.id().clone(),
+    };
+    let make_link = move || {
+        let asked = identity.request_password_reset(realm.id(), &recipient);
+        let token = match tokio::runtime::Handle::current().block_on(asked) {
+            Ok(token) => token?,
+            Err(IdentityError::RateLimited) => return None,
+            Err(e) => {
+                tracing::warn!(error = %e, "forgot_password: error requesting reset");
+                return None;
+            }
+        };
+        let config = realm.config();
+        Some(LinkEmail {
+            url: format!("{page}?token={token}"),
+            recipient,
+            branding: config.email_branding.clone(),
+            stored: config.email_templates.get("password_reset").cloned(),
+        })
+    };
+    service.send_password_reset_off_request_path(check, make_link, lifetime);
 }
 
 pub async fn forgot_password_sent(State(state): State<Arc<WebState>>) -> Response {

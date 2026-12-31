@@ -43,14 +43,16 @@ final class HearthClient
     private ?TokenVerifier $tokenVerifier        = null;
     private ?IntrospectionClient $introspectionClient = null;
 
+    private readonly ?string $clientId;
+    private readonly ?string $clientSecret;
     private readonly ClientInterface $httpClient;
     private readonly RequestFactoryInterface $requestFactory;
     private readonly StreamFactoryInterface $streamFactory;
 
     /**
      * @param string      $issuerUrl               Root URL of the Hearth instance
-     * @param string|null $clientId                OAuth client ID
-     * @param string|null $clientSecret            OAuth client secret (required for confidential flows)
+     * @param string|null $clientId                OAuth client ID; an empty string counts as missing
+     * @param string|null $clientSecret            OAuth client secret (required for confidential flows); likewise
      * @param int|null    $jwksTtl                 JWKS cache TTL override in seconds
      * @param string|null $introspectionEndpoint   Override discovered introspection URL
      * @param int         $httpTimeout             Timeout for all outbound HTTP calls (seconds)
@@ -70,8 +72,8 @@ final class HearthClient
      */
     public function __construct(
         private readonly string $issuerUrl,
-        private readonly ?string $clientId = null,
-        private readonly ?string $clientSecret = null,
+        ?string $clientId = null,
+        ?string $clientSecret = null,
         private readonly ?int $jwksTtl = null,
         private readonly ?string $introspectionEndpoint = null,
         private readonly int $httpTimeout = 10,
@@ -82,6 +84,8 @@ final class HearthClient
         private readonly string $audience = TokenVerifier::DEFAULT_AUDIENCE,
         private readonly ?string $realmId = null,
     ) {
+        $this->clientId     = $clientId === '' ? null : $clientId;
+        $this->clientSecret = $clientSecret === '' ? null : $clientSecret;
         $this->validateConfiguration();
 
         // Default to Guzzle when no PSR-18 client is injected

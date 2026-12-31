@@ -239,6 +239,7 @@ fn seed_state(rig: &Rig, state_token: &str, nonce: &str) {
             expires_at: Timestamp::from_micros(i64::MAX),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         })
         .expect("seed federation state");
 }
@@ -1462,10 +1463,9 @@ fn confirm_link_submit_reports_a_locked_account_as_locked() {
         (1..=300).contains(&retry_after),
         "Retry-After {retry_after}"
     );
-    assert!(
-        body_text(resp).contains("Too many failed"),
-        "the page says why"
-    );
+    let page = body_text(resp);
+    assert!(page.contains("href=\"/ui/realms/demo/login\""), "{page}");
+    assert!(page.contains("Too many failed"), "the page says why");
     assert!(
         rig.identity
             .list_external_identities_for_user(&rig.realm_id, user.id())
@@ -1540,6 +1540,39 @@ fn a_posted_answer_that_names_another_issuer_is_refused() {
         ))
         .expect("request");
     refused_without_an_exchange(&rig, &stub, req);
+}
+
+#[test]
+fn a_posted_answer_ends_the_session_of_another_person_in_the_same_browser() {
+    let stub = Arc::new(StubFederationTransport::new());
+    let rig = build_rig(Arc::clone(&stub));
+    let bob = local_user(&rig, "bob@example.com");
+    let context = hearth::identity::SessionContext::default();
+    let bobs = rig.identity.create_session(&rig.realm_id, &bob, &context);
+    let bobs = bobs.expect("session").id().clone();
+    seed_state(&rig, "begun", "nonce");
+    let taken = rig.identity.take_federation_state(&rig.realm_id, "begun");
+    let mut bag = taken.expect("seeded state");
+    bag.state_token = "posted".to_string();
+    bag.replaces = Some((bobs.clone(), rig.realm_id.clone()));
+    rig.identity.put_federation_state(&bag).expect("state");
+    stub_successful_oidc_callback(&stub, "c", "nonce", "ann", "ann@example.com", true);
+
+    let req = Request::builder()
+        .method("POST")
+        .uri("/ui/realms/demo/federation/callback/upstream")
+        .header("cookie", fed_bind_cookie("posted"))
+        .header("content-type", "application/x-www-form-urlencoded")
+        .body(Body::from("state=posted&code=c"))
+        .expect("request");
+    let resp = send(&rig.app, req);
+
+    assert!(has_session(&resp), "{}", location(&resp));
+    let old = rig.identity.get_session(&rig.realm_id, &bobs);
+    assert!(
+        old.expect("read").is_none(),
+        "the first session is still open"
+    );
 }
 
 fn get(rig: &Rig, uri: &str, cookie: &str) -> axum::http::Response<Body> {

@@ -282,6 +282,7 @@ fn seed_saml_state(
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
             fresh: None,
+            replaces: None,
         })
         .expect("put saml state");
 }
@@ -364,7 +365,14 @@ struct StartedSignIn {
 }
 
 fn start_sign_in() -> StartedSignIn {
+    start_sign_in_over(|_, _| String::new())
+}
+
+fn start_sign_in_over(
+    open: impl FnOnce(&dyn IdentityEngine, &hearth::core::RealmId) -> String,
+) -> StartedSignIn {
     let (app, identity, realm_id) = build_app_full();
+    let cookie = open(identity.as_ref(), &realm_id);
     let idp_key =
         hearth::identity::tokens::RsaSigningKey::generate("corp-idp", 365, SystemClock.now())
             .expect("key");
@@ -377,6 +385,7 @@ fn start_sign_in() -> StartedSignIn {
     );
     let begin = Request::builder()
         .uri("/ui/realms/demo/federation/saml/begin?idp=corp")
+        .header("cookie", cookie)
         .body(Body::empty())
         .expect("request");
     let resp = send(&app, begin);
@@ -411,6 +420,47 @@ fn signs_in(resp: &axum::http::Response<Body>) -> bool {
         let cookie = v.to_str().expect("ascii cookie");
         cookie.starts_with("hearth_ui_session=") && !cookie.contains("Max-Age=0")
     })
+}
+
+#[test]
+fn a_saml_sign_in_ends_the_session_of_another_person_in_the_same_browser() {
+    let mut bobs = None;
+    let started = start_sign_in_over(|identity, realm| {
+        let request = hearth::identity::CreateUserRequest {
+            email: "bob@corp.example".to_string(),
+            display_name: "Bob".to_string(),
+            ..Default::default()
+        };
+        let bob = identity.create_user(realm, &request).expect("bob");
+        let session = identity
+            .create_session(
+                realm,
+                bob.id(),
+                &hearth::identity::SessionContext::default(),
+            )
+            .expect("session");
+        let secret = CookieSecret::from_bytes(COOKIE_SECRET);
+        let issued = web::auth::session_cookies(&secret, realm, session.id(), false);
+        bobs = Some(session.id().clone());
+        let pair = issued.session_cookie.split(';').next();
+        pair.expect("cookie").to_string()
+    });
+    let bobs = bobs.expect("session");
+    let open = |id| {
+        let session = started.identity.get_session(&started.realm_id, id);
+        session.expect("read").is_some()
+    };
+    assert!(open(&bobs));
+
+    let resp = post_acs(
+        &started.app,
+        &started.response_b64,
+        &started.relay_state,
+        &[],
+    );
+
+    assert!(signs_in(&resp));
+    assert!(!open(&bobs), "the first person's session is still open");
 }
 
 #[test]

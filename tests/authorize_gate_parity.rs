@@ -2156,14 +2156,18 @@ async fn a_sign_in_whose_access_ended_starts_and_finishes_no_required_action() {
         )
     };
     assert_eq!(
-        generation_of(session.id()).expect("the session is open"),
+        generation_of(session.id())
+            .await
+            .expect("the session is open"),
         proved_under
     );
     rig.identity
         .revoke_all_user_sessions(&rig.realm_id, &rig.user_id, None)
         .expect("end all sessions");
 
-    let after_the_session = generation_of(session.id()).expect_err("the session has ended");
+    let after_the_session = generation_of(session.id())
+        .await
+        .expect_err("the session has ended");
     let started = web::required_action::required_action_check_browser(
         &rig.state,
         &rig.realm_id,
@@ -2224,12 +2228,12 @@ async fn a_sign_in_whose_access_ended_starts_and_finishes_no_required_action() {
     let realm = rig.identity.get_realm(&rig.realm_id).expect("lookup");
     let its_login = format!("/ui/realms/{}/login", realm.expect("realm").name());
     for (step, response, login) in [
-        ("session", after_the_session, "/ui/login"),
+        ("session", after_the_session, &its_login),
         ("start", started, &its_login),
         ("browser", finished, &its_login),
         ("app", finished_for_an_app, &its_login),
     ] {
-        assert_eq!(location_of(&response), login, "{step}");
+        assert_eq!(&location_of(&response), login, "{step}");
     }
     assert_eq!(open_sessions(&rig), 0);
 }

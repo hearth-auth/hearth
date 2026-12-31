@@ -212,7 +212,9 @@ pub async fn device_approve_submit(
         &session.realm_id,
         &session.user_id,
         Some(&session.session_id),
-    ) {
+    )
+    .await
+    {
         Ok(generation) => generation,
         Err(response) => return response,
     };

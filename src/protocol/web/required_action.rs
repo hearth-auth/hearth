@@ -30,7 +30,7 @@ use crate::core::{ClientId, FormSecret, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token::{self, OidcParams};
 use crate::identity::{
-    MfaProof, SessionContext, SignInMethod, SignInStep, SignedIn, UpdateUserRequest,
+    MfaProof, SessionContext, SignInMethod, SignInStep, SignedIn, UpdateUserRequest, User,
 };
 use crate::identity::{RequiredAction, SecondFactor};
 use crate::protocol::client_info::PeerAddr;
@@ -132,7 +132,7 @@ pub(super) async fn required_action_intercept(
     let first = actions[0];
 
     let access_generation =
-        match generation_of_open_session(state, realm, user_id, params.session_id.as_ref()) {
+        match generation_of_open_session(state, realm, user_id, params.session_id.as_ref()).await {
             Ok(generation) => generation,
             Err(resp) => return Some(resp),
         };
@@ -163,7 +163,7 @@ pub(super) async fn required_action_intercept(
     Some(response)
 }
 
-pub fn generation_of_open_session(
+pub async fn generation_of_open_session(
     state: &WebState,
     realm: &RealmId,
     user_id: &UserId,
@@ -176,7 +176,9 @@ pub fn generation_of_open_session(
     });
     match (generation, open) {
         (Ok(generation), Ok(true)) => Ok(generation),
-        (Ok(_), Ok(false)) => Err(Redirect::to("/ui/login").into_response()),
+        (Ok(_), Ok(false)) => {
+            Err(Redirect::to(&super::auth::login_page_of(state, realm).await).into_response())
+        }
         (Err(e), _) | (_, Err(e)) => {
             tracing::warn!(error = %e, "required actions: session lookup failed; refusing");
             Err(handlers_common::server_error())
@@ -1016,7 +1018,23 @@ async fn advance_flow(
     secure: bool,
     now: Timestamp,
 ) -> Response {
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(answer) => return answer,
+    };
+    match state.identity.get_user(realm, &user_id) {
+        Ok(user) => {
+            let asked = user.iter().flat_map(User::required_actions);
+            claims.pending_actions.extend(asked);
+        }
+        Err(e) => {
+            tracing::warn!(error = %e, "required actions: user lookup failed; refusing");
+            return handlers_common::server_error();
+        }
+    }
     claims.pending_actions.retain(|a| *a != done);
+    claims.pending_actions.sort_by_key(|a| a.priority());
+    claims.pending_actions.dedup();
     if !claims.pending_actions.is_empty() {
         return next_required_action(state, realm, claims, secure, now).await;
     }

@@ -317,11 +317,15 @@ pub(crate) fn limit_reached(error: &IdentityError) -> Option<&'static str> {
     }
 }
 
-pub(crate) fn too_many_requests(state: &super::WebState, msg: &str) -> Response {
-    render_status(
-        &too_many_requests_page(state, msg),
-        StatusCode::TOO_MANY_REQUESTS,
-    )
+pub(crate) async fn too_many_requests(
+    state: &super::WebState,
+    realm_id: &crate::core::RealmId,
+    msg: &str,
+) -> Response {
+    let mut page = too_many_requests_page(state, msg);
+    page.login_url = super::auth::login_page_of(state, realm_id).await;
+    page.realm_theme_url = state.realm_theme_url_for(realm_id);
+    render_status(&page, StatusCode::TOO_MANY_REQUESTS)
 }
 
 fn too_many_requests_page(state: &super::WebState, msg: &str) -> TooManyRequestsTemplate {

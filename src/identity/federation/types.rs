@@ -4,7 +4,7 @@ use std::fmt;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroize;
 
-use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::federation::fresh::FreshSignIn;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -164,6 +164,8 @@ pub struct StateBag {
     pub apple_user_json: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fresh: Option<FreshSignIn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<(SessionId, RealmId)>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -371,6 +373,7 @@ mod tests {
             expires_at: Timestamp::from_micros(1),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         };
         let j = serde_json::to_string(&bag).expect("ser");
         let back: StateBag = serde_json::from_str(&j).expect("deser");
@@ -390,6 +393,7 @@ mod tests {
             expires_at: Timestamp::from_micros(0),
             apple_user_json: Some(r#"{"name":{"firstName":"Alice"}}"#.to_string()),
             fresh: None,
+            replaces: None,
         };
         let j = serde_json::to_string(&bag).expect("ser");
         let back: StateBag = serde_json::from_str(&j).expect("deser");

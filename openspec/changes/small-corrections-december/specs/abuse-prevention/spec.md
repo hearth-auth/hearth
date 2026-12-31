@@ -1,5 +1,12 @@
 ## ADDED Requirements
 
+### Requirement: A request for a password link does not wait for the account
+When a person asks for a mail with a password link, the answer SHALL NOT wait for the lookup of the account. The lookup, the token and the mail SHALL follow off the request path, so that the time of the answer does not depend on whether the address has an account. The same SHALL hold for a sign-in link.
+
+#### Scenario: Known and unknown address
+- **WHEN** somebody asks for a password link, once for an address with an account and once for an address without one
+- **THEN** both requests get the same answer, and neither waits for the lookup
+
 ### Requirement: Counters of attempts are bounded in memory
 Each in-memory map that counts sign-in failures by address, registrations by address or by email address, and requests for a sign-in link or a password reset by email address SHALL hold at most 100 000 entries. When a map is full, the entries that expire first SHALL be dropped.
 
@@ -115,3 +122,43 @@ Every data-export endpoint (`POST /admin/backup`, `GET /admin/users/export`, `GE
 #### Scenario: A member added to a signed manifest
 - **WHEN** a member is added to the manifest of a signed archive, with any value and also one unknown to this release
 - **THEN** the restore is refused as `invalid_manifest_signature`
+
+### Requirement: A new sign-in replaces the one in the same browser
+When the same user signs in again in a browser that still holds a live session, the new sign-in SHALL replace the old one, and the app sessions opened from the old one SHALL belong to the new one. When another user signs in, or the same person signs in to another realm, the old sign-in SHALL end with its apps. The old sign-in SHALL stay as it is until all steps of the new one are done, required actions included.
+
+This SHALL also hold when the old sign-in has run out but an app opened from it is still signed in, and when the browser sends a sign-in that another one has already replaced: the sign-in that is current in that browser then takes its place. A new sign-in SHALL close a required action that is still open in the same browser. When the provider posts its answer (SAML and Apple), the browser does not send its session cookie along; the session in which the sign-in began SHALL then count as the old one.
+
+When an app or a device approval needs a second factor that the user holds and the realm offers, and the sign-in did not prove it, Hearth SHALL end the browser session, so that the next request asks for a sign-in, and SHALL keep the other apps signed in. A request with `prompt=none` SHALL leave the browser session as it is.
+
+#### Scenario: The user confirms a sign-in
+- **WHEN** a user opened an app and signs in again in the same browser
+- **THEN** the app stays signed in
+- **AND** a later sign-out ends it
+
+#### Scenario: Another user signs in
+- **WHEN** another user signs in in the same browser
+- **THEN** the apps that the first user opened from it are signed out
+
+#### Scenario: Another user signs in through a SAML provider
+- **WHEN** a browser that holds the session of one user starts a SAML sign-in, and the assertion names another user
+- **THEN** the session of the first user ends
+
+#### Scenario: The sign-in ran out before the app
+- **WHEN** a sign-in has run out, an app opened from it is still signed in, and another user signs in in the same browser
+- **THEN** the app is signed out
+
+#### Scenario: The sign-in page is sent twice
+- **WHEN** a browser sends the sign-in page twice with the same old sign-in, and the user signs out afterwards
+- **THEN** the apps of the old sign-in are signed out
+
+#### Scenario: A required action in another tab
+- **WHEN** one user has a required action open in one tab and another user signs in in a second tab
+- **THEN** the first tab signs nobody in, and the browser stays with the second user
+
+#### Scenario: A sign-in that is not finished
+- **WHEN** a user who is signed in starts another sign-in in the same browser and has not yet done its required action
+- **THEN** the old sign-in and its apps stay signed in
+
+#### Scenario: An app needs a second factor
+- **WHEN** a user who holds a second factor signed in without it and opens an app that needs one
+- **THEN** the browser session ends, and the apps opened from it stay signed in
