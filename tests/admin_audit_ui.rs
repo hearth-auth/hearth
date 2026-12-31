@@ -897,7 +897,7 @@ async fn status_of(app: &axum::Router, request: Request<Body>) -> StatusCode {
 }
 
 #[tokio::test]
-async fn an_audit_date_outside_the_calendar_range_does_not_fail_the_page() {
+async fn an_audit_date_outside_the_calendar_range_is_refused_and_not_a_server_error() {
     let rig = build_rig();
     let cookie = admin_cookie(&rig, "csrf-far-date");
     let realm = &rig.tenant_realm_name;
@@ -907,12 +907,12 @@ async fn an_audit_date_outside_the_calendar_range_does_not_fail_the_page() {
         format!("/ui/admin/realms/{realm}/audit/export?"),
         "/ui/admin/api/realms/system/audit/events?admin_target=system&".to_string(),
     ] {
-        for filter in [
-            "start_date=2026-01-01&end_date=2026-01-02",
-            "start_date=300000-01-01",
-            "end_date=300000-01-01",
-            "end_date=294247-01-10",
-            "start_date=-300000-01-01",
+        for (filter, expected) in [
+            ("start_date=2026-01-01&end_date=2026-01-02", StatusCode::OK),
+            ("start_date=300000-01-01", StatusCode::BAD_REQUEST),
+            ("end_date=300000-01-01", StatusCode::BAD_REQUEST),
+            ("end_date=294247-01-10", StatusCode::BAD_REQUEST),
+            ("start_date=-300000-01-01", StatusCode::BAD_REQUEST),
         ] {
             let uri = format!("{route}{filter}");
             let request = Request::builder()
@@ -920,7 +920,7 @@ async fn an_audit_date_outside_the_calendar_range_does_not_fail_the_page() {
                 .header(header::COOKIE, &cookie)
                 .body(Body::empty())
                 .expect("test invariant");
-            assert_eq!(status_of(&rig.app, request).await, StatusCode::OK, "{uri}");
+            assert_eq!(status_of(&rig.app, request).await, expected, "{uri}");
         }
     }
 }

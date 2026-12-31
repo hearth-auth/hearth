@@ -347,9 +347,10 @@ async fn a6_bootstrap_returns_404_in_production_mode() {
     let body = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("read body");
+    let body = String::from_utf8_lossy(&body);
     assert!(
-        body.is_empty(),
-        "router-level 404 must have an empty body (route not registered), got: {body:?}"
+        body.contains("the admin API has no such address"),
+        "the route must not be registered, got: {body}"
     );
 }
 

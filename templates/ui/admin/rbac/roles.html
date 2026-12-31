@@ -68,6 +68,9 @@
         <td class="px-4 py-3 whitespace-nowrap">
           <a href="/ui/admin/realms/{{ realm_name }}/rbac/roles/{{ row.id }}"
              class="font-mono text-xs text-ht-content-brand hover:underline">{{ row.name }}</a>
+          {% if row.archived %}
+            <span class="ml-2 inline-flex items-center rounded-full bg-steel-bg px-2 py-0.5 text-xs font-medium text-steel-fg" title="No longer in hearth.yaml: it grants nothing and cannot be assigned">Archived</span>
+          {% endif %}
         </td>
         <td class="px-4 py-3 whitespace-nowrap">
           {% if row.scope == "organization" %}

@@ -195,21 +195,21 @@ async fn list_events_granular_admin_without_realm_admin_denied() {
 }
 
 #[tokio::test]
-async fn list_events_ignores_a_foreign_realm_id_parameter() {
+async fn list_events_refuses_a_parameter_that_it_does_not_know() {
     let ctx = Ctx::new().await;
     ctx.seed_events(&[AuditAction::UserCreated, AuditAction::SessionCreated]);
     let admin = ctx.token(Some("realm.admin"));
-    let foreign = uuid::Uuid::new_v4();
-    assert_ne!(&foreign, ctx.realm.as_uuid());
-
-    let (status, body) = ctx
-        .list(&format!("/admin/audit?realm_id={foreign}"), Some(&admin))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        actors(&body).iter().any(|a| a == "actor-0"),
-        "events must resolve against X-Realm-ID: {body}"
-    );
+    let foreign = format!("realm_id={}", uuid::Uuid::new_v4());
+    for unknown in [&foreign, "Action=UserCreated", "resource_type=user"] {
+        let (status, body) = ctx
+            .list(&format!("/admin/audit?{unknown}"), Some(&admin))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown}: {body}");
+        assert!(body.get("events").is_none(), "{unknown}: {body}");
+        let name = unknown.split('=').next().expect("a name");
+        let says = body["error_description"].as_str().unwrap_or_default();
+        assert!(says.contains(name), "{unknown}: {body}");
+    }
 }
 
 #[tokio::test]
@@ -255,4 +255,30 @@ async fn list_events_from_a_start_time_returns_the_oldest_first() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(actors(&body), ["actor-0", "actor-1"], "{body}");
+}
+
+#[tokio::test]
+async fn an_action_filter_takes_both_spellings_and_refuses_an_unknown_name() {
+    let ctx = Ctx::new().await;
+    ctx.seed_events(&[AuditAction::UserDeleted, AuditAction::RealmCreated]);
+    let token = ctx.token(Some("realm.admin"));
+
+    for name in ["user_deleted", "UserDeleted"] {
+        let (status, body) = ctx
+            .list(&format!("/admin/audit?action={name}"), Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(actors(&body), ["actor-0"], "{name}");
+    }
+    for filter in [
+        "action=user_deletd",
+        "start_date=2026-05-01",
+        "end_date=yesterday",
+    ] {
+        let (status, body) = ctx
+            .list(&format!("/admin/audit?{filter}"), Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {body}");
+        assert_eq!(body["error"], "invalid_request", "{filter}");
+    }
 }
