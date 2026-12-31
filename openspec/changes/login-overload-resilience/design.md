@@ -53,11 +53,15 @@ The value is `base64url(version || nonce[16] || issued_at || account_tag[16] || 
 
 An attempt is **trusted** when all of these are true: the MAC verifies (constant-time compare), the version is known, `issued_at` is inside `ttl_days`, the realm matches, the `account_tag` matches the submitted identifier, and the nonce is not on the node's deny list.
 
-An attempt is also untrusted while another trusted attempt for the same account runs or waits on this node. Without this limit, one ordinary account could fill the trusted queue with correct sign-ins.
+An attempt is also untrusted while another trusted attempt for the same account runs or waits on this node. An attempt gives this place back while it waits for the CAPTCHA provider, and takes it again after the token is verified.
+
+An account has at most 10 trusted attempts that begin a password check in `failure_window_secs`, right and wrong passwords together (a constant; the count is in memory, per node and bounded like the deny list). Without these two limits, a number of ordinary accounts that sign in correctly in a loop could fill the trusted queue. Ten is far above what a person needs in 15 minutes.
 
 The failure of an attempt is decided when the attempt ends. An attempt that began its password check and did not prove the password counts, also when the client went away. An attempt that never reached the check (shed by the gate, or challenged) does not count. With one attempt per account at a time, parallel guesses with one cookie cannot pass `max_failures`.
 
 A trusted attempt does not touch the per-account lockout: a wrong password does not count for it, and a right password does not clear it. If it cleared the lockout, the owner's sign-in would give an attacker fresh guesses.
+
+The exemption from the lockout ends when a new password is set: the lockout checks and counts an attempt with an older cookie as an ordinary one. Thus an old cookie does not survive a password reset, and it gives nothing when an address passes to another account. The engine compares the cookie's `issued_at` with the time at which the stored password was set, after the gate, so classification still reads no storage. The old cookie keeps its place in the queue, which the 10 attempts bound.
 
 The cookie is issued in the one function that makes the cookies of a new browser session. Each caller runs after `start_session`, which refuses a sign-in that still owes a factor. Default `ttl_days` is `90`: long enough for a user who signs in once a quarter.
 
@@ -156,7 +160,7 @@ The new budgets in `performance-budgets` are graded by the live journeys (`loadt
 - [A stolen device cookie gives priority and avoids the account lockout for one account] → The attacker still needs the password. The cookie is `HttpOnly`, `Secure` and `__Host-`. Each nonce allows only `max_failures` wrong passwords before it is denied.
 - [A device cookie on a shared computer] → It helps the next person only for the same account, and only with that account's password. Sign-out does not remove it, because it carries no session. An operator can turn the guard off.
 - [A device cookie is a persistent identifier] → It is first-party, it is used only for sign-in security, and it holds no readable personal data. Privacy documentation must describe it.
-- [Untrusted attempts starve under constant trusted load] → Trusted volume is real-user volume. Each trusted nonce is limited by `max_failures`. The pressure gauge and the shed counters show the condition.
+- [Untrusted attempts starve under constant trusted load] → Trusted volume can also come from accounts that an attacker owns. One account gets one trusted attempt at a time and 10 per `failure_window_secs` on each node. To keep a node that hashes 40 passwords per second busy with trusted attempts takes about 3,600 accounts. The pressure gauge and the shed counters show the condition.
 - [The per-node deny list allows `max_failures` per nonce on each node] → This matches the per-node attempt trackers in `cluster-consistency`. A cluster of N nodes allows N × `max_failures` at most.
 - [The meaning of `hearth_kdf_compute_seconds` changes] → It is recorded in `CHANGELOG.md` under Changed. Hearth has no deployed dashboards.
 - [Nice has less effect when other processes on the host also use CPU] → The budgets are measured on a dedicated node. The setting is documented as a priority between Hearth's own threads.

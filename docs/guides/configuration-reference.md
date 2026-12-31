@@ -1124,19 +1124,28 @@ this browser before; the password is still needed. A later password attempt for
 the same account from that browser:
 
 - is hashed before the attempts of unknown browsers when hashing is busy;
-- is not refused by the lockout of the account (`login_per_account`), so nobody
-  can lock a user out of a browser that they use, and it does not count for it;
+- is not refused by the lockout of the account (`login_per_account`), and does not
+  count for it, so another person's wrong passwords do not keep the user out of the
+  sign-in form;
 - is not challenged by A-54.
 
-All other limits apply as usual. At most one attempt per account has these
-advantages at a time.
+An account gets these advantages for one attempt at a time and for at most 10
+password checks per `failure_window_secs` on each node. After that its attempts are
+ordinary ones.
+
+When the password of the account changes, the lockout applies again to every cookie
+from before the change, until the next completed sign-in renews it.
+
+All other limits apply as usual, among them `login_per_ip`, A-3 and A-16. The
+lockout also still applies where a signed-in user enters the password again: when
+Hearth asks for it before a sensitive change, and to change the password.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `enabled` | bool | `true` | Whether device cookies are issued and checked. |
 | `ttl_days` | integer | `90` | Lifetime of a cookie, `1` to `36500`. Each sign-in renews it. |
 | `max_failures` | integer | `5` | Wrong passwords with one cookie inside `failure_window_secs` before the node ignores that cookie until it expires. |
-| `failure_window_secs` | integer | `900` | Window for counting those wrong passwords. |
+| `failure_window_secs` | integer | `900` | Window for counting those wrong passwords, and the 10 password checks per account. |
 | `deny_list_capacity` | integer | `100000` | Ignored cookies that a node remembers. When the list is full, the cookies that expire first are dropped. |
 
 Browsers accept the cookie only over HTTPS (and on `localhost`). The counts and

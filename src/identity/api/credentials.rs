@@ -29,6 +29,7 @@ pub trait CredentialEngine: Send + Sync {
         realm_id: &RealmId,
         user_id: &UserId,
         password: &CleartextPassword,
+        known_since: Timestamp,
     ) -> Result<bool, IdentityError>;
 
     fn password_has_expired(

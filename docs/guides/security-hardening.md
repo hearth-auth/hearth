@@ -324,10 +324,11 @@ cluster share this count.
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
-A browser from which the user signed in before is not locked out. It holds a device cookie,
-`__Host-hearth_device_<realm-id>` (`Secure`, `HttpOnly`, 90 days), so another person's wrong passwords
-cannot keep the user away. The cookie gives no access by itself. After 5 wrong passwords in 15 minutes
-a node ignores the cookie. Hearth does not end the cookie at sign-out. On shared computers, or if you
+The lockout does not apply to the sign-in form in a browser from which the user signed in before. That
+browser holds a device cookie, `__Host-hearth_device_<realm-id>` (`Secure`, `HttpOnly`, 90 days), so
+another person's wrong passwords do not keep the user out. The cookie gives no access by itself. After 5
+wrong passwords in 15 minutes a node ignores the cookie. After a password change the lockout applies again
+until the next completed sign-in. The per-IP limit always applies. Hearth does not end the cookie at sign-out. On shared computers, or if you
 want the lockout to hold for every browser, turn the cookies off with
 [`security.device_cookies.enabled: false`](configuration-reference.md#securitydevice_cookies-a-53).
 

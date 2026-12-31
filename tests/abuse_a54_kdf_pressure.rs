@@ -106,7 +106,7 @@ async fn a54_trusted_attempt_is_not_challenged() {
 
     let (status, _, page) = rig.ui_login_from(&browser, &email, &password(), None).await;
     assert_eq!(status, StatusCode::OK, "{page}");
-    assert!(rig.abuse_events().is_empty());
+    assert_eq!(rig.abuse_events(), [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -119,7 +119,7 @@ async fn a54_no_pressure_means_no_challenge() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert!(!page.contains(WIDGET));
-    assert!(rig.abuse_events().is_empty());
+    assert_eq!(rig.abuse_events(), [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -134,7 +134,7 @@ async fn a54_no_provider_means_no_challenge() {
     let _busy = gate().admit().await.expect("the only permit");
     let (status, _) = rig.ui_login(&email, &password(), None).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE, "shed as before");
-    assert!(rig.abuse_events().is_empty());
+    assert_eq!(rig.abuse_events(), [] as [serde_json::Value; 0]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -193,4 +193,19 @@ async fn a54_admin_login_is_not_challenged() {
     assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     let page = to_bytes(response.into_body(), 1 << 20).await.expect("body");
     assert!(!String::from_utf8_lossy(&page).contains(WIDGET));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a54_json_sign_in_is_not_challenged() {
+    one_permit();
+    let rig = Rig::new(PROVIDER, true).await;
+    let email = rig.create_user();
+    flood().await;
+
+    let (status, _, body) = rig.magic_link(&email, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let (status, _, body) = rig.api_passkey_complete(None).await;
+    assert_ne!(body["error_code"], "HEARTH_ABUSE_CHALLENGE_REQUIRED");
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "{body}");
+    assert_eq!(rig.abuse_events(), [] as [serde_json::Value; 0]);
 }

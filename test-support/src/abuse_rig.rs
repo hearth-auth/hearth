@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
+use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use hearth::abuse::challenge::CaptchaProvider;
 use hearth::abuse::runtime::AbuseGuards;
@@ -17,6 +18,8 @@ use hearth::identity::{
 use tower::ServiceExt as _;
 
 pub const SOLVED: &str = "solved-token";
+
+const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 pub const WIDGET: &str = "data-test-captcha-widget";
 
@@ -72,13 +75,22 @@ impl Rig {
     }
 
     pub async fn with_clock(security: &str, provider: bool, clock: Arc<dyn Clock>) -> Self {
+        let captcha = provider.then(|| Arc::new(FakeCaptcha) as Arc<dyn CaptchaProvider>);
+        Self::with_captcha(security, captcha, clock).await
+    }
+
+    pub async fn with_captcha(
+        security: &str,
+        captcha: Option<Arc<dyn CaptchaProvider>>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         let h = crate::common::TestHarness::in_process_with_clock(clock)
             .await
             .expect("harness");
         let yaml: SecurityYaml = serde_norway::from_str(security).expect("security block");
         let mut guards = build_abuse_guards(&yaml);
-        if provider {
-            guards = guards.with_captcha_provider(Arc::new(FakeCaptcha));
+        if let Some(captcha) = captcha {
+            guards = guards.with_captcha_provider(captcha);
         }
         let guards = Arc::new(guards);
         let realm = h
@@ -165,6 +177,18 @@ impl Rig {
         password: &str,
         captcha_token: Option<&str>,
     ) -> (StatusCode, HeaderMap, String) {
+        self.ui_login_at(LOOPBACK, cookies, email, password, captcha_token)
+            .await
+    }
+
+    pub async fn ui_login_at(
+        &self,
+        peer: SocketAddr,
+        cookies: &str,
+        email: &str,
+        password: &str,
+        captcha_token: Option<&str>,
+    ) -> (StatusCode, HeaderMap, String) {
         let mut body = format!(
             "email={}&password={}",
             urlencode(email),
@@ -182,6 +206,7 @@ impl Rig {
                     .uri(format!("/ui/realms/{}/login", self.realm_name))
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
                     .header(header::COOKIE, cookies)
+                    .extension(ConnectInfo(peer))
                     .body(Body::from(body))
                     .expect("build POST"),
             )
