@@ -65,6 +65,9 @@ describe("AdminClient — ids that change the route", () => {
     getOrganization: (a, id) => a.getOrganization(id),
     updateOrganization: (a, id) => a.updateOrganization(id, {}),
     deleteOrganization: (a, id) => a.deleteOrganization(id),
+    listUserRoles: (a, id) => a.listUserRoles(id),
+    assignUserRole: (a, id) => a.assignUserRole(id, { role_id: "r1" }),
+    unassignRole: (a, id) => a.unassignRole(id),
     "listMemberRoles, organization": (a, id) => a.listMemberRoles(id, "u1"),
     "listMemberRoles, user": (a, id) => a.listMemberRoles("o1", id),
     "addMemberRole, organization": (a, id) => a.addMemberRole(id, "u1", "r"),
@@ -378,5 +381,53 @@ describe("AdminClient — Organizations", () => {
     const admin = makeAdmin() as unknown as Record<string, unknown>;
     const dead = ["addOrgMember", "listOrgMembers", "removeOrgMember"];
     expect(dead.filter((name) => typeof admin[name] === "function")).toEqual([]);
+  });
+});
+
+describe("AdminClient — a user's roles", () => {
+  const ASSIGNMENT = {
+    id: "a0000000-0000-0000-0000-000000000001",
+    realm_id: REALM,
+    subject: { type: "user", id: "b0000000-0000-0000-0000-000000000001" },
+    role_id: "c0000000-0000-0000-0000-000000000001",
+    scope: { type: "realm" },
+    assigned_at: 1_700_000_000_000_000,
+    assigned_by: null,
+  };
+  const lastCall = () => vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+
+  it("listUserRoles GETs the assignments", async () => {
+    vi.mocked(fetch).mockResolvedValue(mockOk({ items: [ASSIGNMENT] }));
+    expect(await makeAdmin().listUserRoles("u1")).toEqual([ASSIGNMENT]);
+    const [url, init] = lastCall();
+    expect(url).toBe(`${BASE}/admin/users/u1/roles`);
+    expect(init.method).toBe("GET");
+  });
+
+  it.each([
+    { role_id: ASSIGNMENT.role_id },
+    { role_id: ASSIGNMENT.role_id, org_id: "d0000000-0000-0000-0000-000000000001" },
+  ])("assignUserRole POSTs %o and returns the assignment", async (params) => {
+    vi.mocked(fetch).mockResolvedValue(mockOk(ASSIGNMENT, 201));
+    expect((await makeAdmin().assignUserRole("u1", params)).id).toBe(ASSIGNMENT.id);
+    const [url, init] = lastCall();
+    expect(url).toBe(`${BASE}/admin/users/u1/roles`);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual(params);
+  });
+
+  it("assignUserRole throws HearthError 403 when the caller may not grant the role", async () => {
+    vi.mocked(fetch).mockResolvedValue(mockOk({ error: "forbidden" }, 403));
+    await expect(
+      makeAdmin().assignUserRole("u1", { role_id: ASSIGNMENT.role_id }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("unassignRole DELETEs the assignment", async () => {
+    vi.mocked(fetch).mockResolvedValue(mockNoContent());
+    await expect(makeAdmin().unassignRole(ASSIGNMENT.id)).resolves.toBeUndefined();
+    const [url, init] = lastCall();
+    expect(url).toBe(`${BASE}/admin/assignments/${ASSIGNMENT.id}`);
+    expect(init.method).toBe("DELETE");
   });
 });

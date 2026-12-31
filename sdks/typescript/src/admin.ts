@@ -77,6 +77,10 @@ export type AdminRole = Schemas["AdminRole"];
 export type CreateRoleParams = Schemas["AdminCreateRoleRequest"];
 /** Body of `PATCH /admin/roles/{id}`; absent fields are unchanged. */
 export type UpdateRoleParams = Schemas["AdminUpdateRoleRequest"];
+/** One role that a user holds, for the whole realm or inside one organization. */
+export type RoleAssignment = Schemas["AdminRoleAssignment"];
+/** Body of `POST /admin/users/{id}/roles`; without `org_id` the role holds in the whole realm. */
+export type AssignUserRoleParams = Schemas["AdminAssignRoleRequest"];
 
 /** A group, as the `/admin/groups` routes return it. */
 export type AdminGroup = Schemas["AdminGroup"];
@@ -319,6 +323,31 @@ export class AdminClient {
   async listRoles(options?: PageOptions): Promise<PageResponse<AdminRole>> {
     const result = await unwrap(this.api.GET("/admin/roles", { params: { query: page(options) } }));
     return { items: result.items, next_cursor: result.next_cursor ?? null };
+  }
+
+  /** GET /admin/users/:id/roles — the roles assigned to the user directly, not through a group. */
+  async listUserRoles(userId: string): Promise<RoleAssignment[]> {
+    const result = await unwrap(
+      this.api.GET("/admin/users/{id}/roles", { params: { path: { id: userId } } }),
+    );
+    return result.items;
+  }
+
+  /**
+   * POST /admin/users/:id/roles — give a user a role. The server refuses a
+   * role with permissions that the caller does not hold (403).
+   */
+  async assignUserRole(userId: string, params: AssignUserRoleParams): Promise<RoleAssignment> {
+    return unwrap(
+      this.api.POST("/admin/users/{id}/roles", { params: { path: { id: userId } }, body: params }),
+    );
+  }
+
+  /** DELETE /admin/assignments/:id — take a role away, by the `id` of its assignment. */
+  async unassignRole(assignmentId: string): Promise<void> {
+    await unwrap(
+      this.api.DELETE("/admin/assignments/{id}", { params: { path: { id: assignmentId } } }),
+    );
   }
 
   // === Groups ===

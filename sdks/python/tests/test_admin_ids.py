@@ -1,6 +1,7 @@
 """An id that a URL parser removes or resolves must not reach another route."""
 
 import inspect
+from uuid import uuid4
 
 import pytest
 
@@ -47,4 +48,4 @@ def _body(name):
     from hearth import types
 
     model = "".join(part.title() for part in name.split("_")) + "Request"
-    return getattr(types, model)()
+    return getattr(types, model).model_construct(role_id=str(uuid4()))

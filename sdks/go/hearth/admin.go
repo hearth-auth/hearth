@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/google/uuid"
 	"github.com/hearth-auth/hearth/sdks/go/v6/generated/admin"
 )
 
@@ -43,6 +44,17 @@ type UpdateOrganizationRequest = admin.AdminUpdateOrganizationRequest
 
 // UpdateOrganizationStatus is the status an UpdateOrganizationRequest may set.
 type UpdateOrganizationStatus = admin.AdminUpdateOrganizationRequestStatus
+
+// RoleAssignment is one role that a user or a group holds, for the whole realm
+// or inside one organization (Scope).
+type RoleAssignment = admin.AdminRoleAssignment
+
+// AssignUserRoleRequest is the body of AssignUserRole.
+type AssignUserRoleRequest struct {
+	RoleID string
+	// OrgID limits the role to one organization. Empty: the whole realm.
+	OrgID string
+}
 
 // api returns the generated client, authenticated for this AdminClient. ids are
 // the values the call puts in its path: the generated client resolves "." and
@@ -306,6 +318,46 @@ func (a *AdminClient) ListRoles(ctx context.Context, opts ListOptions) (*PageRes
 	return decodeMapped(resp, err, func(p admin.AdminRolePage) PageResponse[Role] {
 		return PageResponse[Role]{Items: mapAll(p.Items, roleFrom), NextCursor: p.NextCursor}
 	})
+}
+
+// ListUserRoles lists the roles assigned to the user directly, not through a
+// group.
+func (a *AdminClient) ListUserRoles(ctx context.Context, userID string) ([]RoleAssignment, error) {
+	var result admin.AdminRoleAssignmentList
+	resp, err := a.api(userID).AdminListUserAssignments(ctx, userID)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return result.Items, nil
+}
+
+// AssignUserRole gives a user a role. The server refuses a role with
+// permissions that the caller does not hold (403).
+func (a *AdminClient) AssignUserRole(ctx context.Context, userID string, req AssignUserRoleRequest) (*RoleAssignment, error) {
+	role, err := uuid.Parse(req.RoleID)
+	if err != nil {
+		return nil, &ConfigurationError{Field: "RoleID", Message: fmt.Sprintf("%q is not a UUID", req.RoleID)}
+	}
+	body := admin.AdminAssignRoleRequest{RoleId: role}
+	if req.OrgID != "" {
+		org, err := uuid.Parse(req.OrgID)
+		if err != nil {
+			return nil, &ConfigurationError{Field: "OrgID", Message: fmt.Sprintf("%q is not a UUID", req.OrgID)}
+		}
+		body.OrgId = &org
+	}
+	var result RoleAssignment
+	resp, err := a.api(userID).AdminAssignUserRole(ctx, userID, body)
+	if err := decodeResponse(resp, err, &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}
+
+// UnassignRole takes a role away, by the Id of its assignment.
+func (a *AdminClient) UnassignRole(ctx context.Context, assignmentID string) error {
+	resp, err := a.api(assignmentID).AdminUnassignRole(ctx, assignmentID)
+	return decodeResponse(resp, err, nil)
 }
 
 // ─── Groups ───────────────────────────────────────────────────────────────────

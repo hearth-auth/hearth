@@ -649,6 +649,14 @@ const page = await admin.listUsers({ limit: 50 });
 await admin.deleteUser(user.id);
 ```
 
+Give a user a role, for the whole realm or (with `org_id`) in one organization:
+
+```typescript
+const assignment = await admin.assignUserRole(userId, { role_id: roleId });
+const assignments = await admin.listUserRoles(userId); // direct ones, not through a group
+await admin.unassignRole(assignment.id);
+```
+
 Organizations and a member's extra organization roles:
 
 ```typescript

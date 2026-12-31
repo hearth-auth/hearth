@@ -50,6 +50,7 @@ from .middleware import RequirePermissionMiddleware, WsgiPermissionMiddleware
 from .pkce import PkcePair, generate_pkce_pair
 from .types import (
     AccessTokenAuthorizationMode,
+    AssignUserRoleRequest,
     BootstrapResponse,
     CheckPermissionRequest,
     CheckPermissionResponse,
@@ -71,6 +72,9 @@ from .types import (
     Realm,
     RegisterClientRequest,
     Role,
+    RoleAssignment,
+    RoleScope,
+    RoleSubject,
     TokenResponse,
     UpdateClientRequest,
     UpdateGroupRequest,
@@ -130,6 +134,10 @@ __all__ = [  # noqa: RUF022
     "CreateClientRequest",
     "UpdateClientRequest",
     "Role",
+    "RoleAssignment",
+    "RoleScope",
+    "RoleSubject",
+    "AssignUserRoleRequest",
     "CreateRoleRequest",
     "UpdateRoleRequest",
     "Group",

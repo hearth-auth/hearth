@@ -280,6 +280,18 @@ realm, err := admin.GetRealm(ctx, "<realm-id>")
 err = admin.DeleteRealm(ctx, "<realm-id>")
 ```
 
+### Roles of a user
+
+```go
+// Give a user a role. OrgID limits it to one organization.
+made, err := admin.AssignUserRole(ctx, "<user-id>", hearth.AssignUserRoleRequest{RoleID: "<role-id>"})
+
+// The roles assigned directly, not through a group
+assignments, err := admin.ListUserRoles(ctx, "<user-id>") // []hearth.RoleAssignment
+
+err = admin.UnassignRole(ctx, made.Id.String())
+```
+
 ### Organizations
 
 ```go

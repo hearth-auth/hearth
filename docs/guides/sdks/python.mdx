@@ -542,6 +542,17 @@ with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
     admin.remove_member_role(org.id, user_id, "billing-admin")
 ```
 
+Give a user a role, for the whole realm or (with `org_id`) in one organization:
+
+```python
+from hearth import AdminClient, AssignUserRoleRequest
+
+with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
+    made = admin.assign_user_role(user_id, AssignUserRoleRequest(role_id=role_id))
+    assignments = admin.list_user_roles(user_id)  # direct ones, not through a group
+    admin.unassign_role(made.id)
+```
+
 `list_organizations`, `get_organization`, `update_organization` and
 `delete_organization` complete the set; users, applications, roles, groups and
 realms keep their methods. Organization membership itself has no REST route.

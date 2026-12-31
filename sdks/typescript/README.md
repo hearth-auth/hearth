@@ -394,6 +394,15 @@ await admin.deleteRealm("<realm-id>");
 
 `createClient`, `getClient`, `updateClient`, `regenerateClientSecret`, `deleteClient`, `listClients`, and the same create/get/update/delete/list set for roles and groups.
 
+### Roles of a user
+
+```typescript
+// Give a user a role, for the whole realm or (with org_id) in one organization
+const assignment = await admin.assignUserRole("<user-id>", { role_id: "<role-id>" });
+const assignments = await admin.listUserRoles("<user-id>"); // RoleAssignment[]
+await admin.unassignRole(assignment.id);
+```
+
 ### Organizations
 
 ```typescript

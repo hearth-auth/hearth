@@ -229,6 +229,7 @@ with AdminClient("https://auth.example.com", admin_token, realm_uuid) as admin:
 | Realms (read + delete; realms live in `hearth.yaml`) | `list_realms`, `get_realm`, `delete_realm` |
 | OAuth clients (`/admin/applications`) | `create_client`, `list_clients`, `get_client`, `update_client`, `regenerate_client_secret`, `delete_client` |
 | Roles | `create_role`, `list_roles`, `get_role`, `update_role`, `delete_role` |
+| Roles of a user | `list_user_roles`, `assign_user_role`, `unassign_role` |
 | Groups | `create_group`, `list_groups`, `get_group`, `update_group`, `delete_group` |
 | Organizations | `create_organization`, `list_organizations`, `get_organization`, `update_organization`, `delete_organization` |
 | Extra org member roles | `list_member_roles`, `add_member_role`, `remove_member_role` |

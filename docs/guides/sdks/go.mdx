@@ -589,6 +589,11 @@ user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 page, err := admin.ListUsers(ctx, hearth.ListOptions{Limit: 50})
 // page.Items []hearth.User, page.NextCursor *string
 
+// Give a user a role. OrgID limits it to one organization.
+made, err := admin.AssignUserRole(ctx, userID, hearth.AssignUserRoleRequest{RoleID: roleID})
+assignments, err := admin.ListUserRoles(ctx, userID) // direct ones, not through a group
+err = admin.UnassignRole(ctx, made.Id.String())
+
 // Organizations and a member's extra organization roles
 org, err := admin.CreateOrganization(ctx, hearth.CreateOrganizationRequest{
     Slug:        "acme",

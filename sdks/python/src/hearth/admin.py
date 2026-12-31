@@ -21,6 +21,7 @@ from .errors import ConfigurationError, HearthError
 from .generated.admin import models as _gen
 from .generated.admin.api.admin import (
     admin_add_additional_role,
+    admin_assign_user_role,
     admin_create_group,
     admin_create_organization,
     admin_create_role,
@@ -34,7 +35,9 @@ from .generated.admin.api.admin import (
     admin_list_groups,
     admin_list_organizations,
     admin_list_roles,
+    admin_list_user_assignments,
     admin_remove_additional_role,
+    admin_unassign_role,
     admin_update_group,
     admin_update_organization,
     admin_update_role,
@@ -70,6 +73,7 @@ from .generated.admin.api.identity_admin_service import (
 )
 from .generated.admin.client import Client as _GeneratedClient
 from .types import (
+    AssignUserRoleRequest,
     CreateClientRequest,
     CreateGroupRequest,
     CreateOrganizationRequest,
@@ -81,6 +85,7 @@ from .types import (
     PageResponse,
     Realm,
     Role,
+    RoleAssignment,
     UpdateClientRequest,
     UpdateGroupRequest,
     UpdateOrganizationRequest,
@@ -312,6 +317,27 @@ class AdminClient:
     def delete_role(self, role_id: str) -> None:
         """Delete a role."""
         self._send(admin_delete_role, _NO_CONTENT, id=role_id)
+
+    def list_user_roles(self, user_id: str) -> list[RoleAssignment]:
+        """List the roles assigned to the user directly, not through a group."""
+        resp = self._send(admin_list_user_assignments, _OK, id=user_id)
+        return [RoleAssignment(**item) for item in resp.json()["items"]]
+
+    def assign_user_role(
+        self, user_id: str, req: AssignUserRoleRequest
+    ) -> RoleAssignment:
+        """Give a user a role.
+
+        The server refuses a role with permissions that the caller does not
+        hold (``403``).
+        """
+        body = _gen.AdminAssignRoleRequest.from_dict(req.model_dump(exclude_none=True))
+        resp = self._send(admin_assign_user_role, _CREATED, id=user_id, body=body)
+        return RoleAssignment(**resp.json())
+
+    def unassign_role(self, assignment_id: str) -> None:
+        """Take a role away, by the ``id`` of its assignment."""
+        self._send(admin_unassign_role, _NO_CONTENT, id=assignment_id)
 
     # ------------------------------------------------------------------
     # Groups

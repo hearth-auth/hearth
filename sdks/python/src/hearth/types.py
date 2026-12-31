@@ -322,6 +322,44 @@ class UpdateRoleRequest(BaseModel):
     parent_roles: list[str] | None = None
 
 
+class RoleSubject(BaseModel):
+    """Who holds a role: a user or a group."""
+
+    #: ``user`` or ``group``.
+    type: str
+    id: str
+
+
+class RoleScope(BaseModel):
+    """Where a role holds: the whole realm or one organization."""
+
+    #: ``realm`` or ``org``.
+    type: str
+    #: Set when ``type`` is ``org``.
+    org_id: str | None = None
+
+
+class RoleAssignment(BaseModel):
+    """One role that a user or a group holds."""
+
+    id: str
+    realm_id: str
+    subject: RoleSubject
+    role_id: str
+    scope: RoleScope
+    #: Microseconds since the Unix epoch.
+    assigned_at: int
+    assigned_by: str | None = None
+
+
+class AssignUserRoleRequest(BaseModel):
+    """Request body for POST /admin/users/{id}/roles."""
+
+    role_id: str
+    #: Without it, the role holds in the whole realm.
+    org_id: str | None = None
+
+
 class Group(BaseModel):
     """A realm-level group definition."""
 
