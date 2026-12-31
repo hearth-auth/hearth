@@ -176,7 +176,7 @@ Hearth SHALL accept ID tokens signed with `RS256`, `RS384`, `RS512`, `PS256`, `P
 - **THEN** the sign-in is refused with the reason `algorithm`
 
 ### Requirement: A failed sign-in names its cause to the administrator
-If a check of a provider's ID token or a call to the provider fails, the audit event SHALL hold a reason that names the failed check, and the server log SHALL hold the detail, such as the expected and the received issuer, or the error that the provider's token endpoint answered. For a SAML provider, the audit event SHALL name the failed check, and the log SHALL name it when a check of the assertion fails. Another refused return SHALL have a reason that names its kind: `denied`, `provider_refused`, `browser`, `parse`, `realm_suspended`, `rejected`, `link` or `session`. The page that the user sees SHALL NOT hold the detail. Neither log SHALL hold a token, a code or a secret.
+If a check of a provider's ID token or a call to the provider fails, the audit event SHALL hold a reason that names the failed check, and the server log SHALL hold the detail, such as the expected and the received issuer, or the error that the provider's token endpoint answered. For a SAML provider, the audit event SHALL name the failed check, and the log SHALL name it when a check of the assertion fails (a replay is only in the audit event). Another refused return SHALL have a reason that names its kind: `denied`, `provider_refused`, `browser`, `parse`, `realm_suspended`, `rejected`, `link` or `session`. The page that the user sees SHALL NOT hold the detail. Neither log SHALL hold a token, a code or a secret.
 
 #### Scenario: A wrong client secret
 - **WHEN** the provider's token endpoint answers `401` with `invalid_client`
