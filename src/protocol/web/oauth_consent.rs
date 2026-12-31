@@ -192,7 +192,7 @@ async fn metadata_client(
     user: &UserId,
     url: &str,
 ) -> Result<OAuthClient, Response> {
-    let http = state.outgoing_http();
+    let http = state.public_http();
     match state
         .identity
         .client_of_metadata_document(realm, user, url, &http)

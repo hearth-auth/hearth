@@ -3398,6 +3398,12 @@ fn a_refused_return_from_a_provider_is_recorded_as_a_failed_sign_in() {
             bound.as_str(),
             "denied",
         ),
+        (
+            "wrong set-up",
+            "state=s&error=unauthorized_client&error_description=no+such+app",
+            bound.as_str(),
+            "provider_refused",
+        ),
         ("another browser", "state=s&code=c", "", "browser"),
         ("no code", "state=s", bound.as_str(), "parse"),
         (
@@ -3413,6 +3419,34 @@ fn a_refused_return_from_a_provider_is_recorded_as_a_failed_sign_in() {
         get(&rig, &uri, cookie);
         one_refusal(&rig, case, reason);
     }
+}
+
+#[test]
+fn the_record_of_a_refused_answer_names_the_reason() {
+    let answered = |nonce: &str| {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        seed_state(&rig, "s", "nonce");
+        stub_successful_oidc_callback(&stub, "c", nonce, "sub-1", "a@b.example", true);
+        (rig, stub)
+    };
+    let callback = "/ui/realms/demo/federation/callback/upstream?state=s&code=c";
+
+    let (rig, _) = answered("another");
+    get(&rig, callback, &fed_bind_cookie("s"));
+    one_refusal(&rig, "nonce", "nonce");
+
+    let (rig, stub) = answered("nonce");
+    let keys = r#"{"keys":[{"kty":"RSA","kid":"other","n":"AQAB","e":"AQAB"}]}"#;
+    stub.stub("GET", "https://idp.example/jwks", 200, keys);
+    get(&rig, callback, &fed_bind_cookie("s"));
+    one_refusal(&rig, "key", "key");
+
+    let (rig, stub) = answered("nonce");
+    let secret_ended = r#"{"error":"invalid_client"}"#;
+    stub.stub("POST", "https://idp.example/token", 401, secret_ended);
+    get(&rig, callback, &fed_bind_cookie("s"));
+    one_refusal(&rig, "secret", "provider_error");
 }
 
 #[test]

@@ -2,4 +2,4 @@
 - [x] 1.2 The status of a refusal, and the reason for an answer without an assertion.
 - [x] 1.3 Guides.
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

@@ -5,6 +5,7 @@ pub(crate) mod keys;
 mod notifying_audit;
 pub mod off_thread;
 pub mod outbound;
+mod outbound_policy;
 pub(crate) mod ssrf;
 mod types;
 
@@ -12,6 +13,7 @@ pub use engine::EmbeddedWebhookEngine;
 pub use error::WebhookError;
 pub(crate) use keys::{delivery_time_micros, dlv_scan_prefix};
 pub use notifying_audit::NotifyingAuditEngine;
+pub use outbound_policy::OutboundPolicy;
 pub use types::{
     CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDelivery, UpdateWebhookRequest,
     WebhookDelivery, WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,

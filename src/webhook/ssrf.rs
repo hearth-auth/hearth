@@ -9,6 +9,7 @@ use ureq::unversioned::transport::NextTimeout;
 use crate::core::IpRange;
 
 use super::error::WebhookError;
+use super::outbound_policy::OutboundPolicy;
 
 const BLOCKED_CIDR_STRS: &[&str] = &[
     "0.0.0.0/8",
@@ -48,6 +49,17 @@ fn blocked_cidrs() -> &'static [IpRange] {
     })
 }
 
+const NEVER_NAMED: &[&str] = &["100.100.100.200/32", "fd00:ec2::/32", "fd20:ce::254/128"];
+
+pub(super) fn is_named(ip: IpAddr, networks: &[IpRange]) -> bool {
+    let ip = effective(ip);
+    let metadata_service = NEVER_NAMED
+        .iter()
+        .filter_map(|address| address.parse::<IpRange>().ok())
+        .any(|address| address.contains(ip));
+    !metadata_service && networks.iter().any(|network| network.contains(ip))
+}
+
 fn nat64_target(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     let [0x64, 0xff9b, 0, 0, 0, 0, high, low] = ip.segments() else {
         return None;
@@ -55,61 +67,72 @@ fn nat64_target(ip: Ipv6Addr) -> Option<Ipv4Addr> {
     Some(Ipv4Addr::from((u32::from(high) << 16) | u32::from(low)))
 }
 
-pub fn is_ssrf_blocked(ip: IpAddr) -> bool {
-    let effective = match ip {
+fn effective(ip: IpAddr) -> IpAddr {
+    match ip {
         IpAddr::V6(v6) => v6
             .to_ipv4_mapped()
             .or_else(|| nat64_target(v6))
             .map_or(ip, IpAddr::V4),
         v4 @ IpAddr::V4(_) => v4,
-    };
-    blocked_cidrs().iter().any(|c| c.contains(effective))
+    }
 }
 
-pub fn check_host(host: &str, port: u16) -> Result<(), WebhookError> {
-    let addrs: Vec<SocketAddr> = format!("{host}:{port}")
-        .to_socket_addrs()
-        .map_err(|e| WebhookError::BlockedDestination {
-            reason: format!("DNS resolution failed for '{host}': {e}"),
-        })?
-        .collect();
+pub fn is_ssrf_blocked(ip: IpAddr) -> bool {
+    let ip = effective(ip);
+    blocked_cidrs().iter().any(|c| c.contains(ip))
+}
 
-    if addrs.is_empty() {
-        return Err(WebhookError::BlockedDestination {
-            reason: format!("DNS resolution returned no addresses for '{host}'"),
-        });
+fn refused_host() -> WebhookError {
+    WebhookError::BlockedDestination {
+        reason: "the host cannot be used: it could not be found, or its address is not public"
+            .to_string(),
     }
+}
 
-    for sa in &addrs {
-        if is_ssrf_blocked(sa.ip()) {
-            return Err(WebhookError::BlockedDestination {
-                reason: format!(
-                    "destination IP {} resolves from '{host}' and is in a private/reserved range",
-                    sa.ip()
-                ),
-            });
+fn check_host(host: &str, port: u16, policy: &OutboundPolicy) -> Result<(), WebhookError> {
+    let addrs: Vec<SocketAddr> = match format!("{host}:{port}").to_socket_addrs() {
+        Ok(addrs) => addrs.collect(),
+        Err(e) => {
+            tracing::warn!(host, error = %e, "outgoing call refused: the host was not found");
+            return Err(refused_host());
         }
+    };
+    if let Some(refused) = addrs.iter().find(|addr| !policy.allows(addr.ip())) {
+        warn_refused(host, refused);
+        return Err(refused_host());
     }
-
+    if addrs.is_empty() {
+        return Err(refused_host());
+    }
     Ok(())
+}
+
+fn warn_refused(host: &str, addr: &SocketAddr) {
+    tracing::warn!(
+        host,
+        address = %addr.ip(),
+        "outgoing call refused: the address is private or reserved; only a login provider can be \
+         at a private address, in a network named under `security.login_providers.allowed_networks`"
+    );
 }
 
 pub(crate) const MAX_WEBHOOK_REDIRECTS: u32 = 0;
 
-pub fn check_webhook_url(url: &str) -> Result<(), WebhookError> {
+pub(super) fn check_url(url: &str, policy: &OutboundPolicy) -> Result<(), WebhookError> {
     if !url.starts_with("https://") {
         return Err(WebhookError::InvalidUrl {
-            reason: "webhook URL must use the https:// scheme".to_string(),
+            reason: "the address must start with https://".to_string(),
         });
     }
 
     let (host, port) = extract_host_port(url)?;
-    check_host(&host, port)
+    check_host(&host, port, policy)
 }
 
-#[derive(Debug, Default)]
-pub(crate) struct SsrfResolver<R = DefaultResolver> {
+#[derive(Debug)]
+struct SsrfResolver<R> {
     inner: R,
+    policy: &'static OutboundPolicy,
 }
 
 impl<R: Resolver> Resolver for SsrfResolver<R> {
@@ -120,25 +143,17 @@ impl<R: Resolver> Resolver for SsrfResolver<R> {
         timeout: NextTimeout,
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let resolved = self.inner.resolve(uri, config, timeout)?;
-        for sa in &resolved {
-            if is_ssrf_blocked(sa.ip()) {
-                return Err(ureq::Error::Other(Box::new(
-                    WebhookError::BlockedDestination {
-                        reason: format!(
-                            "connect-time resolution yielded {} in a private/reserved range \
-                             (DNS-rebinding guard)",
-                            sa.ip()
-                        ),
-                    },
-                )));
-            }
+        if let Some(refused) = resolved.iter().find(|addr| !self.policy.allows(addr.ip())) {
+            warn_refused(uri.host().unwrap_or_default(), refused);
+            return Err(ureq::Error::Other(Box::new(refused_host())));
         }
         Ok(resolved)
     }
 }
 
-pub(crate) fn ssrf_agent(config: UreqConfig) -> ureq::Agent {
-    super::outbound::agent_with_resolver(config, SsrfResolver::<DefaultResolver>::default())
+pub(super) fn agent(config: UreqConfig, policy: &'static OutboundPolicy) -> ureq::Agent {
+    let inner = DefaultResolver::default();
+    super::outbound::agent_with_resolver(config, SsrfResolver { inner, policy })
 }
 
 fn extract_host_port(url: &str) -> Result<(String, u16), WebhookError> {
@@ -199,6 +214,14 @@ fn extract_host_port(url: &str) -> Result<(String, u16), WebhookError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn strict_url(url: &str) -> Result<(), WebhookError> {
+        check_url(url, OutboundPolicy::public_only())
+    }
+
+    fn strict_host(host: &str, port: u16) -> Result<(), WebhookError> {
+        check_host(host, port, OutboundPolicy::public_only())
+    }
 
     fn v4(a: u8, b: u8, c: u8, d: u8) -> IpAddr {
         IpAddr::V4(Ipv4Addr::new(a, b, c, d))
@@ -369,8 +392,7 @@ mod tests {
 
     #[test]
     fn http_scheme_rejected() {
-        let err =
-            check_webhook_url("http://example.com/hook").expect_err("http:// must be rejected");
+        let err = strict_url("http://example.com/hook").expect_err("http:// must be rejected");
         assert!(
             matches!(err, WebhookError::InvalidUrl { .. }),
             "expected InvalidUrl, got {err}"
@@ -379,13 +401,13 @@ mod tests {
 
     #[test]
     fn ftp_scheme_rejected() {
-        let err = check_webhook_url("ftp://example.com/hook").expect_err("ftp:// must be rejected");
+        let err = strict_url("ftp://example.com/hook").expect_err("ftp:// must be rejected");
         assert!(matches!(err, WebhookError::InvalidUrl { .. }));
     }
 
     #[test]
     fn check_host_loopback_rejected() {
-        let err = check_host("127.0.0.1", 443).expect_err("loopback must be blocked");
+        let err = strict_host("127.0.0.1", 443).expect_err("loopback must be blocked");
         assert!(
             matches!(err, WebhookError::BlockedDestination { .. }),
             "{err}"
@@ -394,7 +416,7 @@ mod tests {
 
     #[test]
     fn check_host_private_10x_rejected() {
-        let err = check_host("10.0.0.1", 443).expect_err("10.x must be blocked");
+        let err = strict_host("10.0.0.1", 443).expect_err("10.x must be blocked");
         assert!(
             matches!(err, WebhookError::BlockedDestination { .. }),
             "{err}"
@@ -403,7 +425,8 @@ mod tests {
 
     #[test]
     fn check_host_metadata_ip_rejected() {
-        let err = check_host("169.254.169.254", 80).expect_err("cloud metadata IP must be blocked");
+        let err =
+            strict_host("169.254.169.254", 80).expect_err("cloud metadata IP must be blocked");
         assert!(
             matches!(err, WebhookError::BlockedDestination { .. }),
             "{err}"
@@ -412,7 +435,7 @@ mod tests {
 
     #[test]
     fn check_host_ipv6_loopback_rejected() {
-        let err = check_host("::1", 443).expect_err("IPv6 loopback must be blocked");
+        let err = strict_host("::1", 443).expect_err("IPv6 loopback must be blocked");
         assert!(
             matches!(err, WebhookError::BlockedDestination { .. }),
             "{err}"
@@ -421,7 +444,7 @@ mod tests {
 
     #[test]
     fn check_host_private_192_168_rejected() {
-        let err = check_host("192.168.1.1", 443).expect_err("192.168.x must be blocked");
+        let err = strict_host("192.168.1.1", 443).expect_err("192.168.x must be blocked");
         assert!(
             matches!(err, WebhookError::BlockedDestination { .. }),
             "{err}"
@@ -502,6 +525,7 @@ mod tests {
     ) -> Result<ResolvedSocketAddrs, ureq::Error> {
         let resolver = SsrfResolver {
             inner: StubResolver { addrs: inner_addrs },
+            policy: OutboundPolicy::public_only(),
         };
         let config = UreqConfig::builder().build();
         resolver.resolve(&test_uri(), &config, timeout())
@@ -512,7 +536,7 @@ mod tests {
         let err = resolve_through_guard(vec![sa(v4(169, 254, 169, 254), 443)])
             .expect_err("metadata IP must be refused at connect-time resolution");
         assert!(
-            err.to_string().contains("private/reserved"),
+            err.to_string().contains("its address is not public"),
             "expected blocked-destination error, got: {err}"
         );
     }
@@ -521,7 +545,10 @@ mod tests {
     fn ssrf_resolver_blocks_rfc1918_at_connect_time() {
         let err = resolve_through_guard(vec![sa(v4(10, 0, 0, 5), 443)])
             .expect_err("RFC 1918 IP must be refused");
-        assert!(err.to_string().contains("private/reserved"), "{err}");
+        assert!(
+            err.to_string().contains("its address is not public"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -539,7 +566,10 @@ mod tests {
             sa(v4(10, 0, 0, 5), 443),
         ])
         .expect_err("a set containing any private addr must be refused");
-        assert!(err.to_string().contains("private/reserved"), "{err}");
+        assert!(
+            err.to_string().contains("its address is not public"),
+            "{err}"
+        );
     }
 
     #[test]
@@ -550,6 +580,7 @@ mod tests {
                 public: sa(v4(93, 184, 216, 34), 443),
                 private: sa(v4(169, 254, 169, 254), 443),
             },
+            policy: OutboundPolicy::public_only(),
         };
         let config = UreqConfig::builder().build();
 
@@ -562,7 +593,7 @@ mod tests {
             .resolve(&test_uri(), &config, timeout())
             .expect_err("connect-time rebind to a private IP must be refused");
         assert!(
-            err.to_string().contains("private/reserved"),
+            err.to_string().contains("its address is not public"),
             "expected blocked-destination error, got: {err}"
         );
     }

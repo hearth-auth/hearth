@@ -1389,6 +1389,7 @@ dependencies = [
  "unicode-normalization",
  "ureq",
  "uuid",
+ "webpki-root-certs",
  "woothee",
  "x509-parser",
  "zeroize",
