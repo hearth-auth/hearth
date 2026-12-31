@@ -9,7 +9,7 @@ go 1.26.3
 // -6617, -6809), without forcing importers to upgrade.
 toolchain go1.26.12
 
-require google.golang.org/protobuf v1.36.11
+require google.golang.org/protobuf v1.36.12
 
 require (
 	github.com/gin-gonic/gin v1.12.0
