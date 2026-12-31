@@ -52,12 +52,22 @@ pub(crate) fn recipient_resend_key_suffix(recipient: &str) -> String {
     hex_encode(&hash[..4])
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MailedCodeUse {
+    #[default]
+    SecondFactor,
+    Address,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct StoredOtp {
     pub hmac_hex: String,
     pub expiry_unix_ts: u64,
     #[serde(default = "default_otp_max_attempts")]
     pub max_attempts: u32,
+    #[serde(default)]
+    pub purpose: MailedCodeUse,
 }
 
 fn default_otp_max_attempts() -> u32 {
@@ -80,6 +90,7 @@ impl StoredOtp {
             hmac_hex,
             expiry_unix_ts,
             max_attempts,
+            purpose: MailedCodeUse::default(),
         };
         Ok((digits, stored))
     }
@@ -381,6 +392,7 @@ mod tests {
             hmac_hex: hex_encode(hmac::sign(&key, b"123456").as_ref()),
             expiry_unix_ts: 9_999_999_999,
             max_attempts: OTP_MAX_ATTEMPTS,
+            purpose: MailedCodeUse::SecondFactor,
         };
         assert!(legacy.verify("123456", TEST_RECIPIENT, TEST_KEY).is_err());
     }

@@ -45,6 +45,10 @@ impl EmailSender for LoggingEmailSender {
         }
         Ok(())
     }
+
+    fn delivers(&self) -> bool {
+        false
+    }
 }
 
 #[cfg(test)]

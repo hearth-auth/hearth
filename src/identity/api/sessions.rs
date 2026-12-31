@@ -67,6 +67,18 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<(), IdentityError>;
 
+    fn sign_in_behind(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError>;
+
+    fn record_mailed_code(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError>;
+
     fn list_sessions_by_user(
         &self,
         realm_id: &RealmId,

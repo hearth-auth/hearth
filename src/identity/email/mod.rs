@@ -47,4 +47,8 @@ pub use templates::load_custom_templates;
 
 pub trait EmailSender: Send + Sync {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError>;
+
+    fn delivers(&self) -> bool {
+        true
+    }
 }

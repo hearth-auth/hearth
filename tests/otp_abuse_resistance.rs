@@ -247,7 +247,7 @@ async fn email_otp_issuance_is_throttled_per_address() {
             "victim@example.com",
             key,
             &service,
-            None,
+            hearth::identity::MailedCodeUse::SecondFactor,
             now_secs(),
         ) {
             Ok(_) => {}
@@ -449,7 +449,7 @@ async fn an_email_otp_delivery_failure_masks_the_recipient() {
             "victim.person@example.com",
             b"otp-abuse-test-hmac-key",
             &service,
-            None,
+            hearth::identity::MailedCodeUse::SecondFactor,
             now_secs(),
         )
         .expect_err("a rejected send fails the issuance");

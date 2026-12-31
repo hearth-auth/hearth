@@ -1,7 +1,7 @@
 use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::{
     email, AuthenticationOptions, ClientExtensionResults, CompleteAuthenticationParams,
-    IdentityError, RegistrationOptions, SecondFactors, SignedIn, TotpEnrollment,
+    IdentityError, MailedCodeUse, RegistrationOptions, SecondFactors, SignedIn, TotpEnrollment,
     WebAuthnAuthResult, WebAuthnCredentialInfo,
 };
 
@@ -244,7 +244,7 @@ pub trait MfaEngine: Send + Sync {
         email: &str,
         otp_hmac_key_bytes: &[u8],
         email_service: &email::EmailService,
-        realm_branding: Option<&email::EmailBranding>,
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<String, IdentityError>;
 
@@ -255,6 +255,7 @@ pub trait MfaEngine: Send + Sync {
         email: &str,
         candidate_code: &str,
         otp_hmac_key_bytes: &[u8],
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<(), IdentityError>;
 }

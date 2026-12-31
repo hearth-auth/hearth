@@ -412,7 +412,11 @@ async fn a_registration_that_a_full_server_refuses_is_not_counted() {
     for n in 1..=3 {
         assert_eq!(register().await, StatusCode::SEE_OTHER, "registration {n}");
     }
-    assert_eq!(register().await, StatusCode::BAD_REQUEST, "the limit is 3");
+    assert_eq!(
+        register().await,
+        StatusCode::TOO_MANY_REQUESTS,
+        "the limit is 3"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
