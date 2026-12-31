@@ -200,7 +200,8 @@ them with at least 32 bytes of cryptographic randomness.
 ### Webhook signing secrets
 
 Webhook signing secrets are HMAC-SHA256 keys. Generate at least 32 bytes of randomness.
-Verify the `X-Hearth-Signature-256` header on all incoming webhook deliveries.
+Verify the signature of every incoming webhook delivery. `X-Hearth-Signature` also covers the time of
+sending, so a receiver can refuse old copies: [Refuse old messages](./webhooks.mdx#refuse-old-messages).
 
 ---
 

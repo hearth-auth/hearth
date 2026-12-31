@@ -10,7 +10,7 @@ use crate::cluster::wire;
 use crate::metrics::ForwardedWriteOutcomeLabel as Label;
 use crate::storage::{ClusterUnavailableCause, LeaderChain, StorageError};
 
-use super::forwarding::MAX_ROUTING_ROUNDS;
+use super::forwarding::{Leadership, MAX_ROUTING_ROUNDS};
 use super::{ClusterEngine, ClusterError, FORWARD_GRACE};
 
 const MAX_LEADERS_TRIED: usize = 2;
@@ -35,11 +35,12 @@ impl ClusterEngine {
         let mut stale: Option<FollowerStamp> = None;
         let mut tried = 0;
         for _ in 0..MAX_ROUTING_ROUNDS {
-            let known = raft.metrics().borrow().current_leader;
-            let leader = match known.filter(|l| Some(*l) != refused_by) {
-                Some(leader) => leader,
+            let known = Leadership::in_report(&raft.metrics().borrow());
+            let leadership = match known.filter(|known| Some(*known) != refused_by) {
+                Some(leadership) => leadership,
                 None => self.await_leader(raft, refused_by, deadline).await?,
             };
+            let leader = leadership.node;
             if Some(leader) == self.self_node_id {
                 return Ok(LeaderChain::ThisNode);
             }
@@ -72,7 +73,7 @@ impl ClusterEngine {
                 Sent::Done(outcome) => return outcome,
                 Sent::TooLate => stale = Some(stamp),
                 Sent::AskNext => {
-                    refused_by = Some(leader);
+                    refused_by = Some(leadership);
                     tried += 1;
                     if tried == MAX_LEADERS_TRIED {
                         break;

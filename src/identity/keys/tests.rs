@@ -24,16 +24,20 @@ fn every_rate_limit_row_has_the_prefix_of_a_node_local_row() {
         MAGIC_LINK_RL_PREFIX,
         PASSWORD_RESET_RL_PREFIX,
         REGISTRATION_EMAIL_RL_PREFIX,
-        PROMPT_NONE_TRACKER_PREFIX,
     ] {
         assert!(
-            prefix
-                .as_bytes()
-                .starts_with(crate::core::NODE_LOCAL_KEY_PREFIX),
+            crate::core::is_node_local_key(prefix.as_bytes()),
             "{prefix}"
         );
     }
-    assert!(crate::core::OWED_AUDIT_KEY_PREFIX.starts_with(crate::core::NODE_LOCAL_KEY_PREFIX));
+    assert!(crate::core::is_node_local_key(
+        crate::core::OWED_AUDIT_KEY_PREFIX
+    ));
+    assert_eq!(
+        crate::core::REPLICATED_TRACKER_KEY_PREFIXES,
+        [CLIENT_METADATA_READS_PREFIX, PROMPT_NONE_TRACKER_PREFIX].map(str::as_bytes),
+        "these two are written through the log, so a snapshot carries them"
+    );
 }
 
 #[test]

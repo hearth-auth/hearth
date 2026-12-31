@@ -7,8 +7,11 @@ use prometheus::{
     IntGauge, IntGaugeVec, Registry,
 };
 
+mod cluster_state;
 mod groups;
 mod kdf_pressure;
+
+pub use cluster_state::ClusterState;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CompactionKindLabel {

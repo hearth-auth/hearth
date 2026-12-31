@@ -19,11 +19,20 @@ tokio::task_local! {
 }
 
 #[derive(Debug, Clone, Default)]
-pub struct WriteTrace(Arc<Trace>);
+pub struct WriteTrace(Arc<Trace>, Marks);
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Marks {
+    #[default]
+    FirstWrite,
+    NoWrite,
+}
 
 #[derive(Debug, Default)]
 struct Trace {
     has_written: AtomicBool,
+    repeat_mark: Option<Vec<u8>>,
+    repeat_mark_taken: AtomicBool,
     waited_in_vain: Mutex<Option<(Instant, VainWait)>>,
 }
 
@@ -42,6 +51,18 @@ impl VainWait {
     }
 }
 
+pub(crate) struct RepeatMark {
+    pub(crate) key: Vec<u8>,
+    trace: WriteTrace,
+}
+
+impl RepeatMark {
+    pub(crate) fn not_written(self) {
+        let taken = &self.trace.0.repeat_mark_taken;
+        taken.store(false, Ordering::SeqCst);
+    }
+}
+
 struct Restore(Option<WriteTrace>);
 
 impl Drop for Restore {
@@ -53,6 +74,34 @@ impl Drop for Restore {
 impl WriteTrace {
     pub async fn over_request<T>(request: impl Future<Output = T>) -> T {
         REQUEST.scope(Self::default(), request).await
+    }
+
+    pub async fn over_repeatable_request<T>(
+        repeat_mark: Option<Vec<u8>>,
+        request: impl Future<Output = T>,
+    ) -> T {
+        let trace = Self(
+            Arc::new(Trace {
+                repeat_mark,
+                ..Trace::default()
+            }),
+            Marks::FirstWrite,
+        );
+        REQUEST.scope(trace, request).await
+    }
+
+    pub(crate) fn take_repeat_mark() -> Option<RepeatMark> {
+        let trace = Self::current().filter(|trace| trace.1 == Marks::FirstWrite)?;
+        let key = trace.0.repeat_mark.clone()?;
+        let taken = trace.0.repeat_mark_taken.swap(true, Ordering::SeqCst);
+        (!taken).then_some(RepeatMark { key, trace })
+    }
+
+    pub(crate) fn beside_the_change<T>(write: impl FnOnce() -> T) -> T {
+        match Self::current() {
+            Some(Self(trace, _)) => Self(trace, Marks::NoWrite).during(write),
+            None => write(),
+        }
     }
 
     #[must_use]
@@ -126,6 +175,24 @@ mod tests {
             });
         });
         assert!(panicked.is_err_and(|_| !WriteTrace::has_written()));
+    }
+
+    #[tokio::test]
+    async fn the_change_of_a_request_takes_its_mark_and_the_writes_beside_it_do_not() {
+        let mark = Some(b"mark".to_vec());
+        WriteTrace::over_repeatable_request(mark, async {
+            WriteTrace::beside_the_change(|| {
+                assert!(WriteTrace::take_repeat_mark().is_none());
+                WriteTrace::note_write();
+            });
+            assert!(WriteTrace::has_written(), "it is still a write");
+            let first = WriteTrace::take_repeat_mark().expect("the change");
+            assert!(WriteTrace::take_repeat_mark().is_none(), "one per request");
+            first.not_written();
+            assert!(WriteTrace::take_repeat_mark().is_some());
+        })
+        .await;
+        assert!(WriteTrace::take_repeat_mark().is_none(), "no request");
     }
 
     #[tokio::test]

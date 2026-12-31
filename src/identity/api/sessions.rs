@@ -31,6 +31,12 @@ pub trait SessionEngine: Send + Sync {
         session_id: &SessionId,
     ) -> Result<Option<Session>, IdentityError>;
 
+    fn session_to_end(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError>;
+
     fn sign_out(
         &self,
         realm_id: &RealmId,

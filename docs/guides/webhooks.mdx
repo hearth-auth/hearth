@@ -133,8 +133,8 @@ Hearth sends a `POST` request to your endpoint with a JSON body containing the a
 |---|---|
 | `Content-Type` | `application/json` |
 | `X-Hearth-Signature-256` | `sha256=<hex>` — HMAC-SHA256 of the body using your subscription secret. |
-| `X-Hearth-Timestamp` | When Hearth sent this attempt, in seconds since the Unix epoch. |
-| `X-Hearth-Signature` | `t=<seconds>,v1=<hex>`: HMAC-SHA256 of `<seconds>.<body>` using your subscription secret. Check it, and refuse an old time, to refuse a recorded request that somebody sends again. |
+| `X-Hearth-Signature` | `t=<seconds>,v1=<hex>` — HMAC-SHA256 of the time and the body. See [Refuse old messages](#refuse-old-messages). |
+| `X-Hearth-Timestamp` | When this attempt was sent, in seconds since the Unix epoch. The same value as `t`. |
 | `X-Hearth-Event` | The event type in the form of the table above, such as `user_created`. |
 | `X-Hearth-Delivery` | Unique delivery attempt ID. |
 
@@ -383,6 +383,35 @@ class WebhookController {
 
 ---
 
+## Refuse old messages
+
+`X-Hearth-Signature-256` covers only the body, so a copy of a delivery passes that check at any later
+time. `X-Hearth-Signature` also covers the time of sending. Check it in place of the other header:
+
+1. Split the header `t=<seconds>,v1=<hex>`.
+2. Compute `HMAC-SHA256(secret, "<seconds>." + request_body_bytes)` and compare it with `v1` in constant time.
+3. Refuse the message when `<seconds>` is more than 300 seconds away from your own clock.
+
+```python
+import time
+
+def verify_with_time(secret: str, body: bytes, header: str) -> bool:
+    try:
+        parts = dict(part.split("=", 1) for part in header.split(","))
+        sent_at = int(parts["t"])
+        signature = parts["v1"]
+    except (KeyError, ValueError):
+        return False
+    signed = f"{sent_at}.".encode() + body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    genuine = hmac.compare_digest(expected.encode(), signature.encode())
+    return genuine and abs(time.time() - sent_at) <= 300
+```
+
+Each attempt has its own time and signature. Within the 300 seconds, use the event `id` to recognise a repeat.
+
+---
+
 ## Retry behaviour
 
 Hearth retries failed deliveries up to **5 attempts** total with exponential backoff:
@@ -398,6 +427,8 @@ Hearth retries failed deliveries up to **5 attempts** total with exponential bac
 A delivery is considered successful when your endpoint returns a **2xx** status code. Any other response (including network errors) is treated as a failure. After 5 failed attempts the delivery is marked `failed` and no further retries occur.
 
 Hearth stores a delivery until it succeeds or its last attempt fails, so a restart does not lose it: attempts that are due go out when the server is back. A receiver can get the same event twice, for example when Hearth stops right after a delivery. Use the event `id` to recognise a repeat. Each attempt uses the webhook's current URL and secret. A pending delivery is dropped if its webhook is deleted or disabled, or its realm removed, before the next attempt.
+
+In a [cluster](./clustering.md), one node sends each delivery: the node that recorded the event. When that node is gone, the leader takes over its deliveries three to four minutes after they were due. The same happens when that node is cut off for so long; a delivery that it had just sent can then arrive twice. An event waits up to five minutes for a cluster that cannot take writes. A single server also stores a delivery before it sends it, and tries for up to five minutes when it cannot.
 
 **Your endpoint must respond within the HTTP client timeout.** Return `200 OK` immediately and process the event asynchronously to avoid timeouts causing spurious retries.
 

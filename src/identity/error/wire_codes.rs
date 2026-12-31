@@ -188,6 +188,7 @@ impl IdentityError {
                     Some("HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN")
                 }
                 Some(crate::storage::RetryClass::DiskFull) => Some("HEARTH_DISK_FULL"),
+                Some(crate::storage::RetryClass::Repeated) => Some("HEARTH_REQUEST_REPEATED"),
                 None => None,
             },
 

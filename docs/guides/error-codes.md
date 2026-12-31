@@ -82,6 +82,12 @@ header. See the
 | `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` | A write may or may not have been applied (the connection to the leader was lost mid-call, it committed but this node has not applied it yet, or the request had made a write before the server could not go on). Re-read before retrying. |
 | `HEARTH_CLUSTER_MEMBERSHIP_OUTCOME_UNKNOWN` | A membership change was proposed and its commit was not confirmed in time (the leader changed, or the call timed out). Read `GET /admin/cluster/members` before retrying. |
 
+### Repeated Requests
+
+| Code | Meaning |
+|------|---------|
+| `HEARTH_REQUEST_REPEATED` | An earlier request with the same `Idempotency-Key`, method, path and realm has made a change. Answers `409 Conflict`. This request changed nothing: read the current state. See [Repeat a request safely](./clustering.md#repeat-a-request-safely). |
+
 ### Disk Space
 
 | Code | Meaning |

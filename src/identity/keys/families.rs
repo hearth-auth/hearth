@@ -146,6 +146,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("realm:retiring:", Swept("sweep_retiring_keys")),
     ("realm:saml_key:", REALM),
     ("realm_move:copy:", USER),
+    ("req:done:", Swept("sweep_repeat_marks")),
     ("rl:", Swept("sweep_rate_tracker_rows")),
     ("rl:audit_owed:", Swept("pay_owed_rows")),
     ("rl:client_metadata:", USER),

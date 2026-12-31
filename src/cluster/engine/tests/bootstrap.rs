@@ -525,6 +525,7 @@ async fn accepted_heartbeat(
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: echo,
         leader_stamp: None,
+        entry_piece: None,
     };
     let answer = handler
         .serve_append_entries(&md, Some(&certs), request)
@@ -613,6 +614,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
             leader_quorum_ack_age_ms: Some(1),
             follower_stamp_echo: None,
             leader_stamp: None,
+            entry_piece: None,
         }
     };
 
@@ -621,6 +623,7 @@ async fn a_pristine_node_adopts_a_cluster_id_only_from_an_append_entries_raft_ac
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: None,
         leader_stamp: None,
+        entry_piece: None,
     };
     let undecodable = handler
         .serve_append_entries(&md, Some(&certs), garbage)

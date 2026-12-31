@@ -251,3 +251,84 @@ async fn a_retired_node_id_survives_a_snapshot_install_and_a_restart() {
         "the installed set survives a restart"
     );
 }
+
+fn one_wal(dir: &std::path::Path) -> std::path::PathBuf {
+    let files = std::fs::read_dir(dir.join("data")).unwrap();
+    let mut wals: Vec<_> = files
+        .map(|f| f.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|e| e == "wal"))
+        .collect();
+    assert_eq!(wals.len(), 1, "{wals:?}");
+    wals.remove(0)
+}
+
+fn copy_dir(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for file in std::fs::read_dir(from).unwrap() {
+        let file = file.unwrap();
+        let target = to.join(file.file_name());
+        if file.file_type().unwrap().is_dir() {
+            copy_dir(&file.path(), &target);
+        } else {
+            std::fs::copy(file.path(), target).unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_power_cut_inside_a_batch_loses_only_entries_that_are_applied_again() {
+    let realm = RealmId::new(uuid::Uuid::new_v4());
+    let take_turn = |index, from: &[u8], to: &[u8]| Entry {
+        log_id: log_id(index),
+        payload: EntryPayload::Normal(RaftCommand::WriteBatchIf {
+            leader_timestamp: 0,
+            realm: realm.clone(),
+            conditions: vec![Precondition::unchanged(b"turn".to_vec(), from.to_vec())],
+            puts: vec![(b"turn".to_vec(), to.to_vec())],
+            deletes: Vec::new(),
+        }),
+    };
+    let entries = || {
+        vec![
+            membership(0),
+            put(1, &realm, b"turn", b"a"),
+            put(2, &realm, b"epoch", &7_u64.to_le_bytes()),
+            take_turn(3, b"a", b"b"),
+            incr(4, &realm, b"epoch"),
+            take_turn(5, b"a", b"c"),
+            incr(6, &realm, b"epoch"),
+            take_turn(7, b"b", b"d"),
+        ]
+    };
+    let whole = tempdir().unwrap();
+    let mut sm = HearthStateMachine::new(engine(whole.path())).unwrap();
+    let before = std::fs::metadata(one_wal(whole.path())).unwrap().len();
+    let answers = format!("{:?}", sm.apply(entries()).await.unwrap());
+    let after = std::fs::metadata(one_wal(whole.path())).unwrap().len();
+
+    let mut resumed_at = BTreeSet::new();
+    for cut in (before..=after).step_by(16) {
+        let dir = tempdir().unwrap();
+        copy_dir(&whole.path().join("data"), &dir.path().join("data"));
+        let wal = std::fs::OpenOptions::new()
+            .write(true)
+            .open(one_wal(dir.path()));
+        wal.unwrap().set_len(cut).unwrap();
+
+        let mut sm = HearthStateMachine::new(engine(dir.path())).unwrap();
+        let (applied, _) = sm.applied_state().await.unwrap();
+        let next = applied.map_or(0, |id| id.index + 1);
+        resumed_at.insert(next);
+        let missing: Vec<_> = entries().split_off(usize::try_from(next).unwrap());
+        let again = format!("{:?}", sm.apply(missing).await.unwrap());
+        assert!(
+            answers.ends_with(again.trim_start_matches('[')),
+            "cut at {cut}: {again} is not the end of {answers}"
+        );
+        assert_eq!(sm.engine.get(&realm, b"turn").unwrap().unwrap(), b"d");
+        let epoch = sm.engine.get(&realm, b"epoch").unwrap();
+        let epoch = crate::storage::decode_u64_counter(epoch.as_deref()).unwrap();
+        assert_eq!(epoch, 9, "cut at {cut}");
+    }
+    assert!(resumed_at.len() > 6, "cuts between entries: {resumed_at:?}");
+}

@@ -9,6 +9,7 @@ use crate::storage::{DiskSpace, Fs, FsFile, RealFs};
 pub(crate) struct TestFs {
     space: Arc<AtomicU64>,
     full: Arc<AtomicU64>,
+    file_syncs: Arc<AtomicU64>,
     pub(crate) removed: Mutex<Vec<(PathBuf, ThreadId)>>,
     pub(crate) synced_dirs: Mutex<Vec<PathBuf>>,
     broken: Mutex<Option<PathBuf>>,
@@ -19,6 +20,7 @@ impl TestFs {
         Arc::new(Self {
             space: Arc::new(AtomicU64::new(u64::MAX)),
             full: Arc::new(AtomicU64::new(0)),
+            file_syncs: Arc::new(AtomicU64::new(0)),
             removed: Mutex::new(Vec::new()),
             synced_dirs: Mutex::new(Vec::new()),
             broken: Mutex::new(None),
@@ -44,6 +46,10 @@ impl TestFs {
         Ok(())
     }
 
+    pub(crate) fn file_syncs(&self) -> u64 {
+        self.file_syncs.load(Ordering::SeqCst)
+    }
+
     pub(crate) fn refused_writes(&self) -> u64 {
         self.full.load(Ordering::SeqCst)
     }
@@ -63,6 +69,7 @@ struct TestFile {
     inner: Box<dyn FsFile>,
     space: Arc<AtomicU64>,
     full: Arc<AtomicU64>,
+    syncs: Arc<AtomicU64>,
 }
 
 impl FsFile for TestFile {
@@ -100,10 +107,12 @@ impl FsFile for TestFile {
     }
 
     fn sync_all(&self) -> io::Result<()> {
+        self.syncs.fetch_add(1, Ordering::SeqCst);
         self.inner.sync_all()
     }
 
     fn sync_data(&self) -> io::Result<()> {
+        self.syncs.fetch_add(1, Ordering::SeqCst);
         self.inner.sync_data()
     }
 
@@ -122,6 +131,7 @@ impl TestFs {
             inner,
             space: Arc::clone(&self.space),
             full: Arc::clone(&self.full),
+            syncs: Arc::clone(&self.file_syncs),
         })
     }
 }
