@@ -85,6 +85,7 @@ async fn the_admin_console_follows_the_file_when_a_realm_in_it_fails() {
         password: "correct horse battery staple".to_string(),
         email_verified: true,
         roles: vec!["viewer".to_string()],
+        attributes: std::collections::BTreeMap::default(),
     };
     let realm = RealmYamlConfig {
         seed_users: Some(vec![user]),

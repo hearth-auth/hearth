@@ -16,7 +16,7 @@ async function signIn(page: Page, base: string): Promise<void> {
   await page.goto(`${base}/ui/realms/ui-passkey/login?return_to=/ui/account`);
   await page.getByLabel('Email').fill('prompted@ui-passkey.example');
   await page.locator('input[name="password"]').fill('Correct-Horse-Battery-9');
-  await page.locator('form:has(input[name="password"]) button[type="submit"]').click();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForURL(/\/ui\/passkey-prompt/);
 }
 
