@@ -230,6 +230,7 @@ outside = [
     "src/protocol/http/state.rs",
     "src/protocol/http/tool_invocation.rs",
     "src/protocol/http/users.rs",
+    "src/protocol/invitation_email.rs",
     "src/protocol/operator_turn.rs",
     "src/protocol/password_email.rs",
     "src/protocol/proto.rs",

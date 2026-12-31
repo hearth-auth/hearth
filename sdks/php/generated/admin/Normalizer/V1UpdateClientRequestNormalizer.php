@@ -37,17 +37,17 @@ class V1UpdateClientRequestNormalizer implements DenormalizerInterface, Normaliz
         if (isset($data['$recursiveRef'])) {
             return new Reference($data['$recursiveRef'], $context['document-origin']);
         }
-        if (\array_key_exists('dpop_bound_access_tokens', $data) && \is_int($data['dpop_bound_access_tokens'])) {
-            $data['dpop_bound_access_tokens'] = (bool) $data['dpop_bound_access_tokens'];
-        }
-        if (\array_key_exists('require_pkce', $data) && \is_int($data['require_pkce'])) {
-            $data['require_pkce'] = (bool) $data['require_pkce'];
-        }
         if (\array_key_exists('require_consent', $data) && \is_int($data['require_consent'])) {
             $data['require_consent'] = (bool) $data['require_consent'];
         }
         if (\array_key_exists('mfa_required', $data) && \is_int($data['mfa_required'])) {
             $data['mfa_required'] = (bool) $data['mfa_required'];
+        }
+        if (\array_key_exists('dpop_bound_access_tokens', $data) && \is_int($data['dpop_bound_access_tokens'])) {
+            $data['dpop_bound_access_tokens'] = (bool) $data['dpop_bound_access_tokens'];
+        }
+        if (\array_key_exists('require_pkce', $data) && \is_int($data['require_pkce'])) {
+            $data['require_pkce'] = (bool) $data['require_pkce'];
         }
         if (\array_key_exists('client_name', $data) && $data['client_name'] !== null) {
             $object->setClientName($data['client_name']);
@@ -105,12 +105,88 @@ class V1UpdateClientRequestNormalizer implements DenormalizerInterface, Normaliz
             $object->setIdTokenSignedResponseAlg(null);
             unset($data['id_token_signed_response_alg']);
         }
-        if (\array_key_exists('jwks', $data) && $data['jwks'] !== null) {
-            $values_2 = new \Hearth\Generated\Admin\Runtime\JsonObject();
-            foreach ($data['jwks'] as $key => $value_2) {
-                $values_2[$key] = $value_2;
+        if (\array_key_exists('backchannel_logout_uri', $data) && $data['backchannel_logout_uri'] !== null) {
+            $object->setBackchannelLogoutUri($data['backchannel_logout_uri']);
+            unset($data['backchannel_logout_uri']);
+        }
+        elseif (\array_key_exists('backchannel_logout_uri', $data) && $data['backchannel_logout_uri'] === null) {
+            $object->setBackchannelLogoutUri(null);
+            unset($data['backchannel_logout_uri']);
+        }
+        if (\array_key_exists('frontchannel_logout_uri', $data) && $data['frontchannel_logout_uri'] !== null) {
+            $object->setFrontchannelLogoutUri($data['frontchannel_logout_uri']);
+            unset($data['frontchannel_logout_uri']);
+        }
+        elseif (\array_key_exists('frontchannel_logout_uri', $data) && $data['frontchannel_logout_uri'] === null) {
+            $object->setFrontchannelLogoutUri(null);
+            unset($data['frontchannel_logout_uri']);
+        }
+        if (\array_key_exists('post_logout_redirect_uris', $data) && $data['post_logout_redirect_uris'] !== null) {
+            $values_2 = [];
+            foreach ($data['post_logout_redirect_uris'] as $value_2) {
+                $values_2[] = $value_2;
             }
-            $object->setJwks($values_2);
+            $object->setPostLogoutRedirectUris($values_2);
+            unset($data['post_logout_redirect_uris']);
+        }
+        elseif (\array_key_exists('post_logout_redirect_uris', $data) && $data['post_logout_redirect_uris'] === null) {
+            $object->setPostLogoutRedirectUris(null);
+            unset($data['post_logout_redirect_uris']);
+        }
+        if (\array_key_exists('token_exchange_clients', $data) && $data['token_exchange_clients'] !== null) {
+            $values_3 = [];
+            foreach ($data['token_exchange_clients'] as $value_3) {
+                $values_3[] = $value_3;
+            }
+            $object->setTokenExchangeClients($values_3);
+            unset($data['token_exchange_clients']);
+        }
+        elseif (\array_key_exists('token_exchange_clients', $data) && $data['token_exchange_clients'] === null) {
+            $object->setTokenExchangeClients(null);
+            unset($data['token_exchange_clients']);
+        }
+        if (\array_key_exists('require_consent', $data) && $data['require_consent'] !== null) {
+            $object->setRequireConsent($data['require_consent']);
+            unset($data['require_consent']);
+        }
+        elseif (\array_key_exists('require_consent', $data) && $data['require_consent'] === null) {
+            $object->setRequireConsent(null);
+            unset($data['require_consent']);
+        }
+        if (\array_key_exists('mfa_required', $data) && $data['mfa_required'] !== null) {
+            $object->setMfaRequired($data['mfa_required']);
+            unset($data['mfa_required']);
+        }
+        elseif (\array_key_exists('mfa_required', $data) && $data['mfa_required'] === null) {
+            $object->setMfaRequired(null);
+            unset($data['mfa_required']);
+        }
+        if (\array_key_exists('cors_origins', $data) && $data['cors_origins'] !== null) {
+            $values_4 = [];
+            foreach ($data['cors_origins'] as $value_4) {
+                $values_4[] = $value_4;
+            }
+            $object->setCorsOrigins($values_4);
+            unset($data['cors_origins']);
+        }
+        elseif (\array_key_exists('cors_origins', $data) && $data['cors_origins'] === null) {
+            $object->setCorsOrigins(null);
+            unset($data['cors_origins']);
+        }
+        if (\array_key_exists('assertion_public_key', $data) && $data['assertion_public_key'] !== null) {
+            $object->setAssertionPublicKey($data['assertion_public_key']);
+            unset($data['assertion_public_key']);
+        }
+        elseif (\array_key_exists('assertion_public_key', $data) && $data['assertion_public_key'] === null) {
+            $object->setAssertionPublicKey(null);
+            unset($data['assertion_public_key']);
+        }
+        if (\array_key_exists('jwks', $data) && $data['jwks'] !== null) {
+            $values_5 = new \Hearth\Generated\Admin\Runtime\JsonObject();
+            foreach ($data['jwks'] as $key => $value_5) {
+                $values_5[$key] = $value_5;
+            }
+            $object->setJwks($values_5);
             unset($data['jwks']);
         }
         elseif (\array_key_exists('jwks', $data) && $data['jwks'] === null) {
@@ -132,82 +208,6 @@ class V1UpdateClientRequestNormalizer implements DenormalizerInterface, Normaliz
         elseif (\array_key_exists('require_pkce', $data) && $data['require_pkce'] === null) {
             $object->setRequirePkce(null);
             unset($data['require_pkce']);
-        }
-        if (\array_key_exists('require_consent', $data) && $data['require_consent'] !== null) {
-            $object->setRequireConsent($data['require_consent']);
-            unset($data['require_consent']);
-        }
-        elseif (\array_key_exists('require_consent', $data) && $data['require_consent'] === null) {
-            $object->setRequireConsent(null);
-            unset($data['require_consent']);
-        }
-        if (\array_key_exists('mfa_required', $data) && $data['mfa_required'] !== null) {
-            $object->setMfaRequired($data['mfa_required']);
-            unset($data['mfa_required']);
-        }
-        elseif (\array_key_exists('mfa_required', $data) && $data['mfa_required'] === null) {
-            $object->setMfaRequired(null);
-            unset($data['mfa_required']);
-        }
-        if (\array_key_exists('cors_origins', $data) && $data['cors_origins'] !== null) {
-            $values_3 = [];
-            foreach ($data['cors_origins'] as $value_3) {
-                $values_3[] = $value_3;
-            }
-            $object->setCorsOrigins($values_3);
-            unset($data['cors_origins']);
-        }
-        elseif (\array_key_exists('cors_origins', $data) && $data['cors_origins'] === null) {
-            $object->setCorsOrigins(null);
-            unset($data['cors_origins']);
-        }
-        if (\array_key_exists('post_logout_redirect_uris', $data) && $data['post_logout_redirect_uris'] !== null) {
-            $values_4 = [];
-            foreach ($data['post_logout_redirect_uris'] as $value_4) {
-                $values_4[] = $value_4;
-            }
-            $object->setPostLogoutRedirectUris($values_4);
-            unset($data['post_logout_redirect_uris']);
-        }
-        elseif (\array_key_exists('post_logout_redirect_uris', $data) && $data['post_logout_redirect_uris'] === null) {
-            $object->setPostLogoutRedirectUris(null);
-            unset($data['post_logout_redirect_uris']);
-        }
-        if (\array_key_exists('backchannel_logout_uri', $data) && $data['backchannel_logout_uri'] !== null) {
-            $object->setBackchannelLogoutUri($data['backchannel_logout_uri']);
-            unset($data['backchannel_logout_uri']);
-        }
-        elseif (\array_key_exists('backchannel_logout_uri', $data) && $data['backchannel_logout_uri'] === null) {
-            $object->setBackchannelLogoutUri(null);
-            unset($data['backchannel_logout_uri']);
-        }
-        if (\array_key_exists('frontchannel_logout_uri', $data) && $data['frontchannel_logout_uri'] !== null) {
-            $object->setFrontchannelLogoutUri($data['frontchannel_logout_uri']);
-            unset($data['frontchannel_logout_uri']);
-        }
-        elseif (\array_key_exists('frontchannel_logout_uri', $data) && $data['frontchannel_logout_uri'] === null) {
-            $object->setFrontchannelLogoutUri(null);
-            unset($data['frontchannel_logout_uri']);
-        }
-        if (\array_key_exists('token_exchange_clients', $data) && $data['token_exchange_clients'] !== null) {
-            $values_5 = [];
-            foreach ($data['token_exchange_clients'] as $value_5) {
-                $values_5[] = $value_5;
-            }
-            $object->setTokenExchangeClients($values_5);
-            unset($data['token_exchange_clients']);
-        }
-        elseif (\array_key_exists('token_exchange_clients', $data) && $data['token_exchange_clients'] === null) {
-            $object->setTokenExchangeClients(null);
-            unset($data['token_exchange_clients']);
-        }
-        if (\array_key_exists('assertion_public_key', $data) && $data['assertion_public_key'] !== null) {
-            $object->setAssertionPublicKey($data['assertion_public_key']);
-            unset($data['assertion_public_key']);
-        }
-        elseif (\array_key_exists('assertion_public_key', $data) && $data['assertion_public_key'] === null) {
-            $object->setAssertionPublicKey(null);
-            unset($data['assertion_public_key']);
         }
         foreach ($data as $key_1 => $value_6) {
             if (preg_match('/.*/', (string) $key_1)) {
@@ -245,18 +245,25 @@ class V1UpdateClientRequestNormalizer implements DenormalizerInterface, Normaliz
         if ($data->isInitialized('idTokenSignedResponseAlg') && null !== $data->getIdTokenSignedResponseAlg()) {
             $dataArray['id_token_signed_response_alg'] = $data->getIdTokenSignedResponseAlg();
         }
-        if ($data->isInitialized('jwks') && null !== $data->getJwks()) {
-            $values_2 = new \Hearth\Generated\Admin\Runtime\JsonObject();
-            foreach ($data->getJwks() as $key => $value_2) {
-                $values_2[$key] = $value_2;
+        if ($data->isInitialized('backchannelLogoutUri') && null !== $data->getBackchannelLogoutUri()) {
+            $dataArray['backchannel_logout_uri'] = $data->getBackchannelLogoutUri();
+        }
+        if ($data->isInitialized('frontchannelLogoutUri') && null !== $data->getFrontchannelLogoutUri()) {
+            $dataArray['frontchannel_logout_uri'] = $data->getFrontchannelLogoutUri();
+        }
+        if ($data->isInitialized('postLogoutRedirectUris') && null !== $data->getPostLogoutRedirectUris()) {
+            $values_2 = [];
+            foreach ($data->getPostLogoutRedirectUris() as $value_2) {
+                $values_2[] = $value_2;
             }
-            $dataArray['jwks'] = $values_2;
+            $dataArray['post_logout_redirect_uris'] = $values_2;
         }
-        if ($data->isInitialized('dpopBoundAccessTokens') && null !== $data->getDpopBoundAccessTokens()) {
-            $dataArray['dpop_bound_access_tokens'] = $data->getDpopBoundAccessTokens();
-        }
-        if ($data->isInitialized('requirePkce') && null !== $data->getRequirePkce()) {
-            $dataArray['require_pkce'] = $data->getRequirePkce();
+        if ($data->isInitialized('tokenExchangeClients') && null !== $data->getTokenExchangeClients()) {
+            $values_3 = [];
+            foreach ($data->getTokenExchangeClients() as $value_3) {
+                $values_3[] = $value_3;
+            }
+            $dataArray['token_exchange_clients'] = $values_3;
         }
         if ($data->isInitialized('requireConsent') && null !== $data->getRequireConsent()) {
             $dataArray['require_consent'] = $data->getRequireConsent();
@@ -265,34 +272,27 @@ class V1UpdateClientRequestNormalizer implements DenormalizerInterface, Normaliz
             $dataArray['mfa_required'] = $data->getMfaRequired();
         }
         if ($data->isInitialized('corsOrigins') && null !== $data->getCorsOrigins()) {
-            $values_3 = [];
-            foreach ($data->getCorsOrigins() as $value_3) {
-                $values_3[] = $value_3;
-            }
-            $dataArray['cors_origins'] = $values_3;
-        }
-        if ($data->isInitialized('postLogoutRedirectUris') && null !== $data->getPostLogoutRedirectUris()) {
             $values_4 = [];
-            foreach ($data->getPostLogoutRedirectUris() as $value_4) {
+            foreach ($data->getCorsOrigins() as $value_4) {
                 $values_4[] = $value_4;
             }
-            $dataArray['post_logout_redirect_uris'] = $values_4;
-        }
-        if ($data->isInitialized('backchannelLogoutUri') && null !== $data->getBackchannelLogoutUri()) {
-            $dataArray['backchannel_logout_uri'] = $data->getBackchannelLogoutUri();
-        }
-        if ($data->isInitialized('frontchannelLogoutUri') && null !== $data->getFrontchannelLogoutUri()) {
-            $dataArray['frontchannel_logout_uri'] = $data->getFrontchannelLogoutUri();
-        }
-        if ($data->isInitialized('tokenExchangeClients') && null !== $data->getTokenExchangeClients()) {
-            $values_5 = [];
-            foreach ($data->getTokenExchangeClients() as $value_5) {
-                $values_5[] = $value_5;
-            }
-            $dataArray['token_exchange_clients'] = $values_5;
+            $dataArray['cors_origins'] = $values_4;
         }
         if ($data->isInitialized('assertionPublicKey') && null !== $data->getAssertionPublicKey()) {
             $dataArray['assertion_public_key'] = $data->getAssertionPublicKey();
+        }
+        if ($data->isInitialized('jwks') && null !== $data->getJwks()) {
+            $values_5 = new \Hearth\Generated\Admin\Runtime\JsonObject();
+            foreach ($data->getJwks() as $key => $value_5) {
+                $values_5[$key] = $value_5;
+            }
+            $dataArray['jwks'] = $values_5;
+        }
+        if ($data->isInitialized('dpopBoundAccessTokens') && null !== $data->getDpopBoundAccessTokens()) {
+            $dataArray['dpop_bound_access_tokens'] = $data->getDpopBoundAccessTokens();
+        }
+        if ($data->isInitialized('requirePkce') && null !== $data->getRequirePkce()) {
+            $dataArray['require_pkce'] = $data->getRequirePkce();
         }
         foreach ($data->additionalPropertyEntries() as $key_1 => $value_6) {
             if (preg_match('/.*/', (string) $key_1)) {

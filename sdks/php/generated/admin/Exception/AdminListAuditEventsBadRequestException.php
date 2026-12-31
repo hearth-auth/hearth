@@ -14,7 +14,7 @@ class AdminListAuditEventsBadRequestException extends BadRequestException
     private $response;
     public function __construct(\Hearth\Generated\Admin\Model\RpcStatus $rpcStatus, \Psr\Http\Message\ResponseInterface $response)
     {
-        parent::__construct('`start_time` is after `end_time`');
+        parent::__construct('`start_time` is after `end_time`, a parameter or the action name is unknown, or two accounts have the address in `actor`');
         $this->rpcStatus = $rpcStatus;
         $this->response = $response;
     }

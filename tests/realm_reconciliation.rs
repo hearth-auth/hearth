@@ -955,6 +955,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
             display_name: "Clerk".to_string(),
             password: "correct horse battery staple".to_string(),
             email_verified: true,
+            attributes: std::collections::BTreeMap::default(),
             roles: vec!["viewer".to_string()],
         };
         let realm = RealmYamlConfig {

@@ -1,4 +1,5 @@
 use super::*;
+use crate::protocol::invitation_email::InviteDelivery;
 
 mod api;
 mod create;
@@ -291,7 +292,7 @@ pub async fn admin_org_detail(
         }
     };
 
-    let available_roles = build_org_available_roles(&state, target.id());
+    let available_roles = assignable_roles(&state, target.id(), &AssignableIn::Organization);
     let org_id_str = org_id.as_uuid().to_string();
 
     let owner_count = owners_among(&memberships);
@@ -786,7 +787,7 @@ pub(super) async fn render_member_row_with_toast(
         user_email: email,
     };
     let m_access = build_member_with_access(state, realm, org_id, view, is_last_owner);
-    let available_roles = build_org_available_roles(state, realm);
+    let available_roles = assignable_roles(state, realm, &AssignableIn::Organization);
     let tmpl = MemberRowTemplate {
         realm_name: realm_name.to_string(),
         org_id: org_id.as_uuid().to_string(),
@@ -925,13 +926,6 @@ fn invite_flash(email: &str, verb: &str, delivery: InviteDelivery) -> (String, &
             "error",
         ),
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum InviteDelivery {
-    Delivered,
-    TransportFailed,
-    NoTransport,
 }
 
 fn parse_org_role(s: &str) -> OrganizationRole {
@@ -1115,35 +1109,4 @@ async fn count_org_owners(
         .list_members(realm_id, org_id, None, WHOLE_LIST)
         .await
         .map_or(0, |page| owners_among(&page.items))
-}
-
-fn build_org_available_roles(state: &Arc<WebState>, realm_id: &RealmId) -> Vec<AvailableRole> {
-    state
-        .rbac
-        .list_roles(realm_id, None, usize::MAX)
-        .map(|p| p.items)
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|r| {
-            matches!(
-                r.scope_kind,
-                crate::rbac::RoleScopeKind::Organization | crate::rbac::RoleScopeKind::Any
-            )
-        })
-        .map(|r| {
-            let mut perms: Vec<String> = r
-                .permissions
-                .iter()
-                .map(|p| p.as_str().to_string())
-                .collect();
-            perms.sort_unstable();
-            AvailableRole {
-                id: r.id.as_uuid().to_string(),
-                name: r.name,
-                description: r.description.unwrap_or_default(),
-                scope_kind: format!("{:?}", r.scope_kind),
-                permissions: perms,
-            }
-        })
-        .collect()
 }

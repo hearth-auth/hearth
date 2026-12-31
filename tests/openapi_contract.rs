@@ -1096,7 +1096,8 @@ async fn roles_assignments_and_groups_match_the_spec() {
                 "name": "contract-reader",
                 "description": "reads",
                 "permissions": ["user.read"],
-                "parent_roles": []
+                "parent_roles": [],
+                "scope_kind": "any"
             }),
             201,
         )
@@ -1152,7 +1153,7 @@ async fn organizations_match_the_spec() {
     let uid = member.as_uuid().to_string();
     f.post(
         "/admin/roles",
-        json!({"name": "contract-reader", "permissions": ["user.read"]}),
+        json!({"name": "contract-reader", "permissions": ["user.read"], "scope_kind": "any"}),
         201,
     )
     .await;

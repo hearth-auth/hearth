@@ -26,7 +26,10 @@ fn the_guides_name_the_audit_events_that_exist() {
         used.len() >= 2,
         "the guide's examples were not found: {used:?}"
     );
-    let wrong: Vec<_> = used.difference(&known).collect();
+    let wrong: Vec<_> = used
+        .iter()
+        .filter(|name| name.parse::<AuditAction>().is_err())
+        .collect();
     assert!(
         wrong.is_empty(),
         "auditing.md uses unknown events: {wrong:?}"

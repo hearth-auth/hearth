@@ -9,6 +9,7 @@ from attrs import field as _attrs_field
 from ..types import UNSET, Unset
 
 from ..models.v1_access_token_authorization import V1AccessTokenAuthorization
+from ..models.v1_client_trust_level import V1ClientTrustLevel
 from ..types import UNSET, Unset
 from typing import cast
 
@@ -46,6 +47,20 @@ class V1OAuthClient:
         require_pkce (bool | Unset): When true (the default), every authorization request from this client
             must carry a PKCE S256 code_challenge. Only a confidential client can
             have false; a public client always needs PKCE. Always set in a response.
+        trust_level (V1ClientTrustLevel | Unset): Controls whether a client is trusted as a first-party application.
+
+            FirstParty clients skip the consent screen and receive the full
+            `permissions`, `roles`, and `groups` claims in issued JWTs.  ThirdParty
+            clients are shown the consent screen and do not receive those claims.
+            Unspecified defaults to ThirdParty on the DCR path; on the authenticated
+            admin path the caller must pass FIRST_PARTY explicitly to grant first-party
+            trust.
+        require_consent (bool | Unset): Whether a user is asked for consent before this client gets a token.
+        backchannel_logout_uri (str | Unset): Where Hearth sends a logout token when a session of this client ends.
+        frontchannel_logout_uri (str | Unset): The page of this client that Hearth loads in the browser at sign-out.
+        post_logout_redirect_uris (list[str] | Unset): The addresses this client may send a user to after sign-out.
+        slug (str | Unset): The name of this client in hearth.yaml and in claim rules.
+        declared_scopes (list[str] | Unset): The scopes this client may ask for. Empty means no limit of its own.
     """
 
     client_id: str | Unset = UNSET
@@ -59,6 +74,13 @@ class V1OAuthClient:
     client_secret: str | Unset = UNSET
     dpop_bound_access_tokens: bool | Unset = UNSET
     require_pkce: bool | Unset = UNSET
+    trust_level: V1ClientTrustLevel | Unset = UNSET
+    require_consent: bool | Unset = UNSET
+    backchannel_logout_uri: str | Unset = UNSET
+    frontchannel_logout_uri: str | Unset = UNSET
+    post_logout_redirect_uris: list[str] | Unset = UNSET
+    slug: str | Unset = UNSET
+    declared_scopes: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -90,6 +112,26 @@ class V1OAuthClient:
 
         require_pkce = self.require_pkce
 
+        trust_level: str | Unset = UNSET
+        if not isinstance(self.trust_level, Unset):
+            trust_level = self.trust_level.value
+
+        require_consent = self.require_consent
+
+        backchannel_logout_uri = self.backchannel_logout_uri
+
+        frontchannel_logout_uri = self.frontchannel_logout_uri
+
+        post_logout_redirect_uris: list[str] | Unset = UNSET
+        if not isinstance(self.post_logout_redirect_uris, Unset):
+            post_logout_redirect_uris = self.post_logout_redirect_uris
+
+        slug = self.slug
+
+        declared_scopes: list[str] | Unset = UNSET
+        if not isinstance(self.declared_scopes, Unset):
+            declared_scopes = self.declared_scopes
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -115,6 +157,20 @@ class V1OAuthClient:
             field_dict["dpop_bound_access_tokens"] = dpop_bound_access_tokens
         if require_pkce is not UNSET:
             field_dict["require_pkce"] = require_pkce
+        if trust_level is not UNSET:
+            field_dict["trust_level"] = trust_level
+        if require_consent is not UNSET:
+            field_dict["require_consent"] = require_consent
+        if backchannel_logout_uri is not UNSET:
+            field_dict["backchannel_logout_uri"] = backchannel_logout_uri
+        if frontchannel_logout_uri is not UNSET:
+            field_dict["frontchannel_logout_uri"] = frontchannel_logout_uri
+        if post_logout_redirect_uris is not UNSET:
+            field_dict["post_logout_redirect_uris"] = post_logout_redirect_uris
+        if slug is not UNSET:
+            field_dict["slug"] = slug
+        if declared_scopes is not UNSET:
+            field_dict["declared_scopes"] = declared_scopes
 
         return field_dict
 
@@ -150,6 +206,27 @@ class V1OAuthClient:
 
         require_pkce = d.pop("require_pkce", UNSET)
 
+        _trust_level = d.pop("trust_level", UNSET)
+        trust_level: V1ClientTrustLevel | Unset
+        if isinstance(_trust_level, Unset):
+            trust_level = UNSET
+        else:
+            trust_level = V1ClientTrustLevel(_trust_level)
+
+        require_consent = d.pop("require_consent", UNSET)
+
+        backchannel_logout_uri = d.pop("backchannel_logout_uri", UNSET)
+
+        frontchannel_logout_uri = d.pop("frontchannel_logout_uri", UNSET)
+
+        post_logout_redirect_uris = cast(
+            list[str], d.pop("post_logout_redirect_uris", UNSET)
+        )
+
+        slug = d.pop("slug", UNSET)
+
+        declared_scopes = cast(list[str], d.pop("declared_scopes", UNSET))
+
         v1o_auth_client = cls(
             client_id=client_id,
             client_name=client_name,
@@ -162,6 +239,13 @@ class V1OAuthClient:
             client_secret=client_secret,
             dpop_bound_access_tokens=dpop_bound_access_tokens,
             require_pkce=require_pkce,
+            trust_level=trust_level,
+            require_consent=require_consent,
+            backchannel_logout_uri=backchannel_logout_uri,
+            frontchannel_logout_uri=frontchannel_logout_uri,
+            post_logout_redirect_uris=post_logout_redirect_uris,
+            slug=slug,
+            declared_scopes=declared_scopes,
         )
 
         v1o_auth_client.additional_properties = d

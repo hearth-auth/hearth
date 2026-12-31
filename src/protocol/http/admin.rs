@@ -77,6 +77,8 @@ mod dev;
 pub(super) mod gate;
 pub(crate) use gate::{Admin, ClusterOperator};
 mod groups;
+mod json_errors;
+mod org_members;
 mod orgs;
 mod rbac_extras;
 mod realm_branding;
@@ -93,7 +95,12 @@ pub(super) fn admin_api_routes() -> axum::Router<Arc<AppState>> {
     let router = client_audit_role_and_org_routes(router);
     let router = role_group_and_webhook_routes(router);
     let router = backup_config_and_session_routes(router);
-    cluster_routes(router).route_layer(axum::middleware::from_fn(super::oauth::response_not_cached))
+    cluster_routes(router)
+        .route_layer(axum::middleware::from_fn(super::oauth::response_not_cached))
+        .fallback(json_errors::no_such_route)
+        .layer(axum::middleware::map_response(
+            json_errors::text_refusal_to_json,
+        ))
 }
 
 fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Arc<AppState>> {
@@ -150,7 +157,7 @@ fn user_and_realm_routes(router: axum::Router<Arc<AppState>>) -> axum::Router<Ar
 fn client_audit_role_and_org_routes(
     router: axum::Router<Arc<AppState>>,
 ) -> axum::Router<Arc<AppState>> {
-    use axum::routing::{delete, get, post};
+    use axum::routing::{delete, get, patch, post};
     router
         .route(
             "/applications",
@@ -205,6 +212,22 @@ fn client_audit_role_and_org_routes(
             get(orgs::admin_get_organization)
                 .patch(orgs::admin_update_organization)
                 .delete(orgs::admin_delete_organization),
+        )
+        .route(
+            "/organizations/{id}/members",
+            get(org_members::admin_list_members).post(org_members::admin_add_member),
+        )
+        .route(
+            "/organizations/{id}/members/{user_id}",
+            patch(org_members::admin_update_member).delete(org_members::admin_remove_member),
+        )
+        .route(
+            "/organizations/{id}/invitations",
+            get(org_members::admin_list_invitations).post(org_members::admin_create_invitation),
+        )
+        .route(
+            "/organizations/{id}/invitations/{invitation_id}",
+            delete(org_members::admin_revoke_invitation),
         )
         .route(
             "/organizations/{id}/members/{user_id}/roles",

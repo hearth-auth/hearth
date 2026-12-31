@@ -14,7 +14,7 @@ T = TypeVar("T", bound="V1UpdateClientRequestJwksType0")
 
 @_attrs_define
 class V1UpdateClientRequestJwksType0:
-    """The public keys (JSON Web Key Set) for `private_key_jwt`"""
+    """A JSON Web Key Set for `private_key_jwt`. Null removes it."""
 
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 

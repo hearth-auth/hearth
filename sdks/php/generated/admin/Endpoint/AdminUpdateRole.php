@@ -41,6 +41,7 @@ class AdminUpdateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleBadRequestException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRole
@@ -60,6 +61,9 @@ class AdminUpdateRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoin
         }
         if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (is_null($contentType) === false && (413 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminUpdateRoleRequestEntityTooLargeException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);

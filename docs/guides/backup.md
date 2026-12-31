@@ -337,8 +337,8 @@ the restore, not to the source. Re-export to get a verifiable audit section.
 
 **Where restored events land.** Imported events are appended at the **end** of
 the destination realm's chain, never slotted in among — or re-signed together
-with — events the realm already holds, so the realm keeps verifying (`GET
-/admin/realms/{id}/audit/verify`) after a restore into a live instance. Every
+with — events the realm already holds, so the realm keeps verifying (`POST
+/admin/audit/verify`) after a restore into a live instance. Every
 imported event carries a `backup_restore` entry in its metadata with its
 `original_timestamp`, so restored history is never mistaken for events this
 instance recorded. Into a realm with no audit event yet (a fresh data directory)
