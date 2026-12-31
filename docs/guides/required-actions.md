@@ -28,7 +28,7 @@ Five action types are supported. Values are SCREAMING_SNAKE_CASE strings in the 
 | `VERIFY_EMAIL` | User must click a verification link sent to their registered email address. The link also works in another browser or on another device: it verifies the address there, and the sign-in continues in the first browser when the user reloads the page. | No — assign explicitly. |
 | `UPDATE_PASSWORD` | User must set a new password, or the first one if the user has none. The current password is refused as the new one. Use after an admin-initiated credential reset or a forced rotation policy. | Yes, at a sign-in with a password older than the realm's `password_policy.max_age_days`. Otherwise assign explicitly. |
 | `ENROLL_MFA` | User must enroll a second factor: TOTP, or a passkey. The person chooses when the realm offers both; with `webauthn_required`, or where TOTP is not offered, it is a passkey. | Yes — injected when the realm, an organization of the user, the client or a role in `mfa_required_roles` requires MFA and the user has no passkey or TOTP. A user who signs in with a password and email OTP in such a realm also gets it: email OTP does not satisfy MFA. Also injected when the realm sets `webauthn_required` and the user has no passkey (see [Passkey enrolment during login](#passkey-enrolment-during-login)), and after a sign-in from an invitation or a set-up mail in a realm that allows only passkeys. |
-| `ENROLL_EMAIL_OTP` | User must enable email one-time codes as a second factor. | Yes — injected when the realm's `mfa_methods` includes `email_otp` and the user has not enabled it. A sign-in by magic link does not get it: a code sent to the same mailbox adds nothing. |
+| `ENROLL_EMAIL_OTP` | User must enable email one-time codes as a second factor. | Yes — injected when the realm's `mfa_methods` includes `email_otp` and the user has not enabled it. A sign-in by magic link does not get it: a code sent to the same mailbox adds nothing. A user whose codes an administrator turned off does not get it either: see [Turn off email codes for one user](#turn-off-email-codes-for-one-user). |
 | `COMPLETE_PROFILE` | User must fill in the required attributes that they lack and that the realm marks with `ask_user`. | Yes, when an account is created without such a value. An existing user gets it only when you assign it. See [Ask the user for a value](configuration-reference.md#ask-the-user-for-a-value). |
 
 `ENROLL_PHONE_OTP` was removed in Hearth 3.0.0 with SMS one-time codes; the API refuses it as an unknown action. A stored user that still carries it loads with the action dropped.
@@ -48,6 +48,20 @@ When a user has multiple pending actions, Hearth presents interstitials in a fix
 | 5 (last) | `COMPLETE_PROFILE` |
 
 The `VERIFY_EMAIL` page sends its mail when it is opened, at most once an hour. The button on the page sends another one, at most three mails an hour in total.
+
+---
+
+## Turn off email codes for one user
+
+A user who cannot receive the codes, for example because the mailbox is gone, cannot finish a sign-in
+with a password. On the user's page in the admin console, **Turn off e-mail codes** stops the codes for
+this user only. The realm's `mfa_methods` stay as they are, Hearth does not ask this user to enroll
+the codes again, and the audit log gets an `mfa_disabled` event with the administrator as the actor
+and `method: email_code`.
+
+- Without the codes and without another second factor, the password alone signs the user in.
+- To ask for the codes again, assign the user the action `ENROLL_EMAIL_OTP`.
+- The button is missing when the realm does not use email codes, or the user's codes are off already.
 
 ---
 

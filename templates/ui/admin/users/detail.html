@@ -98,6 +98,16 @@
               data-confirm-class="btn-danger rounded px-3 py-1.5 text-sm font-medium">Disable MFA</button>
     </form>
     {% endif %}
+    {% if can_turn_off_email_codes %}
+    <form method="post" action="/ui/admin/realms/{{ realm_name }}/users/{{ user.id().as_uuid() }}/turn-off-email-codes">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit"
+              class="rounded px-3 py-1.5 text-sm font-medium border border-strong bg-ht-surface-elevated text-ht-content-secondary hover-bg-divider"
+              data-component="two-step-confirm"
+              data-confirm-label="Confirm: no e-mail codes for this user"
+              data-confirm-class="btn-danger rounded px-3 py-1.5 text-sm font-medium">Turn off e-mail codes</button>
+    </form>
+    {% endif %}
   </div>
 </div>
 
@@ -257,6 +267,9 @@
       <span class="inline-flex items-center rounded-full bg-ht-surface-elevated px-2.5 py-1 text-xs font-medium text-ht-content-muted ring-1 ring-divider-subtle">Not enabled</span>
     {% endif %}
   </div>
+  {% if user.email_codes_off() %}
+  <p class="mt-3 text-sm text-ht-content-muted">E-mail codes were turned off by an administrator. To ask for them again, assign the required action ENROLL_EMAIL_OTP.</p>
+  {% endif %}
 </div>
 
 {# WebAuthn credentials #}

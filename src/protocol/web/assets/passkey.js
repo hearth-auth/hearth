@@ -444,7 +444,7 @@
         })
         .then(function (resp) {
           if (!resp.ok) throw new Error('Registration failed');
-          window.location.reload();
+          window.location.assign('/ui/account?factor_added=1');
         })
         .catch(function (e) {
           if (e.name !== 'NotAllowedError') showError(e.message || 'Registration failed');

@@ -817,3 +817,28 @@ async fn argon2_param_change_triggers_lazy_rehash_on_login() {
         .expect("verify after rehash");
     assert!(ok2, "login should succeed after lazy rehash");
 }
+
+#[tokio::test]
+async fn a_password_change_needs_another_password() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let realm = harness.create_realm();
+    let user = create_user(&harness, &realm);
+    let password = |text: &str| CleartextPassword::from_string(text.to_string());
+    let (now, wrong) = ("the-password-of-today", "not-the-password");
+    let identity = harness.identity();
+    identity
+        .set_password(&realm, user.id(), &password(now))
+        .expect("password");
+    let change = |old: &str, new: &str| {
+        identity.change_password(&realm, user.id(), &password(old), &password(new))
+    };
+    assert!(matches!(
+        change(now, now),
+        Err(IdentityError::PasswordReused)
+    ));
+    assert!(matches!(
+        change(wrong, wrong),
+        Err(IdentityError::InvalidCredential { .. })
+    ));
+    change(now, "the-password-of-tomorrow").expect("another password");
+}

@@ -49,7 +49,6 @@ Content-Type: application/json
   "id": "<uuid>",
   "realm_id": "<realm-id>",
   "url": "https://your-server.example.com/hearth-events",
-  "secret": "a-random-secret-at-least-16-bytes",
   "enabled": true,
   "event_filters": ["UserCreated", "UserDeleted", "SessionRevoked"],
   "created_at": 1715000000000000,
@@ -62,7 +61,7 @@ Content-Type: application/json
 | Field | Constraint |
 |---|---|
 | `url` | Must be an `https://` URL. An `http://` URL, or a host that has a loopback, private or link-local address or no address at all, is refused with `422`. The certificate must come from a public CA: Hearth does not trust a private CA here, so each delivery to such a receiver fails. |
-| `secret` | Minimum 16 bytes. Stored in plaintext; treat as a credential. |
+| `secret` | Minimum 16 bytes. No answer of the API shows it, not even the one that creates the webhook: put it into your receiver before you send it to Hearth. If it is lost, set a new one with `PUT`. |
 | `enabled` | Defaults to `true` if omitted. |
 | `event_filters` | Array of event type strings, as `user_created` or as `UserCreated`. Answers show the second form. Empty array (or omitted) subscribes to all events except the six that are written for each token (see [Event types](#event-types)). |
 

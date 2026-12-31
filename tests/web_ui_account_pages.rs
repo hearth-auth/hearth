@@ -517,3 +517,91 @@ async fn an_app_whose_removal_was_done_is_not_reported_as_kept() {
     let next = location(&answer).expect("the sign-in page");
     assert!(next.contains("notice=totp_removed"), "{next}");
 }
+
+const SIGN_OUT_OTHERS: &str = "/ui/account/sessions/revoke-others";
+
+async fn turn_the_app_on(rig: &mut Rig) -> String {
+    let html = rig.page("/ui/account/totp").await;
+    let start = html.find("secret=").expect("secret") + "secret=".len();
+    let secret: String = html[start..]
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    let mut fields = hidden_fields(&html, "/ui/account/totp/activate");
+    fields.push(("password".to_string(), PASSWORD.to_string()));
+    fields.push(("code".to_string(), totp_now(&secret)));
+    let answer = rig
+        .browser
+        .post_form("/ui/account/totp/activate", &fields)
+        .await;
+    location(&answer).expect("the app is on")
+}
+
+#[tokio::test]
+async fn a_new_second_factor_offers_to_sign_out_the_other_devices() {
+    let mut rig = rig(RealmConfig::default());
+    let other = rig
+        .identity
+        .create_session(&rig.realm, &rig.user, &SessionContext::default())
+        .expect("another device")
+        .id()
+        .clone();
+    assert!(!rig.page("/ui/account").await.contains(SIGN_OUT_OTHERS));
+
+    let next = turn_the_app_on(&mut rig).await;
+    let live = |rig: &Rig, id: &SessionId| {
+        let found = rig.identity.get_session(&rig.realm, id).expect("lookup");
+        found.is_some()
+    };
+    assert!(live(&rig, &other), "nobody is signed out without a yes");
+    rig.post(&next, SIGN_OUT_OTHERS, &[]).await;
+    assert!(!live(&rig, &other), "the other device");
+    assert!(live(&rig, &rig.session), "this device");
+}
+
+#[tokio::test]
+async fn a_new_second_factor_offers_nothing_when_no_other_device_is_signed_in() {
+    let mut rig = rig(RealmConfig::default());
+    let next = turn_the_app_on(&mut rig).await;
+    assert!(!rig.page(&next).await.contains(SIGN_OUT_OTHERS));
+}
+
+#[tokio::test]
+async fn a_password_change_refuses_the_current_password() {
+    let mut rig = rig(RealmConfig::default());
+    let change = [
+        ("current_password", PASSWORD),
+        ("new_password", PASSWORD),
+        ("confirm_password", PASSWORD),
+    ];
+    let answer = rig
+        .post("/ui/account", "/ui/account/password", &change)
+        .await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    assert!(body_text(answer)
+        .await
+        .contains("different from your current one"));
+    let session = rig.identity.get_session(&rig.realm, &rig.session);
+    assert!(session.expect("lookup").is_some(), "nothing was changed");
+}
+
+#[tokio::test]
+async fn a_password_change_is_recorded_once_and_names_the_user() {
+    let mut rig = rig(RealmConfig::default());
+    let set = rig.events(AuditAction::CredentialSet);
+    let change = [
+        ("current_password", PASSWORD),
+        ("new_password", "another-password-2"),
+        ("confirm_password", "another-password-2"),
+    ];
+    rig.post("/ui/account", "/ui/account/password", &change)
+        .await;
+    assert_eq!(rig.events(AuditAction::CredentialSet), set);
+    let query = AuditQuery {
+        action: Some(AuditAction::CredentialChanged),
+        ..AuditQuery::for_realm(rig.realm.clone())
+    };
+    let changed = rig.audit.query(&query).expect("audit");
+    let actors: Vec<_> = changed.iter().map(|event| event.actor.clone()).collect();
+    assert_eq!(actors, [rig.user.as_uuid().to_string()]);
+}

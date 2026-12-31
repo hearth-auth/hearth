@@ -1,6 +1,6 @@
 use secrecy::ExposeSecret;
 
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::{Actor, AuditAction, AuditContext, CreateAuditEvent};
 use crate::core::{LockUnpoisoned, RealmId, Timestamp, UserId};
 use crate::identity::credentials::{self, CleartextPassword, CredentialConfig, StoredCredential};
 use crate::identity::error::IdentityError;
@@ -324,6 +324,7 @@ impl EmbeddedIdentityEngine {
         (password, history_depth): (&CleartextPassword, usize),
         seen: PasswordRows,
         mut change: RowChange,
+        action: AuditAction,
     ) -> Result<Option<Made<uuid::Uuid>>, IdentityError> {
         let now = self.clock.now().as_micros();
         let credential_cfg = self.credential_config_for_realm(realm_id)?;
@@ -366,10 +367,14 @@ impl EmbeddedIdentityEngine {
         };
         self.clear_attempts(realm_id, user_id);
 
+        let by_the_user = AuditContext {
+            actor: Actor::User(user_id.clone()),
+            metadata: None,
+        };
         let audited = self.record_audit(
             realm_id,
-            None,
-            AuditAction::CredentialSet,
+            (action == AuditAction::CredentialChanged).then_some(&by_the_user),
+            action,
             "credential",
             &user_id.as_uuid().to_string(),
         );
@@ -386,12 +391,15 @@ impl EmbeddedIdentityEngine {
         new_password: &CleartextPassword,
         proved_under: Option<uuid::Uuid>,
     ) -> Result<uuid::Uuid, IdentityError> {
-        let changed = loop {
+        loop {
             let seen = self.password_rows(realm_id, user_id, proved_under)?;
             if !self.verify_password(realm_id, user_id, old_password)? {
                 return Err(IdentityError::InvalidCredential {
                     reason: "old password does not match".to_string(),
                 });
+            }
+            if new_password.as_bytes() == old_password.as_bytes() {
+                return Err(IdentityError::PasswordReused);
             }
             let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
             if let Some(changed) = self.store_vetted_password(
@@ -400,18 +408,11 @@ impl EmbeddedIdentityEngine {
                 (new_password, history_depth),
                 seen,
                 RowChange::default(),
+                AuditAction::CredentialChanged,
             )? {
-                break changed;
+                return changed.finish();
             }
-        };
-        let audited = self.record_audit(
-            realm_id,
-            None,
-            AuditAction::CredentialChanged,
-            "credential",
-            &user_id.as_uuid().to_string(),
-        );
-        changed.and(audited).finish()
+        }
     }
 
     fn write_password(
@@ -430,6 +431,7 @@ impl EmbeddedIdentityEngine {
                 (password, history_depth),
                 seen,
                 RowChange::default(),
+                AuditAction::CredentialSet,
             )? {
                 return stored.finish();
             }

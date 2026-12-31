@@ -259,7 +259,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn deserialize_user(bytes: &[u8]) -> Result<User, IdentityError> {
-        crate::codec::decode::<crate::identity::types::user::UserStorageRecord>(bytes)
+        crate::identity::types::user::decode_user_record(bytes)
             .map(User::from_storage_record)
             .map_err(|reason| IdentityError::Serialization { reason })
     }
@@ -418,6 +418,9 @@ impl EmbeddedIdentityEngine {
 
         if let Some(enabled) = request.email_otp_enabled {
             user.set_email_otp_enabled(enabled);
+        }
+        if let Some(off) = request.email_codes_off {
+            user.set_email_codes_off(off);
         }
 
         user.set_updated_at(self.clock.now());

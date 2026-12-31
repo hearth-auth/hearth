@@ -51,3 +51,10 @@ A retention that reaches back before 1970 SHALL remove no event. The configurati
 - **WHEN** `hearth.yaml` sets a retention of 36,501 days
 - **THEN** the configuration check refuses it and names the setting and the value
 
+### Requirement: One password change is one event
+A password change that proves the current password SHALL write one `credential_changed` event, with the user as the actor, and no `credential_set` event. A password that is set without the current one SHALL write `credential_set`.
+
+#### Scenario: Password change on the account page
+- **WHEN** a user changes the password on the account page
+- **THEN** the audit log gets one `credential_changed` event with the user as the actor
+

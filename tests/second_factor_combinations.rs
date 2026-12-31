@@ -1,9 +1,11 @@
 use std::sync::{Arc, Mutex};
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{ClientId, Clock, FakeClock, RealmId, SessionId, SystemClock, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::onboarding::OnboardingService;
@@ -18,6 +20,7 @@ use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use hearth_test_support::browser::{body_text, hidden_fields, location, Browser};
 use hearth_test_support::common::TestHarness;
 use hearth_test_support::webauthn_helper::TestAuthenticator;
+use tower::ServiceExt as _;
 
 const COOKIE_SECRET: [u8; 32] = [21u8; 32];
 const RP_ID: &str = "example.com";
@@ -1481,6 +1484,83 @@ async fn a_factor_removed_in_the_console_mails_the_user() {
     rig.mail_says("A passkey was removed from").await;
     admin.post_form(&format!("{user}/disable-mfa"), &csrf).await;
     rig.mail_says("An authenticator app was removed from").await;
+}
+
+#[tokio::test]
+async fn an_administrator_turns_email_codes_off_for_one_user() {
+    let rig = rig(&["totp", "email_otp"], false).await;
+    rig.set_password();
+    let user = format!(
+        "/ui/admin/realms/{}/users/{}",
+        rig.realm_name,
+        rig.user.as_uuid()
+    );
+    let turn_off = format!("{user}/turn-off-email-codes");
+    let mut admin = console_admin(&rig);
+    let csrf = admin.cookie("hearth_ui_csrf").expect("csrf cookie");
+    let csrf = [("_csrf".to_string(), csrf)];
+
+    let (mut waiting, asked) = rig.password_step().await;
+    assert_eq!(location(&asked).as_deref(), Some(ENROL_EMAIL), "before");
+    for set_up in [false, true] {
+        if set_up {
+            let request = Request::builder()
+                .method("PATCH")
+                .uri(format!("{user}/required-actions"))
+                .header(header::COOKIE, admin.cookie_header(&user).expect("cookies"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-csrf-token", &csrf[0].1)
+                .body(Body::from(r#"{"add":["ENROLL_EMAIL_OTP"],"remove":[]}"#));
+            let assigned = rig.app.clone().oneshot(request.expect("request")).await;
+            assert_eq!(assigned.expect("response").status(), StatusCode::OK);
+            let (mut browser, asked) = rig.password_step().await;
+            assert_eq!(location(&asked).as_deref(), Some(ENROL_EMAIL), "assigned");
+            let last = || rig.mail.0.lock().expect("mailbox").last().cloned();
+            browser
+                .confirm_mailed_code(ENROL_EMAIL, || last().expect("a mail"))
+                .await;
+            assert!(browser.has_cookie(SESSION), "set up again");
+        }
+        let page = body_text(admin.get(&user).await).await;
+        assert!(page.contains(&turn_off), "set up: {set_up}");
+        admin.post_form(&turn_off, &csrf).await;
+        let page = body_text(admin.get(&user).await).await;
+        assert!(!page.contains(&turn_off), "set up: {set_up}");
+        assert!(page.contains("turned off by an administrator"));
+        let (browser, _) = rig.password_step().await;
+        assert!(browser.has_cookie(SESSION), "set up: {set_up}");
+    }
+    waiting.get(ENROL_EMAIL).await;
+    assert!(waiting.has_cookie(SESSION), "a sign-in that waited goes on");
+    rig.mail_says("E-mail codes were turned off for").await;
+
+    let events = rig
+        .h
+        .audit()
+        .query(&AuditQuery {
+            action: Some(AuditAction::MfaDisabled),
+            ..AuditQuery::for_realm(rig.realm.clone())
+        })
+        .expect("events");
+    assert_eq!(events.len(), 2);
+    for event in events {
+        assert_ne!(event.actor, rig.user.as_uuid().to_string());
+        assert_eq!(event.resource_id, rig.user.as_uuid().to_string());
+        let metadata = event.metadata.expect("metadata").to_string();
+        assert!(metadata.contains("email_code"), "{metadata}");
+    }
+
+    rig.update_user(&UpdateUserRequest {
+        add_required_actions: vec![RequiredAction::EnrollEmailOtp],
+        ..Default::default()
+    });
+    rig.enable_email_codes();
+    let (mut browser, _) = rig.password_step().await;
+    browser.get(ENROL_EMAIL).await;
+    assert!(
+        browser.has_cookie(SESSION),
+        "only an administrator turns them on"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

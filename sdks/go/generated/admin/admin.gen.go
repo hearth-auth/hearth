@@ -1231,7 +1231,7 @@ type AdminUserPermissionList struct {
 	Items []AdminUserPermission `json:"items"`
 }
 
-// AdminWebhook defines model for AdminWebhook.
+// AdminWebhook The secret is never part of an answer.
 type AdminWebhook struct {
 	// CreatedAt Microseconds since the Unix epoch.
 	CreatedAt int64 `json:"created_at"`
@@ -1241,7 +1241,6 @@ type AdminWebhook struct {
 	EventFilters []string           `json:"event_filters"`
 	Id           openapi_types.UUID `json:"id"`
 	RealmId      openapi_types.UUID `json:"realm_id"`
-	Secret       string             `json:"secret"`
 
 	// UpdatedAt Microseconds since the Unix epoch.
 	UpdatedAt int64  `json:"updated_at"`

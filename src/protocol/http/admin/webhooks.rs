@@ -4,18 +4,49 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
 use axum::Json;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tracing::error;
 
-use crate::core::{FormSecret, WebhookId};
+use crate::audit::AuditAction;
+use crate::core::{FormSecret, RealmId, Timestamp, WebhookId};
 use crate::webhook::{
     off_thread, CreateWebhookRequest, DeliveryQuery, UpdateWebhookRequest, WebhookEngine,
-    WebhookError, WebhookQuery,
+    WebhookError, WebhookQuery, WebhookSubscription,
 };
 
 use super::super::auth::cluster_unavailable_response;
 use super::super::{AdminAuth, AppState};
 use super::gate::{Admin, RealmAdmin};
+
+#[derive(Serialize)]
+struct WebhookView {
+    id: WebhookId,
+    realm_id: RealmId,
+    url: String,
+    enabled: bool,
+    event_filters: Vec<AuditAction>,
+    created_at: Timestamp,
+    updated_at: Timestamp,
+}
+
+impl From<WebhookSubscription> for WebhookView {
+    fn from(webhook: WebhookSubscription) -> Self {
+        Self {
+            id: webhook.id,
+            realm_id: webhook.realm_id,
+            url: webhook.url,
+            enabled: webhook.enabled,
+            event_filters: webhook.event_filters,
+            created_at: webhook.created_at,
+            updated_at: webhook.updated_at,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct WebhookList {
+    webhooks: Vec<WebhookView>,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -113,11 +144,10 @@ pub(super) async fn admin_list_webhooks(
     };
 
     match engine.list(&query) {
-        Ok(subs) => (
-            StatusCode::OK,
-            Json(serde_json::json!({ "webhooks": subs })),
-        )
-            .into_response(),
+        Ok(subs) => {
+            let webhooks = subs.into_iter().map(WebhookView::from).collect();
+            Json(WebhookList { webhooks }).into_response()
+        }
         Err(e) => failed(&e, "list webhooks failed"),
     }
 }
@@ -165,7 +195,7 @@ pub(super) async fn admin_create_webhook(
     }
 
     match off_thread::create(&engine, change_log(&state, &auth), req).await {
-        Ok(sub) => (StatusCode::CREATED, Json(sub)).into_response(),
+        Ok(sub) => (StatusCode::CREATED, Json(WebhookView::from(sub))).into_response(),
         Err(WebhookError::InvalidUrl { reason }) => (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(serde_json::json!({"error": reason})),
@@ -195,7 +225,7 @@ pub(super) async fn admin_get_webhook(
     };
 
     match engine.get(&auth.realm_id, &webhook_id) {
-        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Ok(sub) => Json(WebhookView::from(sub)).into_response(),
         Err(WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "webhook not found"})),
@@ -258,7 +288,7 @@ pub(super) async fn admin_update_webhook(
 
     let log = change_log(&state, &auth);
     match off_thread::update(&engine, log, auth.realm_id, webhook_id, req).await {
-        Ok(sub) => (StatusCode::OK, Json(sub)).into_response(),
+        Ok(sub) => Json(WebhookView::from(sub)).into_response(),
         Err(WebhookError::NotFound { .. }) => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({"error": "webhook not found"})),

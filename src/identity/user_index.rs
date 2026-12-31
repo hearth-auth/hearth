@@ -129,7 +129,7 @@ pub(crate) fn index_writes(
 }
 
 pub(crate) fn decode_record(bytes: &[u8]) -> Option<User> {
-    crate::codec::decode::<crate::identity::types::user::UserStorageRecord>(bytes)
+    crate::identity::types::user::decode_user_record(bytes)
         .ok()
         .map(User::from_storage_record)
 }

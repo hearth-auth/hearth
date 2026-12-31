@@ -771,11 +771,10 @@ pub(super) async fn admin_patch_user_required_actions(
             .update_user(
                 &realm_id,
                 &uid,
-                &UpdateUserRequest {
-                    add_required_actions: add_actions.clone(),
-                    remove_required_actions: remove_actions.clone(),
-                    ..Default::default()
-                },
+                &UpdateUserRequest::actions_by_an_administrator(
+                    add_actions.clone(),
+                    remove_actions.clone(),
+                ),
             )
             .await
         {

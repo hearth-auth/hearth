@@ -109,11 +109,10 @@ pub async fn admin_api_user_required_actions_patch(
         .update_user(
             target.id(),
             &uid,
-            &UpdateUserRequest {
-                add_required_actions: add_actions.clone(),
-                remove_required_actions: remove_actions.clone(),
-                ..Default::default()
-            },
+            &UpdateUserRequest::actions_by_an_administrator(
+                add_actions.clone(),
+                remove_actions.clone(),
+            ),
         )
         .await
     {

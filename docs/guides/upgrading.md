@@ -724,6 +724,13 @@ These changes concern you if you use `agent_auth.capabilities.approval`.
   request, subscribe a webhook to the event `approval_requested`.
 - With a mail server configured, the user gets a mail when a request waits, at most one in five minutes.
 
+### Webhook secrets
+
+The answers of `/admin/webhooks` no longer hold `secret`. A script that reads the secret from there
+has to get it from the place where you keep it, or set a new one with `PUT /admin/webhooks/{id}`. The
+generated Python client of an earlier SDK expects the field and fails on these answers: update the SDK
+together with the server.
+
 ### Trust policies
 
 This concerns you if a realm has a policy at `/v1/cross-realm-policies`.

@@ -11,6 +11,7 @@ use crate::identity::step_up::SignedIn;
 use crate::identity::totp::{
     self, RecoveryCodes, StoredMfaState, TotpEnrollment, TotpReplacement, TotpSecret,
 };
+use crate::identity::types::User;
 use crate::identity::webauthn::{
     self, AuthenticationOptions, CompleteAuthenticationParams, RegistrationOptions,
     WebAuthnAuthResult, WebAuthnCredentialInfo,
@@ -755,13 +756,14 @@ impl MfaEngine for EmbeddedIdentityEngine {
             .get_realm(realm_id)?
             .ok_or(IdentityError::RealmNotFound)?;
         let config = realm.config();
+        let user = self.get_user(realm_id, user_id)?;
+        let mut offered = OfferedMethods::from_list(config.mfa_methods.as_deref());
+        offered.email_otp &= !user.as_ref().is_some_and(User::email_codes_off);
         Ok(SecondFactors {
             totp_enrolled: self.mfa_enabled(realm_id, user_id)?,
             passkey_enrolled: self.holds_a_passkey(realm_id, user_id)?,
-            email_otp_enrolled: self
-                .get_user(realm_id, user_id)?
-                .is_some_and(|user| user.email_otp_enabled()),
-            offered: OfferedMethods::from_list(config.mfa_methods.as_deref()),
+            email_otp_enrolled: user.is_some_and(|user| user.email_otp_enabled()),
+            offered,
             passkey_required: config.webauthn_required.unwrap_or(false),
             passkey_is_the_way_in: config.asks_everyone_for_a_passkey(),
         })

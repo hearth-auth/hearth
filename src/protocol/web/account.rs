@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
@@ -69,6 +69,7 @@ struct AccountIndexTemplate {
     show_delegations: bool,
     show_approvals: bool,
     waiting_approvals: Option<String>,
+    offer_sign_out: bool,
 }
 
 struct PasskeyRow {
@@ -78,14 +79,27 @@ struct PasskeyRow {
     discoverable: bool,
 }
 
-pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    account_page(&state, &session, None).await
+#[derive(Deserialize)]
+pub struct AccountQuery {
+    #[serde(default)]
+    factor_added: Option<String>,
+}
+
+pub async fn account_index(
+    State(state): State<Arc<WebState>>,
+    session: UiSession,
+    Query(query): Query<AccountQuery>,
+) -> Response {
+    let offer_sign_out =
+        query.factor_added.is_some() && sessions::others_signed_in(&state, &session).await;
+    account_page(&state, &session, None, offer_sign_out).await
 }
 
 async fn account_page(
     state: &Arc<WebState>,
     session: &UiSession,
     password_error: Option<&str>,
+    offer_sign_out: bool,
 ) -> Response {
     let factors = state
         .identity
@@ -123,6 +137,7 @@ async fn account_page(
         } else {
             None
         },
+        offer_sign_out,
     })
 }
 
@@ -223,7 +238,6 @@ pub async fn account_change_password(
 
     match change_result {
         Ok(()) => {
-            audit_password_changed(&state, &session);
             crate::protocol::sign_in_change_mail::notify_sign_in_change(
                 &state.identity,
                 state.email.as_ref(),
@@ -257,7 +271,7 @@ pub async fn account_change_password(
             render_with_password_error(
                 &state,
                 &session,
-                "That password has been used before. Please choose a different one.",
+                "Choose a password that is different from your current one and from those you used before.",
             )
             .await
         }
@@ -293,7 +307,7 @@ async fn render_with_password_error(
     session: &UiSession,
     msg: &str,
 ) -> Response {
-    account_page(state, session, Some(msg)).await
+    account_page(state, session, Some(msg), false).await
 }
 
 async fn has_live_delegations(state: &WebState, session: &UiSession) -> bool {
@@ -308,23 +322,6 @@ pub(super) async fn sign_in_again(state: &WebState, session: &UiSession, notice:
     let realm = last_realm_value(&state.identity, &session.realm_id).await;
     let sign_in = login_url_for_realm(Some(&realm));
     Redirect::to(&format!("{sign_in}?notice={notice}")).into_response()
-}
-
-fn audit_password_changed(state: &Arc<WebState>, session: &UiSession) {
-    use crate::audit::{AuditAction, CreateAuditEvent};
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &CreateAuditEvent {
-            realm_id: session.realm_id.clone(),
-            actor: session.user_id.as_uuid().to_string(),
-            action: AuditAction::CredentialChanged,
-            resource_type: "user".to_string(),
-            resource_id: session.user_id.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(
-                &serde_json::json!({ "via": "ui" }),
-            )),
-        },
-    );
 }
 
 pub fn generate_qr_svg(provisioning_uri: &str) -> String {
@@ -591,7 +588,7 @@ pub async fn totp_activate(
             )
             .await;
             audit_mfa_event(&state, &session, "mfa_enable", None);
-            Redirect::to("/ui/account").into_response()
+            Redirect::to("/ui/account?factor_added=1").into_response()
         }
         Err(IdentityError::InvalidMfaCode) => {
             render_totp_error(

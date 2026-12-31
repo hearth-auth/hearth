@@ -7,6 +7,20 @@
 </div>
 
 <div class="space-y-6">
+  {% if offer_sign_out %}
+  <div id="sign-out-others" class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle" role="status">
+    <h2 class="mb-2 text-base font-semibold text-ht-content-primary">Your new sign-in method is saved</h2>
+    <p class="mb-4 text-sm text-ht-content-secondary">Other devices and apps are still signed in to your account. If somebody else may be using it, sign them all out. <a href="/ui/account/sessions" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">See your sessions</a></p>
+    <form method="post" action="/ui/account/sessions/revoke-others">
+      {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+      <button type="submit"
+              class="rounded border border-divider px-3 py-1.5 text-xs font-medium text-ht-content-secondary hover:border-danger-fg hover:text-danger-fg">
+        Sign out my other devices
+      </button>
+    </form>
+  </div>
+  {% endif %}
+
   {# ── Email address card ── #}
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Email address</h2>

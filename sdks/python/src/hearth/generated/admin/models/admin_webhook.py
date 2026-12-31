@@ -17,12 +17,12 @@ T = TypeVar("T", bound="AdminWebhook")
 
 @_attrs_define
 class AdminWebhook:
-    """
+    """The secret is never part of an answer.
+
     Attributes:
         id (UUID):
         realm_id (UUID):
         url (str):
-        secret (str):
         enabled (bool):
         event_filters (list[str]): The audit actions that are sent, such as `UserCreated`; a request writes the same
             action as `user_created`. An empty list sends all, except those of single tokens.
@@ -33,7 +33,6 @@ class AdminWebhook:
     id: UUID
     realm_id: UUID
     url: str
-    secret: str
     enabled: bool
     event_filters: list[str]
     created_at: int
@@ -46,8 +45,6 @@ class AdminWebhook:
         realm_id = str(self.realm_id)
 
         url = self.url
-
-        secret = self.secret
 
         enabled = self.enabled
 
@@ -64,7 +61,6 @@ class AdminWebhook:
                 "id": id,
                 "realm_id": realm_id,
                 "url": url,
-                "secret": secret,
                 "enabled": enabled,
                 "event_filters": event_filters,
                 "created_at": created_at,
@@ -83,8 +79,6 @@ class AdminWebhook:
 
         url = d.pop("url")
 
-        secret = d.pop("secret")
-
         enabled = d.pop("enabled")
 
         event_filters = cast(list[str], d.pop("event_filters"))
@@ -97,7 +91,6 @@ class AdminWebhook:
             id=id,
             realm_id=realm_id,
             url=url,
-            secret=secret,
             enabled=enabled,
             event_filters=event_filters,
             created_at=created_at,

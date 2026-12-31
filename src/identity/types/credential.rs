@@ -78,6 +78,7 @@ pub struct RestoredUserState {
     pub required_actions: Vec<RequiredAction>,
     pub email_verified: bool,
     pub email_otp_enabled: bool,
+    pub email_codes_off: bool,
     pub created_at: Option<Timestamp>,
     pub updated_at: Option<Timestamp>,
 }

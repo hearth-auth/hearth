@@ -88,6 +88,8 @@ pub struct User {
     email_verified: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     email_otp_enabled: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    email_codes_off: bool,
     created_at: Timestamp,
     updated_at: Timestamp,
 }
@@ -115,6 +117,7 @@ impl User {
             required_actions,
             email_verified: false,
             email_otp_enabled: false,
+            email_codes_off: false,
             created_at,
             updated_at,
         }
@@ -204,6 +207,14 @@ impl User {
         self.email_otp_enabled = enabled;
     }
 
+    pub fn email_codes_off(&self) -> bool {
+        self.email_codes_off
+    }
+
+    pub(crate) fn set_email_codes_off(&mut self, off: bool) {
+        self.email_codes_off = off;
+    }
+
     pub(crate) fn set_updated_at(&mut self, ts: Timestamp) {
         self.updated_at = ts;
     }
@@ -222,6 +233,7 @@ impl User {
             email_otp_enabled: self.email_otp_enabled,
             created_at: self.created_at,
             updated_at: self.updated_at,
+            email_codes_off: self.email_codes_off,
         }
     }
 
@@ -237,6 +249,7 @@ impl User {
             required_actions: r.required_actions,
             email_verified: r.email_verified,
             email_otp_enabled: r.email_otp_enabled,
+            email_codes_off: r.email_codes_off,
             created_at: r.created_at,
             updated_at: r.updated_at,
         }
@@ -257,6 +270,16 @@ pub(crate) struct UserStorageRecord {
     pub(crate) email_otp_enabled: bool,
     pub(crate) created_at: Timestamp,
     pub(crate) updated_at: Timestamp,
+    pub(crate) email_codes_off: bool,
+}
+
+const EMAIL_CODES_NOT_OFF: u8 = 0;
+
+pub(crate) fn decode_user_record(bytes: &[u8]) -> Result<UserStorageRecord, String> {
+    crate::codec::decode(bytes).or_else(|e| {
+        let before_the_last_field = [bytes, &[EMAIL_CODES_NOT_OFF]].concat();
+        crate::codec::decode(&before_the_last_field).map_err(|_| e)
+    })
 }
 
 pub type BeforeUserWrite<'a> = dyn Fn(&UserId) -> Result<(), IdentityError> + 'a;
@@ -324,6 +347,24 @@ pub struct UpdateUserRequest {
     pub add_required_actions: Vec<RequiredAction>,
     pub remove_required_actions: Vec<RequiredAction>,
     pub email_otp_enabled: Option<bool>,
+    pub email_codes_off: Option<bool>,
+}
+
+impl UpdateUserRequest {
+    #[must_use]
+    pub fn actions_by_an_administrator(
+        add: Vec<RequiredAction>,
+        remove: Vec<RequiredAction>,
+    ) -> Self {
+        Self {
+            email_codes_off: add
+                .contains(&RequiredAction::EnrollEmailOtp)
+                .then_some(false),
+            add_required_actions: add,
+            remove_required_actions: remove,
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]
@@ -374,6 +415,7 @@ mod tests {
                 proptest::collection::vec(arb_required_action(), 0..3),
                 any::<bool>(),
                 any::<bool>(),
+                any::<bool>(),
                 arb_timestamp(),
                 arb_timestamp(),
             ),
@@ -381,7 +423,14 @@ mod tests {
             .prop_map(
                 |(
                     (uuid, email, display_name, first_name, last_name, attributes, status),
-                    (required_actions, email_verified, email_otp_enabled, created_at, updated_at),
+                    (
+                        required_actions,
+                        email_verified,
+                        email_otp_enabled,
+                        email_codes_off,
+                        created_at,
+                        updated_at,
+                    ),
                 )| UserStorageRecord {
                     id: UserId::new(uuid),
                     email,
@@ -395,6 +444,7 @@ mod tests {
                     email_otp_enabled,
                     created_at,
                     updated_at,
+                    email_codes_off,
                 },
             )
     }
@@ -403,8 +453,15 @@ mod tests {
         #[test]
         fn user_storage_record_roundtrip(rec in arb_user_storage_record()) {
             let bytes = crate::codec::encode(&rec).expect("encode");
-            let decoded: UserStorageRecord = crate::codec::decode(&bytes).expect("decode");
-            prop_assert_eq!(rec, decoded);
+            prop_assert_eq!(&rec, &decode_user_record(&bytes).expect("decode"));
+
+            let mut before = rec;
+            before.email_codes_off = false;
+            let mut bytes = crate::codec::encode(&before).expect("encode");
+            bytes.pop();
+            prop_assert_eq!(&before, &decode_user_record(&bytes).expect("an earlier release"));
+            bytes.pop();
+            prop_assert!(decode_user_record(&bytes).is_err(), "a cut record");
         }
     }
 }

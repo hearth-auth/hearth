@@ -1819,6 +1819,34 @@ async fn restore_carries_each_users_required_actions_verification_and_email_code
 }
 
 #[tokio::test]
+async fn restore_keeps_email_codes_switched_off() {
+    let src = common::TestHarness::in_process()
+        .await
+        .expect("src harness");
+    let (realm, email, _password) = seeded_realm(&src);
+    let found = src.identity().get_user_by_email(&realm, &email);
+    let user = found.expect("lookup").expect("exists");
+    let off = hearth::identity::UpdateUserRequest {
+        email_codes_off: Some(true),
+        ..Default::default()
+    };
+    let before = src
+        .identity()
+        .update_user(&realm, user.id(), &off)
+        .expect("switch off");
+    assert!(before.email_codes_off());
+
+    let tmp = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    let slug = realm_slug(&src, &realm);
+    let dst = common::TestHarness::in_process()
+        .await
+        .expect("dst harness");
+    let (restored, _report) = restore_into(&dst, &tmp, &slug);
+    let after = dst.identity().get_user(&restored, user.id()).expect("read");
+    assert_eq!(after, Some(before));
+}
+
+#[tokio::test]
 async fn restore_keeps_each_clients_creation_time() {
     let src = common::TestHarness::in_process()
         .await

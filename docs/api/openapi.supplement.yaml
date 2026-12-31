@@ -4367,12 +4367,12 @@ components:
         users: {type: array, items: {$ref: '#/components/schemas/v1User'}}
     AdminWebhook:
       type: object
-      required: [id, realm_id, url, secret, enabled, event_filters, created_at, updated_at]
+      description: The secret is never part of an answer.
+      required: [id, realm_id, url, enabled, event_filters, created_at, updated_at]
       properties:
         id: {type: string, format: uuid}
         realm_id: {type: string, format: uuid}
         url: {type: string}
-        secret: {type: string}
         enabled: {type: boolean}
         event_filters:
           type: array

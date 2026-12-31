@@ -206,6 +206,7 @@ impl EmbeddedIdentityEngine {
         if let Some(r) = restored {
             user.set_email_verified(r.email_verified);
             user.set_email_otp_enabled(r.email_otp_enabled);
+            user.set_email_codes_off(r.email_codes_off);
         }
 
         if let Some(realm) = live_realm {

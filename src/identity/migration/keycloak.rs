@@ -478,6 +478,7 @@ impl KeycloakImporter {
                 required_actions,
                 email_verified: ku.email_verified,
                 email_otp_enabled: false,
+                email_codes_off: false,
                 created_at: None,
                 updated_at: None,
             }),

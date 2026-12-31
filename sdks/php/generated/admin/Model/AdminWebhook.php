@@ -28,10 +28,6 @@ class AdminWebhook implements AdditionalPropertiesInterface
      */
     protected $url;
     /**
-     * @var string|null
-     */
-    protected $secret;
-    /**
      * @var bool|null
      */
     protected $enabled;
@@ -105,24 +101,6 @@ class AdminWebhook implements AdditionalPropertiesInterface
     {
         $this->initialized['url'] = true;
         $this->url = $url;
-        return $this;
-    }
-    /**
-     * @return string|null
-     */
-    public function getSecret(): ?string
-    {
-        return $this->secret;
-    }
-    /**
-     * @param string|null $secret
-     *
-     * @return self
-     */
-    public function setSecret(?string $secret): self
-    {
-        $this->initialized['secret'] = true;
-        $this->secret = $secret;
         return $this;
     }
     /**
@@ -211,6 +189,6 @@ class AdminWebhook implements AdditionalPropertiesInterface
     }
     public function definedProperties(): array
     {
-        return ['id' => ['id', 'getId', 'setId'], 'realmId' => ['realm_id', 'getRealmId', 'setRealmId'], 'url' => ['url', 'getUrl', 'setUrl'], 'secret' => ['secret', 'getSecret', 'setSecret'], 'enabled' => ['enabled', 'getEnabled', 'setEnabled'], 'eventFilters' => ['event_filters', 'getEventFilters', 'setEventFilters'], 'createdAt' => ['created_at', 'getCreatedAt', 'setCreatedAt'], 'updatedAt' => ['updated_at', 'getUpdatedAt', 'setUpdatedAt']];
+        return ['id' => ['id', 'getId', 'setId'], 'realmId' => ['realm_id', 'getRealmId', 'setRealmId'], 'url' => ['url', 'getUrl', 'setUrl'], 'enabled' => ['enabled', 'getEnabled', 'setEnabled'], 'eventFilters' => ['event_filters', 'getEventFilters', 'setEventFilters'], 'createdAt' => ['created_at', 'getCreatedAt', 'setCreatedAt'], 'updatedAt' => ['updated_at', 'getUpdatedAt', 'setUpdatedAt']];
     }
 }

@@ -661,6 +661,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /admin/realms/{realm}/users/{id}/delete admin_user_delete",
             "POST /admin/realms/{realm}/users/{id}/reset-password admin_user_send_reset",
             "POST /admin/realms/{realm}/users/{id}/disable-mfa admin_user_disable_mfa",
+            "POST /admin/realms/{realm}/users/{id}/turn-off-email-codes admin_user_turn_off_email_codes",
             "POST /admin/realms/{realm}/users/{id}/reset-mfa-codes admin_user_reset_mfa_codes",
             "POST /admin/realms/{realm}/users/{id}/sessions/{sid}/revoke admin_user_revoke_session",
             "POST /admin/realms/{realm}/users/{id}/webauthn/{cred_id}/revoke admin_user_revoke_webauthn",

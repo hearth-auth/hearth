@@ -288,3 +288,10 @@ When a stored password needs a pepper version that the server does not have, the
 - **WHEN** a user signs in more often than the lockout limit while the pepper is missing, and the operator then restores it
 - **THEN** no account is locked, the log has one error, and the right password works at once
 
+### Requirement: A password change needs another password
+When a user changes the password and proves the current one, Hearth SHALL refuse a new password that is the same as the current one, whatever the password history of the realm says. The refusal SHALL change nothing: the password, its age and the sessions stay.
+
+#### Scenario: The same password again
+- **WHEN** a user enters the current password also as the new one
+- **THEN** Hearth refuses the change and asks for a different password
+

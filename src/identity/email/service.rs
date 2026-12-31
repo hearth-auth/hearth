@@ -30,6 +30,7 @@ pub enum SignInChange {
     Passkey,
     PasskeyRemoved,
     EmailOtp,
+    EmailOtpRemoved,
     Password,
     Linked,
     Unlinked,
@@ -55,6 +56,7 @@ impl SignInChange {
             }
             Self::PasskeyRemoved => "A passkey was removed from",
             Self::EmailOtp => "E-mail codes were turned on for",
+            Self::EmailOtpRemoved => "E-mail codes were turned off for",
             Self::Password => "The password was changed for",
             Self::Linked => "An outside sign-in was added to",
             Self::Unlinked => "An outside sign-in was removed from",
