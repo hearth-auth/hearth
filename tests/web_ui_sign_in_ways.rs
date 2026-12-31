@@ -950,6 +950,58 @@ async fn an_open_realm_signs_up_by_mailed_link_as_before() {
 }
 
 #[tokio::test]
+async fn the_right_password_of_an_unverified_account_is_one_refused_sign_in() {
+    let (rig, user) = Rig::with_user(RealmConfig::default()).await;
+    rig.set_password(&user);
+    let waiting = UpdateUserRequest {
+        status: Some(UserStatus::PendingVerification),
+        ..Default::default()
+    };
+    rig.h
+        .identity()
+        .update_user(&rig.realm, &user, &waiting)
+        .expect("the address waits for its proof");
+    let answer = rig.sign_in(&mut rig.browser(), PASSWORD).await;
+    assert_eq!(answer.status(), StatusCode::FORBIDDEN);
+
+    let mut query = hearth::audit::AuditQuery::for_realm(rig.realm.clone());
+    query.action = Some(hearth::audit::AuditAction::LoginFailed);
+    let events = rig.h.audit_arc().query(&query).expect("audit log");
+    assert_eq!(events.len(), 1, "got: {events:?}");
+    assert_eq!(events[0].resource_id, user.as_uuid().to_string());
+    let details = events[0].metadata.as_ref().expect("details");
+    assert_eq!(details["method"], "password");
+    assert_eq!(details["reason"], "account_unverified");
+    assert!(details["ip"].is_string(), "got: {details:?}");
+}
+
+#[tokio::test]
+async fn too_many_registrations_answer_429() {
+    const PAGE: &str = "/ui/realms/acme/register";
+    let config = RealmConfig {
+        registration_policy: Some(RegistrationPolicy::Open),
+        ..ways(&["magic_link"])
+    };
+    let rig = Rig::new(config).await;
+    let register = async |email: String| {
+        let mut browser = rig.browser();
+        let mut fields = open_form(&mut browser, PAGE, PAGE).await;
+        fields.push(("email".to_string(), email));
+        fields.push(("first_name".to_string(), "Ana".to_string()));
+        fields.push(("last_name".to_string(), "Owner".to_string()));
+        browser.post_form(PAGE, &fields).await
+    };
+    for n in 0..10 {
+        let accepted = register(format!("new-{n}@example.com")).await;
+        assert!(!accepted.status().is_client_error(), "{n}: {accepted:?}");
+    }
+    let refused = register("eleventh@example.com".to_string()).await;
+    assert_eq!(refused.status(), StatusCode::TOO_MANY_REQUESTS);
+    let page = body_text(refused).await;
+    assert!(page.contains("Too many registration attempts"), "{page}");
+}
+
+#[tokio::test]
 async fn a_strangers_password_does_not_outlive_an_accepted_invitation() {
     let open = RealmConfig {
         registration_policy: Some(RegistrationPolicy::Open),

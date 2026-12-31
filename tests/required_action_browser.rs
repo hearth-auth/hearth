@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use axum::http::{header, StatusCode};
 use browser::{body_text, hidden_fields, location, Browser};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::core::{Clock, RealmId, SystemClock, UserId};
+use hearth::core::{Clock, RealmId, SystemClock, Timestamp, UserId};
 use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
@@ -1890,6 +1890,84 @@ async fn a_page_of_another_browser_says_where_to_open_it() {
         assert_eq!(answer.status(), StatusCode::BAD_REQUEST, "{page}");
         let text = body_text(answer).await;
         assert!(text.contains("browser where you signed in"), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn an_expired_or_ended_step_leads_back_to_the_realm() {
+    let rig = build_rig_with(&["webauthn"], true);
+    let login = format!("/ui/realms/{}/login", rig.realm_name);
+    let user = password_only_user(&rig, "late@example.com");
+    let expired = rig
+        .identity
+        .generate_browser_ra_token(
+            &rig.realm_id,
+            &user,
+            vec![RequiredAction::EnrollMfa],
+            None,
+            hearth::identity::MfaProof::None,
+            false,
+            hearth::identity::SignInMethod::Password,
+            uuid::Uuid::nil(),
+            false,
+            None,
+            None,
+            Timestamp::from_micros(1_000_000),
+        )
+        .expect("an expired step");
+    let (ended, _) = log_in(&rig, "late@example.com").await;
+    rig.identity
+        .set_password(
+            &rig.realm_id,
+            &user,
+            &CleartextPassword::from_string("a-new-password-of-the-owner-1".to_string()),
+        )
+        .expect("a new password ends the step");
+    let ended = ended.cookie("hearth_ra_session").expect("a waiting step");
+
+    for token in [expired, ended] {
+        let mut browser = Browser::new(rig.app.clone());
+        browser.accept_set_cookie(
+            &format!("hearth_ra_session={token}; Path=/required-action"),
+            PASSKEY_PAGE,
+        );
+        for page in [
+            VERIFY_PAGE,
+            "/required-action/UPDATE_PASSWORD",
+            "/required-action/COMPLETE_PROFILE",
+            "/required-action/ENROLL_EMAIL_OTP",
+            PASSKEY_PAGE,
+            "/required-action/enroll-mfa/old-code",
+            "/required-action/enroll-mfa/old-passkey",
+        ] {
+            let back = browser.get(page).await;
+            assert_eq!(location(&back).as_deref(), Some(login.as_str()), "{page}");
+        }
+        let csrf = web::required_action::ra_form_token_for(
+            &CookieSecret::from_bytes(COOKIE_SECRET),
+            &token,
+        );
+        for form in [
+            VERIFY_PAGE,
+            "/required-action/ENROLL_EMAIL_OTP/send",
+            PASSKEY_PAGE,
+        ] {
+            let fields = [
+                ("_csrf".to_string(), csrf.clone()),
+                ("code".to_string(), "000000".to_string()),
+            ];
+            let back = browser.post_form(form, &fields).await;
+            assert_eq!(location(&back).as_deref(), Some(login.as_str()), "{form}");
+        }
+        let script = browser
+            .post_json(
+                PASSKEY_BEGIN,
+                &serde_json::json!({}),
+                &[("x-csrf-token", &csrf)],
+            )
+            .await;
+        assert_eq!(script.status(), StatusCode::FORBIDDEN);
+        assert!(body_text(script).await.contains("Reload"));
     }
 }
 

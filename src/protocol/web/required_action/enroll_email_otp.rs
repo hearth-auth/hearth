@@ -3,13 +3,11 @@ use std::sync::Arc;
 use askama::Template;
 use axum::extract::{Form, State};
 use axum::http::{HeaderMap, StatusCode};
-use axum::response::{IntoResponse, Redirect, Response};
+use axum::response::Response;
 use serde::Deserialize;
 
 use crate::audit::Actor;
-use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
-use crate::identity::ra_token;
 use crate::identity::RequiredAction;
 use crate::protocol::audit_log::signing_in;
 use crate::protocol::client_info::PeerAddr;
@@ -20,9 +18,9 @@ use super::super::WebState;
 
 use super::email_otp;
 use super::{
-    advance_flow, client_context, email_otp_hmac_key_bytes, no_open_sign_in, ra_claims_user_id,
-    ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
-    unless_pending, validated_ra_session_at, RaFormToken,
+    advance_flow, client_context, email_otp_hmac_key_bytes, ra_claims_user_id, ra_form_ok,
+    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action, unless_pending,
+    validated_ra_session_at, RaFormToken,
 };
 
 #[derive(Template)]
@@ -77,24 +75,15 @@ pub async fn enroll_email_otp_page(
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
 ) -> Response {
-    let Some(token) = read_ra_cookie(&headers) else {
-        return no_open_sign_in();
-    };
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now).await else {
-        return Redirect::to("/").into_response();
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
         return next;
     }
@@ -138,24 +127,15 @@ pub async fn enroll_email_otp_send(
     if read_ra_cookie(&headers).is_some() && !ra_form_ok(&state, &headers, &form.csrf) {
         return ra_form_refused();
     }
-    let Some(token) = read_ra_cookie(&headers) else {
-        return no_open_sign_in();
-    };
-    let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
-        return handlers_common::bad_request("Malformed RA session token");
-    };
-    let Ok(realm_uuid) = uuid::Uuid::parse_str(&realm_str) else {
-        return handlers_common::bad_request("Malformed realm in RA session token");
-    };
-    let realm = RealmId::new(realm_uuid);
     let now = state.clock.now();
-    let Ok(claims) = state.identity.validate_ra_token(&realm, &token, now).await else {
-        return Redirect::to("/").into_response();
+    let (realm, claims, _) = match validated_ra_session_at(&state, &headers, now).await {
+        Ok(session) => session,
+        Err(response) => return response,
     };
-    let Ok(user_uuid) = uuid::Uuid::parse_str(&claims.sub) else {
-        return handlers_common::server_error();
+    let user_id = match ra_claims_user_id(&claims) {
+        Ok(user_id) => user_id,
+        Err(response) => return response,
     };
-    let user_id = UserId::new(user_uuid);
     if let Some(next) = unless_pending(&claims, RequiredAction::EnrollEmailOtp) {
         return next;
     }

@@ -1019,9 +1019,7 @@ async fn advance_flow(
         .await
     {
         tracing::info!(error = %e, "required actions: this flow has already ended");
-        let mut response = forbidden_page();
-        append_cookie(&mut response, &ra_token::clear_ra_session_cookie(secure));
-        return response;
+        return sign_in_again(state, realm, &ra_token::clear_ra_session_cookie(secure)).await;
     }
     let client = &SessionContext {
         replaces: claims.replaces,
@@ -1304,7 +1302,10 @@ async fn validated_ra_session_at(
             state.set_current_realm(realm.clone());
             Ok((realm, claims, token))
         }
-        Err(ra_token::RaTokenError::Expired) => Err(Redirect::to("/").into_response()),
+        Err(ra_token::RaTokenError::Expired | ra_token::RaTokenError::Revoked) => {
+            let login_page = super::auth::login_page_of(state, &realm).await;
+            Err(Redirect::to(&login_page).into_response())
+        }
         Err(_) => Err(handlers_common::bad_request(
             "Invalid required-action session token",
         )),
