@@ -74,23 +74,24 @@ pub struct KeycloakUser {
     pub federated_identities: Entries,
 }
 
-fn filled(text: &Option<String>) -> Option<&str> {
-    text.as_deref().filter(|text| !text.is_empty())
+fn filled(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.is_empty())
 }
 
 impl KeycloakUser {
     fn is_service_account(&self) -> bool {
         let named = |name: &String| name.starts_with("service-account-");
         self.service_account_client_id.is_some()
-            || (filled(&self.email).is_none() && self.username.as_ref().is_some_and(named))
+            || (filled(self.email.as_deref()).is_none()
+                && self.username.as_ref().is_some_and(named))
     }
 
     fn named(&self) -> String {
-        let name = filled(&self.email).or(filled(&self.username));
+        let name = filled(self.email.as_deref()).or(filled(self.username.as_deref()));
         format!(
             "'{}' (Keycloak ID {})",
             name.unwrap_or("without a name"),
-            filled(&self.id).unwrap_or("unknown")
+            filled(self.id.as_deref()).unwrap_or("unknown")
         )
     }
 
