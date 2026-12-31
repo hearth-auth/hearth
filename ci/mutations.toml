@@ -187,16 +187,10 @@ test = "a_disabled_or_locked_user_gets_nothing"
 cargo_args = "--features hearth/dev-endpoints --test entry_point_invariants"
 why = "A disabled user must not get a session."
 find = '''
-                UserStatus::Disabled => return Err(IdentityError::Unauthorized),
-            }
-
-            let mut change = RowChange {
+                UserStatus::Disabled => Some(("account_disabled", IdentityError::Unauthorized)),
 '''
 replace = '''
-                UserStatus::Disabled => {}
-            }
-
-            let mut change = RowChange {
+                UserStatus::Disabled => None,
 '''
 
 [[mutation]]

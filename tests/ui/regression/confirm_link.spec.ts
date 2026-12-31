@@ -24,11 +24,10 @@ test('an outside sign-in with the address of an account asks for its password', 
   await expect(page.getByLabel('Password')).toHaveAttribute('type', 'password');
   await page.getByLabel('Password').fill('not the password');
   await page.getByRole('button', { name: 'Link account' }).click();
-  await expect(page.getByText('The accounts were not linked.')).toBeVisible();
+  await expect(page.getByText('The password is not correct.')).toBeVisible();
   const names = (await page.context().cookies()).map((cookie) => cookie.name);
   expect(names).not.toContain('hearth_ui_session');
 
-  await signInAtProvider(page);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Link account' }).click();
   await page.waitForURL(/\/ui\/account/);

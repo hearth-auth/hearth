@@ -12,6 +12,7 @@ fn generate_challenge() -> Result<Vec<u8>, aws_lc_rs::error::Unspecified> {
         .map(|bytes| bytes.expose().to_vec())
 }
 
+mod attestation;
 mod ceremonies;
 mod challenges;
 mod parsing;

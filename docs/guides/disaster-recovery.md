@@ -765,8 +765,10 @@ tokens fail. Never use a window after a compromise.
 
    `X-Realm-ID` is **mandatory** on every `/admin` route — without it the
    server answers `400 {"error":"missing X-Realm-ID header"}`, not `401`.
-   The token must carry `hearth.realm.admin` and be scoped to the same
-   realm named in the path; a token from another realm gets `403`.
+   The token must carry `hearth.admin`, because a rotation without a
+   grace period signs out everyone in the realm, administrators included.
+   It must belong to the realm named in the path or to the system realm;
+   any other token gets `403`.
 
    The response reports `"grace_period_secs":0` — the retired key is
    revoked. This is the correct call for an incident.

@@ -263,7 +263,7 @@ pub async fn page(
         failed: query.failed.is_some(),
         chrome: false,
         active: "",
-        user_email: Some(session.user_email),
+        user_email: Some(session.label()),
         is_admin: false,
         narrow: true,
         flash: None,

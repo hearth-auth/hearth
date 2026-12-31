@@ -1368,7 +1368,8 @@ export enum PasswordEmailKind {
   UNSPECIFIED = 0,
 
   /**
-   * The user has no password: the welcome email with a set-password link.
+   * The user has no password: the welcome email with a set-password link, or,
+   * in a realm without passwords, with a link that signs in once.
    *
    * @generated from enum value: PASSWORD_EMAIL_KIND_SETUP = 1;
    */
@@ -1470,7 +1471,8 @@ export const IdentityAdminService: GenService<{
   /**
    * Emails the user a single-use link to choose a password: the welcome
    * email with a set-password link when the user has no password, the reset
-   * email when the user has one. It counts against the user's reset limit.
+   * email when the user has one. In a realm without passwords the link signs
+   * the user in once. It counts against the user's reset limit.
    *
    * @generated from rpc hearth.identity.v1.IdentityAdminService.SendPasswordEmail
    */

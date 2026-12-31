@@ -520,7 +520,11 @@ async fn admin_reset_password_route_exists() {
         "GET /ui/admin/reset-password must exist — the admin forgot-password mail links to it \
          (audit §4.24#7)"
     );
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(
+        resp.status(),
+        StatusCode::BAD_REQUEST,
+        "a link that was never mailed is refused before a password is typed"
+    );
 }
 
 #[tokio::test]

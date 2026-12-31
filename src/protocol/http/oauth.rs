@@ -245,9 +245,14 @@ async fn exchange_magic_link(
         .identity
         .check_realm_network_policy(realm_id, client_ip)
         .await?;
+    let realm = state.identity.get_realm(realm_id).await?;
+    if !realm.is_some_and(|realm| realm.config().allows_auth_method("magic_link")) {
+        return Err(crate::identity::IdentityError::MagicLinkTokenInvalid);
+    }
     let crate::identity::MagicLinkSignIn {
         user_id,
         access_generation,
+        ..
     } = state.identity.redeem_magic_link(realm_id, token).await?;
     let user = state
         .identity

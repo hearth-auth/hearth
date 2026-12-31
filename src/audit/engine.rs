@@ -822,29 +822,26 @@ impl EmbeddedAuditEngine {
     }
 
     fn event_matches_metadata_filters(event: &AuditEvent, query: &AuditQuery) -> bool {
-        if let Some(ref agent_id) = query.agent_id {
-            let found = event
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get("agent_id"))
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s == agent_id);
-            if !found {
-                return false;
-            }
-        }
-        if let Some(ref tool) = query.tool {
-            let found = event
-                .metadata
-                .as_ref()
-                .and_then(|m| m.get("tool"))
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s == tool);
-            if !found {
-                return false;
-            }
-        }
-        true
+        let field = |name: &str| event.metadata.as_ref().and_then(|m| m.get(name));
+        let text = |name: &str| field(name).and_then(serde_json::Value::as_str);
+        let names_the_agent = |asked: &str| {
+            let chain = field("delegation_chain").and_then(serde_json::Value::as_array);
+            let members = chain.into_iter().flatten().filter_map(|m| m.as_str());
+            [event.actor.as_str(), event.resource_id.as_str()]
+                .into_iter()
+                .chain(
+                    ["agent_id", "actor", "actor_sub"]
+                        .into_iter()
+                        .filter_map(text),
+                )
+                .chain(members)
+                .any(|named| bare_agent_id(named) == bare_agent_id(asked))
+        };
+        query.agent_id.as_deref().is_none_or(names_the_agent)
+            && query
+                .tool
+                .as_deref()
+                .is_none_or(|t| text("tool") == Some(t))
     }
 
     fn event_matches(event: &AuditEvent, query: &AuditQuery, source: &EventSource) -> bool {
@@ -1053,6 +1050,14 @@ impl ChainVerifier {
         self.prev.clone_from(&event.integrity_hash);
         true
     }
+}
+
+fn bare_agent_id(named: &str) -> &str {
+    let named = named.strip_prefix("agent:").unwrap_or(named);
+    let bare = ["agt_", "client_"]
+        .iter()
+        .find_map(|p| named.strip_prefix(p));
+    bare.unwrap_or(named)
 }
 
 fn hex_encode(bytes: &[u8]) -> String {

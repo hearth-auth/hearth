@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::core::Timestamp;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
+use crate::identity::federation::fresh::auth_time;
 use crate::identity::federation::http::{FedHttpRequest, FederationHttpTransport};
 use crate::identity::federation::oidc::{
     audience_contains, verify_rs256, IdpAudience, Jwk, JwksDoc,
@@ -157,6 +158,7 @@ impl IdpConnector for AppleConnector {
             idp_id: self.config.id.clone(),
             issuer: self.config.issuer.clone(),
             session_until: None,
+            authenticated_at: auth_time(&payload_bytes, now),
             external_sub: claims.sub.clone(),
             email,
             email_verified,
@@ -492,6 +494,7 @@ mod tests {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
+            fresh: None,
         }
     }
 
@@ -646,6 +649,44 @@ mod tests {
     #[test]
     fn display_name_from_email_when_no_name() {
         assert_eq!(build_display_name(None, None, "alice@example.com"), "alice");
+    }
+
+    #[test]
+    fn the_sign_in_time_of_apple_is_kept() {
+        let now = SystemClock.now();
+        let key = crate::identity::tokens::RsaSigningKey::generate("apple", 1, now).expect("key");
+        let cfg = apple_config();
+        let part = |json: serde_json::Value| URL_SAFE_NO_PAD.encode(json.to_string());
+        let signed = format!(
+            "{}.{}",
+            part(serde_json::json!({ "alg": "RS256", "kid": "k" })),
+            part(serde_json::json!({
+                "iss": cfg.issuer,
+                "aud": cfg.client_id,
+                "sub": "person-1",
+                "exp": now.as_secs() + 600,
+                "nonce": "n",
+                "auth_time": now.as_secs() - 7_200,
+            })),
+        );
+        let signature = URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).expect("sign"));
+        let jwk = key.to_jwk().expect("jwk");
+        let stub = Arc::new(StubFederationTransport::new());
+        let token = serde_json::json!({ "id_token": format!("{signed}.{signature}") });
+        stub.stub("POST", cfg.token_endpoint.clone(), 200, token.to_string());
+        let jwks = serde_json::json!({ "keys": [
+            { "kty": "RSA", "alg": "RS256", "kid": "k", "n": jwk.n, "e": jwk.e }
+        ]});
+        let jwks_uri = cfg.jwks_uri.clone().expect("jwks_uri");
+        stub.stub("GET", jwks_uri, 200, jwks.to_string());
+
+        let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
+        let identity = conn.exchange("code", &sample_state("n"), now);
+        let at = identity
+            .expect("exchange")
+            .authenticated_at
+            .expect("a time");
+        assert_eq!(at.as_secs(), now.as_secs() - 7_200);
     }
 
     #[test]

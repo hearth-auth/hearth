@@ -241,8 +241,9 @@ security controls:
 
 ### 2.5 WebAuthn attestation scope
 
-Hearth supports `none` and `packed` self-attestation only. TPM and FIDO MDS attestation
-chain validation are not implemented. This means Hearth cannot enforce policies that require
+Hearth supports the formats `none`, `packed` and `fido-u2f`. It checks the signature of the
+attestation certificate, not who issued the certificate: chains to the roots of the makers, the
+FIDO Metadata Service and TPM attestation are not implemented. This means Hearth cannot enforce policies that require
 specific hardware authenticator models or certifications (e.g., FIPS 140-3 Level 2). If your
 deployment's threat model requires attestation-level authenticator verification, this is a
 known limitation. See [docs/guides/security-hardening.md](./security-hardening.md) for further discussion.

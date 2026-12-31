@@ -456,21 +456,3 @@ async fn a47_unknown_fields_in_request_body_rejected() {
          not accepted or silently ignored"
     );
 }
-
-#[test]
-#[ignore = "A-1 unified AbuseGuard facade blocked on HEA-1114 (facade not yet built)"]
-fn a1_abuse_guard_deny_decision_rejects_request() {
-    unimplemented!("A-1 AbuseGuard facade pending (HEA-1114)");
-}
-
-#[test]
-#[ignore = "A-51 external attestation blocked on HEA-1114 (shipping not yet started)"]
-fn a51_tampered_row_between_attestations_detected() {
-    unimplemented!("A-51 external attestation pending (HEA-1114)");
-}
-
-#[test]
-#[ignore = "A-51 external attestation blocked on HEA-1114 (shipping not yet started)"]
-fn a51_missing_prior_attestation_fails_closed() {
-    unimplemented!("A-51 external attestation pending (HEA-1114)");
-}

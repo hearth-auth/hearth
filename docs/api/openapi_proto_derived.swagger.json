@@ -1354,7 +1354,7 @@
     },
     "/admin/users/{id}/password-email": {
       "post": {
-        "summary": "Emails the user a single-use link to choose a password: the welcome\nemail with a set-password link when the user has no password, the reset\nemail when the user has one. It counts against the user's reset limit.",
+        "summary": "Emails the user a single-use link to choose a password: the welcome\nemail with a set-password link when the user has no password, the reset\nemail when the user has one. In a realm without passwords the link signs\nthe user in once. It counts against the user's reset limit.",
         "operationId": "IdentityAdminService_SendPasswordEmail",
         "responses": {
           "200": {
@@ -1503,7 +1503,7 @@
           },
           {
             "name": "scope",
-            "description": "optional; empty means no narrowing",
+            "description": "optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`",
             "in": "query",
             "required": false,
             "type": "string"
@@ -3314,7 +3314,7 @@
         "PASSWORD_EMAIL_KIND_RESET"
       ],
       "default": "PASSWORD_EMAIL_KIND_UNSPECIFIED",
-      "description": "Which password email Hearth sent.\n\n - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.\n - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email."
+      "description": "Which password email Hearth sent.\n\n - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,\nin a realm without passwords, with a link that signs in once.\n - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email."
     },
     "v1PermissionEntry": {
       "type": "object",

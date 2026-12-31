@@ -141,6 +141,14 @@ impl ConfigSnapshot {
         }
     }
 
+    #[must_use]
+    pub fn before_first_start(config: &Config) -> Self {
+        Self {
+            realms: None,
+            ..Self::of(config)
+        }
+    }
+
     fn of(config: &Config) -> Self {
         let smtp_password_fingerprint = config
             .email
@@ -566,5 +574,17 @@ mod tests {
         let config = base_config();
         let snap = ConfigSnapshot::from_config(&config, SystemClock.now());
         assert_eq!(snap.storage_data_dir, "/data/hearth");
+    }
+
+    #[test]
+    fn a_first_start_finds_new_realms_and_no_other_change() {
+        let mut config = base_config();
+        let realm = crate::config::RealmYamlConfig::default();
+        config.realms = Some([("acme".to_string(), realm)].into());
+        let before = ConfigSnapshot::before_first_start(&config);
+        assert_eq!(
+            compute_diff(&before, &config),
+            [ConfigDiff::RealmAdded("acme".to_string())]
+        );
     }
 }

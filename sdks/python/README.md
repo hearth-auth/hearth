@@ -229,9 +229,15 @@ with AdminClient("https://auth.example.com", admin_token, realm_uuid) as admin:
 | Realms (read + delete; realms live in `hearth.yaml`) | `list_realms`, `get_realm`, `delete_realm` |
 | OAuth clients (`/admin/applications`) | `create_client`, `list_clients`, `get_client`, `update_client`, `regenerate_client_secret`, `delete_client` |
 | Roles | `create_role`, `list_roles`, `get_role`, `update_role`, `delete_role` |
+| Roles of a user | `list_user_roles`, `assign_user_role`, `unassign_role` |
 | Groups | `create_group`, `list_groups`, `get_group`, `update_group`, `delete_group` |
 | Organizations | `create_organization`, `list_organizations`, `get_organization`, `update_organization`, `delete_organization` |
+| Organization members | `list_members`, `add_member`, `update_member`, `remove_member` |
+| Organization invitations | `list_invitations`, `create_invitation`, `revoke_invitation` |
 | Extra org member roles | `list_member_roles`, `add_member_role`, `remove_member_role` |
+
+`assign_user_role` gives a role in one organization when `AssignUserRoleRequest` has an `org_id`. The role must be
+made for that: `CreateRoleRequest(scope_kind="organization")` or `"any"`. The default is `realm`.
 
 A non-success status raises `HearthError` (`status_code`, `message`).
 

@@ -1,5 +1,6 @@
 use crate::config::types::{
-    parse_duration_to_micros, RealmAuthYaml, RealmTokenYaml, RealmYamlConfig, ValidationIssue,
+    parse_duration_to_micros, AttributeTypeYaml, RealmAuthYaml, RealmTokenYaml, RealmYamlConfig,
+    ValidationIssue,
 };
 
 use super::{
@@ -24,12 +25,37 @@ pub(super) fn validate_realm_auth_configs_all(
                 }
             }
         }
+        validate_attribute_definitions(name, cfg, issues);
         let Some(auth) = &cfg.auth else { continue };
         validate_realm_auth_methods(name, auth, issues);
         if let Some(token) = &auth.token {
             validate_realm_token_ttls(name, token, issues);
         }
         validate_realm_registration(name, auth, issues);
+    }
+}
+
+fn validate_attribute_definitions(
+    name: &str,
+    cfg: &RealmYamlConfig,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(defs) = &cfg.attribute_definitions else {
+        return;
+    };
+    for (kind, list) in [
+        ("users", &defs.users),
+        ("organizations", &defs.organizations),
+    ] {
+        for def in list {
+            if matches!(def.type_, AttributeTypeYaml::Enum) && def.enum_values.is_empty() {
+                let key = &def.key;
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.attribute_definitions.{kind}.{key}.enum_values"),
+                    reason: "an attribute of type enum needs its allowed values".to_string(),
+                });
+            }
+        }
     }
 }
 

@@ -368,7 +368,7 @@ Every OAuth endpoint also answers under the realm's own address, `/realms/{realm
 
 The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
 
-`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins. With the optional `return_to`, the sign-in ends in your application: send the authorization URL that you would open in the browser (`https://<host>/realms/{realm}/authorize?...`), and the browser continues there after the person opens the link. Keep `state` and PKCE, and check `state` on the way back: the link can be opened in a different browser than the one that asked for it. Any other address is refused with `400`.
 
 ---
 
@@ -833,6 +833,8 @@ verification. Retry; this is not a credential failure.
 
 Pass `challenge`, `rp_id`, `user_id`, and `attestation` to the browser's
 `navigator.credentials.create()` call as `PublicKeyCredentialCreationOptions`.
+`attestation` is `"direct"` when the realm sets `webauthn_attestation.allow_none: false`, and
+`"none"` otherwise.
 
 ---
 

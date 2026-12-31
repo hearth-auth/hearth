@@ -67,7 +67,7 @@ impl RecentFailures {
         &self.0[old..]
     }
 
-    fn record(&mut self, max_attempts: u32, window_micros: i64, now: i64) -> u32 {
+    pub(super) fn record(&mut self, max_attempts: u32, window_micros: i64, now: i64) -> u32 {
         let mut recent = self.within(window_micros, now).to_vec();
         recent.push(now);
         let count = u32::try_from(recent.len()).unwrap_or(u32::MAX);
@@ -316,6 +316,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
     ) -> Result<PasswordGuess, IdentityError> {
+        self.refuse_unknown_pepper(realm_id, user_id)?;
         let (max_attempts, lockout_micros) = self.effective_rate_limit(realm_id)?;
         let now = self.clock.now().as_micros();
         let mut trackers = self.attempt_trackers.lock_unpoisoned();
@@ -330,6 +331,50 @@ impl EmbeddedIdentityEngine {
             attempt_count: tracker.failed_count,
             max_attempts,
             lockout_micros,
+        })
+    }
+
+    fn refuse_unknown_pepper(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        static NAMED: std::sync::Once = std::sync::Once::new();
+
+        let stored = self
+            .storage
+            .get(realm_id, &keys::encode_credential_key(user_id))
+            .map_err(Self::storage_err)?;
+        let version = stored
+            .and_then(|bytes| Self::deserialize_credential(&bytes).ok())
+            .and_then(|credential| credential.pepper_version);
+        let Some(version) = version else {
+            return Ok(());
+        };
+        let known = self
+            .config
+            .credential
+            .pepper
+            .as_ref()
+            .is_some_and(|pepper| {
+                version == pepper.active_version || pepper.previous_version == Some(version)
+            });
+        if known {
+            return Ok(());
+        }
+        NAMED.call_once(|| {
+            tracing::error!(
+                pepper_version = version,
+                config_key = "security.password.pepper",
+                "stored passwords were hashed with a pepper version that hearth.yaml does not \
+                 have: these users cannot sign in with their password, although it is right. Put \
+                 the key of this version back as `version`/`key_hex` or as \
+                 `previous_version`/`previous_key_hex` and restart; accounts are not locked for \
+                 this. This message is written once for each start"
+            );
+        });
+        Err(IdentityError::InvalidCredential {
+            reason: "the pepper of this password is not configured".to_string(),
         })
     }
 
@@ -491,6 +536,5 @@ impl EmbeddedIdentityEngine {
     pub(super) const PASSWORD_RESET_RATE_WINDOW_MICROS: i64 = 15 * 60 * 1_000_000;
 
     pub(super) const REGISTRATION_EMAIL_MAX_REQUESTS: u32 = 3;
-    pub(super) const REGISTRATION_IP_MAX_REQUESTS: u32 = 10;
     pub(super) const REGISTRATION_RATE_WINDOW_MICROS: i64 = 60 * 60 * 1_000_000;
 }

@@ -15,6 +15,7 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, parse_issued_client_id, TokenClaims};
 use crate::identity::types::PendingAuthorizationRequest;
 
+use super::sessions::SignInTime;
 use super::CLOCK_SKEW_SECS;
 use super::{
     audit_metadata, EmbeddedIdentityEngine, StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES,
@@ -109,7 +110,7 @@ impl EmbeddedIdentityEngine {
         let request = jar_override.as_ref().unwrap_or(request);
 
         let access_generation = self.access_generation(realm_id, &request.user_id)?;
-        let (authorizing_session_id, auth_time) =
+        let (authorizing_session_id, (auth_time, auth_time_source)) =
             self.authorizing_session(realm_id, request, bearer_session.as_ref(), browser_session)?;
 
         let client = self.authorization_client(realm_id, request, bearer)?;
@@ -192,6 +193,7 @@ impl EmbeddedIdentityEngine {
             authorizing_session_id,
             issued_session_id: None,
             auth_time,
+            auth_time_source,
             access_generation,
             browser_address,
         };
@@ -480,20 +482,20 @@ impl EmbeddedIdentityEngine {
         request: &AuthorizationRequest,
         bearer_session: Option<&SessionId>,
         browser_session: Option<&SessionId>,
-    ) -> Result<(Option<SessionId>, Option<crate::core::Timestamp>), IdentityError> {
+    ) -> Result<(Option<SessionId>, SignInTime), IdentityError> {
         let Some(named) = bearer_session.or(browser_session) else {
-            return Ok((None, None));
+            return Ok((None, SignInTime::default()));
         };
         let session = self
             .get_session(realm_id, named)?
             .filter(|s| s.user_id() == &request.user_id)
             .ok_or(IdentityError::SessionNotFound)?;
-        let auth_time = if bearer_session.is_some() {
-            self.session_signed_in_at(realm_id, named)?
+        let signed_in_at = if bearer_session.is_some() {
+            session.signed_in_at()
         } else {
             Some(session.created_at())
         };
-        Ok((Some(named.clone()), auth_time))
+        Ok((Some(named.clone()), (signed_in_at, session.auth_time())))
     }
 
     fn decode_jar_header(encoded: &str) -> Result<JarHeader, IdentityError> {
@@ -709,7 +711,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         session_id: &SessionId,
     ) -> Result<Option<crate::core::Timestamp>, IdentityError> {
         let session = self.get_session(realm_id, session_id)?;
-        Ok(session.and_then(|s| s.signed_in_at()))
+        Ok(session.and_then(|s| s.auth_time().known(s.signed_in_at())))
     }
 
     fn verify_jar(

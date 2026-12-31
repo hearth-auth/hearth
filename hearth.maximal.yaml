@@ -94,7 +94,7 @@ email:
     accent_color: "#E85D04"
     support_email: "support@example.com"
     custom_footer_text: "© 2026 Acme Corp. All rights reserved."
-  templates_dir: "./templates/email"
+  templates_dir: "/etc/hearth/mail"
 
 oidc:
   issuer: "https://auth.example.com"
@@ -165,6 +165,7 @@ security:
       lockout_seconds: 300
     admin_per_minute: 100                   # 0 disables — load rigs only
     token_per_minute: 200                   # per (realm, client); 0 disables
+    registration_per_hour: 10               # per source address; 0 disables
 
   request_shaper:
     ip_rps: 100

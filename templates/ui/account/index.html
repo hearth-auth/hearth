@@ -11,10 +11,11 @@
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Email address</h2>
     {% match user_email %}
-    {% when Some with (email) %}<p class="font-mono text-sm text-ht-content-secondary">{{ email }}</p>
-    {% when None %}
-    {% endmatch %}
+    {% when Some with (email) %}<p class="break-all font-mono text-sm text-ht-content-secondary">{{ email }}</p>
     <a href="/ui/account/email" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Change your email address</a>
+    {% when None %}<p class="text-sm text-ht-content-secondary">This account has no email address yet.</p>
+    <a href="/ui/account/email" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Add an email address</a>
+    {% endmatch %}
   </div>
 
   {# ── Change password card ── #}
@@ -29,8 +30,12 @@
 
     {% match set_password_url %}
     {% when Some with (url) %}
+    {% if user_email.is_none() %}
+    <p class="text-sm text-ht-content-secondary">No password is set for this account. To set one, add an email address first.</p>
+    {% else %}
     <p class="text-sm text-ht-content-secondary">No password is set for this account. To set one, ask for a link by email and choose a password on the page that it opens.</p>
     <p class="mt-1"><a href="{{ url }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Set a password by email</a></p>
+    {% endif %}
     {% when None %}
     <form method="post" action="/ui/account/password" class="space-y-4">
       {% match csrf %}
@@ -104,8 +109,10 @@
         <svg class="h-4 w-4 text-ht-content-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>
       </div>
       <div>
-        <p class="text-sm text-ht-content-muted">MFA is not enabled.</p>
+        <p class="text-sm text-ht-content-muted">{% if has_allowed_passkey %}A passkey protects your account. No authenticator app is set up.{% else %}MFA is not enabled.{% endif %}</p>
+        {% if offers.totp %}
         <a href="/ui/account/totp" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Enroll an authenticator app</a>
+        {% endif %}
       </div>
     </div>
     {% endif %}
@@ -138,21 +145,33 @@
         <svg class="h-4 w-4 text-ht-content-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
       </div>
       <div>
-        <p class="text-sm text-ht-content-muted">Review and revoke every device currently signed in.</p>
+        <p class="text-sm text-ht-content-muted">Review and revoke every device and app currently signed in.</p>
         <a href="/ui/account/sessions" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">View my sessions</a>
       </div>
     </div>
+  </div>
+
+  {# ── Connected apps and linked accounts card ── #}
+  <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
+    <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Connections</h2>
+    <p class="text-sm text-ht-content-muted">See which apps may use your account, and which external accounts you can sign in with.</p>
+    <p class="mt-1">
+      <a href="/ui/account/applications" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Connected apps</a>
+      <a href="/ui/account/linked-accounts" class="ml-4 text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Linked accounts</a>
+    </p>
   </div>
 
   {# ── Passkeys card ── #}
   <div id="passkey-manager" class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <div class="flex items-center justify-between mb-4">
       <h2 class="text-base font-semibold text-ht-content-primary">Passkeys</h2>
+      {% if offers.passkey %}
       <button id="passkey-register-btn" type="button"
               class="inline-flex items-center gap-1.5 rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider disabled:opacity-50">
         <svg id="passkey-register-spinner" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true" hidden><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>
         <span id="passkey-register-label">Register a passkey</span>
       </button>
+      {% endif %}
     </div>
 
     {# Step-up: asks only for a proof that this account can give. #}

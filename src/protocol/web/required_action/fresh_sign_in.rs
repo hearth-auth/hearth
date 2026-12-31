@@ -6,7 +6,7 @@ use crate::core::{RealmId, SessionId, Timestamp, UserId};
 use crate::identity::{set_up_needs_new_sign_in, MfaProof, RequiredAction, SignInMethod, SignedIn};
 
 use super::super::authorize_gate::{send_app_back_to_sign_in, AuthorizeParams};
-use super::super::{handlers_common, WebState};
+use super::super::{handlers_common, reauthentication, WebState};
 
 fn needs_new_sign_in(
     state: &Arc<WebState>,
@@ -41,7 +41,8 @@ pub(super) async fn before_app(
         Ok(false) => None,
         Ok(true) => Some(match params.resume.as_deref() {
             Some(query) => {
-                super::super::reauthentication::sign_in_redirect(state, realm, query, now).await
+                let query = reauthentication::for_set_up(query);
+                reauthentication::sign_in_redirect(state, realm, &query, now).await
             }
             None => {
                 send_app_back_to_sign_in(

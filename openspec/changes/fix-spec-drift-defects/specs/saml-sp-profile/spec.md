@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: SAML failures map to stable wire codes
-Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityError::Saml` at the layer boundary. Each variant SHALL map to this wire error code:
+Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityError::Saml` at the layer boundary. A browser SHALL go to the realm's login page (see `provider-sign-in`). A caller that does not accept `text/html` SHALL get a JSON error, and each variant SHALL map to this wire error code:
 
 | Condition | Variant | Wire code |
 |---|---|---|
@@ -23,5 +23,5 @@ Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityErr
 - **THEN** the error code is `HEARTH_SAML_ENTITY_NOT_FOUND`
 
 #### Scenario: Regression — the ACS answers without a SAML error code
-- **WHEN** the ACS rejects a response whose assertion ID was already consumed
+- **WHEN** the ACS rejects a response whose assertion ID was already consumed, from a caller that does not accept `text/html`
 - **THEN** the error response carries the wire code `HEARTH_SAML_INVALID`, not only a plain-text `400` body

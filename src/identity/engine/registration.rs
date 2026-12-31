@@ -5,8 +5,8 @@ use crate::identity::magic_link;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     CreateUserRequest, InvitationAcceptor, NewMember, PasswordPolicy, Realm, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy, User,
-    UserStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy, SignInMethod,
+    User, UserStatus,
 };
 use crate::identity::CleartextPassword;
 use crate::identity::{keys, validation};
@@ -46,15 +46,15 @@ impl EmbeddedIdentityEngine {
             }
         }
 
-        if let Some(ip) = client_ip {
+        let per_hour = self.config.rate_limit.registrations_per_hour;
+        if let Some(ip) = client_ip.filter(|_| per_hour > 0) {
             let ip_key = crate::core::rate_limit_key_str(ip);
             let trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
-            if let Some(tracker) = trackers.get(&ip_key) {
-                if tracker.failed_count >= Self::REGISTRATION_IP_MAX_REQUESTS
-                    && now - tracker.last_failure_micros < Self::REGISTRATION_RATE_WINDOW_MICROS
-                {
-                    return Err(IdentityError::RateLimited);
-                }
+            let blocked = trackers.get(&ip_key).and_then(|tracker| {
+                tracker.blocked_for_micros(per_hour, Self::REGISTRATION_RATE_WINDOW_MICROS, now)
+            });
+            if blocked.is_some() {
+                return Err(IdentityError::RateLimited);
             }
         }
 
@@ -76,50 +76,70 @@ impl EmbeddedIdentityEngine {
         client_ip: Option<&str>,
     ) {
         let now = self.clock.now().as_micros();
-        self.count_registration_attempt(realm_id, email, client_ip, |tracker, max| {
-            tracker.count_failure(max, Self::REGISTRATION_RATE_WINDOW_MICROS, now);
+        self.count_registration_attempt(realm_id, email, |tracker| {
+            tracker.count_failure(
+                Self::REGISTRATION_EMAIL_MAX_REQUESTS,
+                Self::REGISTRATION_RATE_WINDOW_MICROS,
+                now,
+            );
         });
+        if let Some(ip) = client_ip {
+            self.registration_ip_rate_trackers
+                .lock_unpoisoned()
+                .entry(crate::core::rate_limit_key_str(ip))
+                .or_default()
+                .record(
+                    self.config.rate_limit.registrations_per_hour,
+                    Self::REGISTRATION_RATE_WINDOW_MICROS,
+                    now,
+                );
+        }
+    }
+
+    pub(super) fn give_back_registration_attempt(&self, realm_id: &RealmId, email: &str) {
+        let now = self.clock.now().as_micros();
+        self.count_registration_attempt(realm_id, email, |tracker| {
+            tracker.failed_count = tracker.failed_count.saturating_sub(1);
+            tracker.last_failure_micros = now - Self::REGISTRATION_RATE_WINDOW_MICROS;
+        });
+    }
+
+    fn give_back_registration_from(&self, client_ip: Option<&str>) {
+        let Some(ip) = client_ip else { return };
+        let mut trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
+        if let Some(tracker) = trackers.get_mut(&crate::core::rate_limit_key_str(ip)) {
+            tracker.0.pop();
+        }
     }
 
     fn count_registration_attempt(
         &self,
         realm_id: &RealmId,
         email: &str,
-        client_ip: Option<&str>,
-        change: impl Fn(&mut AttemptTracker, u32),
+        change: impl FnOnce(&mut AttemptTracker),
     ) {
         let now = self.clock.now().as_micros();
 
         let email_key = Self::registration_email_tracker_key(realm_id, email);
-        let new_count = {
+        let counted = {
             let mut trackers = self.registration_email_rate_trackers.lock_unpoisoned();
             let tracker = trackers.entry(email_key).or_insert(AttemptTracker {
                 failed_count: 0,
                 last_failure_micros: now,
             });
-            change(tracker, Self::REGISTRATION_EMAIL_MAX_REQUESTS);
-            tracker.failed_count
+            change(tracker);
+            tracker.clone()
         };
         let wal_key = keys::encode_registration_email_rl_tracker(email);
         let blob = RateTrackerBlob {
-            failed_count: u64::from(new_count),
-            last_failure_micros: now,
+            failed_count: u64::from(counted.failed_count),
+            last_failure_micros: counted.last_failure_micros,
             recent_micros: Vec::new(),
         };
         if let Ok(bytes) = serde_json::to_vec(&blob) {
             if let Err(e) = self.storage.put_node_local(realm_id, &wal_key, &bytes) {
                 tracing::warn!(error = %e, "failed to persist rate-limit tracker");
             }
-        }
-
-        if let Some(ip) = client_ip {
-            let ip_key = crate::core::rate_limit_key_str(ip);
-            let mut trackers = self.registration_ip_rate_trackers.lock_unpoisoned();
-            let tracker = trackers.entry(ip_key).or_insert(AttemptTracker {
-                failed_count: 0,
-                last_failure_micros: now,
-            });
-            change(tracker, Self::REGISTRATION_IP_MAX_REQUESTS);
         }
     }
 
@@ -214,11 +234,15 @@ impl EmbeddedIdentityEngine {
 
         let give_place_back = |e: &IdentityError| {
             if matches!(e, IdentityError::KdfOverloaded { .. }) {
-                self.count_registration_attempt(realm_id, &email, client_ip, |tracker, _| {
-                    tracker.failed_count = tracker.failed_count.saturating_sub(1);
-                });
+                self.give_back_registration_attempt(realm_id, &email);
+                self.give_back_registration_from(client_ip);
             }
         };
+
+        let password = realm
+            .config()
+            .allows_auth_method("password")
+            .then_some(&request.password);
 
         if let (RegistrationPolicy::InviteOnly, Some(token)) = (&policy, &request.invitation_token)
         {
@@ -226,7 +250,7 @@ impl EmbeddedIdentityEngine {
                 display_name: profile.display_name.clone(),
                 first_name: profile.first_name.clone(),
                 last_name: profile.last_name.clone(),
-                password: CleartextPassword::new(request.password.as_bytes().to_vec()),
+                password: password.map(|p| CleartextPassword::new(p.as_bytes().to_vec())),
             };
             let membership = self
                 .redeem_invitation(realm_id, token, &InvitationAcceptor::NewMember(member))
@@ -238,14 +262,16 @@ impl EmbeddedIdentityEngine {
             });
         }
 
-        self.refuse_breached_password(realm_id, &request.password, "registration", &email)
-            .inspect_err(give_place_back)?;
+        if let Some(password) = password {
+            self.refuse_breached_password(realm_id, password, "registration", &email)
+                .inspect_err(give_place_back)?;
+        }
 
         let created = self.create_user_record(
             realm_id,
             &profile,
             &NewUser {
-                password: Some(&request.password),
+                password,
                 ..NewUser::with_status(UserStatus::PendingVerification)
             },
             None,
@@ -256,13 +282,15 @@ impl EmbeddedIdentityEngine {
             }
             created => created?,
         };
-        self.record_audit(
-            realm_id,
-            None,
-            AuditAction::CredentialSet,
-            "credential",
-            &user.id().as_uuid().to_string(),
-        )?;
+        if password.is_some() {
+            self.record_audit(
+                realm_id,
+                None,
+                AuditAction::CredentialSet,
+                "credential",
+                &user.id().as_uuid().to_string(),
+            )?;
+        }
 
         let new_user_id = user.id().clone();
         self.record_audit(
@@ -290,10 +318,15 @@ impl EmbeddedIdentityEngine {
         email: &str,
     ) -> Result<RegisterUserResponse, IdentityError> {
         let (token, mail) = match self.get_user_by_email(realm_id, email)? {
-            Some(user) if user.status() == UserStatus::PendingVerification => (
-                self.store_verification_token(realm_id, &user, None)?,
-                RegistrationMail::VerificationLink,
-            ),
+            Some(user)
+                if user.status() == UserStatus::PendingVerification
+                    || self.has_no_way_in(realm_id, &user)? =>
+            {
+                (
+                    self.store_verification_token(realm_id, &user, None)?,
+                    RegistrationMail::VerificationLink,
+                )
+            }
             owner => {
                 let made_up = magic_link::generate_magic_link_token()?;
                 let mail = match owner {
@@ -308,6 +341,15 @@ impl EmbeddedIdentityEngine {
             verification_token: Some(token),
             mail,
         })
+    }
+
+    fn has_no_way_in(&self, realm_id: &RealmId, user: &User) -> Result<bool, IdentityError> {
+        let factors = self.second_factors(realm_id, user.id())?;
+        Ok(user.status() == UserStatus::Active
+            && factors.lacks_the_way_in(SignInMethod::Inbox)
+            && self
+                .list_external_identities_for_user(realm_id, user.id())?
+                .is_empty())
     }
 
     fn validated_registration_profile(
@@ -335,11 +377,13 @@ impl EmbeddedIdentityEngine {
             last_name,
             ..Default::default()
         };
-        Self::check_first_password(
-            realm.config().password_policy.as_ref(),
-            (&profile.display_name, &profile.email),
-            &request.password,
-        )?;
+        if realm.config().allows_auth_method("password") {
+            Self::check_first_password(
+                realm.config().password_policy.as_ref(),
+                (&profile.display_name, &profile.email),
+                &request.password,
+            )?;
+        }
         Ok(profile)
     }
 

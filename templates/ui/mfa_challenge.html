@@ -46,7 +46,7 @@
 
   {% if closed %}
   <div class="text-center">
-    <a href="/ui/login"
+    <a href="{{ login_url }}"
        class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
       Back to sign in
     </a>
@@ -103,6 +103,14 @@
         {% if recovery %}Use an authenticator code instead{% else %}Use a recovery code instead{% endif %}
       </a>
     </div>
+    {% if passkey_instead %}
+    <div class="text-center">
+      <a href="/ui/mfa-passkey-challenge"
+         class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+        Use a passkey instead
+      </a>
+    </div>
+    {% endif %}
   </form>
   {% endif %}
 </div>

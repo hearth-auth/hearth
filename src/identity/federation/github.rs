@@ -173,6 +173,7 @@ impl IdpConnector for GithubConnector {
             idp_id: self.config.id.clone(),
             issuer: self.config.issuer.clone(),
             session_until: None,
+            authenticated_at: None,
             external_sub: user.external_sub(),
             email,
             email_verified,
@@ -289,6 +290,7 @@ mod tests {
             return_to: "/".to_string(),
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
+            fresh: None,
         }
     }
 

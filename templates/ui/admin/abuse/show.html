@@ -16,42 +16,15 @@
 {# ── Counter cards ────────────────────────────────────────────────────────── #}
 <div class="mb-8 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
 
+  {% for c in counters %}
   <div class="rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-    <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Login failures</p>
-    <p class="mt-2 font-display text-3xl font-semibold text-ht-content-primary">{{ counters.login_failures }}</p>
-  </div>
-
-  <div class="rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-    <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Accounts locked</p>
+    <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">{{ c.label }}</p>
     <p class="mt-2 font-display text-3xl font-semibold
-      {% if counters.accounts_locked > 0 %}text-danger-fg{% else %}text-ht-content-primary{% endif %}">
-      {{ counters.accounts_locked }}
+      {% if c.count > 0 && !c.alert_class.is_empty() %}{{ c.alert_class }}{% else %}text-ht-content-primary{% endif %}">
+      {% if c.capped %}<span class="text-sm">more than</span> {% endif %}{{ c.count }}
     </p>
   </div>
-
-  <div class="rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-    <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Rate limit hits</p>
-    <p class="mt-2 font-display text-3xl font-semibold
-      {% if counters.rate_limit_hits > 0 %}text-warning-fg{% else %}text-ht-content-primary{% endif %}">
-      {{ counters.rate_limit_hits }}
-    </p>
-  </div>
-
-  <div class="rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-    <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Compromised pwds</p>
-    <p class="mt-2 font-display text-3xl font-semibold
-      {% if counters.compromised_rejections > 0 %}text-warning-fg{% else %}text-ht-content-primary{% endif %}">
-      {{ counters.compromised_rejections }}
-    </p>
-  </div>
-
-  <div class="rounded-md bg-ht-surface-elevated p-4 ring-1 ring-divider-subtle">
-    <p class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Abuse detections</p>
-    <p class="mt-2 font-display text-3xl font-semibold
-      {% if counters.abuse_detections > 0 %}text-danger-fg{% else %}text-ht-content-primary{% endif %}">
-      {{ counters.abuse_detections }}
-    </p>
-  </div>
+  {% endfor %}
 
 </div>
 
@@ -90,6 +63,11 @@
           </tbody>
         </table>
       </div>
+      {% if addresses_capped %}
+      <p class="mt-2 text-xs text-ht-content-muted">
+        Of each kind of event, the first {{ count_limit }} of this window are counted here.
+      </p>
+      {% endif %}
     {% endif %}
   </div>
 
@@ -150,7 +128,7 @@
         </table>
       </div>
       <p class="mt-2 text-xs text-ht-content-muted">
-        Showing the 50 most recent events. Full history is available in the
+        The newest events, at most 50. Full history is available in the
         <a href="/ui/admin/realms/{{ realm_name }}/audit" class="underline hover:text-ht-content-secondary">audit log</a>.
       </p>
     {% endif %}

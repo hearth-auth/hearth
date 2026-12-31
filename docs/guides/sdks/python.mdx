@@ -526,6 +526,9 @@ while True:
 client.request_magic_link("user@example.com")
 # Returns None whether or not the email is registered (enumeration resistance)
 # Raises HearthError on HTTP 429
+
+# The sign-in ends in your application instead of on the account page:
+client.request_magic_link("user@example.com", return_to=authorization_url)
 ```
 
 ## Admin client
@@ -542,9 +545,49 @@ with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
     admin.remove_member_role(org.id, user_id, "billing-admin")
 ```
 
+Give a user a role, for the whole realm or (with `org_id`) in one organization:
+
+```python
+from hearth import AdminClient, AssignUserRoleRequest
+
+with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
+    made = admin.assign_user_role(user_id, AssignUserRoleRequest(role_id=role_id))
+    assignments = admin.list_user_roles(user_id)  # direct ones, not through a group
+    admin.unassign_role(made.id)
+```
+
+Only a role that was made with `scope_kind="organization"` or `"any"` (in `CreateRoleRequest`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 `list_organizations`, `get_organization`, `update_organization` and
 `delete_organization` complete the set; users, applications, roles, groups and
-realms keep their methods. Organization membership itself has no REST route.
+realms keep their methods.
+
+Members and invitations of an organization:
+
+```python
+from hearth import (
+    AddMemberRequest,
+    AdminClient,
+    CreateInvitationRequest,
+    UpdateMemberRequest,
+)
+
+with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
+    # At once, without an email. The role is owner, admin or member.
+    admin.add_member(org_id, AddMemberRequest(user_id=user_id, role="member"))
+    admin.update_member(org_id, user_id, UpdateMemberRequest(role="admin"))
+    members = admin.list_members(org_id, limit=50).items
+    admin.remove_member(org_id, user_id)  # 409 for the last owner
+
+    # Hearth sends the link by email and never returns it
+    invitation = admin.create_invitation(
+        org_id, CreateInvitationRequest(email="bob@example.com", role="member")
+    )
+    admin.revoke_invitation(org_id, invitation.id)
+```
+
+`list_invitations` lists the invitations.
 
 `AdminClient` is a thin layer over the client in `hearth.generated.admin`,
 generated from `docs/api/openapi.json` by `openapi-python-client`

@@ -2187,13 +2187,15 @@ async fn a_sign_in_whose_access_ended_starts_and_finishes_no_required_action() {
     )
     .await;
 
-    for (step, response) in [
-        ("session", after_the_session),
-        ("start", started),
-        ("browser", finished),
-        ("app", finished_for_an_app),
+    let realm = rig.identity.get_realm(&rig.realm_id).expect("lookup");
+    let its_login = format!("/ui/realms/{}/login", realm.expect("realm").name());
+    for (step, response, login) in [
+        ("session", after_the_session, "/ui/login"),
+        ("start", started, &its_login),
+        ("browser", finished, &its_login),
+        ("app", finished_for_an_app, &its_login),
     ] {
-        assert_eq!(location_of(&response), "/ui/login", "{step}");
+        assert_eq!(location_of(&response), login, "{step}");
     }
     assert_eq!(open_sessions(&rig), 0);
 }

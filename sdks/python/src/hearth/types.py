@@ -293,7 +293,7 @@ class Role(BaseModel):
     permissions: list[str] = []
     #: Names of the roles this role inherits from.
     parent_roles: list[str] = []
-    #: ``realm`` or ``org``.
+    #: ``realm``, ``organization`` or ``any``.
     scope_kind: str | None = None
     status: str | None = None
     #: Declared in ``hearth.yaml`` (read-only through the API).
@@ -311,6 +311,9 @@ class CreateRoleRequest(BaseModel):
     description: str | None = None
     permissions: list[str] | None = None
     parent_roles: list[str] | None = None
+    #: Where the role can be assigned: ``realm`` (the default), ``organization``
+    #: or ``any``.
+    scope_kind: str | None = None
 
 
 class UpdateRoleRequest(BaseModel):
@@ -320,6 +323,46 @@ class UpdateRoleRequest(BaseModel):
     description: str | None = None
     permissions: list[str] | None = None
     parent_roles: list[str] | None = None
+    #: ``realm``, ``organization`` or ``any``.
+    scope_kind: str | None = None
+
+
+class RoleSubject(BaseModel):
+    """Who holds a role: a user or a group."""
+
+    #: ``user`` or ``group``.
+    type: str
+    id: str
+
+
+class RoleScope(BaseModel):
+    """Where a role holds: the whole realm or one organization."""
+
+    #: ``realm`` or ``org``.
+    type: str
+    #: Set when ``type`` is ``org``.
+    org_id: str | None = None
+
+
+class RoleAssignment(BaseModel):
+    """One role that a user or a group holds."""
+
+    id: str
+    realm_id: str
+    subject: RoleSubject
+    role_id: str
+    scope: RoleScope
+    #: Microseconds since the Unix epoch.
+    assigned_at: int
+    assigned_by: str | None = None
+
+
+class AssignUserRoleRequest(BaseModel):
+    """Request body for POST /admin/users/{id}/roles."""
+
+    role_id: str
+    #: Without it, the role holds in the whole realm.
+    org_id: str | None = None
 
 
 class Group(BaseModel):
@@ -399,9 +442,54 @@ class UpdateOrganizationRequest(BaseModel):
     attributes: dict[str, str] | None = None
 
 
-# OrgMember and AddOrgMemberRequest were removed with the org-membership
-# methods: Hearth serves no `/admin/orgs` route (audit 2026-08-28 §25.19).
-# Organizations are administered at `/admin/organizations` (Organization).
+class OrganizationMember(BaseModel):
+    """A member of an organization."""
+
+    user_id: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+    #: Microseconds since the Unix epoch.
+    joined_at: int
+
+
+class AddMemberRequest(BaseModel):
+    """Request body for POST /admin/organizations/{id}/members."""
+
+    user_id: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+
+
+class UpdateMemberRequest(BaseModel):
+    """Request body for PATCH /admin/organizations/{id}/members/{user_id}."""
+
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+
+
+class OrganizationInvitation(BaseModel):
+    """An invitation to an organization."""
+
+    id: str
+    email: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+    #: ``pending``, ``accepted``, ``revoked`` or ``expired``.
+    status: str
+    #: Microseconds since the Unix epoch.
+    created_at: int
+    #: Microseconds since the Unix epoch.
+    expires_at: int
+    #: Whether the email went out; only in the answer that made the invitation.
+    email_sent: bool | None = None
+
+
+class CreateInvitationRequest(BaseModel):
+    """Request body for POST /admin/organizations/{id}/invitations."""
+
+    email: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
 
 
 class Jwk(BaseModel):

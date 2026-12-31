@@ -98,12 +98,13 @@ impl SamlSpService {
             },
         )?;
 
-        let identity = assertion_to_external_identity(
+        let mut identity = assertion_to_external_identity(
             idp.idp_id.clone(),
             &assertion,
             &idp.attribute_map,
             idp.trust_asserted_email,
         )?;
+        identity.authenticated_at = identity.authenticated_at.map(|at| at.min(now));
         let session_index = assertion.session_index.clone();
         Ok((identity, session_index, assertion))
     }
@@ -155,6 +156,7 @@ fn assertion_to_external_identity(
         idp_id,
         issuer: a.issuer.clone(),
         session_until: a.session_until,
+        authenticated_at: a.authenticated_at,
         external_sub,
         email,
         email_verified: trust_asserted_email,
@@ -200,6 +202,7 @@ mod tests {
             in_response_to: None,
             session_index: None,
             session_until: None,
+            authenticated_at: None,
             destination: None,
             bearer_confirmations: Vec::new(),
         };
@@ -225,6 +228,7 @@ mod tests {
             in_response_to: None,
             session_index: None,
             session_until: None,
+            authenticated_at: None,
             destination: None,
             bearer_confirmations: Vec::new(),
         };
@@ -265,6 +269,7 @@ mod tests {
             in_response_to: None,
             session_index: None,
             session_until: None,
+            authenticated_at: None,
             destination: None,
             bearer_confirmations: Vec::new(),
         };

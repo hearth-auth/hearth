@@ -11,7 +11,7 @@ use serde::Deserialize;
 use crate::core::FormSecret;
 use crate::identity::email::{LinkEmail, OutboundCheck};
 use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
-use crate::identity::{Realm, RegistrationMail};
+use crate::identity::{Realm, RegistrationMail, RegistrationPolicy};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::auth::sanitize_return_to;
@@ -26,8 +26,9 @@ use super::realm_resolution::{resolve_pre_auth_realm, PreAuthRealm};
 #[derive(Template)]
 #[template(path = "ui/register.html")]
 struct RegisterTemplate {
-    disabled: bool,
+    disabled: Option<&'static str>,
     invite_only: bool,
+    asks_for_password: bool,
     email_prefill: String,
     error: Option<String>,
     form_action: String,
@@ -45,30 +46,27 @@ struct RegisterTemplate {
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
     captcha_widget_html: String,
-    federation_buttons: Vec<super::login::FederationButton>,
+    federation_buttons: Vec<super::login_page::FederationButton>,
     or_continue_with_label: &'static str,
     sign_in_with_label: &'static str,
 }
 
 impl RegisterTemplate {
     fn new(
-        disabled: bool,
-        invite_only: bool,
+        state: &WebState,
+        realm: &Realm,
+        action_prefix: &str,
         email_prefill: String,
         error: Option<String>,
-        form_action: String,
-        login_url: String,
-        product_name: String,
-        logo_url: String,
-        captcha_widget_html: String,
     ) -> Self {
         Self {
-            disabled,
-            invite_only,
+            disabled: registration_closed(realm),
+            invite_only: is_invite_only(realm),
+            asks_for_password: realm.config().allows_auth_method("password"),
             email_prefill,
             error,
-            form_action,
-            login_url,
+            form_action: format!("{action_prefix}/register"),
+            login_url: format!("{action_prefix}/login"),
             reload_url: None,
             chrome: false,
             active: "",
@@ -77,11 +75,11 @@ impl RegisterTemplate {
             flash: None,
             csrf: None,
             narrow: true,
-            product_name,
-            logo_url,
-            realm_theme_url: None,
-            inline_theme_css: None,
-            captcha_widget_html,
+            product_name: state.product_name.clone(),
+            logo_url: state.logo_url.clone(),
+            realm_theme_url: state.realm_theme_url_for(realm.id()),
+            inline_theme_css: state.inline_theme_css(),
+            captcha_widget_html: state.captcha_provider.widget_html().to_string(),
             federation_buttons: Vec::new(),
             or_continue_with_label: "or continue with",
             sign_in_with_label: "Continue with",
@@ -134,7 +132,9 @@ pub struct RegisterForm {
     pub first_name: String,
     #[serde(default)]
     pub last_name: String,
+    #[serde(default)]
     pub password: FormSecret,
+    #[serde(default)]
     pub password_confirm: FormSecret,
     #[serde(default)]
     pub invitation_token: Option<FormSecret>,
@@ -163,16 +163,30 @@ impl std::fmt::Debug for RegisterForm {
     }
 }
 
-fn registration_policy_flags(realm: &Realm) -> (bool, bool) {
-    match realm.config().registration_policy.clone() {
-        None | Some(crate::identity::RegistrationPolicy::Disabled) => (true, false),
-        Some(crate::identity::RegistrationPolicy::InviteOnly) => (false, true),
-        Some(_) => (false, false),
+fn is_invite_only(realm: &Realm) -> bool {
+    realm.config().registration_policy == Some(RegistrationPolicy::InviteOnly)
+}
+
+fn registration_closed(realm: &Realm) -> Option<&'static str> {
+    match realm.config().registration_policy {
+        None | Some(RegistrationPolicy::Disabled) => Some(
+            "Self-service registration is not enabled for this realm. Contact an administrator \
+             to request an account.",
+        ),
+        Some(_) if realm.config().requires_a_user_attribute() => Some(ATTRIBUTE_NEEDED),
+        Some(_)
+            if !["password", "magic_link", "passkey"]
+                .iter()
+                .any(|method| realm.config().allows_auth_method(method)) =>
+        {
+            Some("Accounts here come from an outside provider. Sign in with the provider.")
+        }
+        Some(_) => None,
     }
 }
 
 pub(super) fn registration_enabled(realm: &Realm) -> bool {
-    !registration_policy_flags(realm).0
+    registration_closed(realm).is_none()
 }
 
 #[derive(Deserialize)]
@@ -210,32 +224,21 @@ async fn register_form_impl(
         }) => (realm, action_prefix),
         Err(resp) => return resp,
     };
-    let (disabled, invite_only) = registration_policy_flags(&realm);
-    let form_action = format!("{action_prefix}/register");
-    let login_url = format!("{action_prefix}/login");
-    let mut tmpl = RegisterTemplate::new(
-        disabled,
-        invite_only,
-        String::new(),
-        None,
-        form_action,
-        login_url,
-        state.product_name.clone(),
-        state.logo_url.clone(),
-        state.captcha_provider.widget_html().to_string(),
-    );
-    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
-    tmpl.inline_theme_css = state.inline_theme_css();
+    let mut tmpl = RegisterTemplate::new(&state, &realm, &action_prefix, String::new(), None);
     let return_to = query.return_to.as_deref().and_then(sanitize_return_to);
     let return_to = return_to.as_deref();
     if let Some(return_to) = return_to {
         let kept: String = form_urlencoded::byte_serialize(return_to.as_bytes()).collect();
         tmpl.login_url = format!("{}?return_to={kept}", tmpl.login_url);
     }
-    if !disabled && !invite_only {
-        tmpl.federation_buttons =
-            super::login::federation_buttons_for(&state, realm.id(), &action_prefix, return_to)
-                .await;
+    if tmpl.disabled.is_none() && !tmpl.invite_only {
+        tmpl.federation_buttons = super::login_page::federation_buttons_for(
+            &state,
+            realm.id(),
+            &action_prefix,
+            return_to,
+        )
+        .await;
     }
 
     let secure = state.is_secure_request(headers);
@@ -335,15 +338,6 @@ async fn register_pre_gate(
         }) => (realm, action_prefix),
         Err(resp) => return Err(resp),
     };
-    let product_name = state.product_name.clone();
-    let logo_url = state.logo_url.clone();
-    let realm_theme = state.realm_theme_url_for(realm.id());
-    let inline_css = state.inline_theme_css();
-    let (disabled, invite_only) = registration_policy_flags(&realm);
-    let form_action = format!("{action_prefix}/register");
-    let login_url = format!("{action_prefix}/login");
-    let captcha_widget_html = state.captcha_provider.widget_html().to_string();
-
     let csrf_ok = match super::auth::csrf_cookie_value_from_headers(headers) {
         Some(cookie_val) => super::auth::csrf_token_eq(cookie_val, &form.csrf),
         None => state.dev_mode,
@@ -351,24 +345,15 @@ async fn register_pre_gate(
     if !csrf_ok {
         let secure = state.is_secure_request(headers);
         let (csrf_value, csrf_cookie) = super::auth::fresh_csrf_cookie(secure);
-        let mut tmpl = RegisterTemplate::new(
-            disabled,
-            invite_only,
-            form.email.clone(),
-            Some("Your session has expired. Please reload the page and try again.".to_string()),
-            form_action.clone(),
-            login_url.clone(),
-            product_name.clone(),
-            logo_url.clone(),
-            captcha_widget_html.clone(),
-        );
+        let expired = "Your session has expired. Please reload the page and try again.";
+        let (email, error) = (form.email.clone(), Some(expired.to_string()));
+        let mut tmpl = RegisterTemplate::new(state, &realm, &action_prefix, email, error);
+        let form_action = &tmpl.form_action;
         tmpl.reload_url = Some(match link_token::return_query(headers) {
             Some(return_to) => format!("{form_action}?{return_to}"),
-            None => form_action,
+            None => form_action.clone(),
         });
         tmpl.csrf = Some(csrf_value);
-        tmpl.realm_theme_url.clone_from(&realm_theme);
-        tmpl.inline_theme_css.clone_from(&inline_css);
         let mut resp = render_status(&tmpl, StatusCode::UNPROCESSABLE_ENTITY);
         super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
         append_cookie(&mut resp, &csrf_cookie);
@@ -376,20 +361,10 @@ async fn register_pre_gate(
     }
 
     if !captcha_ok {
-        let mut tmpl = RegisterTemplate::new(
-            disabled,
-            invite_only,
-            form.email.clone(),
-            Some("CAPTCHA verification failed. Please try again.".to_string()),
-            form_action,
-            login_url,
-            product_name,
-            logo_url,
-            captcha_widget_html,
-        );
+        let failed = "CAPTCHA verification failed. Please try again.";
+        let (email, error) = (form.email.clone(), Some(failed.to_string()));
+        let mut tmpl = RegisterTemplate::new(state, &realm, &action_prefix, email, error);
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(headers).map(str::to_string);
-        tmpl.realm_theme_url.clone_from(&realm_theme);
-        tmpl.inline_theme_css.clone_from(&inline_css);
         let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
         super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
         return Err(resp);
@@ -468,52 +443,32 @@ async fn register_submit_impl(
         realm,
         action_prefix,
     } = prepared;
-    let product_name = state.product_name.clone();
-    let logo_url = state.logo_url.clone();
-    let realm_theme = state.realm_theme_url_for(realm.id());
-    let inline_css = state.inline_theme_css();
-    let (disabled, invite_only) = registration_policy_flags(&realm);
-    let form_action = format!("{action_prefix}/register");
-    let login_url = format!("{action_prefix}/login");
     let sent_url = format!("{action_prefix}/register/sent");
-    let captcha_widget_html = state.captcha_provider.widget_html().to_string();
 
-    let render_err_with_reload = |msg: String, email: String, reload_url: Option<String>| {
-        let mut tmpl = RegisterTemplate::new(
-            disabled,
-            invite_only,
-            email,
-            Some(msg),
-            form_action.clone(),
-            login_url.clone(),
-            product_name.clone(),
-            logo_url.clone(),
-            captcha_widget_html.clone(),
-        );
-        tmpl.reload_url = reload_url;
+    let render_err = |msg: String, email: String| {
+        let mut tmpl = RegisterTemplate::new(&state, &realm, &action_prefix, email, Some(msg));
         tmpl.csrf = super::auth::csrf_cookie_value_from_headers(&headers).map(str::to_string);
-        tmpl.realm_theme_url.clone_from(&realm_theme);
-        tmpl.inline_theme_css.clone_from(&inline_css);
         let mut resp = render_status(&tmpl, StatusCode::BAD_REQUEST);
         super::security::allow_captcha_origins(&mut resp, state.captcha_provider.csp_origins());
         resp
     };
-    let render_err = |msg: String, email: String| render_err_with_reload(msg, email, None);
 
-    if disabled {
+    if !registration_enabled(&realm) {
         return render_err(
             "Registration is not enabled for this realm.".to_string(),
             form.email,
         );
     }
-    if *form.password != *form.password_confirm {
-        return render_err("Passwords do not match.".to_string(), form.email);
-    }
-    if form.password.len() < MIN_BROWSER_PASSWORD_LENGTH {
-        return render_err(
-            format!("Password must be at least {MIN_BROWSER_PASSWORD_LENGTH} characters."),
-            form.email,
-        );
+    if realm.config().allows_auth_method("password") {
+        if *form.password != *form.password_confirm {
+            return render_err("Passwords do not match.".to_string(), form.email);
+        }
+        if form.password.len() < MIN_BROWSER_PASSWORD_LENGTH {
+            return render_err(
+                format!("Password must be at least {MIN_BROWSER_PASSWORD_LENGTH} characters."),
+                form.email,
+            );
+        }
     }
 
     let request = crate::identity::RegisterUserRequest {
@@ -533,7 +488,8 @@ async fn register_submit_impl(
     let response = match state.identity.register_user(realm.id(), request).await {
         Ok(r) => r,
         Err(IdentityError::KdfOverloaded { retry_after }) => {
-            return kdf_shed_html_response(&state, retry_after, Some(form_action.clone()));
+            let form_action = format!("{action_prefix}/register");
+            return kdf_shed_html_response(&state, retry_after, Some(form_action));
         }
         Err(e) => {
             log_unexpected_register_error(&e);
@@ -542,6 +498,18 @@ async fn register_submit_impl(
     };
 
     let Some(verification_token) = response.verification_token else {
+        if realm.config().first_sign_in_is_by_mail() {
+            return super::magic_link::first_sign_in(
+                &state,
+                &headers,
+                peer_addr,
+                &realm,
+                &action_prefix,
+                &response.user_id,
+                None,
+            )
+            .await;
+        }
         return Redirect::to(&format!("{action_prefix}/login")).into_response();
     };
     send_registration_mail(
@@ -610,6 +578,11 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
     token: &str,
     link_path: &str,
 ) {
+    let not_sent = {
+        let (identity, realm_id) = (state.identity.clone(), realm.id().clone());
+        let (runtime, address) = (tokio::runtime::Handle::current(), recipient.clone());
+        move || runtime.block_on(identity.verification_mail_not_sent(&realm_id, &address))
+    };
     let Some(email_service) = state.email.clone() else {
         tracing::warn!(
             "verification email: no email transport configured; verification cannot be delivered"
@@ -620,7 +593,7 @@ pub(in crate::protocol::web) fn send_verification_email_off_path(
     let verify_url = format!("{base}{link_path}?token={token}");
     let stored = realm.config().email_templates.get("verification").cloned();
     let (check, email) = realm_mail(state, realm, recipient, verify_url, stored);
-    email_service.send_verification_off_request_path(check, email);
+    email_service.send_verification_off_request_path(check, email, not_sent);
 }
 
 fn realm_mail(
@@ -679,15 +652,20 @@ pub async fn register_sent_scoped(
 }
 
 async fn register_sent_impl(state: Arc<WebState>, path_realm: Option<String>) -> Response {
-    let action_prefix = match resolve_pre_auth_realm(&state, path_realm, false).await {
-        Ok(PreAuthRealm { action_prefix, .. }) => action_prefix,
+    let (realm, action_prefix) = match resolve_pre_auth_realm(&state, path_realm, false).await {
+        Ok(PreAuthRealm {
+            realm,
+            action_prefix,
+        }) => (realm, action_prefix),
         Err(resp) => return resp,
     };
-    let tmpl = RegisterSentTemplate::new(
+    let mut tmpl = RegisterSentTemplate::new(
         format!("{action_prefix}/login"),
         state.product_name.clone(),
         state.logo_url.clone(),
     );
+    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+    tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
 }
 

@@ -8,7 +8,7 @@ use crate::identity::credentials::CleartextPassword;
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::magic_link::{
-    self, MagicLinkResponse, MagicLinkSignIn, NewestMagicLink, StoredMagicLink,
+    MagicLinkPurpose, MagicLinkResponse, MagicLinkSignIn, StoredMagicLink,
 };
 use crate::identity::prelude::*;
 use crate::identity::types::{
@@ -118,10 +118,11 @@ impl EmbeddedIdentityEngine {
 }
 
 impl AccountFlowEngine for EmbeddedIdentityEngine {
-    fn request_magic_link(
+    fn request_magic_link_to(
         &self,
         realm_id: &RealmId,
         email: &str,
+        return_to: Option<&str>,
     ) -> Result<MagicLinkResponse, IdentityError> {
         self.require_active_realm(realm_id)?;
         self.check_allowed_auth_method(realm_id, "magic_link")?;
@@ -131,56 +132,17 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         self.check_magic_link_rate_limit(realm_id, &normalized)?;
 
         let user = self.get_user_by_email(realm_id, &normalized)?;
-        let (access_generation, link_mark) = match &user {
-            Some(user) => (
-                self.access_generation(realm_id, user.id())?,
-                self.link_mark(realm_id, user.id())?,
-            ),
-            None => (uuid::Uuid::nil(), None),
-        };
-        let user_id = user.map(|user| user.id().as_uuid().to_string());
-
-        let token = magic_link::generate_magic_link_token()?;
-
-        let token_hash = Self::sha256_hex(token.as_str().as_bytes());
-
-        let now = self.clock.now().as_micros();
-        let expires_at_micros = now.saturating_add(self.magic_link_expiry_micros(realm_id)?);
-        let stored = StoredMagicLink {
-            email: normalized.clone(),
-            user_id,
-            created_at_micros: now,
-            expires_at_micros: Some(expires_at_micros),
-            used: false,
-            access_generation,
-            link_mark,
-        };
-        let stored_bytes =
-            serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
-                reason: e.to_string(),
-            })?;
-        let key = keys::encode_magic_link_token(&token_hash);
-        let newest = serde_json::to_vec(&NewestMagicLink {
-            token_hash,
-            expires_at_micros,
-        })
-        .map_err(|e| IdentityError::Serialization {
-            reason: e.to_string(),
-        })?;
-        self.storage
-            .write_batch(
-                realm_id,
-                &[
-                    (key, stored_bytes),
-                    (keys::encode_newest_magic_link(&normalized), newest),
-                ],
-                &[],
-            )
-            .map_err(Self::storage_err)?;
+        let token = self.issue_magic_link(
+            realm_id,
+            &normalized,
+            user.as_ref().map(User::id),
+            MagicLinkPurpose::SignIn,
+            return_to,
+        )?;
 
         self.record_magic_link_request(realm_id, &normalized);
 
-        Ok(MagicLinkResponse::new(token.as_str().to_string()))
+        Ok(MagicLinkResponse::new(token))
     }
 
     fn redeem_magic_link(
@@ -282,6 +244,10 @@ impl AccountFlowEngine for EmbeddedIdentityEngine {
         self.record_registration_attempt(realm_id, &counted, None);
         self.store_verification_token(realm_id, &user, None)
             .map(Some)
+    }
+
+    fn verification_mail_not_sent(&self, realm_id: &RealmId, email: &str) {
+        self.give_back_registration_attempt(realm_id, &format!("verify|{email}"));
     }
 
     fn issue_provider_verification_token(
@@ -595,11 +561,14 @@ impl EmbeddedIdentityEngine {
             })?
             .map(UserId::new);
 
-        if stored.used || self.magic_link_is_overtaken(realm_id, &stored.email, &token_hash)? {
+        if stored.used
+            || !self.realm_admits_magic_link(realm_id, stored.purpose)?
+            || self.magic_link_is_overtaken(realm_id, &stored.email, &token_hash)?
+        {
             return Err(IdentityError::MagicLinkTokenInvalid);
         }
 
-        let expiry_micros = self.magic_link_expiry_micros(realm_id)?;
+        let expiry_micros = self.magic_link_expiry_micros(realm_id, stored.purpose)?;
         let now = self.clock.now().as_micros();
         if now - stored.created_at_micros > expiry_micros {
             self.storage
@@ -635,6 +604,7 @@ impl EmbeddedIdentityEngine {
             Ok(MagicLinkSignIn {
                 user_id: user_id.clone(),
                 access_generation: self.sign_in_through_magic_link(realm_id, user_id, &stored)?,
+                return_to: stored.return_to,
             })
         } else {
             self.require_jit_registration_allowed(realm_id, &stored.email)?;
@@ -652,6 +622,7 @@ impl EmbeddedIdentityEngine {
             Ok(MagicLinkSignIn {
                 access_generation: self.access_generation(realm_id, user.id())?,
                 user_id: user.id().clone(),
+                return_to: stored.return_to,
             })
         }
     }

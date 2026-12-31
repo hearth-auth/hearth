@@ -122,6 +122,7 @@ fn make_state_bag() -> hearth::identity::federation::StateBag {
         return_to: String::new(),
         expires_at: Timestamp::from_micros(9_999_999_999_999_999),
         apple_user_json: None,
+        fresh: None,
     }
 }
 

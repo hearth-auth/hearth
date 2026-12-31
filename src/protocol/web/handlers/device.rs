@@ -388,7 +388,7 @@ async fn confirm_device(
         Ok(consent) => consent,
         Err(e) => return device_lookup_failed(&e),
     };
-    render(&DeviceApproveTemplate {
+    let mut resp = render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
         user_email: Some(session.user_email.clone()),
@@ -408,7 +408,9 @@ async fn confirm_device(
             },
             consent,
         )),
-    })
+    });
+    super::super::security::allow_image(&mut resp, client.client_logo_url());
+    resp
 }
 
 async fn deny_device(

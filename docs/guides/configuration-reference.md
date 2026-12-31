@@ -501,7 +501,7 @@ Global UI and email branding. Controls the product name, logo, and visual theme 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `product_name` | string | `"Hearth"` | Shown in logo alt text, page titles, and email subjects. |
-| `logo_url` | string | built-in Hearth SVG | Logo image URL. Can be a remote URL (used directly in `<img>`) or a local file path (read at startup, served at `/ui/static/custom-logo`). Supported formats: SVG, PNG, JPEG. A local SVG inlined into emails is sanitized first: `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `on*` attributes and non-`#` `href`s are removed, and an SVG that cannot be parsed renders as no logo. |
+| `logo_url` | string | built-in Hearth SVG | Logo image URL. Can be a remote `http(s)` URL (used directly in `<img>`; the page policy admits the origin of this URL for images, nothing wider) or a local file path (read at startup, served at `/ui/static/custom-logo`). Supported formats: SVG, PNG, JPEG. A local SVG inlined into emails is sanitized first: `<script>`, `<foreignObject>`, `<iframe>`, `<object>`, `<embed>`, `on*` attributes and non-`#` `href`s are removed, and an SVG that cannot be parsed renders as no logo. |
 | `theme` | string | `"ember"` | Named UI theme. See [Themes](#themes) below. |
 | `custom_css` | string | — | Path to a CSS file appended after the named theme. Use this to override `--ht-*` CSS variables without forking a theme. Read once at startup. **Validated:** must be a regular file whose name ends in `.css`, at most 256 KiB, valid UTF-8, and recognisable as CSS (a declaration block, no control characters, no markup). Its bytes are served to unauthenticated clients at `GET /ui/static/theme.css`, so a file that fails any of these is refused at startup rather than published. **Sanitized:** a file that passes is then served without its `@import` rules and without any declaration containing `expression(`, `javascript:`, `behavior:`, `-moz-binding`, `url(data:`, `url(javascript:`, `-ms-filter` or `progid:`; everything else, including `:root` blocks and `--ht-*` properties, is served unchanged. |
 
@@ -539,7 +539,7 @@ Outbound email delivery for verification emails, password resets, magic links, a
 | `mailgun` | object | — | Mailgun API settings. Required when `transport: mailgun`. |
 | `mailtrap` | object | — | Mailtrap API settings. Required when `transport: mailtrap`. |
 | `branding` | object | — | Global email branding defaults (accent color, support email, footer text). |
-| `templates_dir` | string | — | Directory containing custom Tera email templates that override compiled defaults. |
+| `templates_dir` | string | — | Directory with your own mail templates ([Tera](https://keats.github.io/tera/docs/)). See [Your own mail templates](#your-own-mail-templates). |
 
 #### `email.smtp`
 
@@ -601,6 +601,38 @@ email:
     support_email: "support@example.com"
 ```
 
+#### Your own mail templates
+
+Put your files into the directory that `email.templates_dir` names. Each mail has two files, one
+with the ending `.html` and one with `.txt`. Give both or neither: a mail without files here keeps
+the text of Hearth. Text that a realm sets under [`email.templates`](#realmsnameemail) comes before these files.
+
+| Files | Mail | Variables of this mail |
+|-------|------|------------------------|
+| `verification.html`, `verification.txt` | Address check after a registration | `verification_url` |
+| `setup.html`, `setup.txt` | Set-up link for the first administrator | `setup_url` |
+| `magic_link.html`, `magic_link.txt` | Sign-in link | `magic_link_url`, `expires_in` |
+| `password_reset.html`, `password_reset.txt` | Password reset | `reset_url`, `expires_in` |
+| `welcome.html`, `welcome.txt` | New account: set the first password | `set_password_url`, `user_email`, `signs_in` |
+| `invitation.html`, `invitation.txt` | Invitation to an organization | `accept_url`, `org_name`, `inviter_email` |
+| `test.html`, `test.txt` | Test mail from the admin console | none |
+
+`expires_in` is the lifetime of the link in words, such as `30 minutes`.
+
+`signs_in` is `yes` in a realm without passwords, where `set_password_url` signs the person in, and
+empty elsewhere. Use it as `{% if signs_in %}` ... `{% else %}` ... `{% endif %}`.
+
+Every mail also has these variables:
+
+- Always set: `product_name`, `accent_color`.
+- Set only when you configured them: `logo_url`, `logo_svg_inline`, `support_email`,
+  `custom_footer_text`. Put each one inside `{% if support_email %}` ... `{% endif %}`.
+
+Another `.html` or `.txt` file in the directory can be used with `{% include %}` or
+`{% extends %}`. Hearth reads the files once, at startup. It then renders each mail as a check, and
+does not start if a file has a syntax error or an unknown variable, or if one of the two files is
+missing. The error names the file and the reason. `hearth config validate` makes the same check.
+
 > **Email OTP key.** Email OTP codes are HMAC'd under a key derived (domain-separated) from
 > the server's random cookie secret, so the key is always secret and no dedicated variable is
 > needed. The server makes the cookie secret at its first start and stores it, sealed with the
@@ -659,6 +691,8 @@ Global authentication defaults. These apply to all realms unless overridden per-
 | `session_ttl` | duration | `"24h"` | Default session lifetime. Each token refresh extends the session by this time. A lower value also applies to existing sessions at their next use. |
 | `session_idle_timeout_secs` | integer | `null` (off) | Seconds a session may go unused. A token refresh and opening a page while signed in count as use; page use is recorded at most once a minute, so a browser session can end up to a minute early. A session not used for this long is rejected (`401`), and the background sweep revokes it with a `session_evicted` audit event (`reason: idle_timeout`). A lower value, or a timeout that is switched on, also applies to existing sessions at their next use. Removing the timeout does not release existing sessions. Per-realm `realms.<name>.session_idle_timeout_secs` overrides. |
 | `session_absolute_timeout_secs` | integer | `null` (off) | Seconds after the user's sign-in at which a session is rejected however often it is used (`reason: absolute_timeout`). The session of an app counts from the sign-in in the browser that opened it. A lower value also applies to existing sessions; a higher one does not. Per-realm `realms.<name>.session_absolute_timeout_secs` overrides. |
+| `session_max_concurrent` | integer | `null` (no limit) | How many sessions a user may hold at the same time. Per-realm `realms.<name>.session_max_concurrent` overrides. |
+| `session_over_limit_policy` | string | `"reject_new"` | What happens at `session_max_concurrent`: `"reject_new"` refuses the new sign-in, `"evict_oldest"` ends the oldest session of the user. Any other value stops startup. Per-realm `realms.<name>.session_over_limit_policy` overrides. |
 | `password_memory_cost` | integer | `19456` | Argon2id memory parameter in KiB. Floored at the OWASP minimum — see below. |
 | `password_time_cost` | integer | `2` | Argon2id time parameter (iterations). Floored at the OWASP minimum — see below. |
 | `mfa_required` | bool | `true` when unset | Whether MFA is required for all users. MFA is required by default; set `false` to opt out. Per-realm `auth.mfa_required` overrides. When a realm's MFA is off, startup logs one `WARN` that names every such realm. Only a passkey (WebAuthn, user-verified), a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. |
@@ -668,7 +702,7 @@ Global authentication defaults. These apply to all realms unless overridden per-
 | `passkey_prompt_interval_days` | integer | `7` | Used only with `passkey_prompt: "interval"`: days without the page after a user chose "Not now". `0` is refused at startup. Per-realm `realms.<name>.auth.passkey_prompt_interval_days` overrides. |
 | `webauthn_required` | bool | — | Global default for "every user must hold a passkey". When `true`, a user with no registered passkey is intercepted by the `ENROLL_MFA` required action, which registers one during login (user verification required; see the required-actions guide), **and** every session must be opened by a WebAuthn assertion that proved user verification — a TOTP code, a recovery code or an OTP is refused with `mfa_required` even when the account holds a passkey. The effective `mfa_methods` of each realm, when set, must include `webauthn`; otherwise startup stops with a validation error. Per-realm `realms.<name>.auth.webauthn_required` overrides. |
 | `webauthn_resident_key` | string | — | Global default `residentKey` preference for registration ceremonies: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. Per-realm `realms.<name>.auth.webauthn_resident_key` overrides. |
-| `webauthn_user_verification` | string | — | Global default `userVerification` preference: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. `"required"` is what makes a passkey a genuine second factor, and it is **enforced server-side**: an assertion whose authenticator-data UV bit is clear is rejected at completion regardless of what the challenge advertised (`realm_requires_user_verification`, `src/identity/engine/passkeys.rs`). Per-realm `realms.<name>.auth.webauthn_user_verification` overrides. See the note below on which challenge endpoints echo the preference. |
+| `webauthn_user_verification` | string | — | Global default `userVerification` preference: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup. `"required"` is what makes a passkey a genuine second factor, and it is **enforced server-side**: an assertion whose authenticator-data UV bit is clear is rejected at completion regardless of what the challenge advertised (`realm_requires_user_verification`, `src/identity/engine/passkeys.rs`). Per-realm `realms.<name>.auth.webauthn_user_verification` overrides. Every challenge endpoint sends the preference, see below. |
 
 ```yaml
 auth:
@@ -680,21 +714,15 @@ auth:
 
 #### `webauthn_user_verification` — where the preference is echoed
 
-Enforcement and advertisement are two different things, and at `333c74e6` they do not
-agree on every endpoint. Enforcement is unconditional; advertisement is not:
+The server checks user verification at the end of every ceremony. The browser also gets the
+preference at its start, so that it asks for the PIN or the fingerprint at once:
 
 | Endpoint | Echoes the configured preference? |
 |---|---|
 | Passkey login challenge — `passkey_login_begin{,_scoped,_admin}` (`src/protocol/web/handlers/passkey_login.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/register-begin` (`src/protocol/web/account.rs`) | Yes — reads the realm config |
 | `POST /ui/account/passkeys/step-up-begin` (`src/protocol/web/account.rs`) | `"required"`: a passkey that confirms a change of sign-in methods must verify the user. `"preferred"` in the first 5 minutes after a password sign-in, if `mfa_methods` no longer offers passkeys: the password and the key together are the proof |
-| `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | **No — hard-codes `"preferred"`** |
-
-On the hard-coded endpoint a realm set to `"required"` still refuses an unverified
-assertion, so this is not an authentication bypass — but the browser is told UV is optional
-and the ceremony then fails at completion rather than prompting for the gesture up front.
-Tracked as a defect in [`reports/documentation-truth-sweep-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/documentation-truth-sweep-2026-09-21.md); documented here
-rather than papered over.
+| `POST /webauthn/auth/begin` (`src/protocol/http/mfa.rs`) | Yes — reads the realm config |
 
 #### Argon2id cost floor
 
@@ -808,6 +836,12 @@ each pepper version and says when the `previous_*` fields can be removed. If you
 earlier, the users that the report counts for the previous pepper can no longer sign in and need a
 password reset. The command trusts the file you give it: use the one that the server runs with.
 
+If a user signs in and the server has no pepper of the version that the stored password needs, the
+sign-in fails and Hearth writes one error to the log that names `security.password.pepper` and the
+version. Such an attempt does not count as a wrong password, so it locks no account. Put the missing
+pepper back and restart. Hearth cannot see a wrong key under a right version number: each password
+then counts as wrong.
+
 The report counts the earlier passwords of a password history (`history_depth`) apart. A sign-in does
 not change them, so a user who never sets a new password keeps them with the old pepper. If you
 remove the `previous_*` fields then, sign-in still works, but these users can take one of those
@@ -900,7 +934,7 @@ Generate a key pair with `hearth backup keygen`; sign archives with `hearth back
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `verify_key` | string | — | Base64url-encoded Ed25519 public key (32 bytes, URL-safe no-padding). When set, every restore must carry a matching `detached_signature_b64` in its manifest or it is rejected. **When unset, restore is refused outside dev mode** (the CLI accepts `--allow-unsigned`). `hearth backup restore` reads it from `--config`, or takes `--verify-key`. A value that does not decode to exactly 32 bytes is a startup error — a key that cannot verify is refused rather than silently ignored. |
-| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user per hour. Set to `0` to disable per-export rate limiting. |
+| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user per hour, on the admin API and in the console together. Set to `0` to disable per-export rate limiting. |
 
 ```yaml
 security:
@@ -946,6 +980,7 @@ Global per-IP and per-account rate-limit thresholds. These are the server-wide d
 | `login_per_account.max_failures` | integer | `5` | Maximum consecutive failures for a single account before it is locked out. |
 | `login_per_account.lockout_seconds` | integer | `300` | Duration (seconds) of the account lockout after `max_failures` is reached. |
 | `admin_per_minute` | integer | `100` | Maximum admin-API requests per minute per admin user. Requests beyond the cap receive `429 Too Many Requests`. Set to `0` to disable the limiter entirely. |
+| `registration_per_hour` | integer | `10` | Maximum registrations per hour from one source address (IPv6 per /64), over all realms. Each form that Hearth takes counts, also one for an address that has an account. Any hour holds at most this many. Behind a proxy, set `server.trusted_proxies`, or everybody shares one count. The count is kept in memory on each node. Set to `0` to disable the limit. The limit of 3 registrations per hour for one mail address stays. |
 | `token_per_minute` | integer | `200` | Maximum OAuth token, pushed-authorization (`/as/par`), introspection, revocation and device-authorization requests per minute and realm. A request that a confidential client completes counts against that client, from whatever address it comes. Every other request (a public client, a wrong secret, an unknown `client_id`, a failed grant) counts against its source address (IPv6 per /64), so nobody can use up the limit of a client by naming it. Behind a proxy, set `server.trusted_proxies` before you upgrade: without it every request comes from the address of the proxy, and a stranger who sends `token_per_minute` junk requests in a minute makes Hearth answer every app of the realm with `429`. `/as/par` (and its realm twin) has its **own** budget of this size, so a login's push and its code exchange each draw on a separate bucket; the other endpoints share one. Set to `0` to disable the limiter entirely. |
 
 ```yaml
@@ -959,6 +994,7 @@ security:
       lockout_seconds: 300
     admin_per_minute: 100
     token_per_minute: 200
+    registration_per_hour: 10
 ```
 
 ##### Disabling request-rate limiters for load tests
@@ -1278,6 +1314,8 @@ Each realm entry supports:
 | `session_ttl` | duration | inherits `auth.session_ttl` | Per-realm session lifetime override. |
 | `session_idle_timeout_secs` | integer | inherits `auth.session_idle_timeout_secs` | Per-realm session idle timeout in seconds. |
 | `session_absolute_timeout_secs` | integer | inherits `auth.session_absolute_timeout_secs` | Per-realm session absolute timeout in seconds. |
+| `session_max_concurrent` | integer | inherits `auth.session_max_concurrent` | Per-realm limit of sessions per user. |
+| `session_over_limit_policy` | string | inherits `auth.session_over_limit_policy` | Per-realm `"reject_new"` or `"evict_oldest"`. |
 | `password_memory_cost` | integer | inherits `auth.password_memory_cost` | Per-realm Argon2id memory cost. Subject to the [Argon2id cost floor](#argon2id-cost-floor). |
 | `password_time_cost` | integer | inherits `auth.password_time_cost` | Per-realm Argon2id time cost. Subject to the [Argon2id cost floor](#argon2id-cost-floor). |
 | `email` | object | — | Per-realm email branding overrides. |
@@ -1300,7 +1338,7 @@ Each template holds `subject`, `html_body` and `text_body`. A part that you leav
 | Kind | Placeholders | A body must contain |
 |------|--------------|---------------------|
 | `verification` | `{{verification_url}}` | `{{verification_url}}` |
-| `password_reset` | `{{reset_url}}` | `{{reset_url}}` |
+| `password_reset` | `{{reset_url}}`, `{{expires_in}}` (the lifetime of the link, such as `30 minutes`) | `{{reset_url}}` |
 | `welcome` | `{{user_email}}`, `{{set_password_url}}` | `{{set_password_url}}` |
 | `invitation` | `{{accept_url}}`, `{{org_name}}`, `{{inviter_email}}` | `{{accept_url}}` |
 
@@ -1407,7 +1445,7 @@ realms:
 | `theme` | string | Named theme override for this realm's UI sessions. |
 | `custom_css` | string | Path to a CSS file for this realm's UI sessions. Same validation as `branding.custom_css`; served at `GET /ui/static/realm-theme/{realm_id}`. |
 | `product_name` | string | Product name on this realm's sign-in page. |
-| `primary_color` | string | Color of buttons and links on this realm's pages, `#RGB` or `#RRGGBB`. It replaces the accent colors of `theme`. Text on buttons stays dark, so choose a light or medium color. For mail, set `email.branding.accent_color`. |
+| `primary_color` | string | Color of buttons and links on this realm's pages, `#RGB` or `#RRGGBB`. It replaces the accent colors of `theme`. Text on buttons is dark or white, whichever has the higher contrast with this color. For mail, set `email.branding.accent_color`. |
 | `logo_file` | string | Path to this realm's logo for its pages: `.svg`, `.png` or `.jpg`, at most 1 MiB. Served at `GET /ui/static/realm-logo/{realm_id}`. A file that cannot be read stops startup. Mail keeps the logo of `branding.logo_url`. |
 
 These settings are read at startup. Restart Hearth after you change them.
@@ -1425,7 +1463,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
 | `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. See [Requirements that nobody can meet](#requirements-that-nobody-can-meet). |
-| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`, `"federation"` (every provider of the realm, SAML included). This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. A realm with providers must have `"federation"` in its list, or the configuration is refused. Absent = all methods allowed. |
+| `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`, `"federation"` (every provider of the realm, SAML included). This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. A realm with providers must have `"federation"` in its list, or the configuration is refused. Absent = all methods allowed. The sign-in page shows exactly the allowed methods, and links that were mailed for a method stop working when it is switched off. |
 | `passkey_prompt` | string | inherits `auth.passkey_prompt` | When the realm's hosted sign-in offers a passkey: `"every_login"`, `"interval"` or `"off"`. See [Passkey prompt after a sign-in](#passkey-prompt-after-a-sign-in). |
 | `passkey_prompt_interval_days` | integer | inherits `auth.passkey_prompt_interval_days` | Used only with `passkey_prompt: "interval"`: days without the page after a user chose "Not now". `0` is refused at startup. |
 | `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`; otherwise startup stops with a validation error), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
@@ -1502,7 +1540,10 @@ warning per realm at startup with the names of these organizations and applicati
 | `require_uppercase` | bool | — | Require at least one uppercase letter. |
 | `require_number` | bool | — | Require at least one digit. |
 | `require_special` | bool | — | Require at least one special character. |
-| `max_age_days` | integer | never | A password older than this must be changed at the next sign-in. At most `36500` (100 years). Leave the key out if passwords never expire. |
+| `not_username` | bool | `false` | Refuse a password that holds the display name of the user. Upper and lower case count as the same. |
+| `not_email` | bool | `false` | Refuse a password that holds the email address of the user or the part before the `@`. Upper and lower case count as the same. |
+| `history_depth` | integer | `0` | Refuse the current password and this many passwords before it. `0` allows a password again at once. |
+| `max_age_days` | integer | never | A password older than this must be changed at the next sign-in. The new password must differ from the current one, also without `history_depth`. At most `36500` (100 years). Leave the key out if passwords never expire. |
 | `breach_check` | bool | `true` | Refuse a new password that is in the Have I Been Pwned list. Only the first 5 characters of the password's SHA-1 hash leave the server. If the service does not answer, the password is accepted and Hearth writes a `breach_check_unavailable` audit event. Set `false` on a server without internet access. |
 
 #### `realms.<name>.auth.token`
@@ -1530,7 +1571,7 @@ WebAuthn attestation policy for the realm (A-13). When absent, any authenticator
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `allow_none` | bool | `true` | Whether attestation format `"none"` is accepted. When `false`, platform and cross-platform authenticators that omit attestation are rejected at registration. Most consumer authenticators (Touch ID, Face ID, Android) send `"none"` — only set `false` in environments where authenticator provenance is a hard requirement. |
+| `allow_none` | bool | `true` | Whether attestation format `"none"` is accepted. When `false`, Hearth asks the browser for an attestation (`"direct"`), and a registration without one is refused with `403`. Hearth then takes the formats `packed` (signed by the passkey itself or with the certificate of the maker) and `fido-u2f`. In practice these are hardware security keys. Synced passkeys (iCloud Keychain, Google Password Manager and other password managers) send `"none"`, and Windows Hello sends `tpm`: neither can be registered. The setting does **not** prove who made the authenticator, see [Attestation limitations](./security-hardening.md#attestation-limitations). |
 | `aaguid_allowlist` | list of strings | `[]` | Allowlist of authenticator AAGUID values in lowercase UUID format (e.g. `"aaguid-value-here"`). When non-empty, only authenticators whose AAGUID matches an entry in this list may register. An empty list (the default) accepts any AAGUID. |
 | `require_prf` | bool | `false` | Require the `prf` WebAuthn extension. Reject authenticators that do not support PRF. Support is read from the authenticator data (`prf`, or `hmac-secret: true`, its CTAP2 form). Checked independently of `require_large_blob`. |
 | `require_large_blob` | bool | `false` | Require the `largeBlob` WebAuthn extension. Reject authenticators that do not support large blob storage. Support is read from the client's `largeBlob.supported` extension output, sent as `client_extension_results` with the registration. Checked independently of `require_prf`. |
@@ -1540,7 +1581,7 @@ realms:
   enterprise:
     auth:
       webauthn_attestation:
-        allow_none: false          # require attestation
+        allow_none: false          # security keys only, see above
         aaguid_allowlist:
           - "08987058-cadc-4b81-b6e1-30de50dcbe96"  # YubiKey 5 series
 ```
@@ -1553,6 +1594,10 @@ Controls who may self-register a user account via the public sign-up UI. When th
 |-------|------|---------|-------------|
 | `mode` | string | `"disabled"` | Self-registration policy: `"disabled"` (no public signup), `"open"` (anyone may register), `"invite_only"` (requires a valid organization invitation), or `"domain_restricted"` (email must match an entry in `allowed_domains`). |
 | `allowed_domains` | list of strings | — | Required when `mode: "domain_restricted"`. Only email addresses whose domain suffix matches an entry in this list may self-register. Ignored for other modes. |
+
+In a realm whose `allowed_auth_methods` has no `password`, the registration page asks for no password
+and Hearth stores none. After the address check, the user signs in with a mail link if `magic_link` is
+allowed. If only `passkey` is allowed, the user sets up a passkey right after the address check.
 
 ```yaml
 realms:
@@ -1622,7 +1667,7 @@ Declarative OAuth 2.0 client definitions. Keyed by a **slug** (used to derive a 
 | `token_exchange_clients` | list | `[]` | Clients that may exchange an access token of this application (token exchange, RFC 8693): the key of another application of the realm, or a `client_id`. An agent is listed by its agent ID. The application itself may always exchange its own tokens. |
 | `consent_spans_orgs` | bool | `false` | Whether one approval counts in every organization of the user. With `false`, the user approves once per organization. |
 | `slug` | string | the key | Short name of the application in the console and the API. It does not change the `client_id`. |
-| `client_logo_url` | string | — | Logo on the consent screen. |
+| `client_logo_url` | string | — | Logo on the consent screen. The page policy admits the origin of an `https://` address for this page. |
 | `jwks` | mapping or string | — | The client's public JWK Set (RFC 7517), inline: a YAML mapping `{keys: [...]}` or the same object as a JSON string. Its keys verify the client's `private_key_jwt` assertions and signed request objects (JAR). Public keys only. YAML is authoritative: removing the key removes the client's JWKS on the next reconcile — unless that would leave the client with no credential at all (no secret, no JWKS), which would make it a public client: that change is refused with a warning, reported in the reconcile report, and the application is left unchanged. The REST admin API refuses runtime changes to `jwks`, `assertion_public_key` and `dpop_bound_access_tokens` of a YAML-declared application (`409`). |
 | `access_token_authorization` | string | `embedded` | How the client's tokens deliver RBAC data: `embedded`, `introspection` or `decision` (see [Token Authorization Modes](rbac.mdx#token-authorization-modes)). A client in `introspection` or `decision` mode is a declared resource server: it may introspect every user-session token for Hearth (`aud` `hearth`) of the realm that has no `azp`, such as the access tokens an SPA gets from the authorization-code flow. A token issued for a protected resource is visible to that resource's `introspection_client` (see `protected_resources`). Config load refuses any other value, including the admin API's upper-case spelling. YAML is authoritative: every reconcile applies the value, and an omitted key sets `embedded`. The REST admin API refuses a different mode for a YAML-declared application (`409`). |
 | `require_pkce` | bool | `true` | Whether every authorization request from this client must carry a PKCE `code_challenge` (S256). Set `false` only for a confidential client (`confidential: true` or `jwks`) that cannot send PKCE; for any other client, `false` fails `hearth config validate` and startup. A public client always needs PKCE. With `false`, a request that does carry `code_challenge` is still checked, and a token request that sends `code_verifier` for a code issued without `code_challenge` is refused (`invalid_grant`). YAML is authoritative: the value is re-applied on every reconcile, and the REST admin API refuses a runtime change of a YAML-declared application (`409`). |
@@ -2046,9 +2091,9 @@ Each list entry declares one attribute:
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
 | `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
-| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. |
+| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. A user attribute with `required: true` closes self-registration: no page asks for it, so the realm shows no "Create account" and a first sign-in with a mail link or a provider creates no account. Startup and `hearth config validate` warn when `auth.registration` is not `disabled`. Create these accounts through the admin console, the admin API or SCIM. |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
-| `enum_values` | list of strings | `[]` | Allowed values when `type: enum`. Ignored for other types. |
+| `enum_values` | list of strings | `[]` | Allowed values when `type: enum`; at least one, or `hearth config validate`, start and reload refuse the file. Ignored for other types. |
 
 ```yaml
 realms:
@@ -2269,6 +2314,8 @@ Every field's default value at a glance.
 | `auth` | `session_ttl` | `"24h"` |
 | `auth` | `session_idle_timeout_secs` | `null` (no idle timeout) |
 | `auth` | `session_absolute_timeout_secs` | `null` (no absolute timeout) |
+| `auth` | `session_max_concurrent` | `null` (no limit) |
+| `auth` | `session_over_limit_policy` | `"reject_new"` |
 | `auth` | `mfa_required` | `true` (MFA required; set `false` to opt out) |
 | `auth` | `passkey_requires_mfa` | `false` |
 | `auth` | `password_memory_cost` | `19456` (19 MiB) |
@@ -2324,6 +2371,7 @@ Every field's default value at a glance.
 | `security.rate_limiting.login_per_account` | `lockout_seconds` | `300` |
 | `security.rate_limiting` | `admin_per_minute` | `100` |
 | `security.rate_limiting` | `token_per_minute` | `200` |
+| `security.rate_limiting` | `registration_per_hour` | `10` |
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |

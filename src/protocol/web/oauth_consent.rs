@@ -687,6 +687,7 @@ pub async fn consent_page(
         axum::http::header::CONTENT_SECURITY_POLICY,
         axum::http::HeaderValue::from_static("frame-ancestors 'none'"),
     );
+    super::security::allow_image(&mut resp, tmpl.client_logo_url.as_deref());
     resp
 }
 

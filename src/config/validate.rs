@@ -605,6 +605,47 @@ pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> 
     })
 }
 
+#[must_use]
+pub fn registration_warnings(config: &Config) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (name, realm) in config.realms.iter().flatten() {
+        let Ok(realm) = realm.to_realm_config(name, &config.auth, None) else {
+            continue;
+        };
+        let allowed = |list: &Option<Vec<String>>, name: &str| {
+            list.as_ref()
+                .is_none_or(|all| all.iter().any(|m| m == name))
+        };
+        let ways = &realm.allowed_auth_methods;
+        if allowed(ways, "passkey")
+            && !allowed(ways, "password")
+            && !allowed(ways, "magic_link")
+            && !allowed(&realm.mfa_methods, "webauthn")
+        {
+            warnings.push(format!(
+                "realms.{name}.auth lets people sign in with a passkey only, and its `mfa_methods` \
+                 has no `webauthn`. So nobody can set up a passkey, and new people cannot join. Add \
+                 `webauthn`"
+            ));
+        }
+        let open = !matches!(
+            realm.registration_policy,
+            None | Some(crate::identity::RegistrationPolicy::Disabled)
+        );
+        if open && realm.requires_a_user_attribute() {
+            warnings.push(format!(
+                "realms.{name}.auth.registration lets people register, and \
+                 realms.{name}.attribute_definitions.users has a required attribute. The \
+                 registration page cannot ask for it, so the realm offers no registration, and a \
+                 first sign-in with a mail link or a provider creates no account. Remove \
+                 `required`, or set `registration` to `disabled` and create the accounts yourself"
+            ));
+        }
+    }
+    warnings.sort_unstable();
+    warnings
+}
+
 fn validate_argon2_costs_all(
     auth: &crate::config::AuthConfig,
     realms: Option<&HashMap<String, RealmYamlConfig>>,

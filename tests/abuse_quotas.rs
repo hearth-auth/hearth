@@ -228,6 +228,7 @@ async fn a_full_realm_refuses_every_way_to_create_a_user() {
         last_name: String::new(),
         picture_url: None,
         session_until: None,
+        authenticated_at: None,
     };
     let from_idp = identity.provision_federated_user(&realm, &person("idp"), &external, address);
     let accepted = identity.accept_invitation(&realm, &invitation, &common::new_member());

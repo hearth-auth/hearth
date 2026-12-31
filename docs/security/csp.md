@@ -29,6 +29,14 @@ been strict throughout all three generations.
 page submits an HTML form to Hearth's authenticated endpoints — combined with CSRF
 tokens on state-changing forms, this provides defense-in-depth.
 
+### `img-src` and remote logos
+
+A logo with an `http://` or `https://` address in `branding.logo_url` adds its origin to `img-src`,
+and nothing wider. The logo of a client (`client_logo_url`) adds its origin only on the pages that
+show it. These pages carry `Cross-Origin-Embedder-Policy: credentialless` instead of `require-corp`,
+because a logo host seldom sends the header that `require-corp` asks for. The browser then fetches the
+logo without cookies.
+
 ### `form-action` and the sign-in continue page
 
 Browsers check `form-action` against every URL of a navigation that a form

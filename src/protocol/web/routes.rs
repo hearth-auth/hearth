@@ -10,7 +10,7 @@ use super::{
     account, account_approvals, account_consents, account_linked, admin, confirm_link,
     consent_delegations, continue_page, federation, handlers, link_token, network_gate,
     oauth_consent, passkey_prompt, required_action, saml, second_factor, security,
-    serve_branded_404, serve_favicon, WebState,
+    serve_branded_404, serve_favicon, state, WebState,
 };
 
 type WebRouter = Router<Arc<WebState>>;
@@ -21,6 +21,9 @@ pub fn router(state: WebState) -> Router {
 
     let tls_enabled = shared.tls_enabled;
     let hsts_on_forwarded_proto = shared.trust_forwarded_proto;
+    let logo_url = shared.logo_url.clone();
+    let realm_of_the_page =
+        axum::middleware::from_fn_with_state(Arc::clone(&shared), state::with_realm_of_the_page);
     let web = Router::new()
         .route(
             "/ui/",
@@ -48,13 +51,15 @@ pub fn router(state: WebState) -> Router {
         .layer(axum::middleware::from_fn(
             crate::protocol::http::retry_after_on_503,
         ))
-        .layer(security::SecurityHeadersLayer::new(
-            security::SecurityConfig {
+        .layer(realm_of_the_page)
+        .layer(
+            security::SecurityHeadersLayer::new(security::SecurityConfig {
                 hsts_enabled: tls_enabled,
                 hsts_on_forwarded_proto,
                 coop_coep_enabled: true,
-            },
-        ))
+            })
+            .with_image(&logo_url),
+        )
 }
 
 fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
@@ -98,6 +103,10 @@ fn sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
             axum::routing::get(handlers::login_form)
                 .post(handlers::login_submit)
                 .route_layer(cont.clone()),
+        )
+        .route(
+            "/login/magic-link",
+            axum::routing::post(handlers::magic_link_request),
         )
         .route(
             "/login/passkey-begin",
@@ -194,6 +203,10 @@ fn realm_scoped_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
             axum::routing::get(handlers::login_form_scoped)
                 .post(handlers::login_submit_scoped)
                 .route_layer(cont.clone()),
+        )
+        .route(
+            "/realms/{realm}/login/magic-link",
+            axum::routing::post(handlers::magic_link_request_scoped),
         )
         .route(
             "/realms/{realm}/login/passkey-begin",
