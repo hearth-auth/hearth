@@ -1,0 +1,94 @@
+{% extends "ui/_layout.html" %}
+{% block title %}{{ product_name }} · Agents{% endblock %}
+{% block breadcrumb %}
+<nav class="flex items-center gap-2 text-sm" aria-label="Breadcrumb">
+  <a href="/ui/admin/realms" class="text-ht-content-muted hover:text-ht-content-primary">Realms</a>
+  <span class="text-ht-content-muted">›</span>
+  <a href="/ui/admin/realms/{{ realm_name }}" class="text-ht-content-secondary hover:text-ht-content-primary">{{ realm_name }}</a>
+  <span class="text-ht-content-muted">›</span>
+  <span class="font-medium text-ht-content-secondary" aria-current="page">Agents</span>
+</nav>
+{% endblock %}
+{% block body %}
+{% include "ui/admin/realms/_workspace_tabs.html" %}
+
+<div class="mb-6 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+  <div>
+    <h1 class="font-display text-2xl font-medium text-ht-content-primary">Agents</h1>
+    <p class="mt-1 text-sm text-ht-content-muted">Programs with a login of their own that act for the users of this realm.</p>
+  </div>
+  <a href="/ui/admin/realms/{{ realm_name }}/agents/new"
+     class="btn-ember inline-flex items-center gap-1.5 rounded px-4 py-2 text-sm font-semibold">
+    <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+    New agent
+  </a>
+</div>
+
+<div class="mb-4 flex border-b border-divider-subtle" role="tablist" aria-label="Filter by status">
+  <a href="?status="
+     role="tab"
+     aria-selected="{% if status_filter == "" %}true{% else %}false{% endif %}"
+     class="px-4 py-2 text-sm font-medium -mb-px {% if status_filter == "" %}border-b-2 border-ht-content-brand text-ht-content-primary{% else %}text-ht-content-muted hover:text-ht-content-secondary{% endif %}">
+    All
+  </a>
+  <a href="?status=active"
+     role="tab"
+     aria-selected="{% if status_filter == "active" %}true{% else %}false{% endif %}"
+     class="px-4 py-2 text-sm font-medium -mb-px {% if status_filter == "active" %}border-b-2 border-ht-content-brand text-ht-content-primary{% else %}text-ht-content-muted hover:text-ht-content-secondary{% endif %}">
+    Active
+  </a>
+  <a href="?status=suspended"
+     role="tab"
+     aria-selected="{% if status_filter == "suspended" %}true{% else %}false{% endif %}"
+     class="px-4 py-2 text-sm font-medium -mb-px {% if status_filter == "suspended" %}border-b-2 border-ht-content-brand text-ht-content-primary{% else %}text-ht-content-muted hover:text-ht-content-secondary{% endif %}">
+    Suspended
+  </a>
+  <a href="?status=revoked"
+     role="tab"
+     aria-selected="{% if status_filter == "revoked" %}true{% else %}false{% endif %}"
+     class="px-4 py-2 text-sm font-medium -mb-px {% if status_filter == "revoked" %}border-b-2 border-ht-content-brand text-ht-content-primary{% else %}text-ht-content-muted hover:text-ht-content-secondary{% endif %}">
+    Revoked
+  </a>
+</div>
+
+{% if agents.is_empty() %}
+  <div class="rounded-lg border border-divider-subtle bg-ht-surface-elevated px-6 py-12 text-center" data-testid="no-agents">
+    <h2 class="font-display text-lg font-medium text-ht-content-primary">No {{ status_filter }} agents{% if paged %} on this page{% endif %}</h2>
+    <p class="mx-auto mt-2 max-w-md text-sm text-ht-content-secondary">An agent gets a client ID and a secret, and asks for access in the name of a user.</p>
+  </div>
+{% else %}
+  <div class="overflow-hidden rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle">
+    <table class="w-full" data-testid="agents-table">
+      <thead>
+        <tr class="border-b border-divider bg-ht-surface-elevated">
+          <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Name</th>
+          <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted hidden sm:table-cell">Owner</th>
+          <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Status</th>
+          <th scope="col" class="px-4 py-3 text-left font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted hidden lg:table-cell">Created</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for agent in agents %}
+        <tr class="border-b border-divider-subtle hover-bg-divider">
+          <td class="px-4 py-3">
+            <a href="/ui/admin/realms/{{ realm_name }}/agents/{{ agent.id }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep"><bdi>{{ agent.name }}</bdi></a>
+          </td>
+          <td class="hidden px-4 py-3 text-sm text-ht-content-secondary sm:table-cell"><span class="break-all">{{ agent.owner }}</span></td>
+          <td class="px-4 py-3">
+            <span class="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium {{ agent.status_class }}">{{ agent.status }}</span>
+            {% if let Some(reason) = agent.not_served %}<span class="mt-1 block text-xs text-warning-fg">{{ reason }}</span>{% endif %}
+          </td>
+          <td class="hidden px-4 py-3 text-sm text-ht-content-secondary lg:table-cell"><time datetime="{{ agent.created_iso }}">{{ agent.created }}</time></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+{% endif %}
+{% if paged || next_cursor.is_some() %}
+<nav class="mt-4 flex items-center justify-between" aria-label="Page navigation">
+  <span>{% if paged %}<a href="?status={{ status_filter }}" class="text-sm font-medium text-ht-content-brand hover:underline">First page</a>{% endif %}</span>
+  {% if let Some(cursor) = next_cursor %}<a href="?status={{ status_filter }}&cursor={{ cursor }}" class="text-sm font-medium text-ht-content-brand hover:underline">Next page</a>{% endif %}
+</nav>
+{% endif %}
+{% endblock %}

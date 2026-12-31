@@ -867,6 +867,16 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         self.revoke_user_delegation_grant(realm_id, delegation_id, user_sub)
     }
 
+    fn revoke_delegations_of_actor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        actor: &ClientId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.revoke_actor_of_user(realm_id, user_id, actor)
+    }
+
     fn issue_aat(
         &self,
         realm_id: &RealmId,

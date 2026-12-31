@@ -1253,6 +1253,7 @@ pub(crate) fn actor_jti_scan_prefix() -> Vec<u8> {
 const DELEGATION_GRANT_PREFIX: &str = "dgrant:id:";
 const DELEGATION_GRANT_USER_PREFIX: &str = "dgrant:user:";
 const DELEGATION_GRANT_PARENT_PREFIX: &str = "dgrant:parent:";
+const REVOKED_ACTOR_PREFIX: &str = "dgrant:stopped:";
 
 pub(crate) fn encode_delegation_grant(delegation_id: &str) -> Vec<u8> {
     format!("{DELEGATION_GRANT_PREFIX}{delegation_id}").into_bytes()
@@ -1279,6 +1280,14 @@ pub(crate) fn delegation_grant_parent_prefix(parent_jti: &str) -> Vec<u8> {
 
 pub(crate) fn delegation_grant_parent_scan_prefix() -> Vec<u8> {
     DELEGATION_GRANT_PARENT_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn encode_revoked_actor(user_sub: &str, actor: &ClientId) -> Vec<u8> {
+    format!("{REVOKED_ACTOR_PREFIX}{user_sub}:{}", actor.as_uuid()).into_bytes()
+}
+
+pub(crate) fn revoked_actor_user_prefix(user_sub: &str) -> Vec<u8> {
+    format!("{REVOKED_ACTOR_PREFIX}{user_sub}:").into_bytes()
 }
 
 const APPROVAL_REQUEST_ID_PREFIX: &str = "appreq:id:";

@@ -489,6 +489,15 @@ impl EmbeddedIdentityEngine {
                 });
             }
         }
+        if let Some(actor) = parse_issued_client_id(actor_sub) {
+            if self.actor_was_revoked(realm_id, &actor, subject_claims)? {
+                self.revoke_delegation_tree(realm_id, grant, "self")?;
+                return Err(IdentityError::TokenExchangeRejected {
+                    reason: "the user revoked this delegation".to_string(),
+                    oauth_error: "invalid_grant",
+                });
+            }
+        }
         Ok(())
     }
 

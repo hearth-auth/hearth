@@ -226,6 +226,12 @@ keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers b
 than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
 when the agent was suspended after the approval.
 
+### Agents in the console
+
+**Realm → Agents** lists the agents of a realm with their owner and status. There an operator creates
+an agent, suspends, reactivates, revokes or deletes it, and makes a new client secret. The secret is
+shown once. A change of the name, the owner, the scopes or the keys goes through the API.
+
 ### The owner of an agent
 
 Hearth serves an agent only while its owner is active. While the owning user is disabled, or the
@@ -702,8 +708,10 @@ A service or an agent exchanges a user's access token (`subject_token`) for a de
   the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
   third-party application, the user must have agreed to the scopes for that target, or the answer is
   `invalid_grant`.
-- After the user revokes the delegation, the same caller cannot exchange the same subject token
-  again (`invalid_grant`).
+- After the user revokes the caller under **Account → Manage delegations**, the caller cannot act for
+  this user (`invalid_grant`) until the user signs in to the application again. A refresh is not a new
+  sign-in. `POST /ui/consent/delegations/{delegation_id}/revoke` ends one delegation only: after it, the
+  caller cannot exchange the same subject token again.
 
 ### Realm-scoped token endpoint
 

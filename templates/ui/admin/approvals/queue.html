@@ -86,12 +86,16 @@
             </div>
           </td>
           <td class="hidden px-4 py-3 sm:table-cell">
-            <span class="font-mono text-xs text-ht-content-secondary break-all">{{ row.agent_id }}</span>
+            {% if let Some(name) = row.agent_name %}
+              {% if let Some(href) = row.agent_href %}<a href="{{ href }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep"><bdi>{{ name }}</bdi></a>{% else %}<span class="text-sm text-ht-content-primary"><bdi>{{ name }}</bdi></span>{% endif %}
+            {% endif %}
+            <span class="block break-all font-mono text-xs text-ht-content-muted">{{ row.agent_id }}</span>
             {% if row.delegation_depth > 0 %}
               <span class="ml-1 rounded-sm bg-ht-surface-base px-1 py-0.5 font-mono text-[10px] text-ht-content-muted ring-1 ring-divider-subtle" title="Delegation chain depth">+{{ row.delegation_depth }}</span>
             {% endif %}
           </td>
           <td class="hidden px-4 py-3 lg:table-cell">
+            {% if let Some(email) = row.user_email %}<span class="block break-all text-sm text-ht-content-secondary">{{ email }}</span>{% endif %}
             <span class="break-all font-mono text-xs text-ht-content-muted">{% if let Some(user_id) = row.user_id %}{{ user_id }}{% endif %}</span>
           </td>
           <td class="px-4 py-3">

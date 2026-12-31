@@ -73,6 +73,29 @@ fn refusal(error: &IdentityError) -> Response {
     handlers_common::server_error()
 }
 
+pub(super) async fn waiting(state: &WebState, session: &UiSession) -> Option<String> {
+    let page = state
+        .identity
+        .list_approval_requests(
+            &session.realm_id,
+            Some(&session.user_id),
+            Some(ApprovalRequestStatus::Pending),
+            None,
+            PAGE,
+        )
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "cannot count the waiting approvals"))
+        .ok()?;
+    match page.items.len() {
+        0 => None,
+        1 => Some("1 request is waiting for you.".into()),
+        n if page.next_cursor.is_some() => {
+            Some(format!("More than {n} requests are waiting for you."))
+        }
+        n => Some(format!("{n} requests are waiting for you.")),
+    }
+}
+
 pub async fn approvals_index(
     State(state): State<Arc<WebState>>,
     session: UiSession,

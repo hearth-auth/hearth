@@ -7,6 +7,7 @@ pub mod common;
 pub mod connector;
 pub mod hooked_storage;
 pub mod hostenv;
+pub mod pages;
 pub mod poll;
 pub mod ports;
 pub mod server_output;

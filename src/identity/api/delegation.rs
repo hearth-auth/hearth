@@ -1,4 +1,4 @@
-use crate::core::{RealmId, ResourceServerId};
+use crate::core::{ClientId, RealmId, ResourceServerId, UserId};
 use crate::identity::{types, IdentityError};
 
 pub trait DelegationEngine: Send + Sync {
@@ -71,6 +71,13 @@ pub trait DelegationEngine: Send + Sync {
         realm_id: &RealmId,
         delegation_id: &str,
         user_sub: &str,
+    ) -> Result<(), IdentityError>;
+
+    fn revoke_delegations_of_actor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        actor: &ClientId,
     ) -> Result<(), IdentityError>;
 
     fn create_approval_request(

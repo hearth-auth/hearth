@@ -1276,6 +1276,11 @@ identity_facade! {
             delegation_id: &str,
             user_sub: &str,
         ) -> Result<(), IdentityError>;
+        fn revoke_delegations_of_actor(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            actor: &ClientId,
+        ) -> Result<(), IdentityError>;
         fn move_realm_users(
             source: &RealmId,
             destination: &RealmId,

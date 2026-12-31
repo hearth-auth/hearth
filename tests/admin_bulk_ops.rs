@@ -162,7 +162,9 @@ fn build_rig() -> Rig {
         None,
         Arc::clone(&clock),
     )
-    .with_dev_mode(true);
+    .with_dev_mode(true)
+    .with_agent_identity(true)
+    .with_agent_approval(true);
     let app = web::router(state);
 
     Rig {

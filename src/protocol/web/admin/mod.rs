@@ -32,6 +32,7 @@ pub(crate) use super::handlers_common;
 pub(crate) use super::templates;
 
 pub mod abuse;
+pub mod agents;
 pub mod api_tokens;
 pub mod approvals;
 mod audit_events;
@@ -57,6 +58,7 @@ pub mod users;
 pub mod webhooks;
 
 pub use abuse::*;
+pub use agents::*;
 pub use api_tokens::*;
 pub use approvals::*;
 use audit_events::{audit_role_event, record_change, remove_held_role, RoleNotRemoved};

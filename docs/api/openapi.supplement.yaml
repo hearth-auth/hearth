@@ -392,8 +392,8 @@ paths:
       summary: Read an agent's login
       description: >-
         `POST /v1/agents` creates the login with the agent. Its body also takes
-        `scopes` and `jwks`, and its answer carries `login`, with
-        `client_secret` unless the body has `jwks`.
+        `scopes`, `jwks` and `dpop_bound_access_tokens`, and its answer carries
+        `login`, with `client_secret` unless the body has `jwks`.
       operationId: getAgentLogin
       tags: [Agents]
       security:
@@ -412,7 +412,8 @@ paths:
         `scopes` lists what the agent may ask for on its own; an empty list
         means none. `token_exchange_clients` lists the clients that may exchange
         a delegated token of this agent. `jwks` switches the login to
-        `private_key_jwt` and ends its client secret.
+        `private_key_jwt` and ends its client secret. With
+        `dpop_bound_access_tokens` the agent gets a token only with a DPoP proof.
       operationId: updateAgentLogin
       tags: [Agents]
       security:
@@ -427,6 +428,7 @@ paths:
                 scopes: {type: array, items: {type: string}}
                 token_exchange_clients: {type: array, items: {type: string, format: uuid}}
                 jwks: {type: object}
+                dpop_bound_access_tokens: {type: boolean}
       responses:
         "200":
           description: The changed login

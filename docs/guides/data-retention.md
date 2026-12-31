@@ -35,6 +35,7 @@ The background cleanup runs every 5 minutes, in every realm and in the system re
 | Marks of a used code, link, proof, assertion or sign-in step | Until the used thing is refused as expired | — | Cleanup |
 | IDs of agent transactions (`txn_id`) | 24 hours after the transaction token expired. Until then, a second token for the same ID is refused; after that, the ID can be used again | — | Cleanup |
 | Delegation grants, revoked ones too | Until the delegated token and the token it was made from have expired | — | Cleanup |
+| The time when a user revoked an agent or application (one row for each pair) | Until the user is deleted | — | Deletion of the user |
 | **Requests and invitations** | | | |
 | Approval requests | 90 days after the decision, or after the expiry when nobody answered | — | Cleanup |
 | Invitations (with the invited address) | 90 days after the expiry (7 days after they were sent) | — | Cleanup |

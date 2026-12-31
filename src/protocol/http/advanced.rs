@@ -363,7 +363,7 @@ async fn create_cross_realm_policy(
     let identity = auth.identity(&state);
     match identity.create_cross_realm_policy(&realm_id, &body).await {
         Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 

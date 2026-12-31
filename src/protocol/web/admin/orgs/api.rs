@@ -119,7 +119,12 @@ pub async fn admin_api_nav_realms(
         }
         offset += n;
     }
-    axum::response::Json(serde_json::json!({ "realms": items })).into_response()
+    axum::response::Json(serde_json::json!({
+        "realms": items,
+        "agents": state.agent_identity_enabled,
+        "approvals": state.agent_approval_enabled,
+    }))
+    .into_response()
 }
 
 const RELOAD_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
