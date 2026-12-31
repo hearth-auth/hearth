@@ -90,7 +90,7 @@ pub(super) struct AddAdditionalRoleBody {
     role_name: String,
 }
 
-fn bad_request(message: &str) -> Response {
+pub(super) fn bad_request(message: &str) -> Response {
     (
         StatusCode::BAD_REQUEST,
         Json(serde_json::json!({"error": "invalid_request", "error_description": message})),
@@ -106,14 +106,14 @@ fn org_not_found() -> Response {
         .into_response()
 }
 
-fn parse_org_id(raw: &str) -> Result<OrganizationId, Response> {
+pub(super) fn parse_org_id(raw: &str) -> Result<OrganizationId, Response> {
     let stripped = raw.strip_prefix("org_").unwrap_or(raw);
     uuid::Uuid::parse_str(stripped)
         .map(OrganizationId::new)
         .map_err(|_| bad_request("invalid organization id"))
 }
 
-async fn require_org(
+pub(super) async fn require_org(
     state: &AppState,
     auth: &AdminAuth,
     org: &OrganizationId,
@@ -283,7 +283,7 @@ pub(super) async fn admin_delete_organization(
     }
 }
 
-async fn member_target(
+pub(super) async fn member_target(
     state: &AppState,
     auth: &AdminAuth,
     org: &str,

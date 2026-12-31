@@ -1,0 +1,68 @@
+<?php
+
+namespace Hearth\Generated\Admin\Endpoint;
+
+class AdminCreateOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoint implements \Hearth\Generated\Admin\Runtime\Client\Endpoint
+{
+    protected $id;
+    /**
+     * Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+     * @param string $id
+     * @param null|\Hearth\Generated\Admin\Model\AdminCreateOrganizationInvitationRequest $requestBody
+     */
+    public function __construct(string $id, ?\Hearth\Generated\Admin\Model\AdminCreateOrganizationInvitationRequest $requestBody = null)
+    {
+        $this->id = $id;
+        $this->body = $requestBody;
+    }
+    use \Hearth\Generated\Admin\Runtime\Client\EndpointTrait;
+    public function getMethod(): string
+    {
+        return 'POST';
+    }
+    public function getUri(): string
+    {
+        return str_replace(['{id}'], [rawurlencode($this->id)], '/admin/organizations/{id}/invitations');
+    }
+    public function getBody(\Symfony\Component\Serializer\SerializerInterface $serializer, $streamFactory = null): array
+    {
+        if ($this->body instanceof \Hearth\Generated\Admin\Model\AdminCreateOrganizationInvitationRequest) {
+            return [['Content-Type' => ['application/json']], \Hearth\Generated\Admin\Runtime\Client\JsonPayload::encode($serializer, $this->body)];
+        }
+        return [[], null];
+    }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
+    /**
+     * {@inheritdoc}
+     *
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException
+     *
+     * @return null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitation
+     */
+    protected function transformResponseBody(\Psr\Http\Message\ResponseInterface $response, \Symfony\Component\Serializer\SerializerInterface $serializer, ?string $contentType = null)
+    {
+        $status = $response->getStatusCode();
+        $body = (string) $response->getBody();
+        if (is_null($contentType) === false && (201 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminOrganizationInvitation', 'json');
+        }
+        if (404 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException($response);
+        }
+        if (409 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException($response);
+        }
+        if (429 === $status) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException($response);
+        }
+    }
+    public function getAuthenticationScopes(): array
+    {
+        return [];
+    }
+}

@@ -441,7 +441,7 @@
             }
           },
           "400": {
-            "description": "`start_time` is after `end_time`"
+            "description": "`start_time` is after `end_time`, a parameter or the action name is unknown, or two accounts have the address in `actor`"
           }
         }
       }
@@ -1515,6 +1515,309 @@
         }
       }
     },
+    "/admin/organizations/{id}/invitations": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List the invitations of an organization",
+        "description": "Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.",
+        "operationId": "adminListOrganizationInvitations",
+        "tags": [
+          "Admin"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of invitations",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrganizationInvitationPage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organization in the realm"
+          }
+        }
+      },
+      "post": {
+        "summary": "Invite a person to an organization by email",
+        "description": "Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.",
+        "operationId": "adminCreateOrganizationInvitation",
+        "tags": [
+          "Admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminCreateOrganizationInvitationRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The invitation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrganizationInvitation"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organization in the realm"
+          },
+          "409": {
+            "description": "This address has a pending invitation"
+          },
+          "429": {
+            "description": "The outbound email limit is reached; no invitation was made"
+          }
+        }
+      }
+    },
+    "/admin/organizations/{id}/invitations/{invitation_id}": {
+      "delete": {
+        "summary": "Revoke an invitation",
+        "operationId": "adminRevokeOrganizationInvitation",
+        "tags": [
+          "Admin"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invitation_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Revoked"
+          },
+          "404": {
+            "description": "No such invitation in this organization"
+          }
+        }
+      }
+    },
+    "/admin/organizations/{id}/members": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "get": {
+        "summary": "List the members of an organization",
+        "description": "Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.",
+        "operationId": "adminListOrganizationMembers",
+        "tags": [
+          "Admin"
+        ],
+        "parameters": [
+          {
+            "name": "cursor",
+            "in": "query",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 100
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of members",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrganizationMemberPage"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "No such organization in the realm"
+          }
+        }
+      },
+      "post": {
+        "summary": "Add a user of the realm to an organization",
+        "description": "The user is a member at once and gets no email. To ask a person first, create an invitation.",
+        "operationId": "adminAddOrganizationMember",
+        "tags": [
+          "Admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminAddOrganizationMemberRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "The new member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrganizationMember"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user holds admin permissions the caller lacks"
+          },
+          "404": {
+            "description": "No such organization or user"
+          },
+          "409": {
+            "description": "The user is already a member"
+          },
+          "422": {
+            "description": "The organization has reached its `member_limit`"
+          }
+        }
+      }
+    },
+    "/admin/organizations/{id}/members/{user_id}": {
+      "parameters": [
+        {
+          "name": "id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        },
+        {
+          "name": "user_id",
+          "in": "path",
+          "required": true,
+          "schema": {
+            "type": "string"
+          }
+        }
+      ],
+      "patch": {
+        "summary": "Change the organization role of a member",
+        "operationId": "adminUpdateOrganizationMember",
+        "tags": [
+          "Admin"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminUpdateOrganizationMemberRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The changed member",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminOrganizationMember"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The user holds admin permissions the caller lacks"
+          },
+          "404": {
+            "description": "No such organization, user or membership"
+          },
+          "409": {
+            "description": "The change would leave the organization without an owner"
+          }
+        }
+      },
+      "delete": {
+        "summary": "Remove a member from an organization",
+        "description": "The roles that the user held in this organization go too.",
+        "operationId": "adminRemoveOrganizationMember",
+        "tags": [
+          "Admin"
+        ],
+        "responses": {
+          "204": {
+            "description": "Removed"
+          },
+          "403": {
+            "description": "The user holds admin permissions the caller lacks"
+          },
+          "404": {
+            "description": "No such organization, user or membership"
+          },
+          "409": {
+            "description": "The user is the last owner"
+          }
+        }
+      }
+    },
     "/admin/organizations/{id}/members/{user_id}/roles": {
       "parameters": [
         {
@@ -2347,6 +2650,9 @@
           },
           "404": {
             "description": "No such role in the realm"
+          },
+          "409": {
+            "description": "`built_in_role`: a built-in role keeps its name, its own permissions, its parent roles and its scope kind; or a role with the new name exists"
           },
           "413": {
             "description": "`resource_exhausted`: the chain of parent roles would be more than 10 levels deep"
@@ -6586,6 +6892,40 @@
           "require_pkce": {
             "type": "boolean",
             "description": "When true (the default), every authorization request from this client\nmust carry a PKCE S256 code_challenge. Only a confidential client can\nhave false; a public client always needs PKCE. Always set in a response."
+          },
+          "trust_level": {
+            "$ref": "#/components/schemas/v1ClientTrustLevel",
+            "description": "First-party (your own application) or third-party."
+          },
+          "require_consent": {
+            "type": "boolean",
+            "description": "Whether a user is asked for consent before this client gets a token."
+          },
+          "backchannel_logout_uri": {
+            "type": "string",
+            "description": "Where Hearth sends a logout token when a session of this client ends."
+          },
+          "frontchannel_logout_uri": {
+            "type": "string",
+            "description": "The page of this client that Hearth loads in the browser at sign-out."
+          },
+          "post_logout_redirect_uris": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses this client may send a user to after sign-out."
+          },
+          "slug": {
+            "type": "string",
+            "description": "The name of this client in hearth.yaml and in claim rules."
+          },
+          "declared_scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The scopes this client may ask for. Empty means no limit of its own."
           }
         },
         "description": "A registered OAuth 2.0 client."
@@ -7153,6 +7493,63 @@
           "id_token_signed_response_alg": {
             "type": "string",
             "description": "ID-token signing algorithm: \"RS256\" or \"EdDSA\". Omit to leave unchanged."
+          },
+          "backchannel_logout_uri": {
+            "type": "string",
+            "nullable": true,
+            "description": "Where Hearth sends a logout token when a session of this client ends. Null removes it."
+          },
+          "frontchannel_logout_uri": {
+            "type": "string",
+            "nullable": true,
+            "description": "The page of this client that Hearth loads in the browser at sign-out. Null removes it."
+          },
+          "post_logout_redirect_uris": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The addresses this client may send a user to after sign-out"
+          },
+          "token_exchange_clients": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The clients that may exchange a token of this client"
+          },
+          "require_consent": {
+            "type": "boolean",
+            "description": "Whether a user is asked for consent before this client gets a token"
+          },
+          "mfa_required": {
+            "type": "boolean",
+            "description": "Whether a sign-in to this client needs a second factor"
+          },
+          "cors_origins": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The web origins that may call Hearth from a browser for this client"
+          },
+          "assertion_public_key": {
+            "type": "string",
+            "nullable": true,
+            "description": "The Ed25519 public key (base64url) for `private_key_jwt`. Null removes it."
+          },
+          "jwks": {
+            "type": "object",
+            "nullable": true,
+            "description": "A JSON Web Key Set for `private_key_jwt`. Null removes it."
+          },
+          "dpop_bound_access_tokens": {
+            "type": "boolean",
+            "description": "Whether every token of this client must be bound to a DPoP key"
+          },
+          "require_pkce": {
+            "type": "boolean",
+            "description": "Whether an authorization request must carry a PKCE S256 challenge"
           }
         },
         "description": "Request to update an existing OAuth 2.0 client."
@@ -7744,6 +8141,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "scope_kind": {
+            "type": "string",
+            "enum": [
+              "realm",
+              "organization",
+              "any"
+            ],
+            "description": "Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`."
           }
         }
       },
@@ -7771,6 +8177,15 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "scope_kind": {
+            "type": "string",
+            "enum": [
+              "realm",
+              "organization",
+              "any"
+            ],
+            "description": "Where the role can be assigned: in the whole realm, in an organization, or both. An assignment that was made before stays."
           }
         }
       },
@@ -8199,6 +8614,159 @@
           "next_cursor": {
             "type": "string",
             "nullable": true
+          }
+        }
+      },
+      "AdminOrganizationRole": {
+        "type": "string",
+        "enum": [
+          "owner",
+          "admin",
+          "member"
+        ]
+      },
+      "AdminOrganizationMember": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "role",
+          "joined_at"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AdminOrganizationRole"
+          },
+          "joined_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Microseconds since the Unix epoch."
+          }
+        }
+      },
+      "AdminOrganizationMemberPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminOrganizationMember"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "AdminAddOrganizationMemberRequest": {
+        "type": "object",
+        "required": [
+          "user_id",
+          "role"
+        ],
+        "properties": {
+          "user_id": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AdminOrganizationRole"
+          }
+        }
+      },
+      "AdminUpdateOrganizationMemberRequest": {
+        "type": "object",
+        "required": [
+          "role"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/AdminOrganizationRole"
+          }
+        }
+      },
+      "AdminOrganizationInvitation": {
+        "type": "object",
+        "required": [
+          "id",
+          "email",
+          "role",
+          "status",
+          "created_at",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AdminOrganizationRole"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "accepted",
+              "revoked",
+              "expired"
+            ]
+          },
+          "created_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Microseconds since the Unix epoch."
+          },
+          "expires_at": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Microseconds since the Unix epoch."
+          },
+          "email_sent": {
+            "type": "boolean",
+            "description": "Only in the answer that created the invitation."
+          }
+        }
+      },
+      "AdminOrganizationInvitationPage": {
+        "type": "object",
+        "required": [
+          "items"
+        ],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminOrganizationInvitation"
+            }
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true
+          }
+        }
+      },
+      "AdminCreateOrganizationInvitationRequest": {
+        "type": "object",
+        "required": [
+          "email",
+          "role"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "role": {
+            "$ref": "#/components/schemas/AdminOrganizationRole"
           }
         }
       },

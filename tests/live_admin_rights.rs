@@ -383,7 +383,10 @@ async fn a_role_in_an_organization_opens_nothing_before_or_after_it_is_removed()
     let org = f.org_with(&user);
     let name = format!("role-{}", uuid::Uuid::new_v4().simple());
     let role = f
-        .create("/admin/roles", json!({"name": name, "permissions": []}))
+        .create(
+            "/admin/roles",
+            json!({"name": name, "permissions": [], "scope_kind": "any"}),
+        )
         .await;
     let extra = format!(
         "/admin/organizations/{}/members/{}/roles",

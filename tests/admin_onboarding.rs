@@ -1,9 +1,9 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request, StatusCode};
 use hearth::core::{Clock, PageRequest, RealmId, SessionId, SystemClock};
-use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSender, EmailService};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
@@ -12,15 +12,26 @@ use hearth::identity::{
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
+use hearth_test_support::browser::body_text;
 use tower::ServiceExt;
 
 const COOKIE_SECRET_BYTES: [u8; 32] = [77u8; 32];
 const CSRF: &str = "test-csrf-onboarding";
 
-fn null_email_service() -> Arc<EmailService> {
+#[derive(Default)]
+struct Outbox(Mutex<Vec<EmailMessage>>);
+
+impl EmailSender for Outbox {
+    fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        self.0.lock().expect("outbox").push(message.clone());
+        Ok(())
+    }
+}
+
+fn email_service(outbox: &Arc<Outbox>) -> Arc<EmailService> {
     Arc::new(
         EmailService::new(
-            Arc::new(LoggingEmailSender::new()),
+            Arc::clone(outbox) as Arc<dyn EmailSender>,
             "Hearth".to_string(),
             None,
             EmailBranding::default(),
@@ -35,6 +46,7 @@ struct Rig {
     app: axum::Router,
     identity: Arc<dyn IdentityEngine>,
     admin_session_id: SessionId,
+    outbox: Arc<Outbox>,
 }
 
 #[allow(clippy::too_many_lines)]
@@ -128,10 +140,11 @@ fn build_rig(pre_create_realm: bool) -> Rig {
             .expect("pre-create realm");
     }
 
+    let outbox = Arc::new(Outbox::default());
     let onboarding = Arc::new(OnboardingService::new(
         Arc::clone(&identity),
         Arc::clone(&rbac),
-        null_email_service(),
+        email_service(&outbox),
         data_dir,
     ));
     let state = WebState::new(
@@ -140,7 +153,7 @@ fn build_rig(pre_create_realm: bool) -> Rig {
         audit,
         onboarding,
         CookieSecret::from_bytes(COOKIE_SECRET_BYTES),
-        Some(null_email_service()),
+        Some(email_service(&outbox)),
         Arc::clone(&clock),
     )
     .with_dev_mode(true);
@@ -150,6 +163,27 @@ fn build_rig(pre_create_realm: bool) -> Rig {
         app,
         identity,
         admin_session_id: admin_session.id().clone(),
+        outbox,
+    }
+}
+
+impl Rig {
+    async fn page(&self, path: &str) -> (StatusCode, String) {
+        let request = Request::get(path)
+            .header(header::COOKIE, admin_cookie(&self.admin_session_id))
+            .body(Body::empty())
+            .expect("request");
+        let answer = self.app.clone().oneshot(request).await.expect("answer");
+        (answer.status(), body_text(answer).await)
+    }
+
+    async fn invite(&self, fields: &str) -> axum::response::Response {
+        let request = Request::post("/ui/admin/onboarding/invite")
+            .header(header::COOKIE, admin_cookie(&self.admin_session_id))
+            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from(csrf_body(fields)))
+            .expect("request");
+        self.app.clone().oneshot(request).await.expect("answer")
     }
 }
 
@@ -335,7 +369,7 @@ async fn step2_creates_app_and_redirects() {
 
 #[tokio::test]
 async fn step3_invite_get_renders() {
-    let rig = build_rig(false);
+    let rig = build_rig(true);
     let cookie = admin_cookie(&rig.admin_session_id);
 
     let resp = rig
@@ -343,7 +377,7 @@ async fn step3_invite_get_renders() {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri("/ui/admin/onboarding/invite?realm=acme")
+                .uri("/ui/admin/onboarding/invite?realm=existing-realm")
                 .header(header::COOKIE, cookie)
                 .body(Body::empty())
                 .expect("test"),
@@ -423,29 +457,71 @@ async fn test_email_returns_htmx_fragment() {
 }
 
 #[tokio::test]
-async fn complete_page_renders_with_realm() {
-    let rig = build_rig(false);
-    let cookie = admin_cookie(&rig.admin_session_id);
-
-    let resp = rig
-        .app
-        .oneshot(
-            Request::builder()
-                .method("GET")
-                .uri("/ui/admin/onboarding/complete?realm=acme&app=My+App&client_id=abc123&invited=user%40example.com")
-                .header(header::COOKIE, cookie)
-                .body(Body::empty())
-                .expect("test"),
-        )
-        .await
-        .expect("test");
-
-    assert_eq!(resp.status(), StatusCode::OK);
-    let html = std::str::from_utf8(&to_bytes(resp.into_body(), 1 << 20).await.expect("test"))
-        .expect("test")
-        .to_string();
+async fn the_last_page_shows_links_that_work() {
+    let rig = build_rig(true);
+    let (status, html) = rig
+        .page("/ui/admin/onboarding/complete?realm=existing-realm&app=My+App&client_id=abc123&invited=user%40example.com")
+        .await;
+    assert_eq!(status, StatusCode::OK);
     assert!(html.contains("You're all set"), "completion heading");
-    assert!(html.contains("acme"), "realm name present");
+    assert!(html.contains("/realms/existing-realm/.well-known/openid-configuration"));
+    assert!(html.contains("/realms/existing-realm/token"));
+    let realm = rig
+        .identity
+        .get_realm_by_name("existing-realm")
+        .expect("read")
+        .expect("realm");
+    assert!(html.contains(&format!("X-Realm-ID: {}", realm.id().as_uuid())));
+    for part in html.split("href=\"").skip(1) {
+        let address = &part[..part.find('"').expect("end of the address")];
+        if address.starts_with("/ui") {
+            let (status, _) = rig.page(address).await;
+            assert!(
+                status.is_success() || status.is_redirection(),
+                "{address}: {status}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_step_keeps_the_realm() {
+    let rig = build_rig(true);
+    for (step, next) in [
+        ("app", "invite"),
+        ("invite", "email"),
+        ("email", "complete"),
+    ] {
+        let (_, html) = rig
+            .page(&format!("/ui/admin/onboarding/{step}?realm=existing-realm"))
+            .await;
+        let link = html
+            .split("href=\"")
+            .find(|part| part.starts_with(&format!("/ui/admin/onboarding/{next}")))
+            .unwrap_or_else(|| panic!("no link from {step} to {next}"));
+        assert!(
+            link[..link.find('"').expect("end")].contains("realm=existing-realm"),
+            "{step}"
+        );
+        let (status, _) = rig.page(&format!("/ui/admin/onboarding/{step}")).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{step} without a realm");
+    }
+}
+
+#[tokio::test]
+async fn an_invited_colleague_gets_a_mail_to_set_a_first_password() {
+    let rig = build_rig(true);
+    let answer = rig
+        .invite("realm=existing-realm&email=newuser%40example.com&role=admin")
+        .await;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
+    let sent = rig.outbox.0.lock().expect("outbox").clone();
+    let [mail] = &sent[..] else {
+        panic!("one mail, got {}", sent.len());
+    };
+    let text = format!("{} {}", mail.subject, mail.text_body);
+    assert!(mail.subject.contains("Welcome"), "{text}");
+    assert!(!text.contains("30 minutes"), "{text}");
 }
 
 #[derive(Clone, Default)]
@@ -488,36 +564,20 @@ async fn step3_invite_does_not_log_the_reset_token() {
     let _log_guard = tracing::subscriber::set_default(subscriber);
 
     let rig = build_rig(true);
-    let cookie = admin_cookie(&rig.admin_session_id);
+    let answer = rig
+        .invite("realm=existing-realm&email=newadmin%40example.com&role=admin")
+        .await;
+    assert_eq!(answer.status(), StatusCode::SEE_OTHER);
 
-    let resp = rig
-        .app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/ui/admin/onboarding/invite")
-                .header(header::COOKIE, cookie)
-                .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-                .body(Body::from(csrf_body(
-                    "realm=existing-realm&email=newadmin%40example.com&role=admin",
-                )))
-                .expect("test"),
-        )
-        .await
-        .expect("test");
-    assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-
+    let sent = rig.outbox.0.lock().expect("outbox").clone();
+    let text = &sent.first().expect("a mail").text_body;
+    let (_, token) = text.split_once("token=").expect("a link with a token");
+    let token: String = token
+        .chars()
+        .take_while(|c| c.is_ascii_alphanumeric() || "-_".contains(*c))
+        .collect();
+    assert!(token.len() > 20, "{text}");
     let logged = capture.contents();
-    assert!(
-        logged.contains("onboarding: invitation link"),
-        "the invite step must still log that a link was issued; got: {logged}"
-    );
-    assert!(
-        !logged.contains("reset-password?token="),
-        "the reset token must never reach the log; got: {logged}"
-    );
-    assert!(
-        logged.contains("reset_url=[REDACTED]"),
-        "the field must survive as a redacted marker; got: {logged}"
-    );
+    assert!(!logged.is_empty(), "the log is captured");
+    assert!(!logged.contains(&token), "the token is in the log");
 }

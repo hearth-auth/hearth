@@ -63,6 +63,14 @@
   </p>
 </div>
 
+{% if offer_setup %}
+<div class="mb-6 rounded-lg bg-ht-surface-elevated p-5 ring-1 ring-divider-subtle">
+  <p class="font-medium text-ht-content-primary">This server has no realm yet</p>
+  <p class="mt-1 text-sm text-ht-content-muted">A realm holds your users and applications. The guided setup shows how to declare the first one, then makes an application and invites a colleague.</p>
+  <a href="/ui/admin/onboarding" class="mt-3 inline-block text-sm text-ht-content-brand hover:underline">Start the guided setup</a>
+</div>
+{% endif %}
+
 {% if is_admin %}
 <div class="mb-6 grid gap-4 grid-cols-2 sm:grid-cols-4">
   {# Stat tiles are read-only counters — realm-scoped data has no global
