@@ -1108,11 +1108,11 @@ security:
     ip_per_username_threshold: 20
 ```
 
-#### `security.outbound`
+#### `security.login_providers`
 
-Which servers Hearth itself may call, besides public ones: identity providers (`token_endpoint`,
-`jwks_uri`, `userinfo_endpoint`), back-channel logout addresses, and webhooks. Read at the start: a
-change needs a restart.
+Which servers Hearth may call as a login provider (`token_endpoint`, `jwks_uri` and
+`userinfo_endpoint` of `realms.<name>.federation.providers`), besides public ones. Read at the start:
+a change needs a restart.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
@@ -1121,15 +1121,16 @@ change needs a restart.
 
 ```yaml
 security:
-  outbound:
+  login_providers:
     allowed_networks: ["10.20.0.0/16"]
     ca_file: /etc/hearth/company-ca.pem
 ```
 
-`https` stays required, and Hearth follows no redirect. **Name the smallest network that works**: the
-list also counts for addresses that an administrator of a single realm enters, such as a webhook, so
-that person can make Hearth call `https` servers in the networks you name. Email, metrics and cluster
-traffic do not use this list. In a cluster, set the same values on every node.
+`https` stays required, and Hearth follows no redirect. The setting counts for the providers of every
+realm. Providers are set in `hearth.yaml` only, so an administrator in the console or with the admin
+API cannot use it. **It does not count for webhooks and back-channel logout addresses**, which such an
+administrator can enter: those stay limited to public addresses. In a cluster, set the same values on
+every node.
 
 ##### `security.outbound_volume_shield` (A-4)
 
@@ -1674,7 +1675,7 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
-| `authorization_endpoint`, `token_endpoint`, `jwks_uri` | string | preset default | **Required** for `type: oidc`. Hearth calls the last two itself, over `https`; for a private address see [`security.outbound`](#securityoutbound). |
+| `authorization_endpoint`, `token_endpoint`, `jwks_uri` | string | preset default | **Required** for `type: oidc`. Hearth calls the last two itself, over `https`; for a private address see [`security.login_providers`](#securitylogin_providers). |
 | `userinfo_endpoint` | string | preset default | Asked for details that the ID token leaves out: `email`, `email_verified`, `name`, and claims named in `claim_mappings`. |
 | `entity_id`, `sso_url`, `idp_certificate_pem` | string | — | **Required** for `type: saml`. See the [SAML field reference](./federation.md#saml-field-reference), also for `attribute_map`, `sign_authn_requests`, `portal_sign_in`, `want_assertions_signed` and `trust_asserted_email`. |
 | `slo_url` | string | — | Not used: signing out of Hearth does not sign the user out of the provider. |
@@ -2299,7 +2300,7 @@ Every field's default value at a glance.
 | `security.rate_limiting.login_per_account` | `lockout_seconds` | `300` |
 | `security.rate_limiting` | `admin_per_minute` | `100` |
 | `security.rate_limiting` | `token_per_minute` | `200` |
-| `security.outbound` | `allowed_networks` / `ca_file` | `[]` / *(unset)*: public addresses and authorities only |
+| `security.login_providers` | `allowed_networks` / `ca_file` | `[]` / *(unset)*: public addresses and authorities only |
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |

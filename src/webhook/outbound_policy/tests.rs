@@ -58,6 +58,7 @@ fn a_named_network_opens_itself_and_nothing_else() {
         ("127.0.0.1", false),
         ("::1", false),
         ("169.254.169.254", false),
+        ("fd00:ec2::23", false),
         ("::ffff:169.254.169.254", false),
         ("100.100.100.200", false),
         ("fd00:ec2::254", false),

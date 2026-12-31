@@ -26,7 +26,7 @@ const MAX_LEEWAY_SECONDS: u32 = 300;
 
 #[must_use]
 pub fn provider_warnings(config: &Config) -> Vec<String> {
-    let named = config.security.outbound.policy().ok();
+    let named = config.security.login_providers.policy().ok();
     let policy = named.as_ref().unwrap_or(OutboundPolicy::public_only());
     let mut warnings = Vec::new();
     for (realm_name, realm) in config.realms.iter().flatten() {
@@ -40,9 +40,10 @@ pub fn provider_warnings(config: &Config) -> Vec<String> {
         }
         for (name, app) in realm.applications.iter().flatten() {
             let uri = app.backchannel_logout_uri.as_deref();
-            if let Some(text) = uri.and_then(|uri| unreachable(uri, policy)) {
+            if uri.is_some_and(|uri| is_refused(uri, OutboundPolicy::public_only())) {
                 warnings.push(format!(
-                    "realms.{realm_name}.applications.{name}.backchannel_logout_uri: {text}"
+                    "realms.{realm_name}.applications.{name}.backchannel_logout_uri: Hearth does \
+                     not call private addresses here, so this application gets no logout notice"
                 ));
             }
         }
@@ -137,16 +138,20 @@ fn unreachable_endpoints(
     .collect()
 }
 
+fn is_refused(url: &str, policy: &OutboundPolicy) -> bool {
+    let url = url.parse::<Uri>().ok();
+    let host = url.as_ref().and_then(Uri::host).unwrap_or_default();
+    let host = host.trim_matches(['[', ']']);
+    host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| !policy.allows(ip))
+}
+
 fn unreachable(url: &str, policy: &OutboundPolicy) -> Option<String> {
-    let url: Uri = url.parse().ok()?;
-    if url.scheme_str() == Some("http") {
+    if url.starts_with("http://") {
         return Some("Hearth calls this address only over https, so it cannot be used".to_string());
     }
-    let host = url.host()?.trim_matches(['[', ']']);
-    let refused = host == "localhost" || host.parse::<IpAddr>().is_ok_and(|ip| !policy.allows(ip));
-    refused.then(|| {
+    is_refused(url, policy).then(|| {
         "Hearth does not call this private address. If it is inside your own network, name the \
-         network under `security.outbound.allowed_networks`; loopback addresses are never called"
+         network under `security.login_providers.allowed_networks`; loopback addresses are never called"
             .to_string()
     })
 }

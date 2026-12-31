@@ -94,7 +94,7 @@ fn validate_prints_summary_on_success() {
 }
 
 #[test]
-fn validate_checks_the_outbound_networks_and_warns_about_a_private_provider() {
+fn validate_checks_the_networks_of_login_providers_and_warns_about_a_private_provider() {
     let provider = r#"
 realms:
   acme:
@@ -109,8 +109,8 @@ realms:
           client_id: "hearth"
           client_secret: "s"
 "#;
-    let with = |outbound: &str| {
-        let security = format!("security:\n  outbound: {outbound}\n");
+    let with = |named: &str| {
+        let security = format!("security:\n  login_providers: {named}\n");
         let config = VALID_CONFIG.replace("security:\n", &security);
         let output = run_validate(&format!("{config}{provider}"));
         let text = [output.stdout, output.stderr].concat();
@@ -131,13 +131,16 @@ realms:
 
     let (valid, said) = with(r#"{allowed_networks: ["0.0.0.0/0"]}"#);
     assert!(
-        !valid && said.contains("security.outbound.allowed_networks"),
+        !valid && said.contains("security.login_providers.allowed_networks"),
         "{said}"
     );
 
+    let (valid, said) = with(r#"{ca_file: "/dev/zero"}"#);
+    assert!(!valid && said.contains("not a regular file"), "{said}");
+
     let (valid, said) = with(r#"{ca_file: "/nowhere/ca.pem"}"#);
     assert!(
-        !valid && said.contains("security.outbound.ca_file"),
+        !valid && said.contains("security.login_providers.ca_file"),
         "{said}"
     );
 }

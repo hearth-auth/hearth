@@ -1,10 +1,10 @@
 ## Why
 
-A company that runs its own identity provider often gives it a private address and a certificate of its own authority. Hearth refused both, with no way to allow them, and `hearth config validate` said nothing. The same held for logout notices and webhooks to servers inside the company. Besides that, a provider that sends the address only from its userinfo endpoint, or signs ID tokens with another standard algorithm than RS256, could not be used, and an administrator could not see why a sign-in failed.
+A company that runs its own identity provider often gives it a private address and a certificate of its own authority. Hearth refused both, with no way to allow them, and `hearth config validate` said nothing. Besides that, a provider that sends the address only from its userinfo endpoint, or signs ID tokens with another standard algorithm than RS256, could not be used, and an administrator could not see why a sign-in failed.
 
 ## What Changes
 
-- New setting `security.outbound` with `allowed_networks` and `ca_file`. Both are empty by default, so nothing changes for an installation that does not set them.
+- New setting `security.login_providers` with `allowed_networks` and `ca_file`. Both are empty by default, so nothing changes for an installation that does not set them. It counts for login providers only: webhooks and logout notices stay limited to public addresses.
 - Hearth asks a configured `userinfo_endpoint` for the details that an ID token leaves out.
 - ID tokens signed with any standard asymmetric algorithm are accepted.
 - The server log and the audit log name the cause of a failed sign-in with a provider.

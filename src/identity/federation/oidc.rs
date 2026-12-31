@@ -210,16 +210,19 @@ fn exchange_code(
         if lacks_a_claim(&payload, cfg) {
             let access_token = tokens.access_token.unwrap_or_default();
             match userinfo(cfg, http, url, &access_token, &payload) {
-                Ok(more) => {
-                    fill_in(&mut payload, more);
-                    claims = mapped_claims(&payload, cfg)?;
-                }
+                Ok(more) => fill_in(&mut payload, more, cfg),
+                Err(e) if lacks_identity(&payload, cfg) => return Err(e),
                 Err(e) => tracing::warn!(
                     idp = %cfg.name,
                     error = %e,
                     "the ID token leaves out details, and userinfo could not add them"
                 ),
             }
+            if let Some(sub) = cfg.claim_mappings.get("sub").filter(|s| !has(&payload, s)) {
+                let missing = format!("`sub` is mapped to \"{sub}\", which the provider left out");
+                return Err(unverified("parse", missing));
+            }
+            claims = mapped_claims(&payload, cfg)?;
         }
     }
 
@@ -260,17 +263,36 @@ fn userinfo(
     Ok(more)
 }
 
-fn fill_in(payload: &mut CustomClaims, mut more: CustomClaims) {
-    if has(payload, "email") {
-        let same = match (payload.text("email"), more.text("email")) {
-            (Some(own), Some(other)) => own.eq_ignore_ascii_case(other),
-            _ => false,
-        };
-        if !same {
-            more.remove("email_verified");
-        }
-    } else {
-        payload.remove("email_verified");
+fn lacks_identity(payload: &CustomClaims, cfg: &IdpConfig) -> bool {
+    let mut sources = cfg.claim_mappings.values();
+    address(payload, cfg).is_none() || sources.any(|source| !has(payload, source))
+}
+
+fn address(payload: &CustomClaims, cfg: &IdpConfig) -> Option<String> {
+    let mapped = cfg.claim_mappings.get("email");
+    let mapped = mapped.and_then(|source| payload.text(source));
+    let address = mapped.or_else(|| payload.text("email"))?;
+    Some(address.to_ascii_lowercase())
+}
+
+fn drop_word_on_address(payload: &mut CustomClaims, cfg: &IdpConfig) {
+    payload.remove("email_verified");
+    if let Some(source) = cfg.claim_mappings.get("email_verified") {
+        payload.remove(source);
+    }
+}
+
+fn fill_in(payload: &mut CustomClaims, mut more: CustomClaims, cfg: &IdpConfig) {
+    let mut missing = more.clone();
+    missing.retain(|name| !has(payload, name));
+    let mut together = payload.clone();
+    together.extend(missing);
+    let used = address(&together, cfg);
+    if address(payload, cfg) != used {
+        drop_word_on_address(payload, cfg);
+    }
+    if address(&more, cfg) != used {
+        drop_word_on_address(&mut more, cfg);
     }
     more.retain(|name| !has(payload, name));
     payload.extend(more);
@@ -483,6 +505,8 @@ fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> bool {
 
 fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
     let own_email = payload.text("email").map(str::to_owned);
+    let word = cfg.claim_mappings.get("email_verified");
+    let mapped_word = word.is_some_and(|source| has(payload, source));
     for (target, source) in &cfg.claim_mappings {
         if let Some(value) = payload.get(source).cloned() {
             payload.insert(target.clone(), value);
@@ -492,7 +516,7 @@ fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
         (Some(own), Some(mapped)) => own.eq_ignore_ascii_case(mapped),
         (own, mapped) => own.as_deref() == mapped,
     };
-    if !same_email && !cfg.claim_mappings.contains_key("email_verified") {
+    if !same_email && !mapped_word {
         payload.remove("email_verified");
     }
 }

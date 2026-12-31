@@ -286,6 +286,72 @@ fn userinfo_never_replaces_what_the_id_token_says() {
 }
 
 #[test]
+fn an_address_is_verified_only_by_the_answer_that_names_it() {
+    let renamed = [("email", "mail"), ("email_verified", "mail_ok")];
+    let flag = [("email_verified", "mail_ok")];
+    let own = json!({"email": "ann@corp.example"});
+    let cases = [
+        (
+            &flag[..],
+            own.clone(),
+            json!({"email": "boss@corp.example", "mail_ok": true}),
+            false,
+        ),
+        (
+            &renamed,
+            json!({"mail": "ann@corp.example"}),
+            json!({"mail": "boss@corp.example", "mail_ok": true}),
+            false,
+        ),
+        (
+            &renamed,
+            own.clone(),
+            json!({"email": "boss@corp.example", "mail_ok": true}),
+            false,
+        ),
+        (
+            &renamed,
+            json!({"mail_ok": true}),
+            json!({"mail": "ann@corp.example"}),
+            false,
+        ),
+        (
+            &renamed,
+            json!({"email": "boss@corp.example", "email_verified": true, "mail": "ann@corp.example"}),
+            json!({}),
+            false,
+        ),
+        (&flag, own.clone(), json!({"mail_ok": true}), false),
+        (
+            &flag,
+            own,
+            json!({"email": "Ann@corp.example", "mail_ok": true}),
+            true,
+        ),
+        (
+            &renamed,
+            json!({}),
+            json!({"mail": "ann@corp.example", "mail_ok": true}),
+            true,
+        ),
+    ];
+    for (mappings, token, userinfo, verified) in cases {
+        let mut config = provider();
+        let mapping =
+            |(field, source): &(&str, &str)| ((*field).to_string(), (*source).to_string());
+        config.claim_mappings = mappings.iter().map(mapping).collect();
+        let http = signed_answer(&with(claims(), token.clone()));
+        let answer = with(json!({"sub": "ann"}), userinfo.clone());
+        http.stub("GET", USERINFO, 200, answer.to_string());
+
+        let who = exchange(config, &http).expect("signed in");
+
+        assert_eq!(who.email, "ann@corp.example", "{token} {userinfo}");
+        assert_eq!(who.email_verified, verified, "{token} {userinfo}");
+    }
+}
+
+#[test]
 fn an_id_token_with_every_claim_needs_no_userinfo_call() {
     let http = signed_answer(&complete_claims());
     exchange(provider(), &http).expect("signed in");
@@ -314,16 +380,66 @@ fn a_userinfo_answer_about_somebody_else_or_an_error_is_not_used() {
         (403, with(bob, json!({"sub": "ann"})).to_string()),
     ];
     for (status, body) in cases {
-        let http = signed_answer(&claims());
+        let http = signed_answer(&with(claims(), json!({"email": "ann@corp.example"})));
         http.stub("GET", USERINFO, status, body.clone());
         let who = exchange(provider(), &http).expect("the ID token is enough");
         assert_eq!(
             (who.external_sub.as_str(), who.email.as_str()),
-            ("ann", ""),
+            ("ann", "ann@corp.example"),
             "{body}"
         );
         assert!(!who.email_verified && who.display_name.is_empty(), "{body}");
     }
+}
+
+#[test]
+fn a_sign_in_waits_for_userinfo_that_says_who_the_person_is() {
+    let mapped = |field: &str, source: &str| {
+        let mut config = provider();
+        config.claim_mappings = BTreeMap::from([(field.to_string(), source.to_string())]);
+        config
+    };
+    let answer = |status, body: &Value, token: &Value, config| {
+        let http = signed_answer(token);
+        http.stub("GET", USERINFO, status, body.to_string());
+        exchange(config, &http)
+    };
+    let nobody = json!({"error": "temporarily_unavailable"});
+    let bob = json!({"sub": "bob", "email": "bob@corp.example"});
+    let cases = [
+        (503, &nobody, claims(), provider()),
+        (200, &bob, claims(), provider()),
+        (503, &nobody, complete_claims(), mapped("sub", "employee")),
+        (503, &nobody, complete_claims(), mapped("email", "upn")),
+    ];
+    for (status, body, token, config) in cases {
+        let refused = answer(status, body, &token, config).expect_err("refused");
+        assert!(
+            matches!(refused, IdentityError::FederationUpstreamError { .. }),
+            "{refused}"
+        );
+    }
+
+    let without = json!({"sub": "ann"});
+    let refused = answer(200, &without, &complete_claims(), mapped("sub", "employee"))
+        .expect_err("another identity than at the other sign-ins");
+    assert!(refused.to_string().contains("employee"), "{refused}");
+    let with_it = json!({"sub": "ann", "employee": "e-7"});
+    let who = answer(200, &with_it, &complete_claims(), mapped("sub", "employee"));
+    assert_eq!(who.expect("signed in").external_sub, "e-7");
+}
+
+#[test]
+fn values_of_the_token_are_masked_in_the_error() {
+    let change = json!({"iss": "https://boss@corp.example/\u{202e}x"});
+    let http = signed_answer(&with(complete_claims(), change));
+    let refused = exchange(provider(), &http)
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        !refused.contains("boss@") && !refused.contains('\u{202e}'),
+        "{refused}"
+    );
 }
 
 #[test]

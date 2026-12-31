@@ -159,12 +159,12 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/identity/engine/agents.rs, src/identity/engine/token_issue.rs (act-chain ceiling), src/identity/engine/token_exchange.rs (actor chain depth), src/cli/serve/identity.rs",
     ),
     key(
-        "security.outbound.allowed_networks",
-        "src/cli/serve/identity.rs (install_outbound_policy) -> src/webhook/outbound_policy.rs",
+        "security.login_providers.allowed_networks",
+        "src/cli/serve/identity.rs (install_login_provider_policy) -> src/webhook/outbound_policy.rs",
     ),
     key(
-        "security.outbound.ca_file",
-        "src/cli/serve/identity.rs (install_outbound_policy) -> src/webhook/outbound_policy.rs",
+        "security.login_providers.ca_file",
+        "src/cli/serve/identity.rs (install_login_provider_policy) -> src/webhook/outbound_policy.rs",
     ),
     key(
         "security.outbound_volume_shield.email_hard_cap",

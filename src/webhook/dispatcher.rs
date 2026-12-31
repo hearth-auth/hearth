@@ -341,7 +341,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn deliver_once(url: &str, body: &[u8], hdrs: &DeliveryHeaders<'_>) -> Result<u16, String> {
-    let policy = super::OutboundPolicy::installed();
+    let policy = super::OutboundPolicy::public_only();
     policy.check_url(url).map_err(|e| e.to_string())?;
     let agent = policy.agent(super::outbound::config(CONNECT_TIMEOUT, REQUEST_TIMEOUT));
 
@@ -393,6 +393,22 @@ fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_named_for_login_providers_stays_closed_to_deliveries() {
+        crate::webhook::OutboundPolicy::new(&["10.0.0.0/8".to_string()], None)
+            .expect("a private network")
+            .install();
+        let headers = DeliveryHeaders {
+            signature: "s",
+            timestamped_signature: "t",
+            sent_at_secs: 1,
+            event_type: "e",
+            delivery_id: "d",
+        };
+        let refused = deliver_once("https://10.0.0.1/hook", b"{}", &headers).expect_err("refused");
+        assert!(refused.starts_with("blocked destination"), "{refused}");
+    }
 
     #[test]
     fn sign_body_format() {

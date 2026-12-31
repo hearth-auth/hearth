@@ -47,7 +47,7 @@ impl OutboundPolicy {
     }
 
     #[must_use]
-    pub fn installed() -> &'static Self {
+    pub fn of_login_providers() -> &'static Self {
         INSTALLED.get().unwrap_or(&PUBLIC_ONLY)
     }
 

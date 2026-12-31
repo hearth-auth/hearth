@@ -1,12 +1,13 @@
 # Decision — no development allowlist for the federation SSRF guard
 
-**Status:** Replaced in part on 2026-12-31. The owner decided to add `security.outbound`, so that a
-company can connect its own identity provider. What stays of this note: no address is opened by
-default, `--dev` opens none, `https` and "no redirects" are unconditional, and loopback, link-local
+**Status:** Replaced in part on 2026-12-31. The owner decided to add `security.login_providers`, so
+that a company can connect its own identity provider. What stays of this note: no address is opened
+by default, `--dev` opens none, `https` and "no redirects" are unconditional, and loopback, link-local
 and cloud metadata addresses cannot be opened by any configuration. Only private networks
 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`) can be named, so the
-metadata service, the main risk named below, stays out of reach. A client metadata document, whose
-address a stranger chooses, is still read from public addresses only.
+metadata service, the main risk named below, stays out of reach. The setting counts for the providers
+in `hearth.yaml` alone: webhooks, logout notices and client metadata documents, whose addresses other
+people can enter, stay limited to public addresses.
 
 **Original status:** Decided — **Option (a), no allowlist.**
 **Date:** 2026-09-15

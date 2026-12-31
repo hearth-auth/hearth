@@ -1,18 +1,18 @@
 ## ADDED Requirements
 
-### Requirement: Hearth calls public addresses unless a network is named
-For calls to an identity provider's endpoints, back-channel logout addresses and webhooks, Hearth SHALL connect only to public addresses and to addresses inside `security.outbound.allowed_networks`. The list SHALL be empty by default. The check SHALL look at the address that the connection uses, so that a name which later points elsewhere is refused too. `https` SHALL be required and redirects SHALL NOT be followed, whatever the list holds.
+### Requirement: Hearth calls login providers at public addresses unless a network is named
+For calls to the endpoints of a configured identity provider, Hearth SHALL connect only to public addresses and to addresses inside `security.login_providers.allowed_networks`. The list SHALL be empty by default. The check SHALL look at the address that the connection uses, so that a name which later points elsewhere is refused too. `https` SHALL be required and redirects SHALL NOT be followed, whatever the list holds.
 
 #### Scenario: A provider in a named network
 - **WHEN** `allowed_networks` holds `10.20.0.0/16` and a provider's `token_endpoint` resolves to `10.20.0.5`
 - **THEN** Hearth calls it
 
 #### Scenario: A provider in another private network
-- **WHEN** `allowed_networks` holds `10.20.0.0/16` and a webhook address resolves to `10.30.0.5`
+- **WHEN** `allowed_networks` holds `10.20.0.0/16` and a provider's `token_endpoint` resolves to `10.30.0.5`
 - **THEN** Hearth does not connect
 
 #### Scenario: Nothing named
-- **WHEN** `security.outbound` is not set and a provider's `token_endpoint` resolves to a private address
+- **WHEN** `security.login_providers` is not set and a provider's `token_endpoint` resolves to a private address
 - **THEN** Hearth does not connect
 
 ### Requirement: Some addresses can never be named
@@ -27,15 +27,23 @@ Hearth SHALL refuse to start, and `hearth config validate` SHALL fail, if an ent
 - **THEN** Hearth still does not connect to `fd00:ec2::254`
 
 ### Requirement: A company authority is trusted besides the public ones
-If `security.outbound.ca_file` is set, Hearth SHALL trust the certificates in it for these calls, besides the public authorities. A file that cannot be read, or holds no certificate, SHALL fail `hearth config validate` and the start.
+If `security.login_providers.ca_file` is set, Hearth SHALL trust the certificates in it for these calls, besides the public authorities. A file that cannot be read, or holds no certificate, SHALL fail `hearth config validate` and the start.
 
 #### Scenario: A certificate of the company authority
 - **WHEN** a provider's certificate is signed by an authority in `ca_file`
 - **THEN** the call works
 - **AND** a server with a certificate of an unknown authority is still refused
 
-### Requirement: Addresses that strangers choose stay public
-A client metadata document SHALL be read only from public addresses, whatever `allowed_networks` holds.
+### Requirement: Addresses that other people enter stay public
+Webhooks, back-channel logout addresses and client metadata documents SHALL be called only at public addresses, with the public authorities, whatever `security.login_providers` holds. An administrator of one realm can enter such an address, and a stranger that of a metadata document.
+
+#### Scenario: A webhook in a named network
+- **WHEN** `allowed_networks` holds `10.20.0.0/16` and an administrator enters a webhook at `10.20.0.5`
+- **THEN** the webhook is refused
+
+#### Scenario: A logout address in a named network
+- **WHEN** `allowed_networks` holds `10.20.0.0/16` and an application's back-channel logout address resolves to `10.20.0.5`
+- **THEN** Hearth does not connect
 
 #### Scenario: A metadata document in a named network
 - **WHEN** a client identifies itself with a document address that resolves to a named private network

@@ -76,7 +76,7 @@ impl BackchannelLogoutDispatcher {
 }
 
 fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), String> {
-    let policy = OutboundPolicy::installed();
+    let policy = OutboundPolicy::public_only();
     policy
         .check_url(uri)
         .map_err(|e| format!("SSRF guard blocked back-channel logout: {e}"))?;
@@ -154,6 +154,16 @@ mod tests {
                 "expected the SSRF guard to refuse {uri}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn a_network_named_for_login_providers_stays_closed_to_logout_notices() {
+        crate::webhook::OutboundPolicy::new(&["10.0.0.0/8".to_string()], None)
+            .expect("a private network")
+            .install();
+        let err = deliver_backchannel_logout("https://10.0.0.1/logout", "tok")
+            .expect_err("a private address must be refused");
+        assert!(err.contains("SSRF guard"), "{err}");
     }
 
     #[test]

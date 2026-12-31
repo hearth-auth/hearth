@@ -305,8 +305,10 @@ For **PingFederate**, substitute Ping's base URL for `your-domain.okta.com` abov
 their userinfo endpoint. Set `userinfo_endpoint`, and Hearth asks there when the ID token has no
 `email`, `email_verified`, `name`, or claim that `claim_mappings` names. An answer adds what is
 missing and never replaces what the signed ID token says. If the endpoint fails, or answers about
-another user (`sub`), Hearth does not use the answer, writes a warning to the server log, and goes on
-with the ID token alone.
+another user (`sub`), Hearth does not use the answer. The sign-in is then refused if the address or a
+claim from `claim_mappings` is still missing, so that nobody gets a second account by accident. If only
+the name or `email_verified` is missing, Hearth writes a warning to the server log and goes on with
+the ID token alone.
 
 **Signatures.** Hearth accepts ID tokens signed with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`,
 `PS512`, `ES256`, `ES384`, `ES512` or `EdDSA` (Ed25519). It refuses `none` and the shared-secret
@@ -320,14 +322,13 @@ a private address or a certificate of your company's own authority, name both:
 
 ```yaml
 security:
-  outbound:
+  login_providers:
     allowed_networks: ["10.20.0.0/16"]
     ca_file: /etc/hearth/company-ca.pem
 ```
 
 `hearth config validate` warns about a provider address that Hearth would not call. See
-[`security.outbound`](./configuration-reference.md#securityoutbound) for the limits, and for who else
-can then reach that network. The `authorization_endpoint`, and a SAML provider, need no entry: only
+[`security.login_providers`](./configuration-reference.md#securitylogin_providers) for the limits. The `authorization_endpoint`, and a SAML provider, need no entry: only
 the user's browser goes there.
 
 ### When an OIDC sign-in fails
@@ -767,7 +768,7 @@ Common remappings:
 | **First Broker Login → "Detect Existing Account"** | `link_existing_accounts: confirm` | Keycloak's default; Hearth's default |
 | **First Broker Login → no detection** | `link_existing_accounts: disabled` | JIT-provision only |
 | **Trust Email** (First Broker Login) | `link_existing_accounts: auto` | Auto-link on verified email match — **account-takeover risk**, see [Account-linking policy](#account-linking-policy) |
-| **Identity Provider Mapper: Hardcoded Role** | Hearth RBAC role assignment on first JIT-provision | Configure in `realms.<name>.roles` |
+| **Identity Provider Mapper: Hardcoded Role** | No equivalent | Hearth gives no role at the first sign-in. Give roles to the user, or to a group, afterwards |
 | **Identity Provider Mapper: Attribute Importer** | `claim_mappings` (OIDC) or `attribute_map` (SAML) | |
 | **SAML → Mapper: User Attribute** | `attribute_map: { <hearth-field>: "<saml-uri>" }` | |
 | **SAML → NameID format** | Configured at the IdP; Hearth reads `NameID` automatically | |

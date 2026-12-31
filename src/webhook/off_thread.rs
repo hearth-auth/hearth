@@ -164,7 +164,7 @@ pub(super) async fn record_attempt(
 }
 
 pub async fn check_url(url: String) -> Result<(), WebhookError> {
-    off_thread(move || super::OutboundPolicy::installed().check_url(&url)).await
+    off_thread(move || super::OutboundPolicy::public_only().check_url(&url)).await
 }
 
 pub async fn send_test_ping(url: String, secret: Option<String>, now: Timestamp) -> (bool, String) {
@@ -181,7 +181,7 @@ struct PingPayload {
 }
 
 fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) {
-    let policy = super::OutboundPolicy::installed();
+    let policy = super::OutboundPolicy::public_only();
     if let Err(e) = policy.check_url(url) {
         return (false, format!("Blocked: {e}"));
     }

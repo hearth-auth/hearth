@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: Userinfo fills in what the ID token leaves out
-If a provider has a `userinfo_endpoint` and its ID token lacks `email`, `email_verified`, `name` or a claim that `claim_mappings` names, Hearth SHALL ask that endpoint with the access token. An answer SHALL NOT replace a claim of the ID token. An answer whose `sub` differs from the ID token's, or is absent, SHALL NOT be used. If the endpoint fails, the sign-in SHALL go on with the ID token alone and the server log SHALL hold a warning.
+If a provider has a `userinfo_endpoint` and its ID token lacks `email`, `email_verified`, `name` or a claim that `claim_mappings` names, Hearth SHALL ask that endpoint with the access token. An answer SHALL NOT replace a claim of the ID token. An answer whose `sub` differs from the ID token's, or is absent, SHALL NOT be used. If the endpoint fails, or its answer is not used, the sign-in SHALL be refused if the address or a claim that `claim_mappings` names is still missing. Otherwise it SHALL go on with the ID token alone and the server log SHALL hold a warning. If `sub` is mapped to a claim that neither answer holds, the sign-in SHALL be refused. The address SHALL count as verified only if the answer that says so names the same address, also when the claims are mapped.
 
 #### Scenario: The address comes only from userinfo
 - **WHEN** the ID token holds no `email` and the userinfo answer for the same `sub` holds one
@@ -10,6 +10,14 @@ If a provider has a `userinfo_endpoint` and its ID token lacks `email`, `email_v
 #### Scenario: Userinfo of another user
 - **WHEN** the userinfo answer names another `sub`
 - **THEN** nothing of the answer is used
+
+#### Scenario: Userinfo fails and the address is missing
+- **WHEN** the ID token holds no address and the userinfo endpoint answers `503`
+- **THEN** the sign-in is refused with the reason `provider_error`, and no account is made
+
+#### Scenario: Another address in userinfo
+- **WHEN** the ID token and the userinfo answer name different addresses, and userinfo calls its own verified
+- **THEN** the address of the ID token is used and counts as unverified
 
 ### Requirement: Standard asymmetric signatures are accepted
 Hearth SHALL accept ID tokens signed with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512` or `EdDSA`, with a key from the provider's key set that fits the algorithm. It SHALL refuse `none` and algorithms with a shared secret.

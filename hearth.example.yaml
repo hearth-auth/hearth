@@ -420,14 +420,13 @@ oidc:
 #     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
 #     export_rate_limit: 10                       # default: 10/hr per admin
 
-# --- Calls from Hearth to servers inside your own network -------------------
-# Hearth calls identity providers, logout endpoints and webhooks at public
-# addresses only. Name your own private networks here to reach them there too.
-# Every administrator who can set a webhook can then reach these networks, so
-# name the smallest one that works. A change needs a restart.
+# --- Login providers inside your own network -------------------------------
+# Hearth calls login providers at public addresses only. Name your own private
+# networks here to reach a provider inside them. This does not count for
+# webhooks and logout notices. A change needs a restart.
 #
 # security:
-#   outbound:
+#   login_providers:
 #     allowed_networks: ["10.20.0.0/16"]
 #     ca_file: /etc/hearth/company-ca.pem   # your company's own authority
 

@@ -193,10 +193,10 @@ security:
       secret_key: "${TURNSTILE_SECRET_KEY}"
       verify_url: "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
-  # --- Calls from Hearth to other servers -------------------------------------
+  # --- Login providers inside your own network ---------------------------------
   # Hearth calls public addresses only. Name your own private networks here to
-  # reach an identity provider, a logout endpoint or a webhook inside them.
-  outbound:
+  # reach a login provider inside them. Webhooks and logout notices stay public.
+  login_providers:
     allowed_networks: ["10.20.0.0/16"]      # default []; inside 10/8, 172.16/12,
                                             # 192.168/16, 100.64/10 or fc00::/7 only
     ca_file: null                           # e.g. /etc/hearth/company-ca.pem; trusted

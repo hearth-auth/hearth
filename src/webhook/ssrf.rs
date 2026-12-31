@@ -49,11 +49,7 @@ fn blocked_cidrs() -> &'static [IpRange] {
     })
 }
 
-const NEVER_NAMED: &[&str] = &[
-    "100.100.100.200/32",
-    "fd00:ec2::254/128",
-    "fd20:ce::254/128",
-];
+const NEVER_NAMED: &[&str] = &["100.100.100.200/32", "fd00:ec2::/32", "fd20:ce::254/128"];
 
 pub(super) fn is_named(ip: IpAddr, networks: &[IpRange]) -> bool {
     let ip = effective(ip);
@@ -115,8 +111,8 @@ fn warn_refused(host: &str, addr: &SocketAddr) {
     tracing::warn!(
         host,
         address = %addr.ip(),
-        "outgoing call refused: the address is private or reserved; if it is inside your own \
-         network, name the network under `security.outbound.allowed_networks`"
+        "outgoing call refused: the address is private or reserved; only a login provider can be \
+         at a private address, in a network named under `security.login_providers.allowed_networks`"
     );
 }
 

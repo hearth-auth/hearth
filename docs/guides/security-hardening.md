@@ -379,17 +379,22 @@ test-ping), on back-channel logout notices, and on calls to identity providers:
 
 - **HTTPS required.** Only `https://` destinations are accepted.
 
+- **With `HTTPS_PROXY`, the proxy makes the connection.** Hearth still checks the destination before
+  the call, but the check at connect time then looks at the address of the proxy. Block private
+  addresses on the proxy too, or do not set the variable for Hearth.
+
 - **The refusal does not say why.** Whoever enters an address that Hearth does not call gets the same
   answer for an unknown host and for a private address, so the answer does not map your network. The
   server log names the host and the address.
 
-> **Operator note:** none of these protections can be switched off. If a destination is inside your
-> own network (an internal identity provider, SIEM or intranet receiver), name that network under
-> [`security.outbound.allowed_networks`](./configuration-reference.md#securityoutbound). Name the
-> smallest network that works: every administrator who can set a webhook or a logout address, also of
-> a single realm, can then make Hearth call `https` servers in it. Loopback, link-local and cloud
-> metadata addresses cannot be allowed, and a client metadata document is always read from a
-> public address.
+> **Operator note:** none of these protections can be switched off. For a **login provider** inside
+> your own network, name that network under
+> [`security.login_providers.allowed_networks`](./configuration-reference.md#securitylogin_providers),
+> and name the smallest one that works. Loopback, link-local and cloud metadata addresses cannot be
+> allowed. The setting does not count for webhooks and logout notices, because an administrator of a
+> single realm can enter those addresses. If such a destination is inside your network (internal
+> SIEM, intranet receiver), deploy a dedicated HTTPS relay at a public address that Hearth can reach,
+> then forward from the relay.
 
 ---
 

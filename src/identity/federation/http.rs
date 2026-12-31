@@ -33,7 +33,7 @@ impl UreqFederationTransport {
     #[must_use]
     pub fn to_providers() -> Self {
         Self {
-            policy: OutboundPolicy::installed(),
+            policy: OutboundPolicy::of_login_providers(),
         }
     }
 
@@ -48,8 +48,13 @@ impl UreqFederationTransport {
 const MAX_SHOWN_CHARS: usize = 300;
 
 pub(super) fn shown(text: &str) -> String {
-    let kept = text.chars().filter(|c| !c.is_control());
-    kept.take(MAX_SHOWN_CHARS).collect()
+    let readable = |c: &char| c.is_ascii_graphic() || *c == ' ' || c.is_alphanumeric();
+    let kept: String = text
+        .chars()
+        .filter(readable)
+        .take(MAX_SHOWN_CHARS)
+        .collect();
+    crate::telemetry::log_text::sanitize_log_text(&kept)
 }
 
 pub(crate) fn provider_text(error: &str, description: Option<&str>) -> String {

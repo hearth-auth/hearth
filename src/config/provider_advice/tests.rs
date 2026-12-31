@@ -23,24 +23,40 @@ fn one(found: &[String], key: &str, said: &str) {
 fn a_provider_at_a_private_address_is_named_until_its_network_is_allowed() {
     let realm = r#"{federation: {providers: {corp: {type: oidc,
         token_endpoint: "https://10.1.2.3/token", userinfo_endpoint: "https://idp.example/me",
-        jwks_uri: "https://[fd00::7]:8443/jwks"}}},
-        applications: {crm: {name: CRM, backchannel_logout_uri: "https://10.1.9.9/out"}}}"#;
+        jwks_uri: "https://[fd00::7]:8443/jwks"}}}}"#;
     let found = warnings("{}", realm);
-    assert_eq!(found.len(), 3, "{found:?}");
+    assert_eq!(found.len(), 2, "{found:?}");
     let places = [
-        "realms.acme.applications.crm.backchannel_logout_uri: ",
         "realms.acme.federation.providers.corp.jwks_uri: ",
         "realms.acme.federation.providers.corp.token_endpoint: ",
     ];
     for (warning, place) in found.iter().zip(places) {
         assert!(warning.starts_with(place), "{warning}");
         assert!(
-            warning.contains("security.outbound.allowed_networks"),
+            warning.contains("security.login_providers.allowed_networks"),
             "{warning}"
         );
     }
-    let named = r#"{outbound: {allowed_networks: ["10.1.0.0/16", "fd00::/8"]}}"#;
+    let named = r#"{login_providers: {allowed_networks: ["10.1.0.0/16", "fd00::/8"]}}"#;
     assert_eq!(warnings(named, realm), Vec::<String>::new());
+}
+
+#[test]
+fn a_private_logout_address_is_named_whatever_networks_the_providers_have() {
+    let realm =
+        r#"{applications: {crm: {name: CRM, backchannel_logout_uri: "https://10.1.9.9/out"}}}"#;
+    for security in [
+        "{}",
+        r#"{login_providers: {allowed_networks: ["10.1.0.0/16"]}}"#,
+    ] {
+        let found = warnings(security, realm);
+        let [only] = found.as_slice() else {
+            panic!("one warning, got {found:?}");
+        };
+        let place = "realms.acme.applications.crm.backchannel_logout_uri: ";
+        assert!(only.starts_with(place), "{only}");
+        assert!(!only.contains("allowed_networks"), "{only}");
+    }
 }
 
 #[test]
