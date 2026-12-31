@@ -251,7 +251,8 @@ out. `steady-memory.sh <hearth binary> <out dir>` runs it on any Linux host with
 
   So a stall adds threads only when more requests wait than before, and one stall does not always
   reach the top. The four long stalls make a further step from a short one unlikely, not
-  impossible. The hard limit is 1,024 blocking threads (`MAX_BLOCKING_THREADS`), about 180 MiB.
+  impossible. `stall_threads.py <hearth binary>` shows the step in two minutes, without k6.
+  The hard limit is 1,024 blocking threads (`MAX_BLOCKING_THREADS`), about 180 MiB.
 - **The judgement** (`steady_heap.py`, tested by `test_steady_heap.py`) uses jemalloc's figures
   (`hearth_allocator_*_bytes`), not RSS:
   1. **Steady state:** the first scrape after minute 80 where the hot tier holds 95 % of its
