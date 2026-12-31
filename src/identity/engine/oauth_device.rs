@@ -85,6 +85,7 @@ impl EmbeddedIdentityEngine {
                 stored.mfa_proof = session.mfa_proof();
                 stored.amr_values = session.sign_in().amr_values(session.mfa_proof());
                 stored.signed_in_at = session.signed_in_at();
+                stored.auth_time_source = session.auth_time();
             }
         })?;
 
@@ -214,7 +215,7 @@ impl EmbeddedIdentityEngine {
             realm_id,
             user_id,
             stored.mfa_proof,
-            stored.signed_in_at,
+            (stored.signed_in_at, stored.auth_time_source),
             stored.access_generation,
             stored.approved_in.as_ref(),
             stored.browser_address.clone(),
@@ -293,7 +294,10 @@ impl EmbeddedIdentityEngine {
         validate_claim_payload(ClaimTarget::IdToken, &roles, &groups, &permissions)?;
         super::oauth_token::insert_auth_time(
             &mut custom,
-            stored.signed_in_at.filter(|at| at.as_micros() > 0),
+            stored
+                .auth_time_source
+                .known(stored.signed_in_at)
+                .filter(|at| at.as_micros() > 0),
         );
 
         let access_ttl_secs = access_claims.exp - access_claims.iat;
@@ -421,6 +425,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
             amr_values: Vec::new(),
             resource,
             signed_in_at: None,
+            auth_time_source: crate::identity::AuthTime::default(),
             browser_address: None,
         };
         let stored_bytes =

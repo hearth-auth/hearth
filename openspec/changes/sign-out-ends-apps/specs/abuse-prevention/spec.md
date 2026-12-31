@@ -13,6 +13,10 @@ An idle or an absolute timeout ends each session by its own deadlines.
 - **WHEN** a user ends the session of one app
 - **THEN** the browser session and the other apps stay valid
 
+#### Scenario: The sign-out cannot be stored
+- **WHEN** a user signs out and the write fails
+- **THEN** the page answers with an error, the browser keeps its session cookie, and a second sign-out ends the session and its apps
+
 ### Requirement: A new sign-in replaces the one in the same browser
 When the same user signs in again in a browser that still holds a live session, the new sign-in SHALL replace the old one, and the app sessions opened from the old one SHALL belong to the new one. When another user signs in, or the same person signs in to another realm, the old sign-in SHALL end with its apps. The old sign-in SHALL stay as it is until all steps of the new one are done, required actions included.
 

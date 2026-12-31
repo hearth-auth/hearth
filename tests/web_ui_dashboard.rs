@@ -265,8 +265,10 @@ async fn an_operator_sees_the_totals_the_warnings_and_the_dropped_realms() {
 #[tokio::test]
 async fn an_admin_of_an_ordinary_realm_sees_nothing_of_the_console_or_other_realms() {
     let rig = build_rig();
+    let (status, body) = page(&rig, "/ui", auth_cookie(&rig, "csrf")).await;
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    assert_eq!(body, "");
     for uri in [
-        "/ui",
         "/ui/account",
         "/ui/account/sessions",
         "/ui/device",
@@ -611,7 +613,7 @@ async fn static_asset_is_revalidated_with_an_etag() {
 #[tokio::test]
 async fn dashboard_works_on_merged_router() {
     let rig = build_rig();
-    let cookie = auth_cookie(&rig, "csrf-merged");
+    let cookie = console_cookie(&rig, "csrf-merged");
 
     let app_state = Arc::new(hearth_http::AppState::new(
         Arc::clone(&rig.identity),

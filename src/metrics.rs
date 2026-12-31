@@ -99,6 +99,7 @@ pub struct Metrics {
 
     cluster_settings_differ: IntGauge,
 
+    pub passkey_prompt_total: CounterVec,
     pub storage_get_total: CounterVec,
 
     storage_get_hot_hit: Counter,
@@ -254,6 +255,7 @@ impl Metrics {
         let registry = Registry::new();
         let request = groups::request_metrics(&registry);
         let agent_and_flags = groups::agent_and_flag_metrics(&registry);
+        let passkey_prompt_total = groups::passkey_prompt_total(&registry);
         let storage_read = groups::storage_read_metrics(&registry);
         let storage_files = groups::storage_file_metrics(&registry);
         let storage_memory = groups::storage_memory_metrics(&registry);
@@ -278,6 +280,7 @@ impl Metrics {
             wal_write_fenced: agent_and_flags.wal_write_fenced,
             config_not_applied: agent_and_flags.config_not_applied,
             cluster_settings_differ: agent_and_flags.cluster_settings_differ,
+            passkey_prompt_total,
             storage_get_total: storage_read.get_total,
             storage_get_hot_hit: storage_read.get_hot_hit,
             storage_get_duration_seconds: storage_read.get_duration_seconds,

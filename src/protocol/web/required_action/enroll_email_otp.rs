@@ -8,6 +8,7 @@ use serde::Deserialize;
 
 use crate::audit::Actor;
 use crate::core::{RealmId, UserId};
+use crate::identity::error::IdentityError;
 use crate::identity::ra_token;
 use crate::identity::RequiredAction;
 use crate::protocol::audit_log::signing_in;
@@ -19,9 +20,9 @@ use super::super::WebState;
 
 use super::email_otp;
 use super::{
-    advance_flow, client_context, email_otp_hmac_key_bytes, ra_claims_user_id, ra_form_ok,
-    ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action, unless_pending,
-    validated_ra_session_at, RaFormToken,
+    advance_flow, client_context, email_otp_hmac_key_bytes, no_open_sign_in, ra_claims_user_id,
+    ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
+    unless_pending, validated_ra_session_at, RaFormToken,
 };
 
 #[derive(Template)]
@@ -77,7 +78,7 @@ pub async fn enroll_email_otp_page(
     headers: HeaderMap,
 ) -> Response {
     let Some(token) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
+        return no_open_sign_in();
     };
     let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
         return handlers_common::bad_request("Malformed RA session token");
@@ -138,7 +139,7 @@ pub async fn enroll_email_otp_send(
         return ra_form_refused();
     }
     let Some(token) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
+        return no_open_sign_in();
     };
     let Some(realm_str) = ra_token::extract_realm_unchecked(&token) else {
         return handlers_common::bad_request("Malformed RA session token");
@@ -262,7 +263,7 @@ pub async fn enroll_email_otp_verify_submit(
         .identity
         .verify_email_otp(&realm, &form.nonce, &email, &form.code, &hmac_key, now_ts)
         .await;
-    if verified.is_err() {
+    if let Err(e) = verified {
         let client = client_context(&state, &headers, peer_addr);
         state
             .identity
@@ -277,7 +278,10 @@ pub async fn enroll_email_otp_verify_submit(
             &headers,
             &email,
             Some(&form.nonce),
-            Some("That code is incorrect or has expired. Try again or request a new code."),
+            Some(match e {
+                IdentityError::EmailOtpSpent => handlers_common::EMAIL_CODE_SPENT,
+                _ => "This code is not correct. Try again.",
+            }),
         );
     }
     state

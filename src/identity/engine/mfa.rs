@@ -6,6 +6,7 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::second_factors::{OfferedMethods, SecondFactors};
+use crate::identity::step_up::SignedIn;
 use crate::identity::totp::{
     self, RecoveryCodes, StoredMfaState, TotpEnrollment, TotpReplacement, TotpSecret,
 };
@@ -458,8 +459,6 @@ impl MfaEngine for EmbeddedIdentityEngine {
 
         let secret = TotpSecret::generate()?;
         let secret_base32 = secret.to_base32();
-        let provisioning_uri =
-            totp::generate_provisioning_uri(&secret_base32, user.email(), "Hearth");
         let recovery_codes = totp::generate_recovery_codes()?;
 
         let state = StoredMfaState {
@@ -498,7 +497,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
 
         Ok(TotpEnrollment {
             secret_base32,
-            provisioning_uri,
+            account: user.email().to_string(),
             recovery_codes: RecoveryCodes::new(recovery_codes),
         })
     }
@@ -554,11 +553,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             .get_user(realm_id, user_id)?
             .ok_or(IdentityError::UserNotFound)?;
         Ok(Some(TotpEnrollment {
-            provisioning_uri: totp::generate_provisioning_uri(
-                &new.secret_base32,
-                user.email(),
-                "Hearth",
-            ),
+            account: user.email().to_string(),
             secret_base32: new.secret_base32,
             recovery_codes: RecoveryCodes::new(new.recovery_codes),
         }))
@@ -767,6 +762,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
                 .is_some_and(|user| user.email_otp_enabled()),
             offered: OfferedMethods::from_list(config.mfa_methods.as_deref()),
             passkey_required: config.webauthn_required.unwrap_or(false),
+            passkey_is_the_way_in: config.asks_everyone_for_a_passkey(),
         })
     }
 
@@ -942,6 +938,23 @@ impl MfaEngine for EmbeddedIdentityEngine {
         name: &str,
     ) -> Result<(), IdentityError> {
         self.store_webauthn_credential_name(realm_id, user_id, credential_id, name)
+    }
+
+    fn passkey_prompt_due(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        signed_in: SignedIn,
+    ) -> Result<bool, IdentityError> {
+        self.is_passkey_prompt_due(realm_id, user_id, signed_in)
+    }
+
+    fn dismiss_passkey_prompt(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<(), IdentityError> {
+        self.keep_passkey_prompt_dismissal(realm_id, user_id)
     }
 
     fn issue_email_otp(

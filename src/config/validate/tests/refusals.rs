@@ -233,6 +233,11 @@ fn a_realm_whose_users_could_not_meet_its_second_factor_is_refused() {
 fn a_realm_policy_that_would_not_work_is_refused() {
     for (realm, expected) in [
         ("auth: { webauthn_resident_key: required }", None),
+        ("auth: { passkey_prompt_interval_days: 1 }", None),
+        (
+            "auth: { passkey_prompt_interval_days: 0 }",
+            Some("auth.passkey_prompt_interval_days"),
+        ),
         (
             "auth: { webauthn_resident_key: always }",
             Some("auth.webauthn_resident_key"),
@@ -340,5 +345,27 @@ fn an_application_that_is_open_to_misuse_is_refused() {
             Vec::from_iter(expected),
             "{settings}"
         );
+    }
+}
+
+#[test]
+fn an_enum_attribute_without_values_is_refused() {
+    for kind in ["users", "organizations"] {
+        for (def, refused) in [
+            ("type: enum", true),
+            ("type: enum, enum_values: []", true),
+            ("type: enum, enum_values: [a]", false),
+            ("type: string", false),
+        ] {
+            let realms = format!(
+                "{{ acme: {{ attribute_definitions: {{ {kind}: [{{ key: team, {def} }}] }} }} }}"
+            );
+            let field = format!("realms.acme.attribute_definitions.{kind}.team.enum_values");
+            assert_eq!(
+                refused_fields("realms", &realms),
+                Vec::from_iter(refused.then_some(field)),
+                "{def}"
+            );
+        }
     }
 }

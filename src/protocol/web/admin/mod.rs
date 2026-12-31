@@ -8,10 +8,9 @@ use axum::response::{IntoResponse, Redirect, Response};
 use base64::Engine as _;
 use serde::Deserialize;
 
-use super::auth::{
-    realm_open_to_operators, verify_csrf_form_field, RequireAdmin, RequireCsrf, TargetRealm,
-};
+use super::auth::{verify_csrf_form_field, RequireAdmin, RequireCsrf, TargetRealm};
 use super::handlers_common::FriendlyForm;
+use super::operator_limit::realm_open_to_operators;
 use super::templates::{render, Flash};
 use super::WebState;
 use crate::config::{check_edited, hide_secrets, Config};

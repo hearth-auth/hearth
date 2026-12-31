@@ -76,6 +76,7 @@ const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
 const LEFT_WAITING_PREFIX: &str = "usr:lw:";
 const LINK_MARK_PREFIX: &str = "usr:link_mark:";
+const PASSKEY_PROMPT_PREFIX: &str = "usr:passkey_prompt:";
 const SIGN_IN_REMOVAL_PREFIX: &str = "usr:sign_in_removal:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
@@ -185,7 +186,7 @@ pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 12] {
+pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 13] {
     [
         encode_credential_key(user_id),
         encode_credential_history_key(user_id),
@@ -193,6 +194,7 @@ pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 12] {
         encode_left_waiting(user_id),
         encode_access_generation(user_id),
         encode_link_mark(user_id),
+        encode_passkey_prompt_dismissal(user_id),
         encode_sign_in_removal(user_id),
         encode_latest_session(user_id),
         encode_client_metadata_reads(user_id),
@@ -627,6 +629,10 @@ pub(crate) fn encode_left_waiting(user_id: &UserId) -> Vec<u8> {
 
 pub(crate) fn encode_link_mark(user_id: &UserId) -> Vec<u8> {
     format!("{LINK_MARK_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
+pub(crate) fn encode_passkey_prompt_dismissal(user_id: &UserId) -> Vec<u8> {
+    format!("{PASSKEY_PROMPT_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
 pub(crate) fn encode_sign_in_removal(user_id: &UserId) -> Vec<u8> {

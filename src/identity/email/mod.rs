@@ -41,8 +41,9 @@ pub use placeholder::{
     allowed_placeholders, render as render_email_template, validate as validate_email_template,
 };
 pub use sender::SharedEmailSender;
-pub use service::{EmailService, SignInChange};
+pub use service::{duration_in_words, EmailService, SignInChange};
 pub use stored_templates::{EmailTemplateBody, LocalizedEmailTemplate};
+pub use templates::load_custom_templates;
 
 pub trait EmailSender: Send + Sync {
     fn send(&self, message: &EmailMessage) -> Result<(), EmailError>;

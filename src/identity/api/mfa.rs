@@ -1,8 +1,8 @@
 use crate::core::{RealmId, SessionId, UserId};
 use crate::identity::{
     email, AuthenticationOptions, ClientExtensionResults, CompleteAuthenticationParams,
-    IdentityError, RegistrationOptions, SecondFactors, TotpEnrollment, WebAuthnAuthResult,
-    WebAuthnCredentialInfo,
+    IdentityError, RegistrationOptions, SecondFactors, SignedIn, TotpEnrollment,
+    WebAuthnAuthResult, WebAuthnCredentialInfo,
 };
 
 pub trait MfaEngine: Send + Sync {
@@ -223,6 +223,19 @@ pub trait MfaEngine: Send + Sync {
         user_id: &UserId,
         credential_id: &[u8],
         name: &str,
+    ) -> Result<(), IdentityError>;
+
+    fn passkey_prompt_due(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        signed_in: SignedIn,
+    ) -> Result<bool, IdentityError>;
+
+    fn dismiss_passkey_prompt(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
     ) -> Result<(), IdentityError>;
 
     fn issue_email_otp(

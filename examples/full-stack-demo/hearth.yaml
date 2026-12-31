@@ -37,6 +37,9 @@ realms:
       # demo users sign in with a password alone, so the walkthrough and the
       # integration suite reach the dashboard without enrolling a factor.
       mfa_required: false
+      # The walkthrough goes straight on to the dashboard. Remove this line to
+      # offer users a passkey after they sign in.
+      passkey_prompt: "off"
       password_policy:
         breach_check: false   # the demo passwords are public; never do this in production
 

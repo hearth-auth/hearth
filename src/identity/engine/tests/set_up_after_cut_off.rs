@@ -23,6 +23,7 @@ fn offer(f: &Fixture, user: &UserId, idp_id: &crate::core::IdpId) -> ConfirmLink
         idp_id: idp_id.clone(),
         issuer: super::provider_sessions::ISSUER.to_string(),
         session_until: None,
+        authenticated_at: None,
         external_sub: "outside-ada".to_string(),
         email: ADDRESS.to_string(),
         email_verified: true,

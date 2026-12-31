@@ -8,7 +8,8 @@ use axum::response::Response;
 use axum::Form;
 use serde::Deserialize;
 
-use crate::identity::{IdentityError, VerificationOrigin};
+use crate::core::UserId;
+use crate::identity::{IdentityError, Realm, SignInMethod, VerificationOrigin};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::link_token;
@@ -315,6 +316,7 @@ async fn verify_email_impl(
     else {
         return verify_link_invalid(state);
     };
+    let form_action = format!("{action_prefix}/verify-email");
     let origin = link_token::verification_origin(&state.cookie_secret, headers, &token);
     let mut verified = state
         .identity
@@ -322,25 +324,35 @@ async fn verify_email_impl(
         .await
         .map_err(Refusal::Link);
     if let Err(Refusal::Link(IdentityError::RegistrationPasswordRequired)) = verified {
-        verified = verify_with_password(state, headers, peer, &realm, token.clone(), form).await;
+        verified = verify_with_password(
+            state,
+            headers,
+            peer,
+            &realm,
+            token.clone(),
+            form,
+            &form_action,
+        )
+        .await;
     }
     match verified {
-        Ok(_) => {
-            let mut login_url = format!("{action_prefix}/login");
+        Ok(user_id) => {
             let kept_return = (origin == VerificationOrigin::SameBrowser)
                 .then(|| link_token::return_query(headers))
                 .flatten();
-            if let Some(query) = kept_return {
-                login_url = format!("{login_url}?{query}");
-            }
-            let mut tmpl = VerifyOkTemplate::new(
-                login_url,
-                state.product_name.clone(),
-                state.logo_url.clone(),
+            let first_passkey = first_passkey(
+                state,
+                headers,
+                peer,
+                &realm,
+                &action_prefix,
+                user_id,
+                kept_return.as_deref(),
             );
-            tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
-            tmpl.inline_theme_css = state.inline_theme_css();
-            let mut response = render(&tmpl);
+            let mut response = match first_passkey.await {
+                Some(set_up) => set_up,
+                None => verified_page(state, &realm, &action_prefix, kept_return.as_deref()),
+            };
             append_cookie(
                 &mut response,
                 &link_token::clear_origin_cookie(state.is_secure_request(headers)),
@@ -348,7 +360,6 @@ async fn verify_email_impl(
             link_token::mark_spent(response)
         }
         Err(Refusal::Password(reason)) => {
-            let form_action = format!("{action_prefix}/verify-email");
             password_page(state, headers, &realm, form_action, &token, Some(reason))
         }
         Err(Refusal::Page(response)) => response,
@@ -367,4 +378,59 @@ async fn verify_email_impl(
             link_token::mark_spent(internal_error_response())
         }
     }
+}
+
+fn verified_page(
+    state: &WebState,
+    realm: &Realm,
+    action_prefix: &str,
+    kept_return: Option<&str>,
+) -> Response {
+    let mut login_url = format!("{action_prefix}/login");
+    if let Some(query) = kept_return {
+        login_url = format!("{login_url}?{query}");
+    }
+    let mut tmpl = VerifyOkTemplate::new(
+        login_url,
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+    tmpl.inline_theme_css = state.inline_theme_css();
+    render(&tmpl)
+}
+
+async fn first_passkey(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    realm: &Realm,
+    action_prefix: &str,
+    user_id: UserId,
+    kept_return: Option<&str>,
+) -> Option<Response> {
+    let factors = state.identity.second_factors(realm.id(), &user_id).await;
+    let linked = state
+        .identity
+        .list_external_identities_for_user(realm.id(), &user_id)
+        .await;
+    if !factors.is_ok_and(|held| held.lacks_the_way_in(SignInMethod::Inbox))
+        || !linked.is_ok_and(|linked| linked.is_empty())
+    {
+        return None;
+    }
+    let return_to = kept_return.and_then(|query| {
+        let mut pairs = form_urlencoded::parse(query.as_bytes());
+        pairs.next().map(|(_, target)| target.into_owned())
+    });
+    let next = super::magic_link::first_sign_in(
+        state,
+        headers,
+        peer,
+        realm,
+        action_prefix,
+        &user_id,
+        return_to,
+    );
+    Some(next.await)
 }

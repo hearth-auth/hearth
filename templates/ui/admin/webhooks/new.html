@@ -51,7 +51,7 @@
              placeholder="https://example.com/webhooks/hearth"
              value="{{ form_url }}"
              class="mt-1 input font-mono">
-      <p class="mt-1 text-xs text-ht-content-muted">Must be HTTPS in production. HTTP is accepted for localhost during development.</p>
+      <p class="mt-1 text-xs text-ht-content-muted">Must start with https:// and lead to a public address. Hearth sends nothing to localhost or a private network.</p>
     </div>
 
     {# Signing secret #}

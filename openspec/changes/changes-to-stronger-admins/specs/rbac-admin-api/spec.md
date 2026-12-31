@@ -29,7 +29,7 @@ A sub-admin MUST NOT change what a user holds in the ways listed below, modify t
 - role unassignment, permission revocation, extra-role removal, group-member removal and group deletion;
 - giving a role, a direct permission or an extra organization role to the user, giving a role to a group, for every user the group holds at any depth, and adding a member to a group, for the user, or for every user the added group holds at any depth;
 - listing and revoking the user's sessions and OAuth consents;
-- adding a member to an organization or removing one (SCIM `POST`/`PUT`/`PATCH /Groups`) and organization deletion (`DELETE /admin/organizations/{id}`, SCIM `DELETE /Groups`), for every affected member;
+- adding, changing or removing a member of an organization (`/admin/organizations/{id}/members`, SCIM `POST`/`PUT`/`PATCH /Groups`) and organization deletion (`DELETE /admin/organizations/{id}`, SCIM `DELETE /Groups`), for every affected member;
 - a new slug for a group (`PATCH /admin/groups/{id}`), for every user the group holds at any depth;
 - a role update or deletion (`PATCH`/`DELETE /admin/roles/{id}`) that removes an admin permission from the role's transitive set, including a rename, for every holder of the role or of a role inheriting from it: directly, through a group, or as an extra organization role;
 - a role update that adds permissions or parent roles and removes no admin permission, for every such holder whom the added ones would take over a token limit (100 permissions, 50 roles). An update that keeps every such holder within the limits SHALL be accepted.

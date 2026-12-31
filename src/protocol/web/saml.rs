@@ -19,6 +19,7 @@ use crate::identity::federation::saml::{
 use crate::identity::federation::{IdpConfig, IdpKind};
 use crate::identity::{IdentityError, IdentityFacade};
 
+use super::signed_out_page::accepts_html;
 use super::WebState;
 use crate::abuse::redirect::validate_return_to;
 
@@ -96,7 +97,7 @@ pub async fn sp_acs(
 ) -> Response {
     let realm = match resolve_realm(&state, &realm_name).await {
         Ok(realm) => realm,
-        Err(e) => return saml_endpoint_error(&e),
+        Err(e) => return unknown_realm(&headers, &e),
     };
 
     let span = tracing::info_span!(
@@ -112,7 +113,7 @@ pub async fn sp_acs(
             .as_deref()
             .filter(|relay| super::federation::began_in_this_browser(&state, &headers, relay));
         let Some(relay) = begun_here else {
-            return begin_from_portal(
+            let answer = begin_from_portal(
                 &state,
                 &caller,
                 &headers,
@@ -121,12 +122,17 @@ pub async fn sp_acs(
                 &form.saml_response,
             )
             .await;
+            return for_browser(&headers, &realm_name, None, answer);
         };
         let (xml, bag, idp_cfg) =
             match begun_sign_in(&state, &caller, &realm, relay, &form.saml_response).await {
                 Ok(begun) => begun,
-                Err(refusal) => return refusal,
+                Err((refusal, return_to)) => {
+                    return for_browser(&headers, &realm_name, return_to.as_deref(), refusal)
+                }
             };
+        let for_browser =
+            |answer| for_browser(&headers, &realm_name, bag.return_to.as_deref(), answer);
 
         if let Some(reason) = refused_by_provider(&xml, &idp_cfg.name) {
             audit_saml_failure(&caller, &realm, reason, "").await;
@@ -140,7 +146,7 @@ pub async fn sp_acs(
         let saml_idp = saml_idp_config(&idp_cfg);
 
         let Some(realm_url) = realm_base_url_from_headers(&state, &headers, &realm_name) else {
-            return saml_origin_unconfigured();
+            return for_browser(saml_origin_unconfigured());
         };
         let sp_entity_id = realm_url.clone();
         let acs_url = format!("{realm_url}/federation/saml/acs");
@@ -162,7 +168,7 @@ pub async fn sp_acs(
                 ..
             } => {
                 warn_about_certificates(&idp_cfg, now);
-                let mut response = accept_saml_assertion(
+                let answer = accept_saml_assertion(
                     &state,
                     &caller,
                     &headers,
@@ -170,24 +176,18 @@ pub async fn sp_acs(
                     &realm,
                     &realm_name,
                     &bag,
-                    &idp_cfg.name,
+                    &idp_cfg,
                     identity,
                     *assertion,
                     now,
                 )
                 .await;
-                if portal_round_running(&headers, &idp_cfg.id) {
-                    super::handlers::append_cookie(
-                        &mut response,
-                        &portal_cookie(&idp_cfg.id, "", 0),
-                    );
-                }
-                response
+                end_portal_round(&headers, &idp_cfg.id, for_browser(answer))
             }
             SamlSpOutcome::Rejected { error } => {
                 let refused = reject_saml_response(&caller, &realm, &error).await;
                 if !matches!(error, IdentityError::FederationInvalidState) {
-                    return refused;
+                    return for_browser(refused);
                 }
                 tracing::warn!(idp = %idp_cfg.name, "the provider's answer has an empty user ID");
                 login_failed(&realm_name, &bag)
@@ -196,6 +196,17 @@ pub async fn sp_acs(
     }
     .instrument(span)
     .await
+}
+
+fn end_portal_round(
+    headers: &axum::http::HeaderMap,
+    idp: &IdpId,
+    mut response: Response,
+) -> Response {
+    if portal_round_running(headers, idp) {
+        super::handlers::append_cookie(&mut response, &portal_cookie(idp, "", 0));
+    }
+    response
 }
 
 fn login_failed(realm_name: &str, bag: &SamlStateBag) -> Response {
@@ -208,12 +219,12 @@ async fn begun_sign_in(
     realm: &RealmId,
     relay: &str,
     saml_response: &str,
-) -> Result<(Vec<u8>, SamlStateBag, IdpConfig), Response> {
+) -> Result<(Vec<u8>, SamlStateBag, IdpConfig), (Response, Option<String>)> {
     let xml = match parse_post_form_saml(saml_response) {
         Ok(b) => b,
         Err(e) => {
             audit_saml_failure(caller, realm, "parse", "").await;
-            return Err(saml_endpoint_error(&e));
+            return Err((saml_endpoint_error(&e), None));
         }
     };
     let bag = match state.identity.take_saml_state(realm, relay).await {
@@ -222,9 +233,10 @@ async fn begun_sign_in(
             if e.is_refusal() {
                 audit_saml_failure(caller, realm, "relay_state", "").await;
             }
-            return Err(saml_refusal(SamlError::InvalidAuthnRequest {
+            let refusal = saml_refusal(SamlError::InvalidAuthnRequest {
                 reason: "unknown RelayState".to_string(),
-            }));
+            });
+            return Err((refusal, None));
         }
     };
 
@@ -232,9 +244,9 @@ async fn begun_sign_in(
         Ok(Some(idp_cfg)) if idp_cfg.kind == IdpKind::Saml => idp_cfg,
         Ok(_) => {
             audit_saml_failure(caller, realm, "unknown_idp", "").await;
-            return Err(saml_refusal(SamlError::UnknownIdp));
+            return Err((saml_refusal(SamlError::UnknownIdp), bag.return_to));
         }
-        Err(_) => return Err(saml_refusal(SamlError::UnknownIdp)),
+        Err(_) => return Err((saml_refusal(SamlError::UnknownIdp), bag.return_to)),
     };
     Ok((xml, bag, idp_cfg))
 }
@@ -278,7 +290,7 @@ async fn accept_saml_assertion(
     realm: &RealmId,
     realm_name: &str,
     bag: &SamlStateBag,
-    idp_name: &str,
+    idp: &IdpConfig,
     identity: crate::identity::federation::ExternalIdentity,
     assertion: crate::identity::federation::saml::Assertion,
     now: crate::core::Timestamp,
@@ -292,6 +304,19 @@ async fn accept_saml_assertion(
         .as_deref()
         .and_then(|u| validate_return_to(u, state.allowed_return_to_origins()))
         .unwrap_or_else(|| "/ui/account".to_string());
+
+    if bag
+        .fresh
+        .is_some_and(|fresh| !fresh.met_by(identity.authenticated_at, idp.leeway_seconds, now))
+    {
+        tracing::warn!(idp = %idp.name, "the provider did not confirm a new sign-in");
+        audit_saml_failure(caller, realm, "not_fresh", &assertion.id).await;
+        return super::federation::login_error(
+            realm_name,
+            "federation_not_fresh",
+            Some(&return_to),
+        );
+    }
 
     let service = super::federation::build_service(state, realm_name);
     let link_mode = match super::federation::link_mode(state, realm).await {
@@ -333,7 +358,7 @@ async fn accept_saml_assertion(
             .find_user_by_external_identity(realm, &bag.idp_id, &external_sub)
             .await;
         let user = (user.ok().flatten(), external_sub.as_str());
-        audit_saml_completed(state, realm, user, &assertion.id, idp_name);
+        audit_saml_completed(state, realm, user, &assertion.id, &idp.name);
     } else if response.status().is_redirection() {
         tracing::info!(
             assertion_id = %assertion.id,
@@ -449,23 +474,17 @@ pub async fn sp_begin(
 ) -> Response {
     let realm = match resolve_realm(&state, &realm_name).await {
         Ok(realm) => realm,
-        Err(e) => return saml_endpoint_error(&e),
+        Err(e) => return unknown_realm(&headers, &e),
     };
-    let Ok(Some(idp_cfg)) = state.identity.get_idp_by_name(&realm, &q.idp).await else {
-        return saml_refusal(SamlError::UnknownIdp);
+    let return_to = q.return_to.as_deref();
+    let connector = state.identity.get_idp_by_name(&realm, &q.idp).await;
+    let answer = match connector {
+        Ok(Some(idp)) if idp.kind == IdpKind::Saml => {
+            begin_sign_in(&state, &headers, &realm, &realm_name, &idp, return_to).await
+        }
+        _ => saml_refusal(SamlError::UnknownIdp),
     };
-    if idp_cfg.kind != IdpKind::Saml {
-        return saml_refusal(SamlError::UnknownIdp);
-    }
-    begin_sign_in(
-        &state,
-        &headers,
-        &realm,
-        &realm_name,
-        &idp_cfg,
-        q.return_to.as_deref(),
-    )
-    .await
+    for_browser(&headers, &realm_name, return_to, answer)
 }
 
 const PORTAL_COOKIE: &str = "hearth_saml_portal";
@@ -552,7 +571,7 @@ pub(super) async fn begin_sign_in(
     return_to: Option<&str>,
 ) -> Response {
     if !super::federation::providers_allowed(state, realm).await {
-        return super::federation::login_error(realm_name, "federation_not_allowed", None);
+        return super::federation::login_error(realm_name, "federation_not_allowed", return_to);
     }
     let Some(realm_url) = realm_base_url_from_headers(state, headers, realm_name) else {
         return saml_origin_unconfigured();
@@ -577,6 +596,16 @@ pub(super) async fn begin_sign_in(
     let state_token = crate::core::random_secret_hex();
     let now = state.clock.now();
 
+    let validated_return_to =
+        return_to.and_then(|u| validate_return_to(u, state.allowed_return_to_origins()));
+    let fresh = super::federation::fresh_sign_in(
+        state,
+        headers,
+        realm,
+        validated_return_to.as_deref(),
+        now,
+    );
+
     let authn_xml = build_authn_request_xml(&BuildAuthnRequestParams {
         id: &req_id,
         destination: &idp_cfg.authorization_endpoint,
@@ -584,11 +613,9 @@ pub(super) async fn begin_sign_in(
         acs_url: &acs_url,
         issue_instant: now,
         nameid_format: Some(SamlNameIdFormat::EmailAddress.as_uri()),
-        force_authn: false,
+        force_authn: fresh.is_some(),
     });
 
-    let validated_return_to =
-        return_to.and_then(|u| validate_return_to(u, state.allowed_return_to_origins()));
     let bag = SamlStateBag {
         token: state_token.clone(),
         request_id: req_id.clone(),
@@ -596,6 +623,7 @@ pub(super) async fn begin_sign_in(
         idp_id: idp_cfg.id.clone(),
         return_to: validated_return_to,
         created_at: now,
+        fresh,
     };
     if state.identity.put_saml_state(&bag).await.is_err() {
         return (StatusCode::INTERNAL_SERVER_ERROR, "state persist failed").into_response();
@@ -653,6 +681,30 @@ fn issued_session_cookie(response: &Response) -> bool {
         .iter()
         .filter_map(|v| v.to_str().ok())
         .any(|c| c.starts_with(&prefix) && !c.contains("Max-Age=0"))
+}
+
+fn unknown_realm(headers: &axum::http::HeaderMap, error: &IdentityError) -> Response {
+    if accepts_html(headers) && matches!(error, IdentityError::RealmNotFound) {
+        return super::handlers_common::not_found("Realm not found");
+    }
+    saml_endpoint_error(error)
+}
+
+pub(super) fn for_browser(
+    headers: &axum::http::HeaderMap,
+    realm_name: &str,
+    return_to: Option<&str>,
+    answer: Response,
+) -> Response {
+    let failed = answer.status().is_client_error() || answer.status().is_server_error();
+    let is_page = answer
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .is_some_and(|kind| kind.as_bytes().starts_with(b"text/html"));
+    if !failed || is_page || !accepts_html(headers) {
+        return answer;
+    }
+    super::federation::login_error(realm_name, "federation_failed", return_to)
 }
 
 fn saml_endpoint_error(err: &IdentityError) -> Response {

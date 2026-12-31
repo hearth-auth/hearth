@@ -141,7 +141,7 @@ impl EmbeddedIdentityEngine {
             .storage
             .get(realm_id, &otp_key)
             .map_err(Self::storage_err)?
-            .ok_or(IdentityError::InvalidEmailOtp)?;
+            .ok_or(IdentityError::EmailOtpSpent)?;
 
         let stored: StoredOtp =
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
@@ -150,7 +150,7 @@ impl EmbeddedIdentityEngine {
 
         if stored.is_expired(now_unix_ts) {
             let _ = self.storage.delete(realm_id, &otp_key);
-            return Err(IdentityError::InvalidEmailOtp);
+            return Err(IdentityError::EmailOtpSpent);
         }
 
         let Some(slot) = self.claim_guess_slot(
@@ -161,7 +161,7 @@ impl EmbeddedIdentityEngine {
         )?
         else {
             let _ = self.storage.delete(realm_id, &otp_key);
-            return Err(IdentityError::InvalidEmailOtp);
+            return Err(IdentityError::EmailOtpSpent);
         };
 
         let result = stored.verify(candidate_code, email, otp_hmac_key_bytes);
@@ -172,7 +172,7 @@ impl EmbeddedIdentityEngine {
                 &keys::encode_consumed_otp("email", nonce),
                 Self::otp_expiry(&stored),
             )? {
-                return Err(IdentityError::InvalidEmailOtp);
+                return Err(IdentityError::EmailOtpSpent);
             }
             self.storage
                 .delete(realm_id, &otp_key)
@@ -181,6 +181,7 @@ impl EmbeddedIdentityEngine {
         } else {
             if slot >= stored.max_attempts {
                 let _ = self.storage.delete(realm_id, &otp_key);
+                return Err(IdentityError::EmailOtpSpent);
             }
             Err(IdentityError::InvalidEmailOtp)
         }

@@ -345,6 +345,9 @@ fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitCo
                     .unwrap_or(i64::MAX)
                     .saturating_mul(1_000_000)
             }),
+        registrations_per_hour: rl
+            .and_then(|r| r.registration_per_hour)
+            .unwrap_or(defaults.registrations_per_hour),
     }
 }
 
@@ -367,6 +370,7 @@ mod tests {
             );
             assert_eq!(config.ip_max_attempts, defaults.ip_max_attempts);
             assert_eq!(config.ip_window_micros, defaults.ip_window_micros);
+            assert_eq!(config.registrations_per_hour, 10);
         }
     }
 
@@ -381,6 +385,7 @@ mod tests {
                 max_attempts: Some(40),
                 window_seconds: Some(15),
             }),
+            registration_per_hour: Some(25),
             ..GlobalRateLimitYaml::default()
         };
         let config = rate_limit_config(Some(&section));
@@ -388,6 +393,7 @@ mod tests {
         assert_eq!(config.lockout_duration_micros, 90_000_000);
         assert_eq!(config.ip_max_attempts, 40);
         assert_eq!(config.ip_window_micros, 15_000_000);
+        assert_eq!(config.registrations_per_hour, 25);
     }
 
     #[test]

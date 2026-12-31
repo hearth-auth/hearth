@@ -890,6 +890,10 @@ pub(crate) fn holds_admin(
         .is_ok_and(|held| gives_admin(&held))
 }
 
+pub(crate) fn may_export<'a>(mut permissions: impl Iterator<Item = &'a str>) -> bool {
+    permissions.any(|p| p == "hearth.export")
+}
+
 fn gives_admin(held: &crate::rbac::ResolvedPermissions) -> bool {
     held.permissions
         .iter()

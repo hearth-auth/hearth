@@ -6,9 +6,9 @@ use crate::config::types::{
 use crate::identity::validation::MAX_ATTRIBUTE_COUNT;
 
 use super::{
-    check_mfa_methods, validate_webauthn_preference, ACCESS_TOKEN_TTL_MAX_MICROS,
-    ACCESS_TOKEN_TTL_WARN_MICROS, REFRESH_TOKEN_TTL_MAX_MICROS, REFRESH_TOKEN_TTL_WARN_MICROS,
-    VALID_AUTH_METHODS,
+    check_mfa_methods, validate_passkey_prompt_interval, validate_webauthn_preference,
+    ACCESS_TOKEN_TTL_MAX_MICROS, ACCESS_TOKEN_TTL_WARN_MICROS, REFRESH_TOKEN_TTL_MAX_MICROS,
+    REFRESH_TOKEN_TTL_WARN_MICROS, VALID_AUTH_METHODS,
 };
 
 pub(super) fn validate_realm_auth_configs_all(
@@ -27,6 +27,7 @@ pub(super) fn validate_realm_auth_configs_all(
                 }
             }
         }
+        validate_attribute_definitions(name, cfg, issues);
         validate_asked_attributes(name, cfg, issues);
         let Some(auth) = &cfg.auth else { continue };
         validate_realm_auth_methods(name, auth, issues);
@@ -34,6 +35,30 @@ pub(super) fn validate_realm_auth_configs_all(
             validate_realm_token_ttls(name, token, issues);
         }
         validate_realm_registration(name, auth, issues);
+    }
+}
+
+fn validate_attribute_definitions(
+    name: &str,
+    cfg: &RealmYamlConfig,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    let Some(defs) = &cfg.attribute_definitions else {
+        return;
+    };
+    for (kind, list) in [
+        ("users", &defs.users),
+        ("organizations", &defs.organizations),
+    ] {
+        for def in list {
+            if matches!(def.type_, AttributeTypeYaml::Enum) && def.enum_values.is_empty() {
+                let key = &def.key;
+                issues.push(ValidationIssue {
+                    field: format!("realms.{name}.attribute_definitions.{kind}.{key}.enum_values"),
+                    reason: "an attribute of type enum needs its allowed values".to_string(),
+                });
+            }
+        }
     }
 }
 
@@ -112,6 +137,11 @@ fn validate_realm_auth_methods(
     validate_webauthn_preference(
         &format!("realms.{name}.auth.webauthn_user_verification"),
         auth.webauthn_user_verification.as_deref(),
+        issues,
+    );
+    validate_passkey_prompt_interval(
+        &format!("realms.{name}.auth.passkey_prompt_interval_days"),
+        auth.passkey_prompt_interval_days,
         issues,
     );
     if let Some(methods) = &auth.mfa_methods {

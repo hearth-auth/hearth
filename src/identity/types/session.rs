@@ -70,6 +70,7 @@ impl MfaProof {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredSignInMethod", into = "StoredSignInMethod")]
 pub enum SignInMethod {
     #[default]
     Unknown,
@@ -80,10 +81,97 @@ pub enum SignInMethod {
     FederatedBy(ProviderSignIn),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ProviderSignIn {
     connector: uuid::Uuid,
     until: Option<Timestamp>,
+    authenticated_at: Option<Timestamp>,
+}
+
+#[derive(Clone, Copy, Serialize, Deserialize)]
+enum StoredSignInMethod {
+    Unknown,
+    Password,
+    Passkey,
+    Inbox,
+    Federated,
+    FederatedBy {
+        connector: uuid::Uuid,
+        until: Option<Timestamp>,
+    },
+    FederatedAt {
+        connector: uuid::Uuid,
+        until: Option<Timestamp>,
+        authenticated_at: Timestamp,
+    },
+}
+
+impl From<StoredSignInMethod> for SignInMethod {
+    fn from(stored: StoredSignInMethod) -> Self {
+        let by = |connector, until, authenticated_at| {
+            Self::FederatedBy(ProviderSignIn {
+                connector,
+                until,
+                authenticated_at,
+            })
+        };
+        match stored {
+            StoredSignInMethod::Unknown => Self::Unknown,
+            StoredSignInMethod::Password => Self::Password,
+            StoredSignInMethod::Passkey => Self::Passkey,
+            StoredSignInMethod::Inbox => Self::Inbox,
+            StoredSignInMethod::Federated => Self::Federated,
+            StoredSignInMethod::FederatedBy { connector, until } => by(connector, until, None),
+            StoredSignInMethod::FederatedAt {
+                connector,
+                until,
+                authenticated_at,
+            } => by(connector, until, Some(authenticated_at)),
+        }
+    }
+}
+
+impl From<SignInMethod> for StoredSignInMethod {
+    fn from(method: SignInMethod) -> Self {
+        match method {
+            SignInMethod::Unknown => Self::Unknown,
+            SignInMethod::Password => Self::Password,
+            SignInMethod::Passkey => Self::Passkey,
+            SignInMethod::Inbox => Self::Inbox,
+            SignInMethod::Federated => Self::Federated,
+            SignInMethod::FederatedBy(ProviderSignIn {
+                connector,
+                until,
+                authenticated_at,
+            }) => match authenticated_at {
+                None => Self::FederatedBy { connector, until },
+                Some(authenticated_at) => Self::FederatedAt {
+                    connector,
+                    until,
+                    authenticated_at,
+                },
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum AuthTime {
+    #[default]
+    AtSignIn,
+    AtProvider(Timestamp),
+    Unknown,
+}
+
+impl AuthTime {
+    #[must_use]
+    pub fn known(self, signed_in_at: Option<Timestamp>) -> Option<Timestamp> {
+        match self {
+            Self::AtSignIn => signed_in_at,
+            Self::AtProvider(at) => Some(at),
+            Self::Unknown => None,
+        }
+    }
 }
 
 impl ProviderSignIn {
@@ -92,7 +180,21 @@ impl ProviderSignIn {
         Self {
             connector: *connector.as_uuid(),
             until,
+            authenticated_at: None,
         }
+    }
+
+    #[must_use]
+    pub fn authenticated(self, authenticated_at: Option<Timestamp>) -> Self {
+        Self {
+            authenticated_at,
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn authenticated_at(&self) -> Option<Timestamp> {
+        self.authenticated_at
     }
 
     #[must_use]
@@ -107,6 +209,17 @@ impl ProviderSignIn {
 }
 
 impl SignInMethod {
+    #[must_use]
+    pub fn auth_time(self) -> AuthTime {
+        match self {
+            Self::FederatedBy(provider) => provider
+                .authenticated_at
+                .map_or(AuthTime::Unknown, AuthTime::AtProvider),
+            Self::Federated => AuthTime::Unknown,
+            Self::Unknown | Self::Password | Self::Passkey | Self::Inbox => AuthTime::AtSignIn,
+        }
+    }
+
     #[must_use]
     pub fn label(self) -> Option<&'static str> {
         match self {
@@ -196,6 +309,8 @@ pub struct Session {
     origin: SessionOrigin,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     last_used_at: Option<Timestamp>,
+    #[serde(default)]
+    app_auth_time: AuthTime,
 }
 
 impl Session {
@@ -229,6 +344,7 @@ impl Session {
             signed_in_at: Some(created_at),
             origin,
             last_used_at: None,
+            app_auth_time: AuthTime::AtSignIn,
         }
     }
 
@@ -278,6 +394,19 @@ impl Session {
             .absolute_deadline
             .map(|deadline| deadline.add_micros(shift));
         self
+    }
+
+    #[must_use]
+    pub(crate) fn with_auth_time(mut self, auth_time: AuthTime) -> Self {
+        self.app_auth_time = auth_time;
+        self
+    }
+
+    pub fn auth_time(&self) -> AuthTime {
+        match self.sign_in.auth_time() {
+            AuthTime::AtSignIn => self.app_auth_time,
+            of_provider => of_provider,
+        }
     }
 
     pub fn signed_in_at(&self) -> Option<Timestamp> {
@@ -439,6 +568,7 @@ impl Session {
             signed_in_at: self.signed_in_at,
             origin: self.origin.clone(),
             last_used_at: self.last_used_at,
+            app_auth_time: self.app_auth_time,
         }
     }
 
@@ -460,6 +590,7 @@ impl Session {
             signed_in_at: r.signed_in_at,
             origin: r.origin,
             last_used_at: r.last_used_at,
+            app_auth_time: r.app_auth_time,
         }
     }
 }
@@ -482,7 +613,10 @@ pub(crate) struct SessionStorageRecord {
     pub(crate) signed_in_at: Option<Timestamp>,
     pub(crate) origin: SessionOrigin,
     pub(crate) last_used_at: Option<Timestamp>,
+    pub(crate) app_auth_time: AuthTime,
 }
+
+const NO_AUTH_TIME: u8 = 0;
 
 #[derive(Deserialize)]
 #[cfg_attr(test, derive(Serialize))]
@@ -559,6 +693,11 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
         Ok(record) => return Ok(record),
         Err(e) => e,
     };
+    if let Ok(record) =
+        crate::codec::decode::<SessionStorageRecord>(&[bytes, &[NO_AUTH_TIME]].concat())
+    {
+        return Ok(record);
+    }
     if let Ok(r) = crate::codec::decode::<PreOriginSessionStorageRecord>(bytes) {
         return Ok(SessionStorageRecord {
             id: r.id,
@@ -577,6 +716,7 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             signed_in_at: r.signed_in_at,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
+            app_auth_time: AuthTime::AtSignIn,
         });
     }
     if let Ok(r) = crate::codec::decode::<PreSignInTimeSessionStorageRecord>(bytes) {
@@ -597,6 +737,7 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             signed_in_at: None,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
+            app_auth_time: AuthTime::AtSignIn,
         });
     }
     if let Ok(r) = crate::codec::decode::<PreSignInSessionStorageRecord>(bytes) {
@@ -617,6 +758,7 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             signed_in_at: None,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
+            app_auth_time: AuthTime::AtSignIn,
         });
     }
     crate::codec::decode::<LegacySessionStorageRecord>(bytes)
@@ -637,6 +779,7 @@ pub(crate) fn decode_session_record(bytes: &[u8]) -> Result<SessionStorageRecord
             signed_in_at: None,
             origin: SessionOrigin::SignIn,
             last_used_at: None,
+            app_auth_time: AuthTime::AtSignIn,
         })
         .map_err(|_| current_err)
 }
@@ -743,6 +886,7 @@ mod tests {
                     signed_in_at,
                     origin,
                     last_used_at,
+                    app_auth_time: AuthTime::default(),
                 },
             )
     }
@@ -815,6 +959,49 @@ mod tests {
         let earlier = Some(Timestamp::from_micros(3));
         let session = session.with_sign_in_time(earlier);
         assert_eq!(session.signed_in_at(), earlier);
+    }
+
+    #[test]
+    fn a_record_from_before_the_provider_told_its_time_is_still_read() {
+        #[derive(Serialize)]
+        enum Before {
+            _Unknown,
+            _Password,
+            _Passkey,
+            _Inbox,
+            _Federated,
+            FederatedBy(Uuid, Option<Timestamp>),
+        }
+        let connector = IdpId::generate();
+        let until = Some(Timestamp::from_micros(9));
+        let provider = ProviderSignIn::new(&connector, until);
+        let old = crate::codec::encode(&Before::FederatedBy(*connector.as_uuid(), until));
+        assert_eq!(
+            crate::codec::decode::<SignInMethod>(&old.expect("encode")).expect("decode"),
+            SignInMethod::FederatedBy(provider)
+        );
+
+        for at in [None, Some(Timestamp::from_micros(4))] {
+            let context = SessionContext {
+                sign_in: SignInMethod::FederatedBy(provider.authenticated(at)),
+                ..SessionContext::default()
+            };
+            let session = Session::new(
+                SessionId::new(Uuid::new_v4()),
+                UserId::new(Uuid::new_v4()),
+                Timestamp::from_micros(5),
+                Timestamp::from_micros(50),
+                &context,
+                SessionLimits::default(),
+                SessionOrigin::SignIn,
+            );
+            let record = session.to_storage_record();
+            let bytes = crate::codec::encode(&record).expect("encode");
+            let (last, before) = bytes.split_last().expect("bytes");
+            assert_eq!(*last, NO_AUTH_TIME);
+            assert_eq!(decode_session_record(before), Ok(record), "{at:?}");
+            assert_eq!(session.auth_time().known(session.signed_in_at()), at);
+        }
     }
 
     #[test]

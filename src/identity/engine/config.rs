@@ -21,6 +21,7 @@ pub struct RateLimitConfig {
     pub lockout_duration_micros: i64,
     pub ip_max_attempts: u32,
     pub ip_window_micros: i64,
+    pub registrations_per_hour: u32,
 }
 
 impl Default for RateLimitConfig {
@@ -30,6 +31,7 @@ impl Default for RateLimitConfig {
             lockout_duration_micros: 5 * 60 * 1_000_000,
             ip_max_attempts: 10,
             ip_window_micros: 60 * 1_000_000,
+            registrations_per_hour: 10,
         }
     }
 }

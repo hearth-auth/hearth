@@ -23,14 +23,13 @@ use super::{
     RegisterClientRequest, RegisterUserRequest, RegisterUserResponse, RegistrationOptions,
     RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport, RevocationExport,
     ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
+    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
     User, UserId, UserInfoResponse, UserStatus, VerificationOrigin, WebAuthnAuthResult,
     WebAuthnCredentialInfo, Webhook, WebhookId,
 };
-use crate::rbac::tool_permissions::ToolAccessDecision;
 use crate::storage::Precondition;
 
 #[macro_use]
@@ -268,6 +267,10 @@ identity_facade! {
             user_id: &UserId,
             page: &PageRequest,
         ) -> Result<PagedResult<Session>, IdentityError>;
+        fn names_of_opened_apps(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<std::collections::HashMap<SessionId, String>, IdentityError>;
         fn count_live_sessions() -> Result<u64, IdentityError>;
         fn list_sessions_by_realm(
             realm_id: &RealmId,
@@ -437,7 +440,7 @@ identity_facade! {
             realm_id: &RealmId,
             claims: &TokenClaims,
             tool: &str,
-        ) -> Result<ToolAccessDecision, IdentityError>;
+        ) -> Result<crate::rbac::tool_permissions::ToolAccessDecision, IdentityError>;
         fn live_token_authority(
             realm_id: &RealmId,
             claims: &TokenClaims,
@@ -582,6 +585,12 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
+        fn passkey_prompt_due(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            signed_in: SignedIn,
+        ) -> Result<bool, IdentityError>;
+        fn dismiss_passkey_prompt(realm: &RealmId, user: &UserId) -> Result<(), IdentityError>;
         fn revoke_webauthn_credential(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -598,9 +607,10 @@ identity_facade! {
             credential_id: &[u8],
             name: &str,
         ) -> Result<(), IdentityError>;
-        fn request_magic_link(
+        fn request_magic_link_to(
             realm_id: &RealmId,
             email: &str,
+            return_to: Option<&str>,
         ) -> Result<MagicLinkResponse, IdentityError>;
         fn magic_link_user(
             realm_id: &RealmId,
@@ -961,6 +971,10 @@ identity_facade! {
             realm_id: &RealmId,
             ticket: &str,
         ) -> Result<federation::ConfirmLinkTicket, IdentityError>;
+        fn get_federation_state(
+            realm_id: &RealmId,
+            state_token: &str,
+        ) -> Result<federation::StateBag, IdentityError>;
         fn get_confirm_link_ticket(
             realm_id: &RealmId,
             ticket: &str,
@@ -1335,6 +1349,7 @@ identity_facade! {
         ) -> Result<ra_token::RaClaims, ra_token::RaTokenError>;
     }
     effect_only {
+        fn verification_mail_not_sent(realm_id: &RealmId, email: &str);
         fn dummy_verify_password(password: CleartextPassword);
         fn dummy_verify_password_for_realm(realm_id: &RealmId, password: CleartextPassword);
         fn record_ip_login_attempt(realm_id: &RealmId, ip: &str);

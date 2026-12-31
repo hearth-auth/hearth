@@ -86,6 +86,7 @@ pub(in crate::protocol::web) async fn resolve_pre_auth_realm(
     match realm_resolver::resolve(state, path_realm.as_deref()).await {
         Ok(realm) if realm.status() != RealmStatus::Active => Err(realm_closed_response()),
         Ok(realm) => {
+            state.set_current_realm(realm.id().clone());
             let action_prefix = if path_realm_present {
                 format!("/ui/realms/{}", realm.name())
             } else {

@@ -167,6 +167,7 @@ pub struct PasswordEmail {
     pub kind: PasswordEmailKind,
     pub email: String,
     pub token: String,
+    pub signs_in: bool,
 }
 
 impl std::fmt::Debug for PasswordEmail {
@@ -175,6 +176,7 @@ impl std::fmt::Debug for PasswordEmail {
             .field("kind", &self.kind)
             .field("email", &"<redacted>")
             .field("token", &"<redacted>")
+            .field("signs_in", &self.signs_in)
             .finish()
     }
 }

@@ -40,19 +40,26 @@ All of these conditions must be true:
 4. The sign-in did not use a passkey.
 5. The account has no passkey.
 6. For `interval`: the account has no "Not now" inside the last `passkey_prompt_interval_days` days.
+7. The realm's `mfa_methods` is absent, or it contains `webauthn`. Otherwise enrolment is refused.
+8. An account with an authenticator app proved it (or a recovery code) in this sign-in. Otherwise the ticket would let a password alone enrol a strong factor. An account without an authenticator app used its password, or has none. Otherwise a magic link or a provider alone would enrol a lasting passkey, which needs the password today.
+9. The application does not still need a second factor from this user. That mandatory step comes first, and it replaces the session. The prompt waits for a later sign-in.
 
-The prompt applies to every hosted sign-in that ends in a session, including the admin console. The system realm uses the same policy field.
+The prompt applies to every hosted sign-in that ends in a session, including the admin console. The system realm has no entry in `hearth.yaml`, so it follows the server-wide `auth.passkey_prompt`. So does the `default` realm of a file without `realms`.
+
+One place makes every hosted session cookie (`IssuedCookies`). It marks the response, and one layer around the web router sees the mark and puts the prompt in front of the next page. Thus a new way to sign in gets the prompt without its own code. A sign-in that answers with JSON is a passkey sign-in, so it never needs the prompt.
 
 ### D3. A single-use enrolment ticket replaces the second step-up proof
 
 When the pipeline shows the prompt, it creates an enrolment ticket. The ticket has these properties:
 
-- It is a 256-bit random value, stored server-side, bound to the new session.
+- It is a 256-bit random value with a keyed code (MAC) that binds it to the realm and the new session.
 - It expires 300 s after the sign-in.
-- It is used once, then deleted.
+- It is used once. The server stores the used value until the ticket has expired, on every node.
 - It is placed in the prompt page only, not in a cookie.
 
-The prompt's registration request sends the ticket in place of a step-up proof. The registration handlers accept a ticket only when it matches the request's session. All other enrolment requests keep the current rule.
+The MAC replaces a server-side row for each shown page: `every_login` thus writes nothing until a user enrols.
+
+The prompt's registration request sends the ticket in the header `x-passkey-ticket` in place of a step-up proof. The registration handlers accept a ticket only when it matches the request's session. All other enrolment requests keep the current rule.
 
 *Alternatives considered:*
 
@@ -82,7 +89,11 @@ There is one `btn-ember` ("Create a passkey"). "Not now" is a secondary control 
 
 Hearth has no deployed users. The default policy is `every_login`. To roll back, set `passkey_prompt: off` on each realm.
 
+## Resolved Questions
+
+1. **The default policy** is `every_login`, as the owner asked. A realm that no `hearth.yaml` declares has no policy and shows no prompt.
+2. **Where the settings live.** Realm settings come from `hearth.yaml` only, and the admin API refuses to change them. The two new settings follow that rule. The admin console edits the server-wide values.
+
 ## Open Questions
 
-1. **The default policy.** The draft uses `every_login`, as the owner asked. `interval` with 7 days is the gentler alternative.
-2. **The account page.** Should it also show a passkey banner to users without a passkey? It is not in this change.
+1. **The account page.** Should it also show a passkey banner to users without a passkey? It is not in this change.

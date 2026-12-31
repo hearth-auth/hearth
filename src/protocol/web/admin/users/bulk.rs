@@ -1,6 +1,7 @@
 use super::{deliver_password_email, Arc, Flash, RealmId, UpdateUserRequest, UserStatus, WebState};
 use crate::core::UserId;
-use crate::protocol::web::admin::realms::{csv_append_field, record_export};
+use crate::identity::Realm;
+use crate::protocol::web::admin::realms::{begin_export, csv_append_field};
 use crate::protocol::web::auth::UiSession;
 use crate::protocol::web::handlers_common::server_error;
 use axum::http::header;
@@ -130,16 +131,19 @@ pub(super) fn assign_role(
 pub(super) fn export(
     state: &WebState,
     session: &UiSession,
-    realm_id: &RealmId,
+    realm: &Realm,
     user_ids: &[UserId],
 ) -> Response {
+    if let Err(refusal) = begin_export(state, session, realm, "users") {
+        return refusal;
+    }
     let mut csv = "email,name,status\n".to_string();
     for uid in user_ids {
-        match state.identity.get_user(realm_id, uid) {
+        match state.identity.get_user(realm.id(), uid) {
             Ok(Some(user)) => {
-                csv_append_field(&mut csv, &no_formula(user.email()));
+                csv_append_field(&mut csv, user.email());
                 csv.push(',');
-                csv_append_field(&mut csv, &no_formula(user.display_name()));
+                csv_append_field(&mut csv, user.display_name());
                 csv.push(',');
                 csv.push_str(match user.status() {
                     UserStatus::Active => "active",
@@ -155,7 +159,6 @@ pub(super) fn export(
             }
         }
     }
-    record_export(state, session, realm_id, "users");
     (
         [
             (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
@@ -167,11 +170,4 @@ pub(super) fn export(
         csv,
     )
         .into_response()
-}
-
-fn no_formula(value: &str) -> std::borrow::Cow<'_, str> {
-    if value.starts_with(['=', '+', '-', '@']) {
-        return format!("'{value}").into();
-    }
-    value.into()
 }

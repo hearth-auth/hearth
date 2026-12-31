@@ -284,6 +284,7 @@ fn a_saml_request_state_is_taken_once_despite_a_stale_read() {
             idp_id: crate::core::IdpId::generate(),
             return_to: None,
             created_at: f.engine.clock.now(),
+            fresh: None,
         })
         .expect("put state");
     f.engine
@@ -309,6 +310,7 @@ fn a_federation_state_is_taken_once_despite_a_stale_read() {
             return_to: "/ui/account".to_string(),
             expires_at: f.engine.clock.now().add_micros(600_000_000),
             apple_user_json: None,
+            fresh: None,
         })
         .expect("put state");
     f.engine
@@ -336,6 +338,7 @@ fn a_confirm_link_ticket_is_taken_once_despite_a_stale_read() {
                 idp_id: crate::core::IdpId::generate(),
                 issuer: "https://idp.example".to_string(),
                 session_until: None,
+                authenticated_at: None,
                 external_sub: "sub-1".to_string(),
                 email: "a@example.com".to_string(),
                 email_verified: true,

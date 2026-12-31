@@ -11,9 +11,12 @@ use serde::{Deserialize, Serialize};
 use crate::core::FormSecret;
 use crate::core::UserId;
 use crate::identity::verify_step_up;
-use crate::identity::{ClientExtensionResults, RegistrationExtensionInputs};
+use crate::identity::{
+    attestation_to_ask_for, ClientExtensionResults, RegistrationExtensionInputs,
+};
 use crate::protocol::abuse_challenge::{gate_api_sign_in, ChallengedAttempt, Surface};
 use crate::protocol::client_info::PeerAddr;
+use crate::protocol::magic_link_mail::{authorization_page, MagicLinkMail};
 use crate::protocol::step_up::{step_up_error_response, StepUpAssertionBody, StepUpProofBody};
 
 use super::{
@@ -251,6 +254,13 @@ async fn webauthn_register_begin(
         rp_id,
         discoverable,
     };
+    let policy = state
+        .identity
+        .get_realm(&realm_id)
+        .await
+        .ok()
+        .flatten()
+        .and_then(|r| r.config().webauthn_attestation.clone());
     match state
         .identity
         .start_webauthn_registration_under(&realm_id, &user_id, access_generation, &options)
@@ -265,18 +275,9 @@ async fn webauthn_register_begin(
                 user_id: user_id.to_string(),
                 user_name: user_id.to_string(),
                 user_display_name: user_id.to_string(),
-                attestation: "none".to_string(),
+                attestation: attestation_to_ask_for(policy.as_ref()).to_string(),
                 timeout: 60,
-                extensions: RegistrationExtensionInputs::for_policy(
-                    state
-                        .identity
-                        .get_realm(&realm_id)
-                        .await
-                        .ok()
-                        .flatten()
-                        .and_then(|r| r.config().webauthn_attestation.clone())
-                        .as_ref(),
-                ),
+                extensions: RegistrationExtensionInputs::for_policy(policy.as_ref()),
             }),
         )
             .into_response(),
@@ -689,78 +690,9 @@ async fn webauthn_delete_credential(
 struct MagicLinkRequestBody {
     email: String,
     #[serde(default)]
+    return_to: Option<String>,
+    #[serde(default)]
     captcha_token: Option<String>,
-}
-
-async fn deliver_magic_link(
-    state: &Arc<AppState>,
-    realm_id: &crate::core::RealmId,
-    realm_name: &str,
-    email: &str,
-    token: &str,
-) {
-    let Some(email_service) = state.email.clone() else {
-        tracing::warn!("magic_link: no email transport configured; the link cannot be delivered");
-        return;
-    };
-
-    let realm = state.identity.get_realm(realm_id).await.ok().flatten();
-    let branding = realm
-        .as_ref()
-        .and_then(|r| r.config().email_branding.clone());
-    let stored = realm
-        .as_ref()
-        .and_then(|r| r.config().email_templates.get("magic_link").cloned());
-
-    let url = format!(
-        "{}/ui/realms/{}/magic-link?token={}",
-        state.public_base_url,
-        form_urlencoded::byte_serialize(realm_name.as_bytes()).collect::<String>(),
-        form_urlencoded::byte_serialize(token.as_bytes()).collect::<String>(),
-    );
-    email_service.send_magic_link_off_request_path(
-        crate::identity::email::OutboundCheck {
-            guards: Arc::clone(&state.abuse_guards),
-            audit: Arc::clone(&state.audit),
-            realm_id: realm_id.clone(),
-        },
-        crate::identity::email::LinkEmail {
-            recipient: email.to_string(),
-            url,
-            branding,
-            stored,
-        },
-    );
-}
-
-async fn magic_link_can_sign_in(
-    state: &Arc<AppState>,
-    realm_id: &crate::core::RealmId,
-    email: &str,
-) -> bool {
-    match state.identity.get_user_by_email(realm_id, email) {
-        Ok(Some(_)) => return true,
-        Ok(None) => {}
-        Err(e) => {
-            tracing::warn!(error = %e, "magic_link: account lookup failed; nothing sent");
-            return false;
-        }
-    }
-    let Ok(Some(realm)) = state.identity.get_realm(realm_id).await else {
-        return false;
-    };
-    match realm
-        .config()
-        .registration_policy
-        .clone()
-        .unwrap_or_default()
-    {
-        crate::identity::RegistrationPolicy::Open => true,
-        crate::identity::RegistrationPolicy::DomainRestricted(allowed) => email
-            .rsplit_once('@')
-            .is_some_and(|(_, domain)| allowed.iter().any(|d| d.eq_ignore_ascii_case(domain))),
-        _ => false,
-    }
 }
 
 async fn realm_name_of(
@@ -803,6 +735,23 @@ async fn magic_link_request(
     if let Err(refusal) = refuse_denied_network(&state, &realm_id, &headers, peer_addr).await {
         return refusal;
     }
+
+    let return_to = match body.return_to.as_deref() {
+        None => None,
+        Some(asked) => {
+            let page = authorization_page(asked, &state.public_base_url, &realm_name);
+            if page.is_none() {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    Json(serde_json::json!({
+                        "error": "return_to must be an authorization URL of this realm"
+                    })),
+                )
+                    .into_response();
+            }
+            page
+        }
+    };
 
     let client_ip = crate::protocol::client_info::extract_client_ip(
         &headers,
@@ -852,29 +801,19 @@ async fn magic_link_request(
         return response;
     }
 
-    if !magic_link_can_sign_in(&state, &realm_id, &body.email).await {
-        return (
-            StatusCode::ACCEPTED,
-            Json(serde_json::json!({
-                "message": "If an account exists, a magic link has been sent"
-            })),
-        )
-            .into_response();
-    }
-
-    if let Ok(response) = state
-        .identity
-        .request_magic_link(&realm_id, &body.email)
-        .await
-    {
-        deliver_magic_link(
-            &state,
-            &realm_id,
-            &realm_name,
-            &body.email,
-            response.token(),
-        )
-        .await;
+    match state.identity.get_realm(&realm_id).await {
+        Ok(Some(realm)) => {
+            MagicLinkMail {
+                identity: &state.identity,
+                email: state.email.as_ref(),
+                guards: &state.abuse_guards,
+                audit: &state.audit,
+                base_url: &state.public_base_url,
+            }
+            .send(realm, body.email, return_to);
+        }
+        Ok(None) => {}
+        Err(e) => tracing::warn!(error = %e, "magic_link: realm lookup failed; nothing sent"),
     }
 
     (
