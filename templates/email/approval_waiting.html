@@ -1,0 +1,10 @@
+{% extends "email/base.html" %}
+{% block title %}An agent waits for your approval{% endblock %}
+{% block content %}
+<p>An agent or an app asks for your approval before it uses a tool for you at {{ product_name }}.</p>
+<div class="btn-wrapper">
+  <a href="{{ approvals_url }}" class="btn">See what it asks</a>
+</div>
+<p class="url-fallback">{{ approvals_url }}</p>
+<p>If you do nothing, the request ends by itself and the tool is not used. If you did not expect this, deny the request.</p>
+{% endblock %}

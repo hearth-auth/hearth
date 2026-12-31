@@ -62,7 +62,7 @@ To keep an attack from filling the disk, a realm records at most 600 failed sign
 
 ### Admin UI
 
-`GET /admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, agent, tool, or date range. Each row expands to show full metadata. The page shows the newest events first.
+`/ui/admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, agent, tool, or date range. Each row expands to show full metadata. The page shows the newest events first.
 
 ### Console API
 

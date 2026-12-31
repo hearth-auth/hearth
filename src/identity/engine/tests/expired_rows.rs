@@ -361,7 +361,10 @@ fn a_used_approval_stays_used_after_the_cleanup() {
         .expect("token");
     let token = token.expect("token").token;
     let call = || engine.authorize_approved_call(&rig.realm, &claims, &token, &deploy_call());
-    assert_eq!(call().expect("first use"), agent);
+    assert_eq!(
+        call().expect("first use"),
+        crate::identity::ToolCaller::Agent(agent)
+    );
 
     for at in [1, HOUR - 1, HOUR + 5, 89 * DAY, 91 * DAY] {
         rig.go_to(START + at);

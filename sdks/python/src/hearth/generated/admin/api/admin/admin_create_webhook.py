@@ -8,13 +8,15 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.admin_create_webhook_body import AdminCreateWebhookBody
+from ...models.admin_create_webhook_request import AdminCreateWebhookRequest
+from ...models.admin_webhook import AdminWebhook
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
 def _get_kwargs(
     *,
-    body: AdminCreateWebhookBody,
+    body: AdminCreateWebhookRequest,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -33,9 +35,21 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> AdminWebhook | RpcStatus | None:
     if response.status_code == 201:
-        return None
+        response_201 = AdminWebhook.from_dict(response.json())
+
+        return response_201
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
+    if response.status_code == 422:
+        response_422 = RpcStatus.from_dict(response.json())
+
+        return response_422
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -45,7 +59,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[AdminWebhook | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -56,20 +70,20 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
-    body: AdminCreateWebhookBody,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminCreateWebhookRequest,
+) -> Response[AdminWebhook | RpcStatus]:
     """Create a webhook
 
     Args:
-        body (AdminCreateWebhookBody):
+        body (AdminCreateWebhookRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[AdminWebhook | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -83,22 +97,46 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     *,
-    client: AuthenticatedClient | Client,
-    body: AdminCreateWebhookBody,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminCreateWebhookRequest,
+) -> AdminWebhook | RpcStatus | None:
     """Create a webhook
 
     Args:
-        body (AdminCreateWebhookBody):
+        body (AdminCreateWebhookRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        AdminWebhook | RpcStatus
+    """
+
+    return sync_detailed(
+        client=client,
+        body=body,
+    ).parsed
+
+
+async def asyncio_detailed(
+    *,
+    client: AuthenticatedClient,
+    body: AdminCreateWebhookRequest,
+) -> Response[AdminWebhook | RpcStatus]:
+    """Create a webhook
+
+    Args:
+        body (AdminCreateWebhookRequest):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminWebhook | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -108,3 +146,29 @@ async def asyncio_detailed(
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    *,
+    client: AuthenticatedClient,
+    body: AdminCreateWebhookRequest,
+) -> AdminWebhook | RpcStatus | None:
+    """Create a webhook
+
+    Args:
+        body (AdminCreateWebhookRequest):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminWebhook | RpcStatus
+    """
+
+    return (
+        await asyncio_detailed(
+            client=client,
+            body=body,
+        )
+    ).parsed

@@ -1,9 +1,12 @@
-use hearth::core::{AgentId, RealmId, TokenSubject, UserId};
+use hearth::core::{AgentId, RealmId, ResourceServerId, TokenSubject, UserId};
 use hearth::identity::{
     ApprovalDecider, ApprovalRequest, CreateApprovalRequestInput, CreateUserRequest,
-    IdentityEngine, TokenClaims, ToolCall,
+    IdentityEngine, RegisterProtectedResourceRequest, TokenClaims, ToolCall,
 };
-use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, RbacEngine, Scope, Subject};
+use hearth::rbac::{
+    AssignRoleRequest, CreateRoleRequest, Permission, ProtectedResource, RbacEngine, Scope,
+    ScopeBundle, ScopeSpec, Subject,
+};
 
 pub fn user_with(
     identity: &dyn IdentityEngine,
@@ -98,4 +101,56 @@ pub fn ask(
 
 pub fn some_admin() -> ApprovalDecider {
     ApprovalDecider::AgentAdmin(UserId::generate())
+}
+
+pub fn declare_server(
+    identity: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
+    realm: &RealmId,
+    (uri, scope): (&str, &str),
+    permissions: &[&str],
+) -> ResourceServerId {
+    let permissions: Vec<_> = permissions
+        .iter()
+        .map(|p| Permission::new(*p).expect("permission"))
+        .collect();
+    let mut specs: Vec<_> = rbac
+        .export_all_scopes(realm)
+        .expect("export scopes")
+        .into_iter()
+        .map(|s| ScopeSpec {
+            name: s.name,
+            permissions: s
+                .permissions
+                .map(|list| list.iter().map(|p| p.as_str().to_string()).collect()),
+        })
+        .collect();
+    specs.push(ScopeSpec {
+        name: scope.to_string(),
+        permissions: Some(permissions.iter().map(|p| p.as_str().to_string()).collect()),
+    });
+    rbac.reconcile_scopes(realm, &specs).expect("realm scope");
+    let server = ProtectedResource {
+        resource_uri: uri.to_string(),
+        display_name: uri.to_string(),
+        scopes: vec![ScopeBundle {
+            name: scope.to_string(),
+            display_name: scope.to_string(),
+            description: None,
+            permissions,
+        }],
+    };
+    rbac.reconcile_protected_resources(realm, &[server])
+        .expect("server scopes");
+    let request = RegisterProtectedResourceRequest {
+        resource_uri: uri.to_string(),
+        display_name: uri.to_string(),
+        scopes: vec![scope.to_string()],
+        required_claims: Vec::new(),
+        introspection_client_id: None,
+    };
+    identity
+        .register_protected_resource(realm, &request)
+        .expect("server")
+        .id
 }

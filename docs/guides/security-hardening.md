@@ -28,20 +28,21 @@ auth:
   session_ttl: "8h"       # reasonable default for enterprise SaaS
 
 realms:
-  - name: internal-tools
+  internal-tools:
     session_ttl: "4h"     # tighter for admin interfaces
-  - name: customer-portal
+  customer-portal:
     session_ttl: "30d"    # maximum recommended for consumer contexts
 ```
 
 ### Immediate session revocation when disabling a user
 
-When an admin disables a user account (`update_user()` with `enabled: false`), Hearth
-**immediately revokes all active sessions** for that user. Existing access tokens derived
-from those sessions will fail validation at the next refresh cycle (within the
-`access_token_ttl` window, default 15 minutes).
+When an admin disables a user account , Hearth
+**immediately revokes all active sessions** for that user. Hearth then refuses the access and
+refresh tokens of those sessions. An API that checks tokens itself, without asking Hearth, accepts
+an access token until it expires (`access_token_ttl`, default 15 minutes).
 
-This means disabling a user in the admin UI or via `PATCH /admin/users/{id}` is an
+This means disabling a user in the admin UI or via `PATCH /admin/users/{id}` with
+`{"status": "USER_STATUS_DISABLED"}` is an
 effective and fast off-boarding control — you do not need to wait for token expiry or
 manually revoke sessions separately.
 
@@ -51,9 +52,10 @@ Refresh tokens can extend session validity beyond the access token TTL. Ensure
 `refresh_token_ttl` is set intentionally and is not longer than your `session_ttl`.
 
 ```yaml
-auth:
+token:
   access_token_ttl: "15m"    # short-lived, minimises exposure window
   refresh_token_ttl: "8h"    # drives actual session length
+auth:
   session_ttl: "8h"
 ```
 
@@ -218,7 +220,7 @@ which key exchange browsers get. Tokens and certificates still use the older sig
 
 - **Terminate TLS at Hearth, not a reverse proxy**, unless you have a specific reason to use
   a proxy. Terminating at the proxy creates a plaintext hop between proxy and Hearth.
-- Use the `tls` configuration block to point Hearth at your certificate and key files.
+- Point `server.tls_cert_path` and `server.tls_key_path` at your certificate and key files.
 - Hearth supports hot-reload of TLS certificates without dropping existing connections.
 
 ### HSTS (HTTP Strict Transport Security)
@@ -303,9 +305,8 @@ Blocks credential-stuffing and distributed brute-force attacks by IP address.
 | `login_per_ip.max_attempts` | `10` | Failed login attempts before IP is blocked |
 | `login_per_ip.window_seconds` | `60` | Sliding window length in seconds |
 
-After the window closes, the IP is released automatically. This limiter is **in-memory** — it
-does not survive a server restart. Deploy a reverse-proxy (nginx, Caddy, Cloudflare) with its
-own IP-based limiting if your threat model requires persistence across restarts.
+After the window closes, the IP is released automatically. The counts are stored in the WAL and
+restored at startup, so a restart does not clear them. In a cluster each node has its own count.
 
 > **TLS connections:** when Hearth terminates TLS directly (no reverse proxy), the real client
 > IP is correctly extracted from the TCP connection and attributed to the rate limiter (HEA-2164).
@@ -322,7 +323,8 @@ Blocks sustained per-account password attacks.
 | `login_per_account.lockout_seconds` | `300` | Lockout duration (5 min default) |
 
 When the lockout ends, the count starts again from zero. A successful login or a new password also
-clears it. An administrator can clear it with `PATCH /admin/users/{id}` and `{"status": "active"}`.
+clears it. An administrator can clear it with `PATCH /admin/users/{id}` and
+`{"status": "USER_STATUS_ACTIVE"}`.
 In a cluster each node has its own count, so three nodes with the default allow up to 15 wrong
 passwords. A new password or an administrator's unlock clears the count on the node that answers.
 
@@ -383,16 +385,15 @@ people register from one office address. `0` disables it and logs a `WARN` at st
 | Limiter | Restart-safe? |
 |---|---|
 | Per-account lockout (`login_per_account`) | **Yes** — WAL-persisted |
-| Per-IP login flood (`login_per_ip`) | **No** — in-memory only |
+| Per-IP login flood (`login_per_ip`) | **Yes** — WAL-persisted |
 | Wrong passwords per device cookie (`device_cookies`) | **No** — in-memory only |
-| Magic-link / password-reset request rate | **No** — in-memory only |
+| Magic-link / password-reset request rate | **Yes** — WAL-persisted |
+| Self-registration rate, per email address | **Yes** — WAL-persisted |
 | Registrations from one address (`registration_per_hour`) | **No** — in-memory only |
-| Self-registration rate | **No** — in-memory only |
+| Admin API and token endpoint (`admin_per_minute`, `token_per_minute`) | **No** — in-memory only |
 
 An attacker who triggers or waits for a server restart can transiently bypass the in-memory
-limiters immediately after startup. Mitigations: keep restart windows short, deploy a
-proxy-level rate limiter, and enable CAPTCHA or MFA for magic-link and password-reset flows
-in high-threat environments.
+limiters immediately after startup. In high-threat environments, also limit the rate at a proxy.
 
 ---
 
@@ -437,7 +438,7 @@ test-ping), on back-channel logout notices, and on calls to identity providers:
 
 ## Audit Log Integrity
 
-Hearth's audit log uses a per-realm HMAC-SHA256 hash chain for tamper evidence. A signed chain head (last hash + event count) is persisted atomically with every append and prune, so tail truncation — removing the newest events — is detected by `verify_integrity` in addition to internal reordering or deletion. Treat the audit log as security-critical data:
+Hearth's audit log uses a per-realm HMAC-SHA256 hash chain for tamper evidence. A signed chain head (last hash + event count) is persisted atomically with every append and prune, so tail truncation — removing the newest events — is detected by `verify_integrity` in addition to internal reordering or deletion. The [retention setting](data-retention.md) deletes old events; that is no gap in the chain. Treat the audit log as security-critical data:
 - Back it up independently of the main data store.
 - Monitor for gaps or out-of-order entries.
 - Do not delete audit log entries to cover tracks — the hash chain and signed chain head will reveal the deletion or truncation.

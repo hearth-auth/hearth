@@ -49,7 +49,7 @@ A gate is a ceiling that fails the build when crossed, not a typical value, so e
 number coincides it is not evidence of observed latency. For latencies that were actually
 measured, with the host, plane and raw artifact attached, see
 [the engine-plane figures of July 2026](https://github.com/hearth-auth/hearth/blob/3981837a75422969959d23b4324c81a61e0efc2f/docs/perf/PUBLISHED_FIGURES.md) §1 (removed from the tree; see
-[`docs/perf/`](../perf/) for current results) — note that it publishes p50
+[`docs/perf/`](https://github.com/hearth-auth/hearth/tree/main/docs/perf/) for current results) — note that it publishes p50
 only; **no p99 read figure has been cleared for publication on either plane.** Run
 `make bench-gate` on your target hardware to collect numbers for your own deployment; treat those,
 not this table, as authoritative for capacity planning.
@@ -114,7 +114,7 @@ You can override auto-sizing by setting `hot_tier_capacity` explicitly in
 
 ```yaml
 storage:
-  hot_tier_capacity: 500000   # explicit override; 0 = auto-size
+  hot_tier_capacity: 500000   # explicit override; leave the key out to auto-size
 ```
 
 ## Allocator
@@ -172,18 +172,17 @@ cleared for publication; the measured p50 for a hot-tier session lookup is 0.118
 ### Datasets that exceed hot tier but fit in RAM
 
 Entries evicted from the hot tier via the clock-sweep algorithm fall through to
-the memtable (a `BTreeMap` protected by a read lock). The memtable is bounded by
-`memtable_flush_threshold_bytes` (default 64 MiB); entries beyond that threshold
+the memtable (a lock-free `SkipMap`). The memtable is bounded by
+`storage.memtable_flush_bytes` (default 64 MiB); entries beyond that threshold
 are flushed to SST files.
 
-At this scale, p99 climbs to 50–200 µs depending on memtable size and lock
-contention.
+At this scale, p99 climbs to 50–200 µs depending on memtable size.
 
 ### Datasets ≥ 10× RAM (single node)
 
 When the on-disk dataset is an order of magnitude larger than physical RAM, the
 OS page cache becomes the primary performance lever. SST files are mapped with
-`memmap2` using `MAP_SHARED | MAP_POPULATE` and served by the kernel page cache.
+`memmap2`, without `MAP_POPULATE`, and served by the kernel page cache.
 
 **Memory-mapping assumptions:**
 
@@ -217,8 +216,8 @@ Hearth node where the total on-disk dataset is approximately 10× physical RAM.
 
 These rows come from the #647 AWS rounds: 2 vCPU servers, EBS gp3, HTTPS load from two
 separate hosts. The 1 M row is round B of 2026-11-17 on v4.12.2
-([report](../perf/2026-11-17-aws-647-v4.12.2.md), 10 realms of 100 K). The 10 M row is round C
-of 2026-11-21 on v4.12.4 ([report](../perf/2026-11-21-aws-647-v4.12.4.md), one realm). The
+([report](https://github.com/hearth-auth/hearth/blob/main/docs/perf/2026-11-17-aws-647-v4.12.2.md), 10 realms of 100 K). The 10 M row is round C
+of 2026-11-21 on v4.12.4 ([report](https://github.com/hearth-auth/hearth/blob/main/docs/perf/2026-11-21-aws-647-v4.12.4.md), one realm). The
 store was not 10× RAM in these runs.
 
 | Total users | Server (RAM) | Store on disk | Peak RSS in the load steps | Peak RSS at start | Hot-tier entries (used / auto capacity) | `GET /admin/users/{id}` p99 at 2,000/s |

@@ -193,15 +193,15 @@ realms:
 | `confirm` | Require a sign-in to the local account before linking (default; Keycloak-equivalent) |
 | `auto` | Link immediately on verified email match — no re-auth step |
 
-- Use `auto` only when you trust the upstream provider to verify email addresses (Google
-  does; GitHub does not verify by default).
+- Use `auto` only when you trust the upstream provider to verify email addresses. From GitHub,
+  Hearth takes only an address that GitHub has verified.
 - `auto` removes the phishing-protection gate. A compromised upstream account can silently
   access the linked local account.
 
 > ⚠️ **`auto` is an account-takeover risk.** It attaches the upstream identity to whatever
 > local account already holds that email address, with no local re-authentication. If any
-> connector in the realm can assert an address it has not verified — GitHub's public profile
-> email, or a generic `type: oidc` IdP that can be made to send `email_verified: true` — an
+> connector in the realm can assert an address it has not verified — for example a generic
+> `type: oidc` IdP that can be made to send `email_verified: true` — an
 > attacker registers upstream with a victim's address and signs straight into the victim's
 > existing Hearth account, inheriting its roles, groups and permissions. The setting is
 > realm-wide, so one low-trust connector weakens every account in the realm. Use `auto` only

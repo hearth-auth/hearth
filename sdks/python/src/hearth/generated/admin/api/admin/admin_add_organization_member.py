@@ -12,6 +12,7 @@ from ...models.admin_add_organization_member_request import (
     AdminAddOrganizationMemberRequest,
 )
 from ...models.admin_organization_member import AdminOrganizationMember
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -39,26 +40,35 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminOrganizationMember | Any | None:
+) -> AdminOrganizationMember | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminOrganizationMember.from_dict(response.json())
 
         return response_201
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if response.status_code == 422:
-        response_422 = cast(Any, None)
+        response_422 = RpcStatus.from_dict(response.json())
+
         return response_422
 
     if client.raise_on_unexpected_status:
@@ -69,7 +79,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminOrganizationMember | Any]:
+) -> Response[AdminOrganizationMember | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -81,9 +91,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddOrganizationMemberRequest,
-) -> Response[AdminOrganizationMember | Any]:
+) -> Response[AdminOrganizationMember | RpcStatus]:
     """Add a user of the realm to an organization
 
      The user is a member at once and gets no email. To ask a person first, create an invitation.
@@ -97,7 +107,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganizationMember | Any]
+        Response[AdminOrganizationMember | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -115,9 +125,9 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddOrganizationMemberRequest,
-) -> AdminOrganizationMember | Any | None:
+) -> AdminOrganizationMember | RpcStatus | None:
     """Add a user of the realm to an organization
 
      The user is a member at once and gets no email. To ask a person first, create an invitation.
@@ -131,7 +141,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganizationMember | Any
+        AdminOrganizationMember | RpcStatus
     """
 
     return sync_detailed(
@@ -144,9 +154,9 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddOrganizationMemberRequest,
-) -> Response[AdminOrganizationMember | Any]:
+) -> Response[AdminOrganizationMember | RpcStatus]:
     """Add a user of the realm to an organization
 
      The user is a member at once and gets no email. To ask a person first, create an invitation.
@@ -160,7 +170,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganizationMember | Any]
+        Response[AdminOrganizationMember | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -176,9 +186,9 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminAddOrganizationMemberRequest,
-) -> AdminOrganizationMember | Any | None:
+) -> AdminOrganizationMember | RpcStatus | None:
     """Add a user of the realm to an organization
 
      The user is a member at once and gets no email. To ask a person first, create an invitation.
@@ -192,7 +202,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganizationMember | Any
+        AdminOrganizationMember | RpcStatus
     """
 
     return (

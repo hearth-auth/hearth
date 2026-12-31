@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_role_name_list import AdminRoleNameList
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -30,11 +31,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminRoleNameList | None:
+) -> AdminRoleNameList | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminRoleNameList.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -44,7 +50,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminRoleNameList]:
+) -> Response[AdminRoleNameList | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -57,8 +63,8 @@ def sync_detailed(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminRoleNameList]:
+    client: AuthenticatedClient,
+) -> Response[AdminRoleNameList | RpcStatus]:
     """List a member's extra org roles
 
     Args:
@@ -70,7 +76,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRoleNameList]
+        Response[AdminRoleNameList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -89,8 +95,8 @@ def sync(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminRoleNameList | None:
+    client: AuthenticatedClient,
+) -> AdminRoleNameList | RpcStatus | None:
     """List a member's extra org roles
 
     Args:
@@ -102,7 +108,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRoleNameList
+        AdminRoleNameList | RpcStatus
     """
 
     return sync_detailed(
@@ -116,8 +122,8 @@ async def asyncio_detailed(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminRoleNameList]:
+    client: AuthenticatedClient,
+) -> Response[AdminRoleNameList | RpcStatus]:
     """List a member's extra org roles
 
     Args:
@@ -129,7 +135,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRoleNameList]
+        Response[AdminRoleNameList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -146,8 +152,8 @@ async def asyncio(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminRoleNameList | None:
+    client: AuthenticatedClient,
+) -> AdminRoleNameList | RpcStatus | None:
     """List a member's extra org roles
 
     Args:
@@ -159,7 +165,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRoleNameList
+        AdminRoleNameList | RpcStatus
     """
 
     return (

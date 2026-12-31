@@ -98,6 +98,7 @@ outside = [
     "src/identity/dpop.rs",
     "src/identity/engine/aat.rs",
     "src/identity/engine/account_email.rs",
+    "src/identity/engine/actor_revocation.rs",
     "src/identity/engine/address_proof.rs",
     "src/identity/engine/advisory_lock.rs",
     "src/identity/engine/agent_login.rs",
@@ -227,6 +228,7 @@ outside = [
     "src/protocol/http/advanced.rs",
     "src/protocol/http/agents.rs",
     "src/protocol/http/approval.rs",
+    "src/protocol/http/approval_mail.rs",
     "src/protocol/http/conn_guard.rs",
     "src/protocol/http/health.rs",
     "src/protocol/http/limits.rs",
@@ -407,6 +409,8 @@ night = "weekday-b"
 files = [
     "src/protocol/admin_auth.rs",
     "src/protocol/http/auth.rs",
+    "src/protocol/http/auth/for_agents.rs",
+    "src/protocol/http/auth/proto_json.rs",
 ]
 tests = [
     "admin_rbac_auth",

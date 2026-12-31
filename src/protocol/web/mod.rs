@@ -25,6 +25,7 @@ mod network_gate;
 mod not_found;
 pub mod oauth_consent;
 pub mod openapi;
+mod operator_limit;
 pub mod passkey_prompt;
 pub mod realm_resolver;
 mod reauthentication;

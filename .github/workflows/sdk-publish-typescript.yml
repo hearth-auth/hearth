@@ -133,17 +133,14 @@ jobs:
     permissions:
       id-token: write # npm OIDC trusted publishing + provenance
     steps:
+      # OIDC trusted publishing needs npm 11.5.1 or newer. Node 24.24.0 brings
+      # npm 11.21.3, so the job installs nothing. Pinned to one release: a
+      # floating npm once refused the Node of this job, and the
+      # sdk-ts-v1.6.9..v1.6.11 publishes all failed here.
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
-          node-version: "22"
+          node-version: "24.24.0"
           registry-url: "https://registry.npmjs.org"
-
-      # Node 22 bundles npm 10, which predates OIDC trusted publishing.
-      # Pinned to one 11.x release (GA audit): `npm@latest` became npm 12, which
-      # refused Node 20, the version of this job then, and the
-      # sdk-ts-v1.6.9..v1.6.11 publishes all failed here.
-      - name: Upgrade npm for OIDC trusted publishing (>= 11.5.1)
-        run: npm install -g --ignore-scripts "npm@11.21.3"
 
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:

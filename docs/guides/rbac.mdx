@@ -34,7 +34,7 @@ Hearth does not support wildcards in permission strings — list each permission
 
 ### JWT claims
 
-After resolving permissions, Hearth embeds three claims in the issued JWT:
+After resolving permissions, Hearth embeds three claims in the JWT of a first-party app:
 
 ```json
 {
@@ -255,17 +255,16 @@ Response:
 
 With `?scope=openid%20docs` the answer holds what a token for these scopes carries when a first-party application asks for it. A scope that the token endpoint would refuse gets `400` with `invalid_scope`. The page **Permission Check** in the admin console follows the same rule.
 
-### Token endpoint (with scope narrowing)
+### Sign-in (with scope narrowing)
 
-Request a token with only the permissions mapped by a declared scope bundle:
+A first-party app gets a token with only the permissions of a declared scope bundle when it asks for the bundle at the start of the sign-in:
 
-```bash
-curl -X POST http://127.0.0.1:8420/token \
-  -H "Content-Type: application/x-www-form-urlencoded" \
-  -d "grant_type=authorization_code&code=<code>&scope=docs"
+```text
+GET /realms/<realm>/authorize?response_type=code&client_id=<client-id>&scope=openid%20use:docs
+    &redirect_uri=...&state=...&code_challenge=...&code_challenge_method=S256
 ```
 
-If `docs` scope is configured to map to `{docs.view, docs.edit}`, the issued token's `permissions` claim is intersected with that set regardless of what the user was assigned.
+If the bundle `use:docs` maps to `{docs.view, docs.edit}`, the token's `permissions` claim holds these two, whatever else the user was assigned. The user must hold both: otherwise the token comes without the bundle. A `scope` in the code exchange has no effect. A third-party app gets no `permissions` claim in any case, except the tool permissions of the scopes that the user agreed to.
 
 ## Token Authorization Modes
 
@@ -279,7 +278,7 @@ Every `OAuthClient` carries an `access_token_authorization` field that controls 
 
 ### Embedded mode (default)
 
-The issued JWT carries the full `roles`, `groups`, and `permissions` claim set resolved at issuance time. Resource servers check permissions by decoding the JWT locally — no network call.
+The JWT of a first-party app carries the full `roles`, `groups`, and `permissions` claim set resolved at issuance time. Resource servers check permissions by decoding the JWT locally — no network call.
 
 **Trade-offs:** Permissions are consistent with the state at token issuance. Role/group changes take effect only when the token expires and is refreshed (typically 15 minutes). Hearth's own admin API does not wait for that: an administrator who loses an admin role is refused at the next call.
 
@@ -349,5 +348,5 @@ All RBAC operations are available in the Admin console at `/ui/admin/`. Select a
 ## Reference
 
 - [openspec/specs/rbac-model/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) — normative specification for the full RBAC model, claim profiles, and org-scoped assignments
-- [Organizations guide](organizations.md) — org-scoped role assignments and `oid` JWT claim
-- [Permission delivery guide](permission-delivery.md) — detailed comparison of embedded, introspection, and decision modes
+- [Organizations guide](organizations.mdx) — org-scoped role assignments and `oid` JWT claim
+- [Permission delivery guide](permission-delivery.mdx) — detailed comparison of embedded, introspection, and decision modes

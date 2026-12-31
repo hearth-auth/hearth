@@ -11,6 +11,7 @@ from ... import errors
 from ...models.admin_cluster_add_member_request import AdminClusterAddMemberRequest
 from ...models.admin_cluster_error import AdminClusterError
 from ...models.admin_cluster_member import AdminClusterMember
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -35,7 +36,7 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminClusterError | AdminClusterMember | None:
+) -> AdminClusterError | AdminClusterMember | RpcStatus | None:
     if response.status_code == 202:
         response_202 = AdminClusterMember.from_dict(response.json())
 
@@ -45,6 +46,11 @@ def _parse_response(
         response_400 = AdminClusterError.from_dict(response.json())
 
         return response_400
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if response.status_code == 403:
         response_403 = AdminClusterError.from_dict(response.json())
@@ -74,7 +80,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminClusterError | AdminClusterMember]:
+) -> Response[AdminClusterError | AdminClusterMember | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -85,9 +91,9 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterAddMemberRequest,
-) -> Response[AdminClusterError | AdminClusterMember]:
+) -> Response[AdminClusterError | AdminClusterMember | RpcStatus]:
     """Add a learner
 
      Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches
@@ -102,7 +108,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminClusterError | AdminClusterMember]
+        Response[AdminClusterError | AdminClusterMember | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -118,9 +124,9 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterAddMemberRequest,
-) -> AdminClusterError | AdminClusterMember | None:
+) -> AdminClusterError | AdminClusterMember | RpcStatus | None:
     """Add a learner
 
      Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches
@@ -135,7 +141,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminClusterError | AdminClusterMember
+        AdminClusterError | AdminClusterMember | RpcStatus
     """
 
     return sync_detailed(
@@ -146,9 +152,9 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterAddMemberRequest,
-) -> Response[AdminClusterError | AdminClusterMember]:
+) -> Response[AdminClusterError | AdminClusterMember | RpcStatus]:
     """Add a learner
 
      Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches
@@ -163,7 +169,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminClusterError | AdminClusterMember]
+        Response[AdminClusterError | AdminClusterMember | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -177,9 +183,9 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminClusterAddMemberRequest,
-) -> AdminClusterError | AdminClusterMember | None:
+) -> AdminClusterError | AdminClusterMember | RpcStatus | None:
     """Add a learner
 
      Adds the node as a learner. Answers once the entry that adds it commits; the learner then catches
@@ -194,7 +200,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminClusterError | AdminClusterMember
+        AdminClusterError | AdminClusterMember | RpcStatus
     """
 
     return (

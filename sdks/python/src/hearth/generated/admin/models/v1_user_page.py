@@ -24,11 +24,13 @@ class V1UserPage:
 
     Attributes:
         items (list[V1User] | Unset):
-        next_cursor (str | Unset):
+        next_cursor (None | str | Unset):
+        total (int | Unset): Only with the filter `email` or `search`
     """
 
     items: list[V1User] | Unset = UNSET
-    next_cursor: str | Unset = UNSET
+    next_cursor: None | str | Unset = UNSET
+    total: int | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
@@ -41,7 +43,13 @@ class V1UserPage:
                 items_item = items_item_data.to_dict()
                 items.append(items_item)
 
-        next_cursor = self.next_cursor
+        next_cursor: None | str | Unset
+        if isinstance(self.next_cursor, Unset):
+            next_cursor = UNSET
+        else:
+            next_cursor = self.next_cursor
+
+        total = self.total
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
@@ -50,6 +58,8 @@ class V1UserPage:
             field_dict["items"] = items
         if next_cursor is not UNSET:
             field_dict["next_cursor"] = next_cursor
+        if total is not UNSET:
+            field_dict["total"] = total
 
         return field_dict
 
@@ -67,11 +77,21 @@ class V1UserPage:
 
                 items.append(items_item)
 
-        next_cursor = d.pop("next_cursor", UNSET)
+        def _parse_next_cursor(data: object) -> None | str | Unset:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            return cast(None | str | Unset, data)
+
+        next_cursor = _parse_next_cursor(d.pop("next_cursor", UNSET))
+
+        total = d.pop("total", UNSET)
 
         v1_user_page = cls(
             items=items,
             next_cursor=next_cursor,
+            total=total,
         )
 
         v1_user_page.additional_properties = d

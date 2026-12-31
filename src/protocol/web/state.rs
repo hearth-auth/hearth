@@ -50,6 +50,8 @@ pub struct WebState {
     pub trust_forwarded_proto: bool,
     pub captcha_provider: Arc<dyn crate::abuse::challenge::CaptchaProvider>,
     pub dev_mode: bool,
+    pub agent_identity_enabled: bool,
+    pub agent_approval_enabled: bool,
     pub abuse_guards: Arc<crate::abuse::runtime::AbuseGuards>,
     pub device_approval_guard: Arc<crate::abuse::device_approval::DeviceApprovalGuard>,
     pub device_cookies: Arc<DeviceCookies>,
@@ -156,6 +158,8 @@ impl WebState {
             trust_forwarded_proto: false,
             captcha_provider: Arc::new(crate::abuse::challenge::NoopCaptchaProvider),
             dev_mode: false,
+            agent_identity_enabled: false,
+            agent_approval_enabled: false,
             abuse_guards: Arc::new(crate::abuse::runtime::AbuseGuards::disabled()),
             device_approval_guard: Arc::new(
                 crate::abuse::device_approval::DeviceApprovalGuard::new(),
@@ -185,6 +189,18 @@ impl WebState {
     #[must_use]
     pub fn with_device_cookies(mut self, config: &DeviceCookiesYaml) -> Self {
         self.device_cookies = Arc::new(DeviceCookies::new(config.clone()));
+        self
+    }
+
+    #[must_use]
+    pub fn with_agent_identity(mut self, enabled: bool) -> Self {
+        self.agent_identity_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_agent_approval(mut self, enabled: bool) -> Self {
+        self.agent_approval_enabled = enabled;
         self
     }
 

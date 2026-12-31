@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use super::{hashing, off_thread, IdentityFacade, FACADE_METHODS};
+use super::{agents, hashing, off_thread, IdentityFacade, FACADE_METHODS};
 use crate::audit::{
     Actor, AuditAction, AuditContext, AuditEngine, AuditQuery, EmbeddedAuditEngine,
 };
@@ -161,7 +161,12 @@ fn audited_engine() -> (
 
 #[test]
 fn the_facade_lists_every_engine_method_once() {
-    let listed = [FACADE_METHODS, hashing::FACADE_METHODS].concat();
+    let listed = [
+        FACADE_METHODS,
+        agents::FACADE_METHODS,
+        hashing::FACADE_METHODS,
+    ]
+    .concat();
     let unique: BTreeSet<String> = listed.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(unique.len(), listed.len(), "a method is listed twice");
     let mut expected = trait_methods();

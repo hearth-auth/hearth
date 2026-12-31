@@ -37,13 +37,29 @@ class RpcStatusNormalizer implements DenormalizerInterface, NormalizerInterface,
         if (isset($data['$recursiveRef'])) {
             return new Reference($data['$recursiveRef'], $context['document-origin']);
         }
-        if (\array_key_exists('code', $data) && $data['code'] !== null) {
-            $object->setCode($data['code']);
-            unset($data['code']);
+        if (\array_key_exists('error', $data) && $data['error'] !== null) {
+            $object->setError($data['error']);
+            unset($data['error']);
         }
-        elseif (\array_key_exists('code', $data) && $data['code'] === null) {
-            $object->setCode(null);
-            unset($data['code']);
+        elseif (\array_key_exists('error', $data) && $data['error'] === null) {
+            $object->setError(null);
+            unset($data['error']);
+        }
+        if (\array_key_exists('error_description', $data) && $data['error_description'] !== null) {
+            $object->setErrorDescription($data['error_description']);
+            unset($data['error_description']);
+        }
+        elseif (\array_key_exists('error_description', $data) && $data['error_description'] === null) {
+            $object->setErrorDescription(null);
+            unset($data['error_description']);
+        }
+        if (\array_key_exists('error_code', $data) && $data['error_code'] !== null) {
+            $object->setErrorCode($data['error_code']);
+            unset($data['error_code']);
+        }
+        elseif (\array_key_exists('error_code', $data) && $data['error_code'] === null) {
+            $object->setErrorCode(null);
+            unset($data['error_code']);
         }
         if (\array_key_exists('message', $data) && $data['message'] !== null) {
             $object->setMessage($data['message']);
@@ -53,17 +69,25 @@ class RpcStatusNormalizer implements DenormalizerInterface, NormalizerInterface,
             $object->setMessage(null);
             unset($data['message']);
         }
-        if (\array_key_exists('details', $data) && $data['details'] !== null) {
-            $values = [];
-            foreach ($data['details'] as $value) {
-                $values[] = $this->denormalizer->denormalize($value, \Hearth\Generated\Admin\Model\ProtobufAny::class, 'json', $context);
-            }
-            $object->setDetails($values);
-            unset($data['details']);
+        if (\array_key_exists('limiter', $data) && $data['limiter'] !== null) {
+            $object->setLimiter($data['limiter']);
+            unset($data['limiter']);
         }
-        elseif (\array_key_exists('details', $data) && $data['details'] === null) {
-            $object->setDetails(null);
-            unset($data['details']);
+        elseif (\array_key_exists('limiter', $data) && $data['limiter'] === null) {
+            $object->setLimiter(null);
+            unset($data['limiter']);
+        }
+        if (\array_key_exists('actions', $data) && $data['actions'] !== null) {
+            $values = [];
+            foreach ($data['actions'] as $value) {
+                $values[] = $value;
+            }
+            $object->setActions($values);
+            unset($data['actions']);
+        }
+        elseif (\array_key_exists('actions', $data) && $data['actions'] === null) {
+            $object->setActions(null);
+            unset($data['actions']);
         }
         foreach ($data as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {
@@ -75,18 +99,25 @@ class RpcStatusNormalizer implements DenormalizerInterface, NormalizerInterface,
     public function normalize(mixed $data, ?string $format = null, array $context = []): array|string|int|float|bool|\ArrayObject|null
     {
         $dataArray = [];
-        if ($data->isInitialized('code') && null !== $data->getCode()) {
-            $dataArray['code'] = $data->getCode();
+        $dataArray['error'] = $data->getError();
+        if ($data->isInitialized('errorDescription') && null !== $data->getErrorDescription()) {
+            $dataArray['error_description'] = $data->getErrorDescription();
+        }
+        if ($data->isInitialized('errorCode') && null !== $data->getErrorCode()) {
+            $dataArray['error_code'] = $data->getErrorCode();
         }
         if ($data->isInitialized('message') && null !== $data->getMessage()) {
             $dataArray['message'] = $data->getMessage();
         }
-        if ($data->isInitialized('details') && null !== $data->getDetails()) {
+        if ($data->isInitialized('limiter') && null !== $data->getLimiter()) {
+            $dataArray['limiter'] = $data->getLimiter();
+        }
+        if ($data->isInitialized('actions') && null !== $data->getActions()) {
             $values = [];
-            foreach ($data->getDetails() as $value) {
-                $values[] = $value === null ? null : new \Hearth\Generated\Admin\Runtime\JsonObject($this->normalizer->normalize($value, 'json', $context));
+            foreach ($data->getActions() as $value) {
+                $values[] = $value;
             }
-            $dataArray['details'] = $values;
+            $dataArray['actions'] = $values;
         }
         foreach ($data->additionalPropertyEntries() as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {

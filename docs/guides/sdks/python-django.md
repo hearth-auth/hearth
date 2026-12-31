@@ -11,7 +11,7 @@ description: >
 This guide is for **Django developers** who want to protect views with Hearth tokens. The `hearth-sdk` package ships a dedicated Django middleware adapter — `hearth.django` — that integrates with Django's `MIDDLEWARE` settings list, attaches the verified token to every request, and provides a `@require_permission` per-view decorator.
 
 :::note[Dedicated adapter vs generic WSGI middleware]
-This page covers the `hearth.django` adapter, which reads its configuration from Django's `settings.py` and sets `request.hearth_claims` on every request. For **Flask** or any other WSGI application, use the generic [`WsgiPermissionMiddleware`](./python.md#wsgi--flask) from `hearth.middleware` instead.
+This page covers the `hearth.django` adapter, which reads its configuration from Django's `settings.py` and sets `request.hearth_claims` on every request. For **Flask** or any other WSGI application, use the generic [`WsgiPermissionMiddleware`](./python.mdx#middleware) from `hearth.middleware` instead.
 :::
 
 ## Install
@@ -213,7 +213,7 @@ urlpatterns = [
 
 ## Next steps
 
-- [Python SDK quickstart](./python.md) — `HearthClient`, PKCE login, and the generic WSGI/ASGI middleware for Flask and Starlette
+- [Python SDK quickstart](./python.mdx) — `HearthClient`, PKCE login, and the generic WSGI/ASGI middleware for Flask and Starlette
 - [FastAPI adapter](./python-fastapi.md) — `Depends()` injection, `VerifiedClaims`, and the `require_permission()` type alias for FastAPI
 - [RBAC guide](/docs/rbac) — roles, groups, permissions, and JWT claim structure
-- [Permission delivery modes](./python.md#permission-delivery-modes) — full comparison of embedded, introspection, and decision modes
+- [Permission delivery modes](./python.mdx#permission-delivery-modes) — full comparison of embedded, introspection, and decision modes

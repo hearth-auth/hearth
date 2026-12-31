@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_create_role_request import AdminCreateRoleRequest
 from ...models.admin_role import AdminRole
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -34,22 +35,30 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminRole | Any | None:
+) -> AdminRole | RpcStatus | None:
     if response.status_code == 201:
         response_201 = AdminRole.from_dict(response.json())
 
         return response_201
 
     if response.status_code == 400:
-        response_400 = cast(Any, None)
+        response_400 = RpcStatus.from_dict(response.json())
+
         return response_400
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if response.status_code == 413:
-        response_413 = cast(Any, None)
+        response_413 = RpcStatus.from_dict(response.json())
+
         return response_413
 
     if client.raise_on_unexpected_status:
@@ -60,7 +69,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminRole | Any]:
+) -> Response[AdminRole | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -71,9 +80,9 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateRoleRequest,
-) -> Response[AdminRole | Any]:
+) -> Response[AdminRole | RpcStatus]:
     """Create a role
 
     Args:
@@ -84,7 +93,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRole | Any]
+        Response[AdminRole | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -100,9 +109,9 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateRoleRequest,
-) -> AdminRole | Any | None:
+) -> AdminRole | RpcStatus | None:
     """Create a role
 
     Args:
@@ -113,7 +122,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRole | Any
+        AdminRole | RpcStatus
     """
 
     return sync_detailed(
@@ -124,9 +133,9 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateRoleRequest,
-) -> Response[AdminRole | Any]:
+) -> Response[AdminRole | RpcStatus]:
     """Create a role
 
     Args:
@@ -137,7 +146,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRole | Any]
+        Response[AdminRole | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -151,9 +160,9 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminCreateRoleRequest,
-) -> AdminRole | Any | None:
+) -> AdminRole | RpcStatus | None:
     """Create a role
 
     Args:
@@ -164,7 +173,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRole | Any
+        AdminRole | RpcStatus
     """
 
     return (

@@ -649,7 +649,7 @@ agent_auth:
     advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
-The SDK has no methods for these routes. The samples below call them with this helper:
+The SDK has no methods for these routes. An agent can make AATs and transaction tokens with its own token, and then leaves out its ID. The samples below use an administrator's token, with this helper:
 
 ```go
 // post sends body as JSON with an admin bearer token, and returns the decoded answer.

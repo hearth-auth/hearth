@@ -49,6 +49,7 @@ class AdminListOrganizationMembers extends \Hearth\Generated\Admin\Runtime\Clien
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminOrganizationMemberPage
      */
@@ -59,12 +60,15 @@ class AdminListOrganizationMembers extends \Hearth\Generated\Admin\Runtime\Clien
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminOrganizationMemberPage', 'json');
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminListOrganizationMembersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

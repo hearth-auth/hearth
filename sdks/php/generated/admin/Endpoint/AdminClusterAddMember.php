@@ -40,6 +40,7 @@ class AdminClusterAddMember extends \Hearth\Generated\Admin\Runtime\Client\BaseE
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberRequestEntityTooLargeException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberServiceUnavailableException
+     * @throws \Hearth\Generated\Admin\Exception\AdminClusterAddMemberUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminClusterMember
      */
@@ -65,9 +66,12 @@ class AdminClusterAddMember extends \Hearth\Generated\Admin\Runtime\Client\BaseE
         if (is_null($contentType) === false && (503 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminClusterAddMemberServiceUnavailableException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminClusterError', 'json'), $response);
         }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminClusterAddMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

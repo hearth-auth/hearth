@@ -493,6 +493,16 @@ impl EmbeddedIdentityEngine {
             doomed.push(keys::encode_delegation_grant(&id));
             doomed.push(index.key);
         }
+        let revoked_actors = keys::revoked_actor_user_prefix(&user_id.to_string());
+        let markers = self
+            .storage
+            .scan(
+                realm_id,
+                &revoked_actors,
+                &keys::prefix_end(&revoked_actors),
+            )
+            .map_err(Self::storage_err)?;
+        doomed.extend(markers.into_iter().map(|row| row.key));
         if doomed.is_empty() {
             return Ok(false);
         }

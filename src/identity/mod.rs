@@ -142,16 +142,17 @@ pub use types::{
     User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
-    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,
-    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, ApprovalDecider, ApprovalRequest,
-    ApprovalRequestStatus, CallParameters, CapabilityTokenInfo, CreateAgentRequest,
-    CreateApprovalRequestInput, CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest,
-    CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry, DeriveAatRequest, IssueAatRequest,
-    ListAgentsQuery, ParameterValue, ProtectedResource, ProtectedResourceReconcileReport,
-    RealmRestoreStart, RegisterProtectedResourceRequest, RestoreRunId, RetiringSigningKeyExport,
-    RevocationExport, Rfc8693Request, Rfc8693Response, StoredDelegationGrant, ToolCall,
-    TransactionTokenClaims, TransactionTokenResponse, UpdateAgentLoginRequest, UpdateAgentRequest,
-    UpdateProtectedResourceRequest,
+    AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentAatRequest, AgentExport,
+    AgentLoginRequest, AgentNotServed, AgentOwner, AgentStatus, AgentTransactionRequest,
+    ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, CallParameters, CapabilityTokenInfo,
+    CreateAgentRequest, CreateApprovalRequestInput, CreateCrossRealmPolicyRequest,
+    CreateTransactionTokenRequest, CreatedAgent, CrossRealmTrustPolicy, DelegationGrantEntry,
+    DeriveAatRequest, IssueAatRequest, ListAgentsQuery, ParameterValue, ProtectedResource,
+    ProtectedResourceReconcileReport, RealmRestoreStart, RegisterProtectedResourceRequest,
+    RestoreRunId, RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
+    StoredDelegationGrant, ToolCall, ToolCaller, TransactionTokenClaims, TransactionTokenResponse,
+    UpdateAgentLoginRequest, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    CROSS_REALM_ADMIN_CAPABILITY,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,
@@ -172,8 +173,8 @@ pub use webauthn::{
 
 use crate::audit::AuditContext;
 use crate::core::{
-    AgentId, ClientId, ImportOutcome, InvitationId, OrganizationId, PageRequest, PagedResult,
-    RealmId, ResourceServerId, SessionId, Timestamp, UserId, WebhookId,
+    ClientId, ImportOutcome, InvitationId, OrganizationId, PageRequest, PagedResult, RealmId,
+    ResourceServerId, SessionId, Timestamp, UserId, WebhookId,
 };
 
 pub trait IdentityEngine:

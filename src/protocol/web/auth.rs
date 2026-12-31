@@ -888,14 +888,19 @@ where
         let session = UiSession::from_request_parts(parts, state).await?;
         let web_state = Arc::<WebState>::from_ref(state);
 
-        if super::handlers::is_admin(&web_state, &session) {
-            Ok(RequireAdmin(session))
-        } else {
-            Err(render_status(
+        if !super::handlers::is_admin(&web_state, &session) {
+            return Err(render_status(
                 &ForbiddenTemplate::new(Some(session.user_email.clone())),
                 StatusCode::FORBIDDEN,
-            ))
+            ));
         }
+        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if let Some((_, name)) = params.iter().find(|(key, _)| *key == "realm") {
+            super::operator_limit::require_open_to_operators(&web_state, &session, name).await?;
+        }
+        Ok(RequireAdmin(session))
     }
 }
 

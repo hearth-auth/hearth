@@ -204,6 +204,9 @@ impl EmbeddedIdentityEngine {
         let Some(issued_to) = issued_to else {
             return refuse("subject_token names no client", "invalid_grant");
         };
+        if subject.jti.is_none() {
+            return refuse("subject_token has no jti", "invalid_grant");
+        }
         if issued_to != *exchanger
             && !self
                 .get_client(realm_id, &issued_to)?
@@ -455,7 +458,7 @@ impl EmbeddedIdentityEngine {
         jti: &str,
     ) -> Result<(), IdentityError> {
         let audit_ctx = AuditContext {
-            actor: Actor::System,
+            actor: Actor::Client(request.client_id.clone()),
             metadata: Some(AuditMetadata::of(&audit_metadata::TokenExchanged {
                 actor: actor_sub,
                 on_behalf_of: &subject_claims.sub,
@@ -511,6 +514,15 @@ impl EmbeddedIdentityEngine {
                 self.revoke_delegation_tree(realm_id, grant, "parent_revoked")?;
                 return Err(IdentityError::TokenExchangeRejected {
                     reason: "the subject token was revoked".to_string(),
+                    oauth_error: "invalid_grant",
+                });
+            }
+        }
+        if let Some(actor) = parse_issued_client_id(actor_sub) {
+            if self.actor_was_revoked(realm_id, &actor, subject_claims)? {
+                self.revoke_delegation_tree(realm_id, grant, "self")?;
+                return Err(IdentityError::TokenExchangeRejected {
+                    reason: "the user revoked this delegation".to_string(),
                     oauth_error: "invalid_grant",
                 });
             }

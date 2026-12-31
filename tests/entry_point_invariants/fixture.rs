@@ -258,6 +258,8 @@ pub async fn fixture() -> Fx {
             h.clock_arc(),
         )
         .with_dev_mode(false)
+        .with_agent_identity(true)
+        .with_agent_approval(true)
         .with_webhook(h.webhooks_arc())
         .with_federation_http(Arc::clone(&upstream) as Arc<dyn FederationHttpTransport>),
     );

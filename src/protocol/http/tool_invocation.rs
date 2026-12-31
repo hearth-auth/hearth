@@ -6,8 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::{Deserialize, Serialize};
 
-use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::identity::{CallParameters, TokenClaims, ToolCall};
+use crate::identity::{CallParameters, TokenClaims, ToolCall, ToolCaller};
 use crate::rbac::tool_permissions::ToolAccessDecision;
 
 use super::{auth::extract_realm_id, identity_error_to_response, AppState};
@@ -35,13 +34,15 @@ fn default_action() -> String {
 struct InvokeToolResponse {
     authorized: bool,
     agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    client_id: Option<String>,
 }
 
 async fn invoke_tool(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<InvokeToolBody>,
-) -> impl IntoResponse {
+) -> axum::response::Response {
     let realm_id = match extract_realm_id(&headers) {
         Ok(id) => id,
         Err(e) => return e.into_response(),
@@ -87,58 +88,46 @@ async fn invoke_tool(
         Err(e) => return identity_error_to_response(&e).into_response(),
     };
 
-    match access {
-        ToolAccessDecision::Allow => {
-            let actor = claims
-                .act
-                .as_ref()
-                .map_or(claims.sub.as_str(), |a| a.sub.as_str());
-            crate::protocol::audit_log::record(
-                state.audit.as_ref(),
-                &CreateAuditEvent {
-                    realm_id: realm_id.clone(),
-                    actor: claims.sub.clone(),
-                    action: AuditAction::AgentToolInvocation,
-                    resource_type: "tool".to_string(),
-                    resource_id: format!("{}.{}", body.tool, body.action),
-                    metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                        "actor": actor,
-                        "on_behalf_of": claims.act.as_ref().map(|_| claims.sub.as_str()),
-                        "delegation_chain": crate::identity::tokens::delegation_chain(
-                            &claims.sub,
-                            claims.act.as_ref(),
-                        ),
-                        "tool": body.tool,
-                        "token_jti": claims.jti,
-                        "dpop_jkt": claims.cnf.as_ref().map(|c| c.jkt.as_str()),
-                    }))),
-                },
-            );
-            (
-                StatusCode::OK,
-                Json(InvokeToolResponse {
-                    authorized: true,
-                    agent_id: None,
-                }),
-            )
-                .into_response()
-        }
-        ToolAccessDecision::Deny => {
-            let (status, Json(mut refusal)) =
-                identity_error_to_response(&crate::identity::IdentityError::ToolAccessDenied {
-                    tool: body.tool.clone(),
-                });
-            refusal["error_description"] = format!(
-                "the token gives no access to this tool; ask for a scope that holds tool.{}.invoke",
-                body.tool
-            )
-            .into();
-            (status, Json(refusal)).into_response()
-        }
-        ToolAccessDecision::RequireApproval => {
-            check_capability_token(&state, &realm_id, &headers, body, &claims).await
-        }
+    if access == ToolAccessDecision::RequireApproval {
+        return check_capability_token(&state, &realm_id, &headers, body, &claims).await;
     }
+    let call = ToolCall {
+        tool: body.tool,
+        action: body.action,
+        parameters: body.parameters,
+    };
+    let allowed = access == ToolAccessDecision::Allow;
+    let caller = match state
+        .identity
+        .record_tool_call(&realm_id, &claims, &call, allowed)
+        .await
+    {
+        Ok(caller) => caller,
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    if allowed {
+        return authorized(caller);
+    }
+    let (status, Json(mut refusal)) =
+        identity_error_to_response(&crate::identity::IdentityError::ToolAccessDenied {
+            tool: call.tool.clone(),
+        });
+    refusal["error_description"] = format!(
+        "the token gives no access to this tool; ask for a scope that holds tool.{}.invoke",
+        call.tool
+    )
+    .into();
+    (status, Json(refusal)).into_response()
+}
+
+fn authorized(caller: Option<ToolCaller>) -> axum::response::Response {
+    let (agent_id, client_id) = super::approval::shown_caller(caller);
+    let answer = InvokeToolResponse {
+        authorized: true,
+        agent_id,
+        client_id,
+    };
+    (StatusCode::OK, Json(answer)).into_response()
 }
 
 async fn check_token_binding(
@@ -261,14 +250,7 @@ async fn check_capability_token(
         .await;
 
     match result {
-        Ok(agent_id) => (
-            StatusCode::OK,
-            Json(InvokeToolResponse {
-                authorized: true,
-                agent_id: Some(agent_id.to_string()),
-            }),
-        )
-            .into_response(),
+        Ok(caller) => authorized(Some(caller)),
         Err(e) => identity_error_to_response(&e).into_response(),
     }
 }

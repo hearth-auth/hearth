@@ -112,7 +112,7 @@ Hot path code MUST obey all of the following:
 
 ### 3.4 Benchmark Enforcement
 
-Any PR that touches hot path code MUST include benchmark results demonstrating no regression beyond the thresholds defined in [TESTING.md Section 8](./TESTING.md). A regression beyond threshold blocks merge.
+Any PR that touches hot path code MUST include benchmark results demonstrating no regression beyond the thresholds defined in [TESTING.md Section 8](./TESTING.md). No CI check blocks the merge on it: the benchmark workflow is advisory, so the author and the reviewer read its result.
 
 Hot path benchmarks MUST demonstrate that the async function wrapper has zero measurable overhead compared to a synchronous equivalent. If a regression is detected, the hot path trait MUST be split into sync/async variants.
 

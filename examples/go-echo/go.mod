@@ -4,7 +4,7 @@ go 1.26.3
 
 require (
 	github.com/hearth-auth/hearth/sdks/go/v6 v6.0.0
-	github.com/labstack/echo/v5 v5.4.2
+	github.com/labstack/echo/v5 v5.5.0
 )
 
 require (

@@ -222,6 +222,27 @@ struct SignInChangedText<'a> {
 }
 
 #[derive(Template)]
+#[template(path = "email/approval_waiting.html")]
+struct ApprovalWaitingHtml<'a> {
+    approvals_url: &'a str,
+    product_name: &'a str,
+    logo_url: &'a Option<String>,
+    logo_svg_inline: &'a Option<String>,
+    accent_color: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
+#[template(path = "email/approval_waiting.txt")]
+struct ApprovalWaitingText<'a> {
+    approvals_url: &'a str,
+    product_name: &'a str,
+    support_email: &'a Option<String>,
+    custom_footer_text: &'a Option<String>,
+}
+
+#[derive(Template)]
 #[template(path = "email/address_not_accepted.html")]
 struct AddressNotAcceptedHtml<'a> {
     product_name: &'a str,
@@ -721,6 +742,39 @@ pub(crate) fn render_sign_in_changed(
         to: String::new(),
         subject: format!(
             "The sign-in methods of your {} account changed",
+            branding.product_name
+        ),
+        text_body: text.render().map_err(failed)?,
+        html_body: html.render().map_err(failed)?,
+    })
+}
+
+pub(crate) fn render_approval_waiting(
+    approvals_url: &str,
+    branding: &ResolvedBranding,
+) -> Result<EmailMessage, EmailError> {
+    let failed = |e: askama::Error| EmailError::Template {
+        reason: format!("askama render approval_waiting failed: {e}"),
+    };
+    let html = ApprovalWaitingHtml {
+        approvals_url,
+        product_name: &branding.product_name,
+        logo_url: &branding.logo_url,
+        logo_svg_inline: &branding.logo_svg_inline,
+        accent_color: &branding.accent_color,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    let text = ApprovalWaitingText {
+        approvals_url,
+        product_name: &branding.product_name,
+        support_email: &branding.support_email,
+        custom_footer_text: &branding.custom_footer_text,
+    };
+    Ok(EmailMessage {
+        to: String::new(),
+        subject: format!(
+            "An agent waits for your approval at {}",
             branding.product_name
         ),
         text_body: text.render().map_err(failed)?,
