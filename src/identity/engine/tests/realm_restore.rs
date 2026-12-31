@@ -228,3 +228,32 @@ fn an_operator_opens_a_realm_whose_restore_stopped() {
 
     assert_eq!(status(&one, &realm), RealmStatus::Active);
 }
+
+fn back_in_the_file(node: &EmbeddedIdentityEngine, realm: &RealmId) -> RealmStatus {
+    let back = UpdateRealmRequest {
+        status: Some(RealmStatus::Active),
+        only_from_status: Some(RealmStatus::Archived),
+        ..UpdateRealmRequest::default()
+    };
+    let updated = node.update_realm(realm, &back).expect("back");
+    updated.status()
+}
+
+#[test]
+fn an_archived_realm_that_was_backed_up_suspended_does_not_open_after_a_stopped_restore() {
+    for from_backup in [RealmStatus::Suspended, RealmStatus::Active] {
+        let nodes = Nodes::new();
+        let crashed = nodes.start(1);
+        let restore = RealmRestoreStart {
+            status: from_backup,
+            ..restore_of("a")
+        };
+        let realm = begin(&crashed, &restore);
+        drop(crashed);
+        nodes.clock.advance(RESTORE_LEASE_MICROS);
+        let node = nodes.start(2);
+        archive_realm(&node, &realm);
+
+        assert_eq!(back_in_the_file(&node, &realm), from_backup);
+    }
+}

@@ -42,6 +42,12 @@ pub struct UnfinishedRestore {
     pub suspended_before_archive: bool,
 }
 
+impl UnfinishedRestore {
+    pub(crate) fn was_suspended(&self) -> bool {
+        self.suspended_before_archive || self.status == RealmStatus::Suspended
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct RealmRestoreStart {
     pub run: RestoreRunId,

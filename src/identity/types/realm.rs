@@ -376,8 +376,8 @@ impl Realm {
     }
 
     fn keep_suspension_of(&mut self, restore: &UnfinishedRestore) {
-        self.suspended_before_archive = self.status == RealmStatus::Archived
-            && (restore.suspended_before_archive || restore.status == RealmStatus::Suspended);
+        self.suspended_before_archive =
+            self.status == RealmStatus::Archived && restore.was_suspended();
     }
 
     pub(crate) fn unfinished_restore_mut(&mut self) -> Option<&mut UnfinishedRestore> {
@@ -439,8 +439,12 @@ impl Realm {
     }
 
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
+        let restore = self.unfinished_restore.as_ref();
+        let closed_before_archive = self.suspended_before_archive
+            || (self.status == RealmStatus::Archived
+                && restore.is_some_and(UnfinishedRestore::was_suspended));
         let status = match status {
-            RealmStatus::Active if self.suspended_before_archive => RealmStatus::Suspended,
+            RealmStatus::Active if closed_before_archive => RealmStatus::Suspended,
             status => status,
         };
         if status == RealmStatus::Active
