@@ -1,0 +1,21 @@
+{
+  "name": "hearth-fastify-example",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node server.ts",
+    "typecheck": "tsc"
+  },
+  "dependencies": {
+    "@hearth-auth/sdk": "file:../../sdks/typescript",
+    "fastify": "^5.12.10"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.8",
+    "typescript": "^5.9.3"
+  }
+}

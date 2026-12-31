@@ -1,0 +1,15 @@
+{
+  // "paths": the SDK is a `file:` dependency with its own copy of Fastify. Drop
+  // that line when you install @hearth-auth/sdk from npm.
+  "compilerOptions": {
+    "target": "ES2023",
+    "module": "NodeNext",
+    "types": ["node"],
+    "paths": { "fastify": ["./node_modules/fastify/fastify.d.ts"] },
+    "strict": true,
+    "noEmit": true,
+    "erasableSyntaxOnly": true,
+    "skipLibCheck": true
+  },
+  "include": ["server.ts"]
+}
