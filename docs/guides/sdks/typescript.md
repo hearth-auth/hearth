@@ -649,6 +649,17 @@ const page = await admin.listUsers({ limit: 50 });
 await admin.deleteUser(user.id);
 ```
 
+Give a user a role, for the whole realm or (with `org_id`) in one organization:
+
+```typescript
+const assignment = await admin.assignUserRole(userId, { role_id: roleId });
+const assignments = await admin.listUserRoles(userId); // direct ones, not through a group
+await admin.unassignRole(assignment.id);
+```
+
+Only a role that was made with `scope_kind: "organization"` or `"any"` (in `createRole`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 Organizations and a member's extra organization roles:
 
 ```typescript
@@ -660,7 +671,20 @@ await admin.removeMemberRole(org.id, userId, "billing-admin");
 ```
 
 `listOrganizations`, `getOrganization` and `deleteOrganization` complete the set.
-Organization membership itself has no REST route.
+
+Members and invitations of an organization:
+
+```typescript
+await admin.addMember(orgId, { user_id: userId, role: "member" }); // at once, without an email
+await admin.updateMember(orgId, userId, { role: "admin" }); // owner, admin or member
+const members = await admin.listMembers(orgId, { limit: 50 }); // members.items
+await admin.removeMember(orgId, userId); // 409 for the last owner
+
+// Hearth sends the link by email and never returns it
+const invitation = await admin.createInvitation(orgId, { email: "bob@example.com", role: "member" });
+const invitations = await admin.listInvitations(orgId);
+await admin.revokeInvitation(orgId, invitation.id);
+```
 
 A non-2xx response throws `HearthError` with `status` and `body`.
 

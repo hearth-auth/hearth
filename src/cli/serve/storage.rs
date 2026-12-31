@@ -144,11 +144,19 @@ fn dev_storage_config(
 
 fn production_storage_config(section: &StorageSection, clock: &Arc<dyn Clock>) -> StorageConfig {
     let hot_tier_capacity = section.hot_tier_capacity.unwrap_or_else(|| {
-        let cap =
-            hearth::storage::auto_size::auto_size_hot_tier_capacity(section.hot_tier_max_memory);
+        let budget = section
+            .hot_tier_max_memory
+            .or_else(hearth::storage::auto_size::detect_available_memory);
+        if budget.is_none() {
+            warn!(
+                "the available memory cannot be read (/proc/meminfo), so the in-memory cache gets \
+                 its smallest size. Set storage.hot_tier_max_memory or storage.hot_tier_capacity"
+            );
+        }
+        let cap = hearth::storage::auto_size::auto_size_hot_tier_capacity(budget);
         info!(
             capacity = cap,
-            memory_budget = ?section.hot_tier_max_memory,
+            memory_budget = ?budget,
             "hot tier auto-sized",
         );
         cap

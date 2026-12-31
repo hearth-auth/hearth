@@ -237,6 +237,7 @@ fn reloader_for(
         dev,
         cluster,
         status: Arc::clone(&protocol.config_status),
+        backup_tokens: Arc::clone(&protocol.backup_tokens),
         answer_file: onboarding.data_dir.join(ReloadAnswer::FILE),
     })
 }

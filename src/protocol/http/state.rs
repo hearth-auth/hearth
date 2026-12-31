@@ -26,6 +26,7 @@ pub struct AppState {
     pub par_rate_limiter: Arc<TokenRateLimiter>,
     pub export_rate_limiter: Arc<ExportRateLimiter>,
     pub backup_verify_key_bytes: Option<[u8; 32]>,
+    pub backup_tokens: Arc<crate::backup::BackupTokens>,
     pub backup_marker_dir: Option<std::path::PathBuf>,
     pub trusted_proxies: crate::core::TrustedProxies,
     pub cluster: Option<Arc<ClusterEngine>>,
@@ -72,6 +73,7 @@ impl AppState {
             par_rate_limiter: Arc::new(TokenRateLimiter::new()),
             export_rate_limiter: Arc::new(ExportRateLimiter::new()),
             backup_verify_key_bytes: None,
+            backup_tokens: Arc::default(),
             backup_marker_dir: None,
             trusted_proxies: crate::core::TrustedProxies::default(),
             cluster: None,
@@ -115,6 +117,7 @@ impl AppState {
             par_rate_limiter: Arc::new(TokenRateLimiter::new()),
             export_rate_limiter: Arc::new(ExportRateLimiter::new()),
             backup_verify_key_bytes: None,
+            backup_tokens: Arc::default(),
             backup_marker_dir: None,
             trusted_proxies: crate::core::TrustedProxies::default(),
             cluster: None,
@@ -173,6 +176,12 @@ impl AppState {
     #[must_use]
     pub fn with_backup_verify_key(mut self, key_bytes: Option<[u8; 32]>) -> Self {
         self.backup_verify_key_bytes = key_bytes;
+        self
+    }
+
+    #[must_use]
+    pub fn with_backup_tokens(mut self, tokens: Arc<crate::backup::BackupTokens>) -> Self {
+        self.backup_tokens = tokens;
         self
     }
 

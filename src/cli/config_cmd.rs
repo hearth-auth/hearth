@@ -1,10 +1,11 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
+use hearth::backup::BackupTokens;
 use hearth::config::reconcile::{
     failed_parts, reconcile_realms, AppReconcileAction, Applied, ConfigStatus, ReloadAnswer,
 };
@@ -74,6 +75,7 @@ pub(crate) struct Reloader {
     pub(crate) running: RestartSettings,
     pub(crate) cluster: Option<ClusterFile>,
     pub(crate) status: Arc<ConfigStatus>,
+    pub(crate) backup_tokens: Arc<BackupTokens>,
     pub(crate) answer_file: PathBuf,
 }
 
@@ -134,8 +136,11 @@ impl Reloader {
     }
 
     fn checked(&self) -> Result<Config, String> {
-        load_config(self.dev, self.config_path.as_deref())
-            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))
+        let config = load_config(self.dev, self.config_path.as_deref())
+            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))?;
+        self.backup_tokens
+            .replace(config.security.backup.token_hashes());
+        Ok(config)
     }
 
     fn adopt(&self) -> bool {
@@ -375,23 +380,39 @@ fn config_validate_cluster_master_key_warning(config: &Config) -> Option<String>
 }
 
 fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>) {
-    let server = &config.server;
-    let of_clients = [
-        ("server.tls_cert_path", &server.tls_cert_path),
-        ("server.tls_key_path", &server.tls_key_path),
-        ("server.tls_client_ca_path", &server.tls_client_ca_path),
-    ]
-    .into_iter()
-    .filter_map(|(field, path)| Some((field, path.as_deref()?)));
-    let of_peers = config
-        .cluster
-        .iter()
-        .flat_map(hearth::config::ClusterConfig::tls_files);
-    for (field, path) in of_clients.chain(of_peers) {
+    let mut missing = |field: &str, path: &Path| {
         if !path.exists() {
             issues.push(ValidationIssue {
                 field: field.to_string(),
                 reason: format!("file not found at path '{}'", path.display()),
+            });
+        }
+    };
+    if let Some(cluster) = &config.cluster {
+        for (field, path) in cluster.tls_files() {
+            missing(field, path);
+        }
+    }
+    let server = &config.server;
+    let mut all_found = true;
+    for (field, path) in [
+        ("server.tls_cert_path", &server.tls_cert_path),
+        ("server.tls_key_path", &server.tls_key_path),
+        ("server.tls_client_ca_path", &server.tls_client_ca_path),
+    ] {
+        if let Some(path) = path {
+            missing(field, path);
+            all_found &= path.exists();
+        }
+    }
+    let (Some(cert), Some(key)) = (&server.tls_cert_path, &server.tls_key_path) else {
+        return;
+    };
+    if all_found {
+        if let Err(e) = crate::cli::tls::build_tls_acceptor(config, cert, key) {
+            issues.push(ValidationIssue {
+                field: "server.tls_cert_path".to_string(),
+                reason: format!("{e} ('{}' and '{}')", cert.display(), key.display()),
             });
         }
     }
@@ -495,7 +516,8 @@ pub(crate) fn run_config_example(
     const EXAMPLE_YAML: &str = include_str!("../../hearth.example.yaml");
 
     if let Some(path) = output {
-        std::fs::write(path, EXAMPLE_YAML)
+        std::fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(EXAMPLE_YAML.as_bytes()))
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         writeln!(
             std::io::stdout().lock(),
