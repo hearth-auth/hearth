@@ -1,6 +1,7 @@
 use std::sync::{Arc, Mutex};
 
-use axum::http::StatusCode;
+use axum::body::Body;
+use axum::http::{header, Request, StatusCode};
 use axum::response::Response;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
@@ -19,6 +20,7 @@ use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use hearth_test_support::browser::{body_text, hidden_fields, location, Browser};
 use hearth_test_support::common::TestHarness;
 use hearth_test_support::webauthn_helper::TestAuthenticator;
+use tower::ServiceExt as _;
 
 const COOKIE_SECRET: [u8; 32] = [21u8; 32];
 const RP_ID: &str = "example.com";
@@ -1498,11 +1500,26 @@ async fn an_administrator_turns_email_codes_off_for_one_user() {
     let csrf = admin.cookie("hearth_ui_csrf").expect("csrf cookie");
     let csrf = [("_csrf".to_string(), csrf)];
 
-    let (_, asked) = rig.password_step().await;
+    let (mut waiting, asked) = rig.password_step().await;
     assert_eq!(location(&asked).as_deref(), Some(ENROL_EMAIL), "before");
     for set_up in [false, true] {
         if set_up {
-            rig.enable_email_codes();
+            let request = Request::builder()
+                .method("PATCH")
+                .uri(format!("{user}/required-actions"))
+                .header(header::COOKIE, admin.cookie_header(&user).expect("cookies"))
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-csrf-token", &csrf[0].1)
+                .body(Body::from(r#"{"add":["ENROLL_EMAIL_OTP"],"remove":[]}"#));
+            let assigned = rig.app.clone().oneshot(request.expect("request")).await;
+            assert_eq!(assigned.expect("response").status(), StatusCode::OK);
+            let (mut browser, asked) = rig.password_step().await;
+            assert_eq!(location(&asked).as_deref(), Some(ENROL_EMAIL), "assigned");
+            let last = || rig.mail.0.lock().expect("mailbox").last().cloned();
+            browser
+                .confirm_mailed_code(ENROL_EMAIL, || last().expect("a mail"))
+                .await;
+            assert!(browser.has_cookie(SESSION), "set up again");
         }
         let page = body_text(admin.get(&user).await).await;
         assert!(page.contains(&turn_off), "set up: {set_up}");
@@ -1513,6 +1530,8 @@ async fn an_administrator_turns_email_codes_off_for_one_user() {
         let (browser, _) = rig.password_step().await;
         assert!(browser.has_cookie(SESSION), "set up: {set_up}");
     }
+    waiting.get(ENROL_EMAIL).await;
+    assert!(waiting.has_cookie(SESSION), "a sign-in that waited goes on");
     rig.mail_says("E-mail codes were turned off for").await;
 
     let events = rig
@@ -1535,8 +1554,13 @@ async fn an_administrator_turns_email_codes_off_for_one_user() {
         add_required_actions: vec![RequiredAction::EnrollEmailOtp],
         ..Default::default()
     });
-    let (_, asked) = rig.password_step().await;
-    assert_eq!(location(&asked).as_deref(), Some(ENROL_EMAIL), "assigned");
+    rig.enable_email_codes();
+    let (mut browser, _) = rig.password_step().await;
+    browser.get(ENROL_EMAIL).await;
+    assert!(
+        browser.has_cookie(SESSION),
+        "only an administrator turns them on"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

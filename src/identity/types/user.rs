@@ -347,6 +347,24 @@ pub struct UpdateUserRequest {
     pub add_required_actions: Vec<RequiredAction>,
     pub remove_required_actions: Vec<RequiredAction>,
     pub email_otp_enabled: Option<bool>,
+    pub email_codes_off: Option<bool>,
+}
+
+impl UpdateUserRequest {
+    #[must_use]
+    pub fn actions_by_an_administrator(
+        add: Vec<RequiredAction>,
+        remove: Vec<RequiredAction>,
+    ) -> Self {
+        Self {
+            email_codes_off: add
+                .contains(&RequiredAction::EnrollEmailOtp)
+                .then_some(false),
+            add_required_actions: add,
+            remove_required_actions: remove,
+            ..Self::default()
+        }
+    }
 }
 
 #[cfg(test)]

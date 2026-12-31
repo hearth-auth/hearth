@@ -9,7 +9,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BeforeUserWrite, BulkResult, CreateScimUserRequest, CreateUserRequest,
     DeclaredUser, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange, OrganizationMembership,
-    RequiredAction, ScimUserChange, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
+    ScimUserChange, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::OperatorTurn;
@@ -416,15 +416,11 @@ impl EmbeddedIdentityEngine {
         actions.retain(|action| !request.remove_required_actions.contains(action));
         user.set_required_actions(actions);
 
-        if request
-            .add_required_actions
-            .contains(&RequiredAction::EnrollEmailOtp)
-        {
-            user.set_email_codes_off(false);
-        }
         if let Some(enabled) = request.email_otp_enabled {
             user.set_email_otp_enabled(enabled);
-            user.set_email_codes_off(!enabled);
+        }
+        if let Some(off) = request.email_codes_off {
+            user.set_email_codes_off(off);
         }
 
         user.set_updated_at(self.clock.now());

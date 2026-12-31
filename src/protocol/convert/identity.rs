@@ -86,6 +86,7 @@ impl From<pb::UpdateUserRequest> for domain::UpdateUserRequest {
             add_required_actions: Vec::new(),
             remove_required_actions: Vec::new(),
             email_otp_enabled: None,
+            email_codes_off: None,
         }
     }
 }

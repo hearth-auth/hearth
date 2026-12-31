@@ -254,8 +254,8 @@ pub async fn admin_user_detail(
     );
 
     let attributes = detail::user_attribute_pairs(&user);
-    let can_turn_off_email_codes = user.email_otp_enabled()
-        || (target.0.config().asks_everyone_for_email_codes() && !user.email_codes_off());
+    let can_turn_off_email_codes = !user.email_codes_off()
+        && (user.email_otp_enabled() || target.0.config().asks_everyone_for_email_codes());
 
     let page = render(&UserDetailTemplate {
         user_id: uid.as_uuid().to_string(),
@@ -452,6 +452,7 @@ pub async fn admin_user_turn_off_email_codes(
 
     let off = crate::identity::UpdateUserRequest {
         email_otp_enabled: Some(false),
+        email_codes_off: Some(true),
         remove_required_actions: vec![crate::identity::RequiredAction::EnrollEmailOtp],
         ..Default::default()
     };

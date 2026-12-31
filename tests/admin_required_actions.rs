@@ -6,8 +6,8 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::core::RealmId;
-use hearth::identity::{CreateUserRequest, SessionContext};
+use hearth::core::{RealmId, UserId};
+use hearth::identity::{CreateUserRequest, SessionContext, UpdateUserRequest};
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -479,4 +479,36 @@ async fn a_registered_client_gets_a_client_credentials_token() {
         tok["access_token"].as_str().is_some_and(|s| !s.is_empty()),
         "POST /token must return a signed access token: {tok}"
     );
+}
+
+#[tokio::test]
+async fn assigning_email_codes_ends_the_switch_that_turned_them_off() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let uid = create_target_user(&h, &realm);
+    let user = UserId::new(uid.parse().expect("user ID"));
+    let off = UpdateUserRequest {
+        email_codes_off: Some(true),
+        ..Default::default()
+    };
+    h.identity().update_user(&realm, &user, &off).expect("off");
+
+    for (action, still_off) in [("VERIFY_EMAIL", true), ("ENROLL_EMAIL_OTP", false)] {
+        let request = Request::builder()
+            .method("PATCH")
+            .uri(format!(
+                "/admin/realms/{}/users/{uid}/required-actions",
+                realm.as_uuid()
+            ))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .header("Content-Type", "application/json")
+            .body(Body::from(format!(r#"{{"add":["{action}"],"remove":[]}}"#)));
+        let answer = build_app(&h).oneshot(request.expect("request")).await;
+        assert_eq!(answer.expect("response").status(), StatusCode::OK);
+        let user = h.identity().get_user(&realm, &user).expect("get user");
+        assert_eq!(user.expect("user").email_codes_off(), still_off, "{action}");
+    }
 }

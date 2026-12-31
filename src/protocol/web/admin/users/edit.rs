@@ -301,6 +301,7 @@ pub async fn admin_user_edit_submit(
         add_required_actions: Vec::new(),
         remove_required_actions: Vec::new(),
         email_otp_enabled: None,
+        email_codes_off: None,
     };
 
     let sign_in = match sign_in_hint(&state, target.id(), &uid).await {

@@ -1827,7 +1827,7 @@ async fn restore_keeps_email_codes_switched_off() {
     let found = src.identity().get_user_by_email(&realm, &email);
     let user = found.expect("lookup").expect("exists");
     let off = hearth::identity::UpdateUserRequest {
-        email_otp_enabled: Some(false),
+        email_codes_off: Some(true),
         ..Default::default()
     };
     let before = src

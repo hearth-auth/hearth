@@ -13,7 +13,7 @@ After a user added an authenticator app or a passkey on the account page, and ot
 - **THEN** the page shows no offer
 
 ### Requirement: An administrator can turn off e-mail codes for one user
-The admin console SHALL let an administrator who may change a user turn off e-mail codes for that user. From then on, Hearth SHALL NOT ask this user for an e-mail code as a second factor, and SHALL NOT assign `ENROLL_EMAIL_OTP` on its own. Other users of the realm SHALL be unaffected. The change SHALL write an `mfa_disabled` event with the administrator as the actor and `method` set to `email_code`, and the user SHALL get a mail about it. E-mail codes SHALL come back when an administrator assigns the action `ENROLL_EMAIL_OTP`. A backup SHALL keep the switch.
+The admin console SHALL let an administrator who may change a user turn off e-mail codes for that user. From then on, Hearth SHALL NOT ask this user for an e-mail code as a second factor, and SHALL NOT assign `ENROLL_EMAIL_OTP` on its own. Other users of the realm SHALL be unaffected. The change SHALL write an `mfa_disabled` event with the administrator as the actor and `method` set to `email_code`, and the user SHALL get a mail about it. Only an administrator who assigns the action `ENROLL_EMAIL_OTP` SHALL bring the codes back; a sign-in that is under way SHALL NOT. A backup SHALL keep the switch.
 
 This SHALL NOT change what a policy that requires MFA asks for, nor the mailed code that confirms the address before the first second factor.
 
