@@ -204,7 +204,7 @@ fn invalid_request(description: &str) -> Response {
 
 fn refused_body(status: StatusCode, description: &str) -> Response {
     let status = match status {
-        StatusCode::PAYLOAD_TOO_LARGE => status,
+        StatusCode::PAYLOAD_TOO_LARGE | StatusCode::UNSUPPORTED_MEDIA_TYPE => status,
         _ => StatusCode::BAD_REQUEST,
     };
     (
@@ -235,6 +235,8 @@ where
             let value = serde_urlencoded::from_bytes::<T>(&bytes)
                 .map_err(|e| invalid_request(&e.to_string()))?;
             Ok(JsonOrForm(value))
+        } else if !req.headers().contains_key(axum::http::header::CONTENT_TYPE) {
+            Err(invalid_request("the request has no Content-Type"))
         } else {
             let Json(value) = Json::<T>::from_request(req, state)
                 .await

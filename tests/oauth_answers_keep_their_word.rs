@@ -731,6 +731,11 @@ async fn the_token_endpoint_answers_in_the_words_of_the_standard() {
         assert_eq!(answer.body["error_code"], "HEARTH_INVALID_INPUT", "{what}");
     }
 
+    let plain = Request::post("/token").header(header::CONTENT_TYPE, "text/plain");
+    let answer = rig.send(plain, Body::from("grant_type=x")).await;
+    assert_eq!(answer.status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
+    assert_eq!(answer.body["error"], "invalid_request");
+
     let no_realm = rig
         .raw(
             Request::post("/token")
