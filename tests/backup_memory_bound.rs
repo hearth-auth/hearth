@@ -4,8 +4,10 @@ use std::collections::BTreeMap;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
+use hearth::audit::{AuditAction, CreateAuditEvent};
 use hearth::backup::{
     BackupArchive, BackupExporter, BackupImporter, BackupManifest, ExportOptions, ImportOptions,
+    ImportReport,
 };
 use hearth::core::RealmId;
 use hearth::core::{Clock, SystemClock};
@@ -251,14 +253,24 @@ fn export_for_restore(h: &common::TestHarness, realm: &RealmId) -> tempfile::Nam
 const STORE_BUFFER_BYTES: usize = 64 * 1024;
 const STORE_HOT_TIER_ENTRIES: usize = 256;
 
-async fn restore_peak(archive: &tempfile::NamedTempFile, realm: &RealmId, users: usize) -> i64 {
-    let target = common::TestHarness::in_process_with_storage(|config| {
-        config.set_memtable_flush_bytes(STORE_BUFFER_BYTES);
+async fn empty_target() -> common::TestHarness {
+    target_that_flushes_at(STORE_BUFFER_BYTES).await
+}
+
+async fn target_that_flushes_at(flush_bytes: usize) -> common::TestHarness {
+    common::TestHarness::in_process_with_storage(|config| {
+        config.set_memtable_flush_bytes(flush_bytes);
         config.set_hot_tier_capacity(STORE_HOT_TIER_ENTRIES);
         config.block_cache_bytes = STORE_BUFFER_BYTES;
     })
     .await
-    .expect("target harness");
+    .expect("target harness")
+}
+
+fn restore_into(
+    target: &common::TestHarness,
+    archive: &tempfile::NamedTempFile,
+) -> (ImportReport, i64) {
     let importer = BackupImporter::new(
         target.identity_arc(),
         target.rbac_arc(),
@@ -273,11 +285,16 @@ async fn restore_peak(archive: &tempfile::NamedTempFile, realm: &RealmId, users:
         ..ImportOptions::default()
     };
 
-    let (report, peak) = peak_heap_during(|| {
+    peak_heap_during(|| {
         importer
             .import_realm(&slug, &reader, &opts)
             .expect("restore")
-    });
+    })
+}
+
+async fn restore_peak(archive: &tempfile::NamedTempFile, realm: &RealmId, users: usize) -> i64 {
+    let target = empty_target().await;
+    let (report, peak) = restore_into(&target, archive);
 
     assert_eq!(report.users.created, users as u64, "every user is restored");
     assert_eq!(report.users.errored, 0, "no user fails");
@@ -350,5 +367,60 @@ async fn the_heap_of_a_restore_does_not_grow_with_the_number_of_users() {
         large_peak <= RESTORE_BUDGET_BYTES,
         "the restore of {LARGE} users held {large_peak} bytes of heap at its peak \
          (budget {RESTORE_BUDGET_BYTES})"
+    );
+}
+
+const HELD_AUDIT_EVENTS: usize = 30_000;
+const ONE_FLUSH_HOLDS_ALL: usize = 256 * 1024 * 1024;
+const HELD_GROWTH_BUDGET_BYTES: i64 = 512 * 1024;
+
+fn add_users(harness: &common::TestHarness, realm: &RealmId, users: std::ops::Range<usize>) {
+    for i in users {
+        let user = CreateUserRequest {
+            email: format!("held-{i}@memory-bound.example"),
+            display_name: "Held".to_string(),
+            ..CreateUserRequest::default()
+        };
+        harness.identity().create_user(realm, &user).expect("user");
+    }
+}
+
+#[tokio::test]
+async fn the_heap_of_a_restore_does_not_grow_with_what_the_target_holds() {
+    let target = target_that_flushes_at(ONE_FLUSH_HOLDS_ALL).await;
+    let realm = target.create_realm();
+    add_users(&target, &realm, 0..SMALL);
+    let archive = export_for_restore(&target, &realm);
+
+    let (before, small_peak) = restore_into(&target, &archive);
+
+    add_users(&target, &realm, SMALL..LARGE);
+    for _ in 0..HELD_AUDIT_EVENTS {
+        let event = CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: "system".to_string(),
+            action: AuditAction::UserUpdated,
+            resource_type: "user".to_string(),
+            resource_id: "held".to_string(),
+            metadata: None,
+        };
+        target.audit().append(&event).expect("append");
+    }
+    let (after, large_peak) = restore_into(&target, &archive);
+
+    for report in [before, after] {
+        assert_eq!(
+            (report.users.created, report.users.skipped),
+            (0, SMALL as u64),
+            "every user of the archive is there"
+        );
+        assert_eq!(report.audit_events.created, 0, "every event is there");
+        assert!(report.audit_events.skipped > 0, "the archive has events");
+    }
+    assert!(
+        large_peak - small_peak <= HELD_GROWTH_BUDGET_BYTES,
+        "the restore held {small_peak} bytes of heap at its peak with {SMALL} users in the \
+         target, and {large_peak} bytes with {LARGE} users and {HELD_AUDIT_EVENTS} more audit \
+         events (budget for the difference {HELD_GROWTH_BUDGET_BYTES})"
     );
 }

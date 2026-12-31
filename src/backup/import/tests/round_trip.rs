@@ -14,6 +14,7 @@ use crate::rbac::{
 };
 use crate::storage::wal::SyncMode;
 
+mod live_realm;
 mod taken_names;
 mod unfinished;
 

@@ -161,15 +161,15 @@ fn new_user(email: &str) -> CreateUserRequest {
     }
 }
 
-struct Source {
-    rig: TestRig,
-    realm: RealmId,
-    ada: UserId,
+pub(super) struct Source {
+    pub(super) rig: TestRig,
+    pub(super) realm: RealmId,
+    pub(super) ada: UserId,
     dir: TempDir,
 }
 
 impl Source {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let rig = make_rig();
         let (realm, ada) = realm_with_user(&rig);
         rig.rbac.seed_realm(&realm).expect("seed");
@@ -235,7 +235,7 @@ impl Source {
         }
     }
 
-    fn archive(&self, name: &str) -> PathBuf {
+    pub(super) fn archive(&self, name: &str) -> PathBuf {
         let path = self.dir.path().join(name);
         write_archive(&self.rig, &self.realm, &path);
         path
@@ -289,11 +289,9 @@ fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
 }
 
 fn restore(rig: &TestRig, path: &Path, mode: RestoreMode) -> Result<ImportReport, BackupError> {
-    let reader = BackupArchive::open(path).expect("open");
-    let slug = reader.realms()[0].slug.clone();
-    importer(rig).import_realm(
-        &slug,
-        &reader,
+    restore_with(
+        rig,
+        path,
         &ImportOptions {
             mode,
             ..opts_with_passphrase()
@@ -301,7 +299,17 @@ fn restore(rig: &TestRig, path: &Path, mode: RestoreMode) -> Result<ImportReport
     )
 }
 
-fn rows(rig: &TestRig, realm: &RealmId) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn restore_with(
+    rig: &TestRig,
+    path: &Path,
+    opts: &ImportOptions,
+) -> Result<ImportReport, BackupError> {
+    let reader = BackupArchive::open(path).expect("open");
+    let slug = reader.realms()[0].slug.clone();
+    importer(rig).import_realm(&slug, &reader, opts)
+}
+
+pub(super) fn rows(rig: &TestRig, realm: &RealmId) -> BTreeMap<String, Vec<u8>> {
     rig.storage
         .scan(realm, &[], &[0xFF; 64])
         .expect("scan")

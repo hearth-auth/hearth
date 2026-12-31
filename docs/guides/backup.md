@@ -65,7 +65,7 @@ A `.hearth-backup` file is a zstd-compressed archive. Inside, each realm is stor
 | `realms/<slug>/federation_links.ndjson` | User-to-IdP account links (both index directions rebuilt on import) |
 | `realms/<slug>/webhook_subscriptions.ndjson` | Webhook subscriptions (made under `/admin/webhooks` or in the admin console), HMAC signing secret included |
 | `realms/<slug>/webhooks.ndjson` | **Older archives only.** Webhooks from a store that the dispatcher never read, so they never delivered. A restore skips them, counts them as `old webhooks` in the restore summary, and logs a warning; it never fails the restore. Archives from those releases also do not carry the subscriptions that did deliver: create them again after the restore |
-| `realms/<slug>/saml_service_providers.ndjson` | **Retired in 3.0.0.** Written by earlier releases for the SAML IdP side. A 3.x restore skips it with a warning and lists it in the restore summary; it never fails the restore |
+| `realms/<slug>/saml_service_providers.ndjson` | **Retired in 3.0.0.** Written by earlier releases for the SAML IdP side. Hearth refuses an archive with this member and names it |
 | `realms/<slug>/saml_signing_key.json` | The realm's SAML RSA key and certificate (AES-256-GCM encrypted with the DEK; re-sealed under the destination's KEK on import) |
 | `realms/<slug>/scim_mappings.ndjson` | SCIM `externalId` mappings for users and groups |
 | `realms/<slug>/invitations.ndjson` | Organization invitations, with the token, dedup and listing indexes rebuilt on import |
@@ -91,10 +91,10 @@ restore` does this before it creates the data directory. The settings of a
 realm that the restore creates must be ones that the admin API accepts. One record can be at
 most 16 MiB and the manifest at most 256 MiB. A restore holds one decrypted chunk of
 64 KiB, one record and one chunk of 512 audit events at a time; its extra
-memory is a few MiB, whatever the number of users in the archive. A restore
-into a realm that already holds data needs more: it keeps the id of each
-audit event that the realm holds (to skip duplicates), and one report entry
-for each conflict (for example, each user that is already there).
+memory is a few MiB, whatever the number of users in the archive and whatever
+the realm in the target already holds. The report lists at most 1,000 conflicts
+of one kind (for example, users that are already there) and counts the rest. The
+list of users and rights that come back into a live realm is always complete.
 
 **Member encryption.** Every member is encrypted with the archive DEK in
 chunks of 64 KiB (AES-256-GCM, the STREAM construction). Each chunk has its
@@ -240,7 +240,7 @@ fresh signing key and no users, in every data directory):
 |---|---|---|
 | `skip` (default) / `merge` | Missing records are added; existing ones are kept (reported as conflicts) | Installed when the target's system realm **holds no user** — a fresh data directory, whose seeded key has signed nothing. Kept (reported as a conflict) when the target already has operators |
 | `overwrite` | Existing records are replaced by the archived ones | As `skip` — a live key is **kept** — unless you also pass `--replace-system-signing-key` (CLI only): then the live key is **replaced**, and every token it signed stops verifying at once |
-| `--dry-run` | Counted, nothing written | Reports what the real run would do — installed, kept, replaced or refused — and writes nothing |
+| `--dry-run` | Compared with the target, nothing written | Reports what the real run would do — installed, kept, replaced or refused — and writes nothing |
 
 **A retired system key is never reinstalled.** Every rotation of the system
 realm's signing key records the key it retires (and every retiring key it
@@ -337,8 +337,8 @@ the restore, not to the source. Re-export to get a verifiable audit section.
 
 **Where restored events land.** Imported events are appended at the **end** of
 the destination realm's chain, never slotted in among — or re-signed together
-with — events the realm already holds, so the realm keeps verifying (`GET
-/admin/realms/{id}/audit/verify`) after a restore into a live instance. Every
+with — events the realm already holds, so the realm keeps verifying (`POST
+/admin/audit/verify`) after a restore into a live instance. Every
 imported event carries a `backup_restore` entry in its metadata with its
 `original_timestamp`, so restored history is never mistaken for events this
 instance recorded. Into a realm with no audit event yet (a fresh data directory)
@@ -546,7 +546,7 @@ hearth backup restore --input <archive> [OPTIONS]
 | `--input`, `-i` | required | Path to the archive |
 | `--realm` | all realms | Restore only this realm (by archive slug) |
 | `--mode` | `skip` | Conflict resolution: `skip` keeps existing records. `overwrite` is **refused** when the target realm is already present, also when this same archive restored it, unless a restore of it did not finish — see below |
-| `--dry-run` | off | Check the archive and report its records without restoring them. Records that the data directory already holds are not compared: the real run keeps them and counts them as skipped. A data directory without a store is not created. Opening an older store can still upgrade its format |
+| `--dry-run` | off | Check the archive, compare it with the data directory and report what the restore would create, skip and refuse, without writing. Audit events are counted, not compared: the real run skips those the realm already holds. A record that the store refuses only when it is written is not foreseen. A data directory without a store is not created. Opening an older store can still upgrade its format |
 | `--skip-verify` | off | Skip the integrity check restore runs before it writes. Only for a very large archive already verified out of band. **Refused whenever a verify key is configured** — usable only together with `--allow-unsigned` (see below) |
 | `--accept-broken-audit-chain` | off | Restore the audit events even though their hash chain is broken in the archive, and record each break in the audit log ([Audit chain verification](#audit-chain-verification)) |
 | `--allow-missing-signing-key` | off | Restore anyway when the archive has no restorable signing key, accepting a freshly generated key (see below) |
@@ -556,7 +556,7 @@ hearth backup restore --input <archive> [OPTIONS]
 | `--data-dir` | `data` | Path to the target data directory |
 | `--config`, `-c` | none | Path to `hearth.yaml`, read for `security.backup.verify_key` and `security.key_encryption_key` |
 
-Restore prints a per-entity-type table of inserted and skipped counts, broken down by entity type (roles, permissions, groups, assignments, scopes, organizations, audit events). Exit `0` means all records imported cleanly; exit `1` means partial success (some records skipped or failed); exit `2` means a fatal error (archive unreadable, target unopenable, or unrecognized archive member).
+Restore prints a table with one line for each kind of record (created, skipped, overwritten, errored), then the conflicts. Exit `0` means that no record failed; records that the realm already holds are skipped and do not change the exit code. Exit `1` means that some records were not restored; exit `2` means a fatal error (archive unreadable, target unopenable, or unrecognized archive member).
 
 **Examples:**
 
@@ -635,7 +635,7 @@ hearth backup restore \
 >
 > **Fail-closed on unrecognized archive members (HEA-2160).** If the archive contains a member not recognized by the importer (for example, an archive produced by a newer or forked version of Hearth), restore aborts with exit `2` rather than silently skipping the unknown data. This prevents a partial restore from appearing successful while quietly discarding state. To recover, ensure the Hearth binary version matches or exceeds the version that produced the archive.
 
-**Exit codes:** `0` success · `1` partial (some records skipped/failed) · `2` fatal error.
+**Exit codes:** `0` success · `1` partial (some records were not restored) · `2` fatal error.
 
 > **Names that are taken in a live realm.** A `skip` or `merge` restore into a live realm does not
 > give a name to a second record. When a role, group or organization of the archive has the name or
@@ -1171,7 +1171,7 @@ one that costs you data.
 | Excluded | Why |
 |---|---|
 | Active sessions | Sessions are short-lived; users re-authenticate after restore |
-| Revoked JTI blocklist | Intentionally excluded — restored server accepts previously-revoked tokens; rotate signing keys after a restore if this is a concern |
+| Tokens revoked after the backup | The archive carries the revocations that existed when it was made (`revocations.ndjson`), and the restored server keeps them. Revoke later ones again, or rotate the signing key of the realm |
 | Raft log (`raft.db`) | It belongs to one node of one cluster; the writes in it are in the store too, or in the store of the other nodes |
 | Audit events | Excluded by default; use `--include-audit` if compliance requires it |
 

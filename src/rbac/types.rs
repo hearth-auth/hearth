@@ -242,6 +242,9 @@ pub struct GroupMembershipEdge {
 #[derive(Clone, Copy, Debug)]
 #[non_exhaustive]
 pub enum RbacImportRecords<'a> {
+    Permissions(&'a [PermissionRecord]),
+    Roles(&'a [Role]),
+    Scopes(&'a [ScopeExport]),
     Groups(&'a [Group]),
     Assignments(&'a [RoleAssignment]),
     GroupMemberships(&'a [GroupMembershipEdge]),

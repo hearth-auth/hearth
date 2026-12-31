@@ -19,7 +19,7 @@ pub use archive::{ArchiveReader, ArchiveWriter, BackupArchive, MemberVisitor};
 pub use error::BackupError;
 pub use export::{unwrap_dek, wrap_dek, BackupExporter, ExportOptions, SnapshotExporter};
 pub use import::{
-    BackupImporter, CheckedArchive, Conflict, EntityCounts, ImportOptions, ImportReport,
+    BackupImporter, CheckedArchive, Conflict, Conflicts, EntityCounts, ImportOptions, ImportReport,
     RealmOutcome, RestoreMode, ReturnedRecord,
 };
 pub use online::{

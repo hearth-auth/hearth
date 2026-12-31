@@ -517,7 +517,10 @@ fn a_dry_run_does_not_wrap_the_keys_of_a_store() {
 
     let (code, text) = with_kek(&restore_args, &paths);
     assert_eq!(code, 0, "{text}");
-    assert!(text.contains("were not compared"), "{text}");
+    assert!(
+        text.contains("the counts compare the archive with this data directory"),
+        "{text}"
+    );
     let orphans = ["rbac", "orphans", "purge", "--dry-run"];
     let (code, text) = with_kek(&orphans, &paths[..1]);
     assert_eq!(code, 0, "{text}");
@@ -575,7 +578,10 @@ fn an_archive_that_4_18_7_signed_is_restored_with_its_audit_log() {
     );
     assert_eq!(code, 0, "{output}");
     assert!(realm_names(&data).contains(&"acme".to_string()));
-    assert!(output.contains("audit        — created: 7"), "{output}");
+    assert!(
+        output.contains(&format!("{:<30} — created: 7", "audit_events")),
+        "{output}"
+    );
 
     let (code, output) = hearth(OPEN, &["backup", "verify"], &[("--input", archive)]);
     assert_eq!(code, 0, "{output}");
