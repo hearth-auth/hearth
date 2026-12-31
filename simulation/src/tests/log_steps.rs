@@ -260,34 +260,33 @@ fn one(kill_at: u64, fail: Option<(u64, Fault)>, end: End) -> (Run, Result<(), S
     (run, checked)
 }
 
-const ENDS: [End; 2] = [End::PowerLoss(Unsynced::DeletionsKept), End::Kill(false)];
-
 fn all_steps(end: End) -> Vec<String> {
     let (run, checked) = one(u64::MAX, None, end);
     checked.expect("no fault");
     run.steps
 }
 
-#[test]
-fn a_stop_at_any_step_keeps_every_acknowledged_write() {
-    let mut faults = Vec::new();
-    for end in ENDS {
-        let steps = all_steps(end);
-        assert!(
-            steps
-                .iter()
-                .filter(|s| s.contains("rename hearth.wal"))
-                .count()
-                >= 2,
-            "{end:?}: the log was not shortened: {steps:#?}"
-        );
-        for kill_at in 0..=steps.len() as u64 {
-            if let Err(e) = one(kill_at, None, end).1 {
-                faults.push(format!("{end:?} kill at {kill_at}: {e}"));
-            }
-        }
-    }
+fn a_stop_at_any_step_keeps_every_acknowledged_write(end: End) {
+    let steps = all_steps(end);
+    let swaps = steps.iter().filter(|s| s.contains("rename hearth.wal"));
+    assert!(swaps.count() >= 2, "the log was not shortened: {steps:#?}");
+    let faults: Vec<String> = (0..=steps.len() as u64)
+        .filter_map(|kill_at| {
+            let e = one(kill_at, None, end).1.err()?;
+            Some(format!("kill at {kill_at}: {e}"))
+        })
+        .collect();
     assert!(faults.is_empty(), "{} faults: {:#?}", faults.len(), faults);
+}
+
+#[test]
+fn a_power_cut_at_any_step_keeps_every_acknowledged_write() {
+    a_stop_at_any_step_keeps_every_acknowledged_write(End::PowerLoss(Unsynced::DeletionsKept));
+}
+
+#[test]
+fn a_kill_at_any_step_keeps_every_acknowledged_write() {
+    a_stop_at_any_step_keeps_every_acknowledged_write(End::Kill(false));
 }
 
 #[test]
