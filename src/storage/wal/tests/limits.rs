@@ -127,15 +127,20 @@ fn a_full_log_rotates_and_an_almost_full_one_asks_once_for_a_flush() {
     let dir = tempfile::tempdir().expect("tempdir");
     let wal = wal_in(&dir, 1000, SyncMode::EveryWrite);
     let mut records = 0;
-    while !wal.claim_early_flush() {
+    while wal.turn_to_shorten().is_none() {
         wal.append(&row(b"k")).expect("append");
         records += 1;
         assert!(records < 100, "never claimed");
     }
     assert!(records > 5, "claimed after {records} records");
-    assert!(!wal.claim_early_flush(), "one flush at a time");
-    wal.release_early_flush();
-    assert!(wal.claim_early_flush(), "a failed flush is tried again");
+    let turn = wal.turn_to_shorten();
+    assert!(turn.is_some(), "claimed again after the first claim ended");
+    assert!(wal.turn_to_shorten().is_none(), "one flush at a time");
+    drop(turn);
+    assert!(
+        wal.turn_to_shorten().is_some(),
+        "a failed flush is tried again"
+    );
 }
 
 #[test]

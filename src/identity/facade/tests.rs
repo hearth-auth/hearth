@@ -467,3 +467,32 @@ async fn a_call_refused_after_a_write_of_its_request_has_an_unknown_outcome() {
         Some(RetryClass::OutcomeUnknown)
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_read_during_a_stall_of_writes_does_not_wait_for_each_of_them() {
+    use super::off_thread::off_thread;
+    const STALLED: usize = 400;
+    let (end, may_end) = std::sync::mpsc::channel::<()>();
+    let may_end = std::sync::Arc::new(std::sync::Mutex::new(may_end));
+    let calls: Vec<_> = (0..STALLED)
+        .map(|_| {
+            let may_end = std::sync::Arc::clone(&may_end);
+            tokio::spawn(off_thread("stalled", None, move || {
+                let _ = may_end.lock().unwrap().recv();
+                Ok(())
+            }))
+        })
+        .collect();
+    tokio::task::yield_now().await;
+    let started = std::time::Instant::now();
+    off_thread("read", None, || Ok(())).await.unwrap();
+    let waited = started.elapsed();
+    drop(end);
+    for call in calls {
+        call.await.unwrap().unwrap();
+    }
+    assert!(
+        waited < std::time::Duration::from_millis(500),
+        "a read waited {waited:?} behind {STALLED} stalled calls"
+    );
+}

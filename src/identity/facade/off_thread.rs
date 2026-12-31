@@ -15,6 +15,7 @@ pub(super) static ADMITTED_CALLS: Semaphore =
 
 pub(super) const USUAL_CALLS: usize = 64;
 const NO_CALL_ENDED: Duration = Duration::from_millis(5);
+const MORE_CALLS: usize = 32;
 
 static PLACES: Semaphore = Semaphore::const_new(USUAL_CALLS);
 static NEXT_IN_LINE: Mutex<()> = Mutex::const_new(());
@@ -27,7 +28,7 @@ async fn place() -> Option<SemaphorePermit<'static>> {
         loop {
             match tokio::time::timeout(NO_CALL_ENDED, PLACES.acquire()).await {
                 Ok(place) => break place.ok()?,
-                Err(_) => PLACES.add_permits(1),
+                Err(_) => PLACES.add_permits(MORE_CALLS),
             }
         }
     };

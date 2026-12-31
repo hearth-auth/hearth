@@ -9,6 +9,7 @@ mod compaction;
 mod compaction_races;
 mod conditional_writes;
 mod dead_ranges;
+mod dead_ranges_model;
 mod failing_files;
 mod flush;
 mod hot_tier;

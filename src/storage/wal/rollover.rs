@@ -7,7 +7,7 @@ use crate::storage::error::{u32_len, StorageError};
 use crate::storage::fs::{Fs, FsFile};
 
 use super::segment::{self, NewSegment};
-use super::{scan_records_from, Ordering, Wal, V1_RECORD_START};
+use super::{scan_records_from, Ordering, Shortening, Wal, V1_RECORD_START};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct WalMark {
@@ -66,10 +66,17 @@ impl Wal {
         &self,
         mark: WalMark,
         fs: &dyn Fs,
+        turn: &mut Shortening,
     ) -> Result<(), StorageError> {
+        turn.failed = true;
+        self.swap_log(mark, fs)?;
+        turn.failed = false;
+        Ok(())
+    }
+
+    fn swap_log(&self, mark: WalMark, fs: &dyn Fs) -> Result<(), StorageError> {
         let now = self.mark()?;
         if now.segment_first != mark.segment_first {
-            self.release_early_flush();
             return Ok(());
         }
         let first = mark.segment_first + mark.record;
@@ -90,8 +97,8 @@ impl Wal {
         segment::announce(listed, &tail.segment, first)?;
 
         {
-            // INVARIANT: the caller holds the claim of `claim_early_flush`, which a rotation by size
-            // takes too, so no other segment is announced or put in place meanwhile.
+            // INVARIANT: the caller holds `shortening`, which a rotation by size takes too, so no
+            // other segment is announced or put in place meanwhile.
             let mut file = self.file.lock_or_refuse()?;
             self.refuse_if_fenced()?;
             let end = file.seek(SeekFrom::End(0))?;
@@ -114,9 +121,11 @@ impl Wal {
             rot.record_counter = tail.records;
             self.segment_len.store(tail.len, Ordering::Relaxed);
         }
-        let settled = segment::settle(listed, &tail.segment, first);
-        self.release_early_flush();
-        settled
+        if let Err(e) = segment::settle(listed, &tail.segment, first) {
+            self.engage_fence("rotation_write_fault");
+            return Err(e);
+        }
+        Ok(())
     }
 
     fn put_in_place(&self, staging: &Path, fs: &dyn Fs) -> Result<Box<dyn FsFile>, StorageError> {
