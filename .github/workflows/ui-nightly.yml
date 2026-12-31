@@ -6,7 +6,8 @@ name: UI Nightly
 #
 # Structure: one `build` job compiles the `hearth` debug binary once and
 # uploads it as a workflow artifact. Four parallel `test` matrix legs
-# (chromium, firefox, webkit, https-tls-chromium) download that artifact
+# (chromium, firefox, webkit, https-tls-chromium) and two further jobs
+# (simulated providers, reference integration) download that artifact
 # and run their suite against it. This is the immutable-artifact pattern
 # applied to CI: build once, promote through environments.
 #
@@ -236,6 +237,44 @@ jobs:
           else
             echo "One or more tests failed on ${{ matrix.browser }} — see Playwright report artifact" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # ── Simulated identity providers ───────────────────────────────────────────
+  #
+  # SAML sign-ins, forged and expired answers, and SCIM provisioning as nine
+  # providers do them. A pass means "tested against a simulator", not "tested
+  # with Okta". The simulator is pinned to a commit that was read before use.
+  simulated-providers:
+    name: Simulated identity providers — SAML and SCIM
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Download hearth binary artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: hearth-binary
+          path: .
+
+      - name: Restore binary execute permission
+        run: chmod +x target/debug/hearth
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.26"
+          cache: false
+
+      - name: Build the simulator (mock-idp, MIT)
+        run: GOBIN="$PWD/bin" go install github.com/ssojet/mock-idp@2f03e2b377d732929d0990855038e757e2743291
+
+      - name: Sign in and provision users
+        run: python3 tests/simulators/check.py target/debug/hearth bin/mock-idp
 
   # ── Reference integration — full-stack-demo (HEA-2058) ─────────────────────
   #
