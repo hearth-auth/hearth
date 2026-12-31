@@ -21,3 +21,4 @@
 - [x] 3.2 The admin API refuses `require_consent: false` for a third-party application
 - [x] 3.3 The assertion grant refuses a public client that sends a secret
 - [x] 3.4 The SDKs send the client secret with a magic link
+- [x] 3.5 The Keycloak import ignores `consentRequired: false`, and a stored third-party application without a consent page asks too

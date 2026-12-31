@@ -15,4 +15,4 @@
 - [x] 3.1 `docs/dev/CONSISTENCY.md`, the clustering guide, the error codes.
 - [x] 3.2 Jepsen `register`, `membership`, `set`, `same-node` and `single-use` with 600 s of faults each, twice.
 
-- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
+- [x] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
