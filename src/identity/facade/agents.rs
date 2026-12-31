@@ -136,6 +136,12 @@ identity_facade! {
             aat: &str,
             expected_aud: Option<&str>,
         ) -> Result<types::AatClaims, IdentityError>;
+        fn validate_aat_with_token(
+            realm_id: &RealmId,
+            token: &crate::identity::tokens::TokenClaims,
+            aat: &str,
+            expected_aud: Option<&str>,
+        ) -> Result<types::AatClaims, IdentityError>;
         fn revoke_aat(realm_id: &RealmId, jti: &str) -> Result<(), IdentityError>;
         fn issue_transaction_token(
             realm_id: &RealmId,

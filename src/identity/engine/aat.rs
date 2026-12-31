@@ -14,6 +14,7 @@ use super::EmbeddedIdentityEngine;
 
 const MAX_AAT_TTL_SECS: i64 = 3_600;
 const MAX_AAT_CHAIN_DEPTH: usize = 5;
+const MAX_AAT_BYTES: usize = 16 * 1024;
 const AAT_TYP: &str = "aat+jwt";
 
 impl EmbeddedIdentityEngine {
@@ -93,7 +94,18 @@ impl EmbeddedIdentityEngine {
         request: &DeriveAatRequest,
     ) -> Result<AatResponse, IdentityError> {
         let parent = self.parse_and_validate_aat(realm_id, &request.parent_aat, None)?;
+        self.derive_from(realm_id, &parent, request)
+    }
 
+    fn derive_from(
+        &self,
+        realm_id: &RealmId,
+        parent: &AatClaims,
+        request: &DeriveAatRequest,
+    ) -> Result<AatResponse, IdentityError> {
+        if parent.aud.is_some() && request.aud.is_some() && request.aud != parent.aud {
+            return Err(IdentityError::AatAudienceMismatch);
+        }
         if parent.aat_chain.len() >= MAX_AAT_CHAIN_DEPTH {
             return Err(IdentityError::AatChainBroken {
                 reason: format!(
@@ -165,6 +177,17 @@ impl EmbeddedIdentityEngine {
         aat: &str,
         expected_aud: Option<&str>,
     ) -> Result<AatClaims, IdentityError> {
+        let (claims, agent_id) = self.checked_aat(realm_id, aat, expected_aud)?;
+        self.serve_agent(realm_id, &agent_id)?;
+        Ok(claims)
+    }
+
+    fn checked_aat(
+        &self,
+        realm_id: &RealmId,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<(AatClaims, AgentId), IdentityError> {
         let signing_key = self.get_or_load_realm_signing_key(realm_id)?;
         let public_key_bytes = signing_key.public_key_bytes().to_vec();
 
@@ -204,9 +227,7 @@ impl EmbeddedIdentityEngine {
         }
         check_chain_records(&claims, &records)?;
         self.require_live_source_of_aat(realm_id, &claims)?;
-
-        self.serve_agent(realm_id, &agent_id)?;
-        Ok(claims)
+        Ok((claims, agent_id))
     }
 
     pub(super) fn mint_aat_of_agent(
@@ -287,11 +308,11 @@ impl EmbeddedIdentityEngine {
         request: &DeriveAatRequest,
     ) -> Result<AatResponse, IdentityError> {
         self.agent_of_live_token(realm_id, token)?;
-        let parent = self.parse_and_validate_aat(realm_id, &request.parent_aat, None)?;
+        let (parent, _) = self.checked_aat(realm_id, &request.parent_aat, None)?;
         if parent.cnf.is_some() && parent.cnf != token.cnf {
             return Err(IdentityError::DPopBindingMismatch);
         }
-        self.mint_derived_aat(realm_id, request)
+        self.derive_from(realm_id, &parent, request)
     }
 
     pub(super) fn mark_own_aat_revoked(
@@ -404,7 +425,13 @@ pub(super) fn source_row(
 }
 
 fn record_row(jti: &str, claims: &AatClaims) -> Result<(Vec<u8>, Vec<u8>), IdentityError> {
-    Ok((keys::encode_aat_record(jti), encoded(claims)?))
+    let record = encoded(claims)?;
+    if record.len() > MAX_AAT_BYTES {
+        return Err(IdentityError::InvalidInput {
+            reason: "the claims of an AAT must not exceed 16 KiB".to_string(),
+        });
+    }
+    Ok((keys::encode_aat_record(jti), record))
 }
 
 fn encoded(row: &impl serde::Serialize) -> Result<Vec<u8>, IdentityError> {

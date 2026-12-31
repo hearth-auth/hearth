@@ -1030,7 +1030,7 @@ pub async fn check_assignment_admin_ceiling(
     }
 }
 
-pub const CROSS_REALM_ADMIN_CAPABILITY: &str = "hearth.admin";
+pub use crate::identity::CROSS_REALM_ADMIN_CAPABILITY;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AdminRealmScope {

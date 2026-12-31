@@ -841,8 +841,6 @@ async fn require_open_to_operators(
     session: &UiSession,
     realm_name: &str,
 ) -> Result<(), Response> {
-    use crate::protocol::admin_auth::{operator_limit, OperatorLimit};
-
     let failed = |e| super::handlers_common::lookup_failed(&e);
     if realm_name == crate::identity::keys::SYSTEM_REALM_NAME {
         return Ok(());
@@ -851,7 +849,36 @@ async fn require_open_to_operators(
     let Some(realm) = realm.map_err(failed)? else {
         return Ok(());
     };
-    let limit = operator_limit(&state.identity, realm.id()).await;
+    refuse_limited_realm(state, session, realm.id()).await
+}
+
+pub(super) async fn realm_open_to_operators(
+    state: &WebState,
+    session: &UiSession,
+    realm_name: &str,
+) -> Result<RealmId, Response> {
+    let realm = state.identity.get_realm_by_name(realm_name).await;
+    let realm = realm
+        .map_err(|e| super::handlers_common::lookup_failed(&e))?
+        .filter(|realm| !crate::identity::keys::is_system_realm(realm.id()))
+        .ok_or_else(|| {
+            super::handlers_common::not_found(
+                "Realm not found. Declare it in hearth.yaml and reload Hearth first.",
+            )
+        })?;
+    refuse_limited_realm(state, session, realm.id()).await?;
+    Ok(realm.id().clone())
+}
+
+async fn refuse_limited_realm(
+    state: &WebState,
+    session: &UiSession,
+    realm: &RealmId,
+) -> Result<(), Response> {
+    use crate::protocol::admin_auth::{operator_limit, OperatorLimit};
+
+    let failed = |e| super::handlers_common::lookup_failed(&e);
+    let limit = operator_limit(&state.identity, realm).await;
     if limit.map_err(failed)? != OperatorLimit::Refused {
         return Ok(());
     }

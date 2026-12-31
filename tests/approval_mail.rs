@@ -163,9 +163,13 @@ async fn a_user_gets_a_mail_when_an_agent_waits_for_them() {
     let mails = f.mails(1).await;
     assert_eq!(mails[0].to, f.address(&person));
     assert_eq!(mails[0].subject, "An agent waits for your approval at Acme");
-    let page = "https://login.example.com/ui/account/approvals";
+    let realm = f.h.identity().get_realm(&f.realm).expect("read");
+    let page = format!(
+        "https://login.example.com/ui/realms/{}/login?return_to=/ui/account/approvals",
+        realm.expect("realm").name()
+    );
     for body in [&mails[0].text_body, &mails[0].html_body] {
-        assert!(body.contains(page), "{body}");
+        assert!(body.contains(&page), "{body}");
         assert!(
             !body.contains("Outside app"),
             "a name chosen by an app: {body}"
@@ -235,4 +239,23 @@ async fn the_list_of_a_user_holds_every_request_of_that_user_before_and_after_a_
         [] as [&str; 0],
         "ended requests go after 90 days"
     );
+}
+
+#[tokio::test]
+async fn requests_at_the_same_moment_give_one_mail() {
+    let f = fixture().await;
+    for round in 0..50 {
+        let person = f.person();
+        let start = std::sync::Barrier::new(8);
+        let claim = || {
+            start.wait();
+            let claimed = f.h.identity().claim_approval_notice(&f.realm, &person.id);
+            usize::from(claimed.expect("claim"))
+        };
+        let mails: usize = std::thread::scope(|threads| {
+            let claims: Vec<_> = (0..8).map(|_| threads.spawn(claim)).collect();
+            claims.into_iter().map(|c| c.join().expect("claim")).sum()
+        });
+        assert_eq!(mails, 1, "round {round}");
+    }
 }

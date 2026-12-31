@@ -169,6 +169,9 @@ pub enum RevocationExport {
         hash: String,
         expires_at: i64,
     },
+    TrustPolicy {
+        policy: CrossRealmTrustPolicy,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -739,7 +742,9 @@ pub struct TransactionTokenResponse {
     pub expires_in_secs: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub const CROSS_REALM_ADMIN_CAPABILITY: &str = "hearth.admin";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CrossRealmTrustPolicy {
     pub policy_id: String,
     pub target_realm_id: RealmId,
@@ -748,6 +753,22 @@ pub struct CrossRealmTrustPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     pub created_at: Timestamp,
+}
+
+impl CrossRealmTrustPolicy {
+    #[must_use]
+    pub fn allows(&self, capability: &str, now: Timestamp) -> bool {
+        self.expires_at.is_none_or(|end| now < end)
+            && self
+                .allowed_capabilities
+                .iter()
+                .any(|c| c == capability || c == "*")
+    }
+
+    #[must_use]
+    pub fn permits_operators(&self, now: Timestamp) -> bool {
+        self.allows(CROSS_REALM_ADMIN_CAPABILITY, now)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

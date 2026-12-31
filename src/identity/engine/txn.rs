@@ -14,7 +14,7 @@ use super::EmbeddedIdentityEngine;
 
 const TXN_TOKEN_TTL_SECS: i64 = 60;
 const TXN_TYP: &str = "txn+jwt";
-
+const MAX_TXN_ID_BYTES: usize = 256;
 #[derive(serde::Serialize)]
 struct DelegationContext<'a> {
     on_behalf_of: &'a str,
@@ -72,11 +72,15 @@ impl EmbeddedIdentityEngine {
         request: &CreateTransactionTokenRequest,
         source: Option<&TokenClaims>,
     ) -> Result<TransactionTokenResponse, IdentityError> {
+        if request.txn_id.is_empty() || request.txn_id.len() > MAX_TXN_ID_BYTES {
+            return Err(IdentityError::InvalidInput {
+                reason: "txn_id must have 1 to 256 bytes".to_string(),
+            });
+        }
         let lock = self.txn_advisory_lock(realm_id, &request.txn_id);
         let _guard = lock.hold();
 
         let used_key = keys::encode_txn_token_used(&request.txn_id);
-
         self.serve_agent(realm_id, &request.requesting_agent_id)?;
         self.require_active_agent(realm_id, &request.target_agent_id)?;
         for party in [&request.requesting_agent_id, &request.target_agent_id] {

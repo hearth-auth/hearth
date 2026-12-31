@@ -90,10 +90,8 @@ pub async fn admin_onboarding_app_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
-    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
-        return handlers_common::not_found(
-            "Realm not found. Declare it in hearth.yaml and reload Hearth first.",
-        );
+    if let Err(refusal) = realm_open_to_operators(&state, &session, &params.realm).await {
+        return refusal;
     }
     render(&StepAppTemplate {
         product_name: state.product_name.clone(),
@@ -237,8 +235,9 @@ pub async fn admin_onboarding_app_post(
         );
     }
 
-    let Some(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
-        return handlers_common::not_found("Realm not found");
+    let realm_id = match realm_open_to_operators(&state, &session, &realm_name).await {
+        Ok(realm_id) => realm_id,
+        Err(refusal) => return refusal,
     };
 
     let req = wizard_register_client_request(&form, &app_name, &redirect_uri);
@@ -304,6 +303,9 @@ pub async fn admin_onboarding_invite_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
+    if let Err(refusal) = realm_open_to_operators(&state, &session, &params.realm).await {
+        return refusal;
+    }
     render(&StepInviteTemplate {
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),
@@ -494,8 +496,9 @@ pub async fn admin_onboarding_invite_post(
         );
     }
 
-    let Some(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
-        return handlers_common::not_found("Realm not found");
+    let realm_id = match realm_open_to_operators(&state, &session, &realm_name).await {
+        Ok(realm_id) => realm_id,
+        Err(refusal) => return refusal,
     };
 
     let user = match state
@@ -721,18 +724,6 @@ pub async fn admin_onboarding_complete_get(
         base_url,
         invited_email,
     })
-}
-
-async fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> {
-    let page = state
-        .identity
-        .list_realms(&crate::core::PageRequest::new(0, 50))
-        .await
-        .ok()?;
-    page.items
-        .into_iter()
-        .find(|r| r.name() == realm_name)
-        .map(|r| r.id().clone())
 }
 
 fn email_transport_name(state: &WebState) -> String {

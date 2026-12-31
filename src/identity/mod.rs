@@ -148,6 +148,7 @@ pub use types::{
     RestoreRunId, RetiringSigningKeyExport, RevocationExport, Rfc8693Request, Rfc8693Response,
     StoredDelegationGrant, ToolCall, ToolCaller, TransactionTokenClaims, TransactionTokenResponse,
     UpdateAgentLoginRequest, UpdateAgentRequest, UpdateProtectedResourceRequest,
+    CROSS_REALM_ADMIN_CAPABILITY,
 };
 pub use user_create_gate::{
     init_user_create_gate, user_create_gate, UserCreateGate, UserCreateGateConfig,

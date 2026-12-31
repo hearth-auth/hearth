@@ -795,7 +795,8 @@ systemctl start hearth
 GET /admin/realms?limit=N&cursor=C
 ```
 
-Returns a page of realm records.
+Returns a page of realm records. A realm whose [trust policy](./api-reference.md#trust-policies)
+limits the operators is in the list too.
 
 ```bash
 curl -s \

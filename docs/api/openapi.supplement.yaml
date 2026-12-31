@@ -1340,6 +1340,76 @@ paths:
         "200":
           description: Updated required actions
 
+  # ── Admin — trust policies of a realm ────────────────────────────────────
+  /admin/realms/{realm_id}/cross-realm-policies:
+    parameters:
+      - {name: realm_id, in: path, required: true, schema: {type: string, format: uuid}}
+    get:
+      summary: List the trust policies of a realm
+      operationId: adminListRealmTrustPolicies
+      tags: [Admin]
+      responses:
+        "200":
+          description: The policies of the realm
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/CrossRealmTrustPolicy'}}
+        "403":
+          description: Not an administrator of this realm or of the system realm
+    post:
+      summary: Add a trust policy to a realm
+      operationId: adminCreateRealmTrustPolicy
+      description: >-
+        Limits what the operators of the server may do in the realm. When the
+        realm has a policy, an operator needs a token from `hearth admin token`.
+      tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [source_realm_id, allowed_capabilities]
+              properties:
+                source_realm_id:
+                  type: string
+                  format: uuid
+                  description: The system realm, `00000000-0000-0000-0000-000000000000`
+                allowed_capabilities: {type: array, items: {type: string}}
+                expires_in_secs: {type: integer, format: int64}
+      responses:
+        "201":
+          description: The new policy
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CrossRealmTrustPolicy'}
+        "400":
+          description: The source is not the system realm
+        "403":
+          description: Not permitted, or `realm_limits_operators`
+
+  /admin/realms/{realm_id}/cross-realm-policies/{policy_id}:
+    parameters:
+      - {name: realm_id, in: path, required: true, schema: {type: string, format: uuid}}
+      - {name: policy_id, in: path, required: true, schema: {type: string}}
+    delete:
+      summary: Delete a trust policy of a realm
+      operationId: adminDeleteRealmTrustPolicy
+      description: >-
+        An operator needs a token from `hearth admin token`, made on the
+        stopped server.
+      tags: [Admin]
+      responses:
+        "204":
+          description: The policy is deleted
+        "403":
+          description: Not permitted, or `realm_limits_operators`
+        "404":
+          description: The realm has no such policy
+
   # ── Admin — users (extra operations) ─────────────────────────────────────
   /admin/users/bulk:
     post:
@@ -2542,6 +2612,16 @@ paths:
 
 components:
   schemas:
+    CrossRealmTrustPolicy:
+      type: object
+      required: [policy_id, target_realm_id, source_realm_id, allowed_capabilities, created_at]
+      properties:
+        policy_id: {type: string}
+        target_realm_id: {type: string, format: uuid}
+        source_realm_id: {type: string, format: uuid}
+        allowed_capabilities: {type: array, items: {type: string}}
+        expires_at: {type: integer, format: int64, nullable: true, description: Microseconds since 1970}
+        created_at: {type: integer, format: int64, description: Microseconds since 1970}
     AgentLogin:
       type: object
       required: [client_id, authentication, scopes, token_exchange_clients, dpop_bound_access_tokens]

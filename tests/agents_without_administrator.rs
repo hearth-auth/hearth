@@ -83,7 +83,10 @@ fn token_of(h: &common::TestHarness, realm: &RealmId, user: &UserId, scopes: &[&
 }
 
 async fn fixture() -> Fixture {
-    let h = common::TestHarness::server_with_agent_auth().await.unwrap();
+    fixture_on(common::TestHarness::server_with_agent_auth().await.unwrap())
+}
+
+fn fixture_on(h: common::TestHarness) -> Fixture {
     let realm = h.create_realm();
     let stored = h.identity().get_realm(&realm).unwrap().unwrap();
     let realm_name = stored.name().to_string();
@@ -410,6 +413,21 @@ async fn an_aat_from_a_token_for_one_server_is_only_for_that_server() {
     let elsewhere = json!({"tools": [], "scope": [], "aud": "https://other.example.com"});
     let (status, body) = f.post("/v1/aats", &delegated, &elsewhere).await;
     assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let derive = |aud: Option<&str>| json!({"parent_aat": aat, "tools": tools(&["read"]), "scope": [], "aud": aud});
+    for by in [f.own(&agent).await, f.admin_token.clone()] {
+        let (status, body) = f
+            .post(
+                "/v1/aats/derive",
+                &by,
+                &derive(Some("https://other.example.com")),
+            )
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+        for same in [None, Some(MCP)] {
+            let (status, body) = f.post("/v1/aats/derive", &by, &derive(same)).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+    }
     let transaction = json!({"target_agent_id": agent.id, "txn_id": "t"});
     let (status, body) = f
         .post("/v1/transaction-tokens", &delegated, &transaction)
@@ -582,4 +600,45 @@ async fn an_administrator_still_issues_aats_and_transaction_tokens() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["act"]["note"], "x");
+}
+
+#[tokio::test]
+async fn one_call_counts_once_towards_the_request_limit() {
+    const LIMIT: u64 = 10;
+    const SIGN_IN_AND_ISSUE: u64 = 2;
+    let h = common::TestHarness::server_with_agent_request_limit(LIMIT);
+    let f = fixture_on(h.await.unwrap());
+    for path in ["/v1/aats/derive", "/v1/aats/validate"] {
+        let own = f.own(&f.agent().await).await;
+        let aat = f.issued(&own, &[], &[]).await;
+        let body = match path {
+            "/v1/aats/derive" => json!({"parent_aat": aat, "tools": [], "scope": []}),
+            _ => json!({"aat": aat}),
+        };
+        for n in SIGN_IN_AND_ISSUE..LIMIT {
+            let (status, answer) = f.post(path, &own, &body).await;
+            assert_eq!(status, StatusCode::OK, "{path}, request {n}: {answer}");
+        }
+        let (status, answer) = f.post(path, &own, &body).await;
+        assert_ne!(status, StatusCode::OK, "{path}, above the limit: {answer}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_cannot_store_large_tokens() {
+    let f = fixture().await;
+    let agent = f.agent().await;
+    let own = f.own(&agent).await;
+    let long = "a".repeat(20_000);
+    let aat = json!({"tools": [], "scope": [], "aud": long});
+    let (status, body) = f.post("/v1/aats", &own, &aat).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    for txn_id in [String::new(), "a".repeat(257)] {
+        let body = json!({"target_agent_id": agent.id, "txn_id": txn_id});
+        let (status, body) = f.post("/v1/transaction-tokens", &own, &body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    let body = json!({"target_agent_id": agent.id, "txn_id": "a".repeat(256)});
+    let (status, body) = f.post("/v1/transaction-tokens", &own, &body).await;
+    assert_eq!(status, StatusCode::CREATED, "{body}");
 }

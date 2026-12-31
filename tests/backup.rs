@@ -1871,6 +1871,53 @@ fn restore_into(
 }
 
 #[tokio::test]
+async fn a_restore_keeps_the_limit_of_a_realm_and_never_widens_it() {
+    use hearth::identity::CreateCrossRealmPolicyRequest;
+    let system = hearth::core::RealmId::new(uuid::Uuid::nil());
+    let limit = |h: &common::TestHarness, realm: &hearth::core::RealmId, capability: &str| {
+        let request = CreateCrossRealmPolicyRequest {
+            source_realm_id: system.clone(),
+            allowed_capabilities: vec![capability.to_string()],
+            expires_in_secs: None,
+        };
+        h.identity()
+            .create_cross_realm_policy(realm, &request)
+            .expect("policy")
+    };
+    let operators_may = |h: &common::TestHarness, realm: &hearth::core::RealmId| {
+        h.identity()
+            .check_cross_realm_policy(realm, &system, "hearth.admin")
+            .expect("check")
+    };
+    let harness = || async { common::TestHarness::in_process().await.expect("harness") };
+
+    let src = harness().await;
+    let (realm, _email, _password) = seeded_realm(&src);
+    let slug = realm_slug(&src, &realm);
+    let closed = limit(&src, &realm, "agents:read");
+    let of_a_closed_realm = export_realm_to_file(&src, &realm, &ExportOptions::default());
+    limit(&src, &realm, "hearth.admin");
+    let of_an_open_realm = export_realm_to_file(&src, &realm, &ExportOptions::default());
+
+    let dst = harness().await;
+    let (restored, _) = restore_into(&dst, &of_a_closed_realm, &slug);
+    let policies = dst.identity().list_cross_realm_policies(&restored);
+    assert_eq!(policies.expect("list"), [closed]);
+    assert!(!operators_may(&dst, &restored));
+    let (restored, _) = restore_into(&dst, &of_an_open_realm, &slug);
+    assert!(
+        !operators_may(&dst, &restored),
+        "an older backup does not lift the limit"
+    );
+
+    let fresh = harness().await;
+    let (restored, _) = restore_into(&fresh, &of_an_open_realm, &slug);
+    assert!(operators_may(&fresh, &restored));
+    let policies = fresh.identity().list_cross_realm_policies(&restored);
+    assert_eq!(policies.expect("list").len(), 2);
+}
+
+#[tokio::test]
 async fn restore_carries_agents_whose_logins_still_work() {
     let src = common::TestHarness::in_process()
         .await

@@ -230,7 +230,10 @@ One approval covers one call with exactly these parameters. Hearth compares them
 keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
 than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool,
 when the agent was suspended after the approval, or when the user withdrew the consent for the
-application.
+application. That also holds when the user consents again later: the application must ask again.
+
+One application can have 100 requests waiting for one user. The next one answers `400` until the user
+decides one or one expires. A service that is no agent cannot ask with a token from a token exchange.
 
 ### Short-lived tokens for agents
 
@@ -243,8 +246,9 @@ names the agent (`agent_id`, `requesting_agent_id`).
 - `POST /v1/aats` with the agent's own token gives an AAT for scopes of that token. With a delegated
   token, it gives an AAT for scopes and tools that the user delegated. A scope or a tool that the token
   does not hold is refused, and so is a tool that needs an approval. An AAT made from a token for one
-  resource is only for that resource.
-- `POST /v1/aats/derive` narrows an AAT further. Whoever holds the AAT can do this with the own token of
+  resource is only for that resource. The claims of an AAT can have at most 16 KiB.
+- `POST /v1/aats/derive` narrows an AAT further. When the AAT has an `aud`, the new one has the same.
+  Whoever holds the AAT can do this with the own token of
   an agent; an AAT bound to a DPoP key needs a token with the same key.
 - `POST /v1/aats/validate` checks an AAT. An agent or a service calls it with its own token.
 - `DELETE /v1/aats/{jti}` ends an AAT and everything derived from it. An agent can end only its own.
@@ -254,7 +258,7 @@ the tool, or signs out, or when the agent is suspended.
 
 **Transaction tokens** are valid for one call from one agent to another, within 60 seconds. The agent
 that calls sends `POST /v1/transaction-tokens` with its own token, or with a delegated token to act for
-the user. Only the agent named in `target_agent_id` can use it, with its own token at
+the user. `txn_id` has 1 to 256 bytes. Only the agent named in `target_agent_id` can use it, with its own token at
 `POST /v1/transaction-tokens/consume`.
 
 ### Agents in the console
@@ -343,8 +347,8 @@ there answers `403 tool_access_denied`, and `error_description` names the missin
 ### Trust policies
 
 By default, the operators of the server (administrators of the system realm) can administer every
-realm. A trust policy limits that for one realm, in the API and in the console. A holder of
-`hearth.agents.admin` in the realm makes it:
+realm. A trust policy limits that for one realm, in the API and in the console. An administrator
+of the realm (`hearth.realm.admin`) makes it; `hearth.agents.admin` alone can only read policies:
 
 ```bash
 curl -s -X POST https://auth.example.com/v1/cross-realm-policies \
@@ -359,12 +363,36 @@ curl -s -X POST https://auth.example.com/v1/cross-realm-policies \
 - `expires_in_secs` ends what the policy permits. It does not end the limit: an expired policy permits
   nothing.
 - As soon as the realm has a policy, only the realm's own administrators can add or delete one. An
-  operator gets `403 realm_limits_operators`. When the realm has locked itself out, an operator with
-  access to the server makes a token there with `hearth admin token` and deletes the policy with it.
-- Delete the last policy to return to the default.
+  operator gets `403 realm_limits_operators`.
+- Delete the last policy to return to the default: `DELETE /v1/cross-realm-policies/{id}`.
+- A backup contains the policies, and a restore brings them back. A restore into a realm that already
+  limits the operators never lifts that limit.
 
 A policy limits the administration of the realm. It does not limit what a person does with the server
-itself: the configuration file, backups, the cluster and the files on the disk.
+itself: the configuration file, backups, the cluster and the files on the disk. Operators still see the
+realm and its settings in `GET /admin/realms`.
+
+**When the realm has locked itself out**, for example because its last administrator left, a person with
+access to the server lifts the limit. Give the realm a second administrator first, so that you never
+need this. `hearth admin token` opens the data directory itself, so the server must be stopped while it
+runs:
+
+```bash
+systemctl stop hearth
+SYSTEM_TOKEN=$(hearth admin token --config /etc/hearth/hearth.yaml --user ops@example.com)
+systemctl start hearth
+POLICIES=https://auth.example.com/admin/realms/$REALM_ID/cross-realm-policies
+SYSTEM_REALM_ID=00000000-0000-0000-0000-000000000000
+curl -s "$POLICIES" -H "Authorization: Bearer $SYSTEM_TOKEN" -H "X-Realm-ID: $SYSTEM_REALM_ID"
+curl -s -X DELETE "$POLICIES/$POLICY_ID" \
+  -H "Authorization: Bearer $SYSTEM_TOKEN" -H "X-Realm-ID: $SYSTEM_REALM_ID"
+```
+
+A token from the console's **API Tokens** page does not work here. In a cluster, `hearth admin token`
+refuses the data directory of a member. There, restore a backup into a new data directory, make the
+token in it, and start the cluster from copies of it: see
+[System-realm tokens](./clustering.md#system-realm-tokens). For a node that is the cluster's only
+member, `--sole-cluster-node` works.
 
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.

@@ -404,6 +404,13 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 return Ok(());
             }
         }
+        let mut policies = self.load_cross_realm_policies(realm_id)?;
+        policies.sort_by_key(|policy| !policy.permits_operators(self.clock.now()));
+        for policy in policies {
+            if visit(RevocationExport::TrustPolicy { policy }).is_break() {
+                break;
+            }
+        }
         Ok(())
     }
 

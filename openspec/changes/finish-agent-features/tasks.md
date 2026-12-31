@@ -15,6 +15,7 @@
 
 - [x] 3.1 A realm administrator creates and deletes them; an operator needs a token made on the server
 - [x] 3.2 The console obeys them
+- [x] 3.3 Backups contain them, and a restore lifts no limit
 
 ## 4. Agents
 

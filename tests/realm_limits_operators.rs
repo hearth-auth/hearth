@@ -343,3 +343,135 @@ async fn the_console_obeys_the_limit() {
     let (status, _) = f.console(Method::GET, &users, "").await;
     assert_eq!(status, StatusCode::OK, "the limit is gone");
 }
+
+#[tokio::test]
+async fn the_onboarding_wizard_obeys_the_limit() {
+    let f = fixture().await;
+    let realm = &f.tenant_name;
+    let app = format!("realm={realm}&app_name=Shop&redirect_uri=https%3A%2F%2Fshop.example.com");
+    let invite = |email: &str| format!("realm={realm}&email={email}%40example.com&role=admin");
+    let (status, page) = f
+        .console(Method::POST, "onboarding/invite", &invite("before"))
+        .await;
+    assert_eq!(status, StatusCode::SEE_OTHER, "without a limit: {page}");
+
+    f.limit_operators().await;
+    let step = format!("realm={realm}");
+    for (method, path, form) in [
+        (Method::GET, format!("onboarding/app?{step}"), String::new()),
+        (
+            Method::GET,
+            format!("onboarding/invite?{step}"),
+            String::new(),
+        ),
+        (Method::POST, "onboarding/app".into(), app),
+        (Method::POST, "onboarding/invite".into(), invite("after")),
+    ] {
+        let (status, page) = f.console(method, &path, &form).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{path}: {page}");
+    }
+    let made =
+        f.h.identity()
+            .get_user_by_email(&f.tenant, "after@example.com");
+    assert!(made.expect("lookup").is_none(), "nobody was invited");
+}
+
+#[test]
+fn a_console_page_without_a_realm_in_its_address_is_known() {
+    let routes = include_str!("../src/protocol/web/routes.rs");
+    let mut found: Vec<&str> = routes
+        .split('"')
+        .filter(|text| text.starts_with("/admin") && !text.contains("{realm}"))
+        .collect();
+    found.sort_unstable();
+    found.dedup();
+    let the_realm_is_in_the_form_and_checked =
+        ["/admin/onboarding/app", "/admin/onboarding/invite"];
+    let of_no_other_realm = OF_NO_OTHER_REALM;
+    let unknown: Vec<&&str> = found
+        .iter()
+        .filter(|path| {
+            !the_realm_is_in_the_form_and_checked.contains(path)
+                && !of_no_other_realm.contains(path)
+        })
+        .collect();
+    assert!(
+        unknown.is_empty(),
+        "{unknown:?}: `RequireAdmin` reads the limit of a realm from the `{{realm}}` part of the \
+         address. Check a realm from a form or a query with `realm_open_to_operators`, or add \
+         the page to the list of pages that change no realm"
+    );
+}
+
+const OF_NO_OTHER_REALM: &[&str] = &[
+    "/admin",
+    "/admin/admin-users",
+    "/admin/admin-users/import",
+    "/admin/admin-users/import/template.csv",
+    "/admin/admin-users/new",
+    "/admin/api-tokens",
+    "/admin/api/config/reload",
+    "/admin/api/nav/realms",
+    "/admin/change-email",
+    "/admin/forgot-password",
+    "/admin/forgot-password/sent",
+    "/admin/login",
+    "/admin/login/passkey-begin",
+    "/admin/login/passkey-complete",
+    "/admin/migrations",
+    "/admin/migrations/orphans/resolve",
+    "/admin/onboarding",
+    "/admin/onboarding/complete",
+    "/admin/onboarding/email",
+    "/admin/onboarding/email/test",
+    "/admin/realms",
+    "/admin/reset-password",
+    "/admin/settings",
+    "/admin/settings/editor",
+    "/admin/settings/editor/export",
+    "/admin/settings/editor/preview",
+    "/admin/settings/editor/visual/export",
+    "/admin/settings/editor/visual/preview",
+    "/admin/settings/editor/visual/validate",
+    "/admin/test-email",
+    "/admin/verify-email",
+];
+
+#[tokio::test]
+async fn an_administrator_of_agents_alone_sets_no_limit() {
+    let f = fixture().await;
+    let request = CreateUserRequest {
+        email: "agents@example.com".into(),
+        display_name: "Agents".into(),
+        ..CreateUserRequest::default()
+    };
+    let id = f.h.identity();
+    let user = id.create_user(&f.tenant, &request).expect("user");
+    let active = UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..UpdateUserRequest::default()
+    };
+    id.update_user(&f.tenant, user.id(), &active)
+        .expect("active");
+    let rbac = f.h.rbac();
+    let role = rbac.get_role_by_name(&f.tenant, "hearth.agents.admin");
+    let assignment = AssignRoleRequest {
+        subject: Subject::User(user.id().clone()),
+        role_id: role.expect("lookup").expect("role").id,
+        scope: Scope::Realm,
+        assigned_by: None,
+    };
+    rbac.assign_role(&f.tenant, &assignment).expect("assign");
+    let of_agents = token(&f.h, &f.tenant, user.id());
+    let caller = (&f.tenant, of_agents.as_str());
+
+    let uri = "/v1/cross-realm-policies";
+    let (status, body) = f.api(Method::POST, uri, caller, f.policy(&[])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let policy = f.limit_operators().await;
+    let one = format!("{uri}/{policy}");
+    let (status, body) = f.api(Method::DELETE, &one, caller, json!({})).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let (status, body) = f.api(Method::GET, uri, caller, json!({})).await;
+    assert_eq!(status, StatusCode::OK, "it may read them: {body}");
+}

@@ -7,9 +7,10 @@ use hearth::core::{ClientId, RealmId, Timestamp, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    AccessTokenAuthorization, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, DcrPolicy,
-    DecidePermissionRequest, IdentityError, RealmConfig, RegisterClientRequest, SessionContext,
-    TokenIntrospectionRequest, UpdateClientRequest, UpdateRealmRequest,
+    AccessTokenAuthorization, ClientTrustLevel, CreateApprovalRequestInput, CreateRealmRequest,
+    CreateUserRequest, DcrPolicy, DecidePermissionRequest, IdentityError, RealmConfig,
+    RegisterClientRequest, SessionContext, TokenIntrospectionRequest, ToolCall,
+    UpdateClientRequest, UpdateRealmRequest,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{
@@ -63,7 +64,8 @@ fn pages(h: &common::TestHarness) -> axum::Router {
             None,
             h.clock_arc(),
         )
-        .with_dev_mode(true),
+        .with_dev_mode(true)
+        .with_agent_approval(true),
     )
 }
 
@@ -314,6 +316,10 @@ impl Fixture {
         let app = self.register().await;
         let id = app["client_id"].as_str().unwrap();
         let secret = app["client_secret"].as_str().unwrap();
+        self.signed_in(id, secret).await
+    }
+
+    async fn signed_in(&self, id: &str, secret: &str) -> App {
         let code = self.consent(id).await;
         let tokens = self
             .tokens(&[
@@ -801,4 +807,58 @@ async fn the_approval_page_names_the_outside_app() {
     let shown = String::from_utf8_lossy(&shown);
     assert!(shown.contains("Outside agent"), "{shown}");
     assert!(!shown.contains("agt_"), "{shown}");
+}
+
+#[tokio::test]
+async fn an_approval_does_not_outlive_the_consent_it_was_given_under() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let capability = f.approved(&app).await;
+    f.change(&app, "consent withdrawn");
+    let id = app.id.as_uuid().to_string();
+    let again = f.signed_in(&id, &app.secret).await;
+    let (status, body) = f.invoke(&again.token, &capability).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let capability = f.approved(&again).await;
+    let (status, body) = f.invoke(&again.token, &capability).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_service_that_is_no_agent_asks_for_no_approval() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    for trust in [ClientTrustLevel::FirstParty, ClientTrustLevel::ThirdParty] {
+        let exchanged = f.delegated(&app, trust).await;
+        let (status, body) = f.ask(&exchanged).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{trust:?}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_outside_app_cannot_pile_up_requests() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let claims = f.h.identity().validate_token(&f.realm, &app.token).unwrap();
+    let request = CreateApprovalRequestInput {
+        call: ToolCall {
+            tool: "post_mail".into(),
+            action: "invoke".into(),
+            parameters: serde_json::from_str(r#"{"to":"a@example.com"}"#).unwrap(),
+        },
+        context: None,
+        expires_in_secs: None,
+    };
+    let ask = || {
+        f.h.identity()
+            .create_approval_request(&f.realm, &claims, &request)
+    };
+    let waiting: Vec<_> = (0..100).map(|_| ask().unwrap().request_id).collect();
+    let (status, body) = f.ask(&app.token).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    let (status, body) = f.ask(&f.signed_in_app().await.token).await;
+    assert_eq!(status, StatusCode::CREATED, "another app: {body}");
+    f.approve(&waiting[0]);
+    let (status, body) = f.ask(&app.token).await;
+    assert_eq!(status, StatusCode::CREATED, "a place is free: {body}");
 }

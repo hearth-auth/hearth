@@ -13,7 +13,7 @@ use crate::identity::{
     IdentityError, IdentityFacade, TokenClaims,
 };
 
-use super::admin::gate::{Admin, AgentsAdmin};
+use super::admin::gate::{Admin, AgentsAdmin, RealmAdmin};
 use super::auth::{extract_access_token, extract_realm_id, refusal_with_reason, AdminAuth};
 use super::{identity_error_response, identity_error_to_response, AppState};
 
@@ -108,11 +108,7 @@ impl Requester {
         })
     }
 
-    async fn with_own_token(
-        &self,
-        state: &AppState,
-        realm_id: &RealmId,
-    ) -> Result<Option<Arc<TokenClaims>>, Response> {
+    fn own_token(&self) -> Result<Option<&Arc<TokenClaims>>, Response> {
         let Self::Machine { token, for_hearth } = self else {
             return Ok(None);
         };
@@ -121,6 +117,17 @@ impl Requester {
                 "use the agent's or the service's own token, issued for Hearth",
             ));
         }
+        Ok(Some(token))
+    }
+
+    async fn with_own_token(
+        &self,
+        state: &AppState,
+        realm_id: &RealmId,
+    ) -> Result<Option<Arc<TokenClaims>>, Response> {
+        let Some(token) = self.own_token()? else {
+            return Ok(None);
+        };
         state
             .identity
             .serve_token_agent(realm_id, token)
@@ -210,9 +217,10 @@ async fn validate_aat(
     State(state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
 ) -> Response {
-    if let Err(refusal) = requester.with_own_token(&state, &realm_id).await {
-        return refusal;
-    }
+    let own = match requester.own_token() {
+        Ok(own) => own,
+        Err(refusal) => return refusal,
+    };
     let Some(aat) = body.get("aat").and_then(|v| v.as_str()).map(str::to_string) else {
         return missing_field("aat");
     };
@@ -220,11 +228,16 @@ async fn validate_aat(
         .get("expected_aud")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let identity = state.identity.clone();
-    match identity
-        .validate_aat(&realm_id, &aat, expected_aud.as_deref())
-        .await
-    {
+    let (identity, aud) = (state.identity.clone(), expected_aud.as_deref());
+    let checked = match own {
+        Some(token) => {
+            identity
+                .validate_aat_with_token(&realm_id, token, &aat, aud)
+                .await
+        }
+        None => identity.validate_aat(&realm_id, &aat, aud).await,
+    };
+    match checked {
         Ok(claims) => Json(claims).into_response(),
         Err(IdentityError::AatChainBroken { .. } | IdentityError::AatExpired) => (
             StatusCode::UNAUTHORIZED,
@@ -356,7 +369,7 @@ async fn consume_transaction_token(
 }
 
 async fn create_cross_realm_policy(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
     Json(body): Json<CreateCrossRealmPolicyRequest>,
 ) -> impl IntoResponse {
@@ -392,7 +405,7 @@ async fn get_cross_realm_policy(
 }
 
 async fn delete_cross_realm_policy(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {

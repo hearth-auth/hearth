@@ -231,7 +231,8 @@ fn warn_about_system_sourced_policies(engines: &Engines<'_>) {
             "cross-realm trust policy names the system realm as its source in a \
              tenant realm. It gates what the platform operator may do inside that \
              realm and predates the guard that would now refuse to write it. \
-             Review it, and if it was not intended delete it with DELETE \
+             Review it. If it was not intended, an administrator of that realm deletes it, \
+             or an operator with a token from `hearth admin token`: DELETE \
              /admin/realms/<realm_id>/cross-realm-policies/<policy_id>."
         );
     }

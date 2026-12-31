@@ -173,8 +173,15 @@ pub trait DelegationEngine: Send + Sync {
         expected_aud: Option<&str>,
     ) -> Result<types::AatClaims, IdentityError>;
 
-    fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError>;
+    fn validate_aat_with_token(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<types::AatClaims, IdentityError>;
 
+    fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError>;
     fn issue_transaction_token(
         &self,
         realm_id: &RealmId,

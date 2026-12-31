@@ -1,7 +1,7 @@
 ## MODIFIED Requirements
 
 ### Requirement: The approval request
-An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
+An approval request SHALL be created only with a delegated token whose outermost actor is an active agent, or with the access token that a user gave a third-party application. The token MAY be issued for Hearth or for a registered resource. The token SHALL need approval for the tool; a tool that it may call directly, or that it denies, SHALL be refused. A token from a token exchange whose outermost actor is not an agent SHALL be refused. One application SHALL have at most 100 pending requests for one user, and a further one SHALL be refused. Hearth SHALL take the agent or the application, the user and the delegation chain from the token. A body that names one of them SHALL be refused. An approval request MUST contain these fields.
 
 | Field | Type | Meaning |
 |---|---|---|
@@ -46,6 +46,10 @@ An approval request SHALL be created only with a delegated token whose outermost
 - **WHEN** the user withdraws the consent, or the application is deleted or disabled, after the approval and before the call
 - **THEN** the call is refused
 
+#### Scenario: The user consents again
+- **WHEN** the user approves a request of an application, withdraws the consent and gives it again
+- **THEN** the old approval does not work, and the application must ask again
+
 ### Requirement: An approval issues a scoped capability token
 An approved request MUST issue a capability token. Its TTL SHALL be configurable, with a default of 5 minutes and a maximum of 1 hour, counted from the decision. The token SHALL name the agent or the application, and the approval request; the request holds the user, the tool, the action and the parameters. Only the agent that asked SHALL get it, from `GET /v1/approval-requests/{id}` with its own login. An application that asked SHALL get it there with an access token that the same user gave it. One approval SHALL authorize one call, however many times the agent reads it.
 
@@ -55,7 +59,8 @@ At the call, Hearth SHALL check all of these before it records the approval as s
 - the tool, the action and the parameters are the approved ones;
 - the agent and the user are active, and the delegation is not revoked;
 - the agent was not suspended or revoked after the decision;
-- the user, at that moment, still holds a permission for the tool and holds no deny for it.
+- the user, at that moment, still holds a permission for the tool and holds no deny for it;
+- for an application, the user has not withdrawn the consent since the decision, even if the user consented again.
 
 #### Scenario: The default TTL
 - **WHEN** a request is approved without a TTL
@@ -92,7 +97,7 @@ At the call, Hearth SHALL check all of these before it records the approval as s
 ## ADDED Requirements
 
 ### Requirement: The user is told that a request waits
-When an approval request is created and a mail server is configured, Hearth SHALL send the user of the request a mail with a link to the approvals of the account area. The mail MUST NOT contain the name of the agent or the application, the tool, the parameters or the context, because the caller chooses them. Hearth SHALL send one user at most one such mail in 5 minutes, however many callers ask. A mail that cannot be sent SHALL NOT fail the request. The account page SHALL show how many requests wait for the user.
+When an approval request is created and a mail server is configured, Hearth SHALL send the user of the request a mail with a link that leads through the sign-in of the realm to the approvals of the account area. The mail MUST NOT contain the name of the agent or the application, the tool, the parameters or the context, because the caller chooses them. Hearth SHALL send one user at most one such mail in 5 minutes, however many callers ask. A mail that cannot be sent SHALL NOT fail the request. The account page SHALL show how many requests wait for the user.
 
 #### Scenario: A request waits
 - **WHEN** an agent creates a request for a user

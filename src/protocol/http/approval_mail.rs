@@ -23,7 +23,11 @@ pub(super) async fn tell_the_user(state: &AppState, realm_id: &RealmId, request:
     };
     email.send_approval_waiting_off_request_path(
         user.email().to_string(),
-        format!("{}/ui/account/approvals", state.public_base_url),
+        format!(
+            "{}/ui/realms/{}/login?return_to=/ui/account/approvals",
+            state.public_base_url,
+            realm.name()
+        ),
         realm.config().email_branding.clone(),
     );
 }

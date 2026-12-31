@@ -690,6 +690,10 @@ This concerns you if a realm has a policy at `/v1/cross-realm-policies`.
   gets `403` on the pages of the realm.
 - An operator can no longer add or delete a policy of a realm that has one. The administrators of the
   realm can, or a token made on the server with `hearth admin token`.
+- To add or delete a policy, an administrator of the realm needs `hearth.realm.admin`.
+  `hearth.agents.admin` alone is no longer enough.
+- Backups now contain the policies. An archive from an earlier version has none: after you restore one,
+  add the policies again.
 
 ### Realm names
 

@@ -21,6 +21,7 @@ const DEFAULT_APPROVAL_EXPIRY_SECS: i64 = 3600;
 const NOTICE_INTERVAL_MICROS: i64 = 5 * 60 * 1_000_000;
 const MAX_CONTEXT_BYTES: usize = 2 * 1024;
 const MAX_NAME_BYTES: usize = 256;
+const MAX_WAITING_OF_AN_APP: usize = 100;
 const CAPABILITY_AUDIENCE: &str = "hearth:capability";
 
 impl EmbeddedIdentityEngine {
@@ -37,6 +38,10 @@ impl EmbeddedIdentityEngine {
         ) else {
             return Err(IdentityError::InvalidToken);
         };
+        let of_an_app = matches!(caller, ToolCaller::App(_));
+        if of_an_app && claims.act.is_some() {
+            return Err(IdentityError::Unauthorized);
+        }
         let call = &input.call;
         validate_request(input)?;
         match self.tool_access(realm_id, claims, &call.tool)? {
@@ -51,6 +56,10 @@ impl EmbeddedIdentityEngine {
                     tool: call.tool.clone(),
                 })
             }
+        }
+
+        if of_an_app {
+            self.refuse_too_many_waiting(realm_id, &user_id, &caller)?;
         }
 
         let now = self.clock.now();
@@ -104,6 +113,26 @@ impl EmbeddedIdentityEngine {
             &record,
         )?;
         Ok(record)
+    }
+
+    fn refuse_too_many_waiting(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        caller: &ToolCaller,
+    ) -> Result<(), IdentityError> {
+        let pending = Some(ApprovalRequestStatus::Pending);
+        let waiting =
+            self.list_approval_requests(realm_id, Some(user_id), pending, None, usize::MAX - 1)?;
+        let of_caller = waiting.items.iter().filter(|r| r.asked_by() == *caller);
+        if of_caller.count() < MAX_WAITING_OF_AN_APP {
+            return Ok(());
+        }
+        Err(IdentityError::InvalidInput {
+            reason: format!(
+                "{MAX_WAITING_OF_AN_APP} requests of this app already wait for the user"
+            ),
+        })
     }
 
     pub(super) fn tool_caller(
@@ -593,7 +622,8 @@ impl DelegationEngine for EmbeddedIdentityEngine {
     ) -> Result<bool, IdentityError> {
         let key = keys::encode_approval_notice(user_id);
         let lock = format!("notice:{}", user_id.as_uuid());
-        let _turn = self.approval_request_lock(&lock);
+        let lock = self.approval_request_lock(&lock);
+        let _turn = lock.hold();
         let last = self
             .storage
             .get(realm_id, &key)
@@ -739,6 +769,11 @@ impl DelegationEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::ToolAccessDenied {
                 tool: call.tool.clone(),
             });
+        }
+        if let (ToolCaller::App(app), Some(decided)) = (&caller, record.resolved_at) {
+            if !self.agreed_since(realm_id, claims, app, decided)? {
+                return Err(not_approved());
+            }
         }
         let first_use = self
             .storage
@@ -899,6 +934,17 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         aat: &str,
         expected_aud: Option<&str>,
     ) -> Result<crate::identity::types::AatClaims, IdentityError> {
+        self.parse_and_validate_aat(realm_id, aat, expected_aud)
+    }
+
+    fn validate_aat_with_token(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<crate::identity::types::AatClaims, IdentityError> {
+        self.active_agent_of_token(realm_id, token)?;
         self.parse_and_validate_aat(realm_id, aat, expected_aud)
     }
 
