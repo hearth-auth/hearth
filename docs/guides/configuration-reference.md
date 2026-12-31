@@ -630,7 +630,7 @@ OIDC Discovery metadata and authorization code behavior.
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `issuer` | string | — | The `iss` claim in ID tokens and the `issuer` in the discovery document. Must be a valid HTTPS URL. **Required in production — no safe default exists.** Also used as the WebAuthn relying-party origin (scheme + host); passkey credentials registered under this origin will be unusable if the issuer URL later changes. |
-| `authorization_code_ttl` | duration | `"10m"` | How long an authorization code is valid after issuance. |
+| `authorization_code_ttl` | duration | `"60s"` | How long an authorization code is valid after issuance. |
 
 ```yaml
 oidc:
@@ -2260,7 +2260,7 @@ Every field's default value at a glance.
 | `storage` | `block_cache_bytes` | `268435456` (256 MiB) |
 | `storage` | `max_writes_in_flight` | `32` |
 | `storage` | `hot_tier_per_realm_metrics` | `true` |
-| `oidc` | `authorization_code_ttl` | `"10m"` |
+| `oidc` | `authorization_code_ttl` | `"60s"` |
 | `token` | `issuer` | same as `oidc.issuer` |
 | `token` | `audience` | `"hearth"` |
 | `token` | `access_token_ttl` | `"15m"` |

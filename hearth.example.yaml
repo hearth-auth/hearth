@@ -307,7 +307,7 @@ email:
 
 oidc:
   issuer: "https://auth.example.com"   # REQUIRED — set to your public HTTPS URL
-#   authorization_code_ttl: "10m"        # default: 10 minutes
+#   authorization_code_ttl: "60s"        # default: 60 seconds
 
 # --- Token issuance ---------------------------------------------------------
 # Controls JWT claims and expiration. `token.issuer` defaults to `oidc.issuer`
