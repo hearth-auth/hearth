@@ -29,7 +29,7 @@ Auth0 does not provide a single export endpoint. You must call several Managemen
 
 ### Prerequisites
 
-- Auth0 Management API access (Machine-to-Machine application with `read:users`, `read:clients`, `read:organizations`, `read:roles` scopes)
+- Auth0 Management API access (Machine-to-Machine application with `read:users`, `read:clients`, `read:client_keys`, `read:organizations`, `read:roles` scopes)
 - Node.js 18 or later
 
 ### Run the bundler
@@ -41,8 +41,11 @@ npm install
 AUTH0_DOMAIN=your-tenant.auth0.com \
 AUTH0_CLIENT_ID=<m2m-client-id> \
 AUTH0_CLIENT_SECRET=<m2m-client-secret> \
-  node bundle.js --output auth0-bundle.json
+INCLUDE_SECRETS=1 \
+  node bundle.mjs > auth0-bundle.json
 ```
+
+The bundle goes to stdout and the progress messages to stderr. `INCLUDE_SECRETS=1` puts the client secrets into the bundle and needs the `read:client_keys` scope. Without it, the import refuses every confidential application. The file then holds secrets and all user data: keep it safe and delete it after the import.
 
 The script calls:
 - `GET /api/v2/users` (paginated, with credential export if enabled)
@@ -64,7 +67,7 @@ The resulting `auth0-bundle.json` has this shape:
 
 ### Credential export note
 
-Auth0 only exports password hashes if you have the **bulk user export** feature enabled and have contacted Auth0 support to include `custom_password_hash`. Without this, users will be imported without a password credential and must set a new password via the magic-link / passwordless flow on first login.
+Auth0 only exports password hashes if you have the **bulk user export** feature enabled and have contacted Auth0 support to include `custom_password_hash`. Without this, users will be imported without a password credential and must set a new password: they choose **Forgot password** on the sign-in page. Hearth sends no mail on its own, so tell these users, and set up [email delivery](configuration-reference.md) first.
 
 The `custom_password_hash` field follows Auth0's bulk-import shape. Hearth imports bcrypt hashes natively and verifies them without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id.
 
@@ -135,7 +138,7 @@ Three things to know before you switch traffic:
 
 - **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
 - **A user with `email_verified: false` or no `email_verified`** must verify the address at the first sign-in. Set up [email delivery](configuration-reference.md) first.
-- **An application is first party only when the bundle says `"is_first_party": true`.** The report lists these applications: they show no consent page. Every other application is imported as third party: users see a consent page, and its tokens carry only the permissions of the scopes that it requests. A bundle from an older version of the bundler script does not have the field; create the bundle again, or change the trust level in the admin console or the admin API.
+- **An application is first party only when the bundle says `"is_first_party": true`.** The report lists these applications: they show no consent page. Every other application is imported as third party: users see a consent page, and its tokens carry no roles and no permissions except `tool.*` ones, whatever scopes it requests. Set each of your own applications that reads roles or permissions from the token to `first_party`. A bundle from an older version of the bundler script does not have the field; create the bundle again, or change the trust level in the admin console or the admin API.
 
 ### Role names
 
@@ -146,6 +149,10 @@ The import stops before it writes anything when a role has the name of a built-i
 ### Applications
 
 The client ID of an application changes. The report lists the old and the new client ID of each application: put the new one into the configuration of the application. Every imported application must use PKCE. For an application that cannot, set `require_pkce` to `false` after the import. The report also names the settings that are not imported.
+
+### Service applications
+
+An application that asks for tokens in its own name (`client_credentials`) must name a scope, for example `scope=openid`. Without one, a third party application gets `invalid_scope`. Your own service can also become `first_party`: then the request works without a scope. The report lists these applications.
 
 ---
 
@@ -170,16 +177,32 @@ curl http://127.0.0.1:8420/readyz
 # → {"status":"ready","storage":"ok"}
 ```
 
+### Create the first administrator
+
+An import into a new data directory leaves the setup page open. Start Hearth and open
+`https://auth.example.com/ui/setup?token=<token>`. The token is in the file `.setup_token` in the
+data directory. The setup page closes when the first administrator exists, and a later import does
+not open it again.
+
+When the import was made by an older version of Hearth, there may be no `.setup_token` file and
+no administrator. Stop the server and run `hearth admin create`, see
+[No administrator can sign in](disaster-recovery.md#no-administrator-can-sign-in).
+
+This administrator signs in at `/ui/admin/login` and manages every realm in the console.
+
+The admin API commands in this guide need a token of the imported realm itself. A user of that realm
+with the role `realm.admin` gets one by signing in to a first party application. A token from the
+console page **API Tokens** belongs to the system realm: these commands answer `401` to it. The
+migration report shows the realm ID for the `X-Realm-ID` header.
+
 ---
 
 ## Step 5 — Post-migration checklist
 
 ### Verify user count
 
-```bash
-curl -H "Authorization: Bearer <admin-token>" \
-  http://127.0.0.1:8420/admin/realms/<realm-id>/users | jq length
-```
+The migration report shows the number of imported users. The console lists them at
+`/ui/admin/realms/<realm-name>/users`.
 
 Users without an email address in Auth0 are skipped — the migration report counts them.
 
@@ -215,7 +238,7 @@ curl http://127.0.0.1:8420/realms/<realm-name>/.well-known/openid-configuration 
 curl http://127.0.0.1:8420/realms/<realm-name>/.well-known/jwks.json | jq '.keys | length'
 ```
 
-The `issuer` must match the value your applications currently trust. If your apps previously used `https://your-tenant.auth0.com/` as the issuer, you will need to update their configuration to point to the Hearth issuer.
+The `issuer` is `<oidc.issuer>/realms/<realm-name>`. Change the issuer in each application from `https://your-tenant.auth0.com/` to exactly this value.
 
 > The server-root `/.well-known/openid-configuration` answers for the default issuer
 > and returns 200 even when the migrated realm itself is unreachable — so it is not a
@@ -229,14 +252,16 @@ Auth0 applications were configured with:
 - **Token endpoint:** `https://your-tenant.auth0.com/oauth/token`
 
 Replace all of these with Hearth equivalents:
-- **Domain:** `auth.example.com` (your Hearth host)
-- **JWKS URI:** `https://auth.example.com/.well-known/jwks.json`
-- **Token endpoint:** `https://auth.example.com/token`
-- **Authorization endpoint:** `https://auth.example.com/authorize`
+- **Issuer:** `https://auth.example.com/realms/<realm-name>`
+- **JWKS URI:** `https://auth.example.com/realms/<realm-name>/.well-known/jwks.json`
+- **Token endpoint:** `https://auth.example.com/realms/<realm-name>/token`
+- **Authorization endpoint:** `https://auth.example.com/realms/<realm-name>/authorize`
+
+The addresses at the server root do not work for these applications: the JWKS there does not have the keys of the realm.
 
 ### Update redirect URIs
 
-Confirm every application's redirect URIs are registered in Hearth. Edit via the admin UI at `/ui/admin/applications/<client-id>/edit`. The match is exact (scheme, host, port, path, no trailing slash variation).
+Confirm every application's redirect URIs are registered in Hearth. Edit via the admin UI at `/ui/admin/realms/<realm-name>/applications/<client-id>/edit`. The match is exact (scheme, host, port, path, no trailing slash variation).
 
 ### Update Auth0 Management API references
 
@@ -248,9 +273,12 @@ Auth0 does not export TOTP secrets or WebAuthn credentials. Users who had MFA en
 
 ### Verify role and organization assignments
 
+Open a user in the console, or ask the admin API:
+
 ```bash
 curl -H "Authorization: Bearer <admin-token>" \
-  "http://127.0.0.1:8420/admin/realms/<realm-id>/users/<user-id>/roles"
+  -H "X-Realm-ID: <realm-id>" \
+  http://127.0.0.1:8420/admin/users/<user-id>/roles
 ```
 
 Spot-check a representative set of users against the Auth0 role list.
@@ -264,7 +292,7 @@ Spot-check a representative set of users against the Auth0 role list.
 | **Federated connections** (Google OAuth, OIDC, SAML) | Not imported | Declare each connection as a provider in `hearth.yaml` under `realms.<name>.federation.providers` — see [How to Configure Federation](federation.md) |
 | **AD / LDAP connections** | Not supported (LDAP removed in 3.0.0) | Import the directory's users, provision them over SCIM, or put an OIDC/SAML IdP in front of the directory and federate to it |
 | **MFA factors** (TOTP, WebAuthn, SMS) | Not exported by Auth0 | Users must re-enroll after migration. Hearth has no SMS factor: SMS users enroll TOTP or a passkey. Email OTP does not satisfy a realm that requires MFA |
-| **Actions / Rules / Hooks** | Not applicable | Implement equivalent logic in your application or wait for Hearth's planned hook surface |
+| **Actions / Rules / Hooks** | Not applicable | To add claims to tokens, set a claim profile (`realms.<name>.claims`, see the [configuration reference](configuration-reference.md)). To react to events such as a sign-in, use signed [webhooks](webhooks.mdx). Put other logic in your application |
 | **Session tokens** | Not migrated | All users must log in again after switchover |
 | **Social login identities** | Not imported | Configure the same provider (Google, GitHub, Apple) in `hearth.yaml`. Users' links to it are not imported. With the default `link_existing_accounts: confirm` (see [Account-linking policy](federation.md#account-linking-policy)), linking asks for the migrated account's local password or passkey, so a user who only ever signed in socially must reset their password before their first federated login |
 | **Custom domains** | Configuration only | Configure `oidc.issuer` and TLS in `hearth.yaml`; no import needed |
