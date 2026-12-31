@@ -1671,8 +1671,12 @@ async fn a_new_leader_does_not_apply_a_file_that_changed_after_its_start() {
 }
 
 fn ask_for_a_reload(server: &Server) {
+    signal(server, "-HUP");
+}
+
+fn signal(server: &Server, name: &str) {
     let sent = Command::new("kill")
-        .args(["-HUP", &server.0.id().to_string()])
+        .args([name, &server.0.id().to_string()])
         .status()
         .expect("run kill");
     assert!(sent.success());
@@ -1717,6 +1721,59 @@ async fn a_reload_without_the_leader(reload_reaches_the_leader: bool) {
     f.await_all(nodes, (200, "\"ready\"")).await;
     f.await_realms(&nodes[leader], &token, &["acme", "late"])
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_leader_that_is_asked_to_stop_hands_over_and_the_others_serve_on() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let (realm, admin) = seed_realm_admin(&f.seed);
+    let token = mint_token(&f.seed, &configs[0]);
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    let leader = f.leader(nodes, &token).await;
+    let others: Vec<&NodeSpec> = (0..3).filter(|i| *i != leader).map(|i| &nodes[i]).collect();
+
+    let asked = Instant::now();
+    signal(&servers[leader], "-TERM");
+    let write = f
+        .client
+        .post(node_url(others[0], "/admin/groups"))
+        .bearer_auth(&admin)
+        .header("X-Realm-ID", &realm)
+        .json(&serde_json::json!({ "name": "after-stop", "slug": "after-stop" }))
+        .send();
+    let reads = poll::throughout(Duration::from_secs(6), || async {
+        for node in &others {
+            let url = node_url(node, "/admin/realms");
+            let answer = cluster_admin(&f.client, reqwest::Method::GET, &url, &token).await;
+            if answer.0 != 200 {
+                let log = f.logs();
+                return Err(Diagnosis(move || format!("{answer:?}\n{log}")));
+            }
+        }
+        Ok(())
+    });
+    let timed_write = async { (write.await.expect("the write ends"), asked.elapsed()) };
+    let ((answer, took), ()) = tokio::join!(timed_write, reads);
+    assert_eq!(answer.status(), 201, "{answer:?}\n{}", f.logs());
+    assert!(
+        took < Duration::from_secs(3),
+        "the write waited {took:?} for a new leader\n{}",
+        f.logs()
+    );
+    let exit = servers[leader].0.wait().expect("wait for the old leader");
+    assert!(exit.success(), "{exit:?}\n{}", f.logs());
+    assert!(
+        f.log_of(nodes[leader].id)
+            .contains("this node stops; another node leads the cluster now"),
+        "{}",
+        f.logs()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

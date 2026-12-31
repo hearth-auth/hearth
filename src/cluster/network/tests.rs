@@ -11,8 +11,9 @@ mod recording_peer {
         raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
         ForwardAuditedWriteRequest, ForwardAuditedWriteResponse, ForwardMembershipChangeRequest,
         ForwardMembershipChangeResponse, ForwardWriteRequest, ForwardWriteResponse,
-        GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
-        VoteRequest, VoteResponse,
+        GetLeaderContactRequest, GetLeaderContactResponse, GetNodeInfoRequest, GetNodeInfoResponse,
+        InstallSnapshotRequest, InstallSnapshotResponse, TakeLeadershipRequest,
+        TakeLeadershipResponse, VoteRequest, VoteResponse,
     };
 
     #[derive(Default)]
@@ -72,6 +73,18 @@ mod recording_peer {
         ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
             Err(self.record("forward_membership_change", &request))
         }
+        async fn get_leader_contact(
+            &self,
+            request: Request<GetLeaderContactRequest>,
+        ) -> Result<Response<GetLeaderContactResponse>, Status> {
+            Err(self.record("get_leader_contact", &request))
+        }
+        async fn take_leadership(
+            &self,
+            request: Request<TakeLeadershipRequest>,
+        ) -> Result<Response<TakeLeadershipResponse>, Status> {
+            Err(self.record("take_leadership", &request))
+        }
     }
 }
 
@@ -85,8 +98,9 @@ mod stamping_peer {
         raft_service_server::RaftService, AppendEntriesRequest, AppendEntriesResponse,
         FollowerStamp, ForwardAuditedWriteRequest, ForwardAuditedWriteResponse,
         ForwardMembershipChangeRequest, ForwardMembershipChangeResponse, ForwardWriteRequest,
-        ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest,
-        InstallSnapshotResponse, VoteRequest, VoteResponse,
+        ForwardWriteResponse, GetLeaderContactRequest, GetLeaderContactResponse,
+        GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
+        TakeLeadershipRequest, TakeLeadershipResponse, VoteRequest, VoteResponse,
     };
     use crate::cluster::wire;
 
@@ -158,6 +172,18 @@ mod stamping_peer {
             _: Request<ForwardMembershipChangeRequest>,
         ) -> Result<Response<ForwardMembershipChangeResponse>, Status> {
             Err(Status::unimplemented("forward_membership_change"))
+        }
+        async fn get_leader_contact(
+            &self,
+            _: Request<GetLeaderContactRequest>,
+        ) -> Result<Response<GetLeaderContactResponse>, Status> {
+            Err(Status::unimplemented("get_leader_contact"))
+        }
+        async fn take_leadership(
+            &self,
+            _: Request<TakeLeadershipRequest>,
+        ) -> Result<Response<TakeLeadershipResponse>, Status> {
+            Err(Status::unimplemented("take_leadership"))
         }
     }
 }
@@ -355,30 +381,13 @@ fn any_deadline() -> ForwardDeadline {
 #[tokio::test]
 async fn every_outgoing_rpc_carries_the_identity_metadata() {
     use crate::cluster::peer_identity::test_pki::TestCa;
-    use crate::cluster::rpc::raft_service_server::RaftServiceServer;
     use crate::cluster::types::ClusterId;
     use openraft::network::RaftNetworkFactory;
-    use tonic::transport::{Certificate, Server, ServerTlsConfig};
 
     let ca = TestCa::new();
-    let server_leaf = ca.leaf_for_node(2);
     let client_leaf = ca.leaf_for_node(1);
     let peer = Arc::new(recording_peer::RecordingPeer::default());
-    let incoming =
-        tonic::transport::server::TcpIncoming::bind("127.0.0.1:0".parse().unwrap()).unwrap();
-    let addr = incoming.local_addr().unwrap().to_string();
-    let tls = ServerTlsConfig::new()
-        .identity(Identity::from_pem(
-            &server_leaf.cert_pem,
-            &server_leaf.key_pem,
-        ))
-        .client_ca_root(Certificate::from_pem(ca.pem()));
-    let server = Server::builder()
-        .tls_config(tls)
-        .unwrap()
-        .add_service(RaftServiceServer::from_arc(Arc::clone(&peer)))
-        .serve_with_incoming(incoming);
-    let server = tokio::spawn(server);
+    let (addr, server) = serve_test_peer(&ca, 2, Arc::clone(&peer));
 
     let cluster_id = ClusterId::new(uuid::Uuid::from_u128(0xC1));
     let mut factory = HearthNetworkFactory::new(
@@ -429,6 +438,14 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
         matches!(members, Err(ForwardFailure::Unknown(_))),
         "a peer that fails a delivered call leaves its outcome unknown: {members:?}"
     );
+    let peers = factory.node_info_client();
+    let contact = peers.has_leader(2, &addr, wait).await;
+    let handed_over = peers.take_leadership(2, &addr, wait).await;
+    assert!(
+        matches!(contact, Err(NodeInfoFailure::NoAnswer(_)))
+            && matches!(handed_over, Err(NodeInfoFailure::NoAnswer(_))),
+        "a peer that fails the call gives no answer: {contact:?}, {handed_over:?}"
+    );
     server.abort();
 
     let expected = Ok(PeerClaim {
@@ -449,7 +466,9 @@ async fn every_outgoing_rpc_carries_the_identity_metadata() {
             "forward_write",
             "forward_audited_write",
             "get_node_info",
-            "forward_membership_change"
+            "forward_membership_change",
+            "get_leader_contact",
+            "take_leadership"
         ],
         "every RPC reached the peer"
     );

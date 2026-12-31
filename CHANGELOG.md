@@ -6,8 +6,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Added
+
+- **Cluster metrics:** `hearth_cluster_has_leader`, `hearth_cluster_is_leader`, `hearth_cluster_term`, `hearth_cluster_last_log_index`, `hearth_cluster_applied_index`, `hearth_cluster_voters` and `hearth_cluster_silent_voters`. See [what to alert on](docs/guides/clustering.md#cluster-status).
+
+### Changed
+
+- **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
+- **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
+
 ### Fixed
 
+- **Cluster:** a step-down with `POST /admin/cluster/transfer-leadership` no longer stops the whole cluster. Reads go on, and writes, sign-ins included, wait less than a second for the new leader. All nodes answered `503` for about 4 s.
+- **Cluster:** a node that comes back after it was cut off or frozen no longer interrupts the healthy nodes for 1 to 2.5 s.
+- **Cluster:** a write on a follower that waits while the leader is elected again goes through when the same node wins. It hung for 12 s and failed.
+- **Cluster:** each webhook delivery is sent by one node. After a restart, every node sent the deliveries that were waiting, so a receiver got them several times.
+- **Webhooks:** an event that is recorded while the cluster cannot take writes, or whose webhooks cannot be read at that moment, is delivered when the cluster answers again within five minutes. It was lost.
+- `hearth config validate` reports a certificate, key or CA file of the `cluster` section that does not exist, and a node that cannot read one names the setting and the file.
 - **Linux ARM64:** `hearth --version` names its own release. The program of a release gave the version of the release before. (#1245)
 
 ## [6.0.0] — 2026-12-29

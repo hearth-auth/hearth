@@ -915,8 +915,8 @@ cluster must share one value anyway: run the restore and the new cluster with th
 1. **Before stopping anything**, stop client writes (a maintenance window) and take a backup from
    the leader over HTTP, with a **system-realm** token (only the system realm may export every
    realm — a realm-scoped admin token exports its own realm only) and the system realm's nil UUID
-   as `X-Realm-ID`. Mint the token in the **leader's admin console**: sign in at
-   `/ui/admin/login`, open **API Tokens** (`/ui/admin/api-tokens`), pick a lifetime that covers
+   as `X-Realm-ID`. Mint the token in the **admin console** at the public address (every node
+   accepts it): sign in at `/ui/admin/login`, open **API Tokens** (`/ui/admin/api-tokens`), pick a lifetime that covers
    the export (up to 60 minutes) and confirm with your password and second factor
    ([System-realm tokens](./clustering.md#system-realm-tokens)). The cluster keeps running, so
    this step is still reversible:
@@ -1067,12 +1067,14 @@ minimal service interruption as follows:
 2. **Identify the current leader.** Query each node — exactly one reports `"role": "leader"`. The
    call needs a system-realm token: mint one in the admin console at `/ui/admin/api-tokens`
    ([System-realm tokens](./clustering.md#system-realm-tokens)). It lives at most an hour; mint a
-   new one if the upgrade outlasts it.
+   new one if the upgrade outlasts it. The nodes must accept their own address as a host name:
+   put it into `security.allowed_hosts`. If a company CA signed the HTTPS certificate, add
+   `--cacert <file>` to each `curl` call.
 
    ```bash
    curl -fsS -H "Authorization: Bearer $SYSTEM_TOKEN" \
      -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-     http://10.0.0.1:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
+     https://10.0.0.1:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
    # → { "role": "leader", "term": 4, "last_applied_index": 10432 }
    ```
 
@@ -1083,7 +1085,7 @@ minimal service interruption as follows:
    ```bash
    curl -fsS -H "Authorization: Bearer $SYSTEM_TOKEN" \
      -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-     http://10.0.0.2:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
+     https://10.0.0.2:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
    # → { "role": "follower", "term": 4, "last_applied_index": 10429 }
    ```
 
@@ -1092,13 +1094,15 @@ minimal service interruption as follows:
    > This is expected and is not a sign of a degraded cluster — judge follower health by querying the
    > **leader**, or by each node's own `role` and `last_applied_index`.
 
-4. **Step the leader down before upgrading it.** Rather than stopping the leader outright and waiting
-   for an election to time out, hand off leadership gracefully first:
+4. **Upgrade the leader last**, as in step 3. When it gets `SIGTERM` it hands the leadership to a
+   follower before it stops, so reads go on and writes wait in general less than a second. A leader
+   that still runs 6.0.0 or older does not do this. Step it down first, and expect the cluster to
+   answer `503` for 4.5 to 6 s:
 
    ```bash
    curl -fsS -X POST -H "Authorization: Bearer $SYSTEM_TOKEN" \
      -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-     http://10.0.0.1:8420/admin/cluster/transfer-leadership
+     https://10.0.0.1:8420/admin/cluster/transfer-leadership
    # → { "new_leader_id": 2, "exact_target": false }
    ```
 
@@ -1106,9 +1110,6 @@ minimal service interruption as follows:
    `target_node_id`: the underlying Raft library has no targeted-transfer API, so a body naming one
    is refused with `422` and leadership does not move. The response's `new_leader_id` reports which
    voter won the election; `exact_target` is deprecated and always `false`.
-
-   **Expect slow writes for a moment:** writes wait 4.5 to 6 s for the new leader. Once another node reports `"role": "leader"`, upgrade the
-   old leader as a follower using step 3.
 
 5. **Verify** every node is on the new version, exactly one node reports `"role": "leader"`, and all
    nodes agree on `term`.

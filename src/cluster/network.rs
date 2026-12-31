@@ -31,8 +31,9 @@ use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
     ForwardAuditedWriteRequest as GrpcFaw, ForwardMembershipChangeRequest as GrpcFmc,
-    ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
-    InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    ForwardWriteRequest as GrpcFwr, GetLeaderContactRequest as GrpcGlc,
+    GetNodeInfoRequest as GrpcGni, InstallSnapshotRequest as GrpcIsr,
+    TakeLeadershipRequest as GrpcTl, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, BATCH_STEP_BYTES, MAX_PEER_MESSAGE_BYTES};
@@ -890,9 +891,7 @@ impl std::fmt::Display for NodeInfoFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(refusal) => write!(f, "the node refused the call: {refusal}"),
-            Self::Unsupported => {
-                f.write_str("the node does not serve GetNodeInfo (an older build)")
-            }
+            Self::Unsupported => f.write_str("the node does not serve this call (an older build)"),
             Self::NoAnswer(why) => write!(f, "no answer: {why}"),
         }
     }
@@ -912,19 +911,8 @@ impl NodeInfoClient {
         addr: &str,
         timeout: Duration,
     ) -> Result<NodeInfo, NodeInfoFailure> {
-        let call = async {
-            if let Some(faults) = self.faults.as_ref() {
-                faults
-                    .gate(target)
-                    .await
-                    .map_err(|e| NodeInfoFailure::NoAnswer(e.to_string()))?;
-            }
-            let channel = connect_mtls(&self.creds, target, addr)
-                .await
-                .map_err(|e| NodeInfoFailure::NoAnswer(e.to_string()))?;
-            let mut client = RaftServiceClient::new(channel)
-                .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
-                .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
+        in_time(timeout, async {
+            let mut client = self.connect(target, addr).await?;
             let request = self.local.request(target, GrpcGni {});
             match client.get_node_info(request).await {
                 Ok(resp) => {
@@ -932,14 +920,59 @@ impl NodeInfoClient {
                 }
                 Err(status) => Err(self.failure(target, &status)),
             }
-        };
-        tokio::time::timeout(timeout, call)
+        })
+        .await
+    }
+
+    pub(crate) async fn has_leader(
+        &self,
+        target: u64,
+        addr: &str,
+        timeout: Duration,
+    ) -> Result<bool, NodeInfoFailure> {
+        in_time(timeout, async {
+            let mut client = self.connect(target, addr).await?;
+            let request = self.local.request(target, GrpcGlc {});
+            let answer = client.get_leader_contact(request).await;
+            answer
+                .map(|answer| answer.into_inner().has_leader)
+                .map_err(|status| self.failure(target, &status))
+        })
+        .await
+    }
+
+    pub(crate) async fn take_leadership(
+        &self,
+        target: u64,
+        addr: &str,
+        timeout: Duration,
+    ) -> Result<(), NodeInfoFailure> {
+        in_time(timeout, async {
+            let mut client = self.connect(target, addr).await?;
+            let request = self.local.request(target, GrpcTl {});
+            let answer = client.take_leadership(request).await;
+            answer
+                .map(drop)
+                .map_err(|status| self.failure(target, &status))
+        })
+        .await
+    }
+
+    async fn connect(
+        &self,
+        target: u64,
+        addr: &str,
+    ) -> Result<RaftServiceClient<Channel>, NodeInfoFailure> {
+        let no_answer = |e: TransportError| NodeInfoFailure::NoAnswer(e.to_string());
+        if let Some(faults) = self.faults.as_ref() {
+            faults.gate(target).await.map_err(no_answer)?;
+        }
+        let channel = connect_mtls(&self.creds, target, addr)
             .await
-            .unwrap_or_else(|_| {
-                Err(NodeInfoFailure::NoAnswer(
-                    TransportError::Timeout(timeout).to_string(),
-                ))
-            })
+            .map_err(no_answer)?;
+        Ok(RaftServiceClient::new(channel)
+            .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES))
     }
 
     fn failure(&self, target: u64, status: &tonic::Status) -> NodeInfoFailure {
@@ -956,6 +989,19 @@ impl NodeInfoClient {
         }
         NodeInfoFailure::Refused(refusal)
     }
+}
+
+async fn in_time<T>(
+    timeout: Duration,
+    call: impl Future<Output = Result<T, NodeInfoFailure>>,
+) -> Result<T, NodeInfoFailure> {
+    tokio::time::timeout(timeout, call)
+        .await
+        .unwrap_or_else(|_| {
+            Err(NodeInfoFailure::NoAnswer(
+                TransportError::Timeout(timeout).to_string(),
+            ))
+        })
 }
 
 async fn connect_mtls(

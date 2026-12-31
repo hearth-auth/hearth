@@ -508,7 +508,7 @@ All entity IDs MUST be distinct newtypes: `struct UserId(Uuid)`, `struct Session
 - On SIGTERM, the server MUST stop accepting new connections.
 - In-flight requests MUST be drained with a configurable timeout (default: 30 seconds).
 - After the drain timeout, remaining requests MUST be forcefully terminated.
-- In cluster mode, the node MUST initiate Raft leadership transfer before beginning the drain period. (Not yet implemented — [CONSISTENCY.md](./CONSISTENCY.md) G6.)
+- In cluster mode, a leader MUST start to hand over its leadership at the signal, and MUST keep its Raft peer server until the hand-over and the drain have ended ([CONSISTENCY.md](./CONSISTENCY.md) §6).
 
 ---
 

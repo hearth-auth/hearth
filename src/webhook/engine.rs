@@ -5,13 +5,14 @@ use zeroize::Zeroizing;
 
 use crate::core::{Clock, ImportOutcome, RealmId, WebhookDeliveryId, WebhookId};
 use crate::storage::kek::{unwrap, wrap, RowName};
-use crate::storage::StorageEngine;
+use crate::storage::{Precondition, StorageEngine};
 
 use super::error::WebhookError;
 use super::keys;
 use super::types::{
-    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDelivery, UpdateWebhookRequest,
-    WebhookDelivery, WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
+    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDeliveries, PendingDelivery,
+    UpdateWebhookRequest, WebhookDelivery, WebhookQuery, WebhookSubscription,
+    MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
 };
 use super::WebhookEngine;
 
@@ -113,19 +114,37 @@ impl EmbeddedWebhookEngine {
         &self,
         realm_id: &RealmId,
         id: &WebhookId,
+        conditions: &[Precondition],
         puts: &[(Vec<u8>, Vec<u8>)],
         deletes: &[Vec<u8>],
-    ) -> Result<(), WebhookError> {
+    ) -> Result<bool, WebhookError> {
+        let mut written = false;
         if self.webhook_exists(realm_id, id)? {
-            self.storage.write_batch(realm_id, puts, deletes)?;
+            written = self
+                .storage
+                .write_batch_if(realm_id, conditions, puts, deletes)?;
             if self.webhook_exists(realm_id, id)? {
-                return Ok(());
+                return Ok(written);
             }
         }
-        let written = puts.iter().map(|(key, _)| key);
-        let gone: Vec<Vec<u8>> = written.chain(deletes).cloned().collect();
+        let keys = puts.iter().map(|(key, _)| key);
+        let gone: Vec<Vec<u8>> = keys.chain(deletes).cloned().collect();
         self.storage.write_batch(realm_id, &[], &gone)?;
-        Ok(())
+        Ok(written)
+    }
+
+    fn pending_row(
+        &self,
+        of: &PendingDelivery,
+    ) -> Result<Option<(PendingDelivery, Vec<u8>)>, WebhookError> {
+        let key = keys::pending_key(&of.webhook_id, &of.event.id);
+        let Some(bytes) = self.storage.get(&of.event.realm_id, &key)? else {
+            return Ok(None);
+        };
+        let row = serde_json::from_slice(&bytes).map_err(|e| WebhookError::Serialization {
+            reason: e.to_string(),
+        })?;
+        Ok(Some((row, bytes)))
     }
 }
 
@@ -272,9 +291,11 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         self.write_while_webhook_exists(
             &pending.event.realm_id,
             &pending.webhook_id,
+            &[],
             &[(key, encode(pending)?)],
             &[],
         )
+        .map(drop)
     }
 
     fn drop_pending(&self, pending: &PendingDelivery) -> Result<(), WebhookError> {
@@ -283,25 +304,29 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         Ok(())
     }
 
-    fn list_pending(&self) -> Result<Vec<PendingDelivery>, WebhookError> {
+    fn list_pending(&self) -> Result<PendingDeliveries, WebhookError> {
         let prefix = keys::pending_scan_prefix();
         let end = keys::prefix_end(&prefix);
-        let mut pending = Vec::new();
+        let mut pending = PendingDeliveries {
+            rows: Vec::new(),
+            every_realm_read: true,
+        };
         for realm_id in self.storage.list_realms()? {
             let entries = match self.storage.scan(&realm_id, &prefix, &end) {
                 Ok(entries) => entries,
                 Err(e) => {
-                    tracing::error!(
+                    tracing::warn!(
                         %realm_id,
                         error = %e,
-                        "cannot read the pending webhook deliveries of this realm"
+                        "cannot read the pending webhook deliveries of this realm yet"
                     );
+                    pending.every_realm_read = false;
                     continue;
                 }
             };
             for entry in entries {
                 match serde_json::from_slice(&entry.value) {
-                    Ok(row) => pending.push(row),
+                    Ok(row) => pending.rows.push(row),
                     Err(e) => {
                         tracing::error!(%realm_id, error = %e, "unreadable pending webhook delivery");
                     }
@@ -311,22 +336,63 @@ impl WebhookEngine for EmbeddedWebhookEngine {
         Ok(pending)
     }
 
+    fn claim_pending(
+        &self,
+        seen: &PendingDelivery,
+        claimed: &PendingDelivery,
+    ) -> Result<bool, WebhookError> {
+        let Some((_, bytes)) = self.pending_row(seen)?.filter(|(row, _)| row == seen) else {
+            return Ok(false);
+        };
+        let key = keys::pending_key(&seen.webhook_id, &seen.event.id);
+        let unchanged = Precondition::unchanged(key.clone(), bytes);
+        let claimed = encode(claimed)?;
+        let realm_id = &seen.event.realm_id;
+        Ok(self
+            .storage
+            .write_batch_if(realm_id, &[unchanged], &[(key, claimed)], &[])?)
+    }
+
     fn record_attempt(
         &self,
         delivery: &WebhookDelivery,
-        pending: &PendingDelivery,
-    ) -> Result<(), WebhookError> {
-        let log_key = keys::dlv_key(&delivery.webhook_id, delivery.attempted_at, &delivery.id);
-        let pending_key = keys::pending_key(&pending.webhook_id, &pending.event.id);
-        let mut puts = vec![(log_key, encode(delivery)?)];
-        let mut deletes = Vec::new();
-        if delivery.status == DeliveryStatus::Failed && pending.next_attempt < MAX_DELIVERY_ATTEMPTS
-        {
-            puts.push((pending_key, encode(pending)?));
-        } else {
-            deletes.push(pending_key);
+        stored: Option<&PendingDelivery>,
+        next: &PendingDelivery,
+    ) -> Result<bool, WebhookError> {
+        let key = keys::pending_key(&next.webhook_id, &next.event.id);
+        let (row, bytes) = self.pending_row(next)?.unzip();
+        let waits_again =
+            delivery.status == DeliveryStatus::Failed && next.next_attempt < MAX_DELIVERY_ATTEMPTS;
+        if waits_again && stored != Some(next) && row.as_ref() == Some(next) {
+            return Ok(true);
         }
-        self.write_while_webhook_exists(&delivery.realm_id, &delivery.webhook_id, &puts, &deletes)
+        let log_key = keys::dlv_key(&delivery.webhook_id, delivery.attempted_at, &delivery.id);
+        let log = (log_key, encode(delivery)?);
+        let (realm_id, webhook_id) = (&delivery.realm_id, &delivery.webhook_id);
+        if row.as_ref() == stored {
+            let unchanged = Precondition {
+                key: key.clone(),
+                expected: bytes,
+            };
+            let mut puts = vec![log.clone()];
+            let mut deletes = Vec::new();
+            if waits_again {
+                puts.push((key, encode(next)?));
+            } else {
+                deletes.push(key);
+            }
+            if self.write_while_webhook_exists(
+                realm_id,
+                webhook_id,
+                &[unchanged],
+                &puts,
+                &deletes,
+            )? {
+                return Ok(true);
+            }
+        }
+        self.write_while_webhook_exists(realm_id, webhook_id, &[], &[log], &[])?;
+        Ok(false)
     }
 
     fn list_deliveries(&self, query: &DeliveryQuery) -> Result<Vec<WebhookDelivery>, WebhookError> {

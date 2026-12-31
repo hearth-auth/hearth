@@ -145,6 +145,27 @@ pub struct ForwardMembershipChangeResponse {
     #[prost(bytes = "vec", tag = "1")]
     pub payload: ::prost::alloc::vec::Vec<u8>,
 }
+/// GetLeaderContact RPC request. Empty: the asking node is named by the peer
+/// identity metadata.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetLeaderContactRequest {}
+/// GetLeaderContact RPC response.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct GetLeaderContactResponse {
+    /// Whether the node leads with the acknowledgement of a quorum, or has heard
+    /// from such a leader within the leader lease. False on a leader that is
+    /// stepping down, and once the node has voted for a new leader.
+    #[prost(bool, tag = "1")]
+    pub has_leader: bool,
+}
+/// TakeLeadership RPC request. Empty: the leader is named by the peer identity
+/// metadata.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TakeLeadershipRequest {}
+/// TakeLeadership RPC response. Empty: the node has started its election. The
+/// leader sees the outcome in its own Raft state.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct TakeLeadershipResponse {}
 /// GetNodeInfo RPC request. Empty: the node it asks is named by the target
 /// node ID in the peer identity metadata.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, ::prost::Message)]
@@ -558,6 +579,68 @@ pub mod raft_service_client {
                 );
             self.inner.unary(req, path, codec).await
         }
+        /// A voter that no longer hears a leader asks the others whether they do,
+        /// before it starts an election. It starts one only when a majority of the
+        /// voters, itself included, has no leader: a node that was cut off or paused
+        /// cannot make a healthy cluster elect again when it returns.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        /// It passes the same peer identity checks as Vote.
+        pub async fn get_leader_contact(
+            &mut self,
+            request: impl tonic::IntoRequest<super::GetLeaderContactRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetLeaderContactResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/hearth.cluster.v1.RaftService/GetLeaderContact",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("hearth.cluster.v1.RaftService", "GetLeaderContact"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
+        /// A leader that steps down asks a voter that holds its whole log to start
+        /// an election now, so that the cluster does not wait for a silent leader to
+        /// time out. Only the leader the voter knows may ask.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        pub async fn take_leadership(
+            &mut self,
+            request: impl tonic::IntoRequest<super::TakeLeadershipRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::TakeLeadershipResponse>,
+            tonic::Status,
+        > {
+            self.inner
+                .ready()
+                .await
+                .map_err(|e| {
+                    tonic::Status::unknown(
+                        format!("Service was not ready: {}", e.into()),
+                    )
+                })?;
+            let codec = tonic_prost::ProstCodec::default();
+            let path = http::uri::PathAndQuery::from_static(
+                "/hearth.cluster.v1.RaftService/TakeLeadership",
+            );
+            let mut req = request.into_request();
+            req.extensions_mut()
+                .insert(
+                    GrpcMethod::new("hearth.cluster.v1.RaftService", "TakeLeadership"),
+                );
+            self.inner.unary(req, path, codec).await
+        }
     }
 }
 /// Generated server implementations.
@@ -646,6 +729,30 @@ pub mod raft_service_server {
             request: tonic::Request<super::ForwardMembershipChangeRequest>,
         ) -> std::result::Result<
             tonic::Response<super::ForwardMembershipChangeResponse>,
+            tonic::Status,
+        >;
+        /// A voter that no longer hears a leader asks the others whether they do,
+        /// before it starts an election. It starts one only when a majority of the
+        /// voters, itself included, has no leader: a node that was cut off or paused
+        /// cannot make a healthy cluster elect again when it returns.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        /// It passes the same peer identity checks as Vote.
+        async fn get_leader_contact(
+            &self,
+            request: tonic::Request<super::GetLeaderContactRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::GetLeaderContactResponse>,
+            tonic::Status,
+        >;
+        /// A leader that steps down asks a voter that holds its whole log to start
+        /// an election now, so that the cluster does not wait for a silent leader to
+        /// time out. Only the leader the voter knows may ask.
+        /// Node-to-node only: it has no google.api.http binding and no REST route.
+        async fn take_leadership(
+            &self,
+            request: tonic::Request<super::TakeLeadershipRequest>,
+        ) -> std::result::Result<
+            tonic::Response<super::TakeLeadershipResponse>,
             tonic::Status,
         >;
     }
@@ -1040,6 +1147,97 @@ pub mod raft_service_server {
                     let inner = self.inner.clone();
                     let fut = async move {
                         let method = ForwardMembershipChangeSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/hearth.cluster.v1.RaftService/GetLeaderContact" => {
+                    #[allow(non_camel_case_types)]
+                    struct GetLeaderContactSvc<T: RaftService>(pub Arc<T>);
+                    impl<
+                        T: RaftService,
+                    > tonic::server::UnaryService<super::GetLeaderContactRequest>
+                    for GetLeaderContactSvc<T> {
+                        type Response = super::GetLeaderContactResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::GetLeaderContactRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as RaftService>::get_leader_contact(&inner, request)
+                                    .await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = GetLeaderContactSvc(inner);
+                        let codec = tonic_prost::ProstCodec::default();
+                        let mut grpc = tonic::server::Grpc::new(codec)
+                            .apply_compression_config(
+                                accept_compression_encodings,
+                                send_compression_encodings,
+                            )
+                            .apply_max_message_size_config(
+                                max_decoding_message_size,
+                                max_encoding_message_size,
+                            );
+                        let res = grpc.unary(method, req).await;
+                        Ok(res)
+                    };
+                    Box::pin(fut)
+                }
+                "/hearth.cluster.v1.RaftService/TakeLeadership" => {
+                    #[allow(non_camel_case_types)]
+                    struct TakeLeadershipSvc<T: RaftService>(pub Arc<T>);
+                    impl<
+                        T: RaftService,
+                    > tonic::server::UnaryService<super::TakeLeadershipRequest>
+                    for TakeLeadershipSvc<T> {
+                        type Response = super::TakeLeadershipResponse;
+                        type Future = BoxFuture<
+                            tonic::Response<Self::Response>,
+                            tonic::Status,
+                        >;
+                        fn call(
+                            &mut self,
+                            request: tonic::Request<super::TakeLeadershipRequest>,
+                        ) -> Self::Future {
+                            let inner = Arc::clone(&self.0);
+                            let fut = async move {
+                                <T as RaftService>::take_leadership(&inner, request).await
+                            };
+                            Box::pin(fut)
+                        }
+                    }
+                    let accept_compression_encodings = self.accept_compression_encodings;
+                    let send_compression_encodings = self.send_compression_encodings;
+                    let max_decoding_message_size = self.max_decoding_message_size;
+                    let max_encoding_message_size = self.max_encoding_message_size;
+                    let inner = self.inner.clone();
+                    let fut = async move {
+                        let method = TakeLeadershipSvc(inner);
                         let codec = tonic_prost::ProstCodec::default();
                         let mut grpc = tonic::server::Grpc::new(codec)
                             .apply_compression_config(

@@ -583,6 +583,10 @@ server:
   tls_key_path:  "/etc/hearth/certs/https-node1.key"
 
 security:
+  # The names clients may use for a node. Without this list a node answers only the
+  # host of `oidc.issuer`, and refuses the commands below, which call one node by its
+  # address. Keep the list the same on every node.
+  allowed_hosts: ["auth.example.com", "10.0.0.1", "10.0.0.2", "10.0.0.3"]
   # REQUIRED in production, and IDENTICAL on every node — see Prerequisites §5.
   # Prefer the HEARTH_KEK environment variable to putting it in YAML.
   key_encryption_key: "<64 lowercase hex chars, generated once for the cluster>"
@@ -767,8 +771,11 @@ password that was stored with one. Restart the nodes shortly after each other.
 `00000000-0000-0000-0000-000000000000`) that carries `hearth.admin`, sent with that UUID as
 `X-Realm-ID`.
 
-**On a running cluster, mint it in the admin console** of any node: sign in at
-`/ui/admin/login` with an operator-console account holding `realm.admin`, open **API Tokens**
+**On a running cluster, mint it in the admin console**, at the public address: the host of
+`oidc.issuer`, for example `https://auth.example.com/ui/admin/login`. The console refuses a sign-in
+at the address of one node (`https://10.0.0.1:8420`), because the page belongs to another site
+there. It does not matter which node answers. Sign in with an operator-console account holding
+`realm.admin`, open **API Tokens**
 (`/ui/admin/api-tokens`), pick a lifetime (1 to 60 minutes, default 15) and confirm with your
 password and your second factor (see the [realm admin API](./admin-api.md#realms)). The token's
 session and its audit record are ordinary writes, proposed through Raft: once they commit, the
@@ -832,7 +839,7 @@ Bootstrapping initializes the cluster's initial membership and generates its clu
 > lowest-ID node initialises the cluster itself ([G-1](#g-1--a-cold-cluster-could-not-be-bootstrapped-fixed)).
 
 ```bash
-curl -s -X POST http://10.0.0.1:8420/admin/cluster/bootstrap \
+curl -s --cacert /etc/hearth/certs/https-ca.crt -X POST https://10.0.0.1:8420/admin/cluster/bootstrap \
   -H "Authorization: Bearer <system-admin-token>" \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 ```
@@ -879,6 +886,11 @@ rather than being retried — re-read before retrying it.
 
 A majority (quorum) of nodes must be reachable for writes to succeed.
 
+**When the leader fails**, the others elect a new one after 4.5 to 6 s. Until then writes wait, and
+reads are refused once `cluster.read_lag_threshold_ms` has passed. **A node that was cut off, frozen
+or restarted comes back without an election**: a node starts one only after a majority of the voters
+has answered that it has no leader either, so the leader stays and nobody notices.
+
 **If a node fails permanently:** replace it by a new node ID ([Replace a dead voter](#replace-a-dead-voter)). Removing it from `peers` does not remove it from the cluster. Never start a node under the failed node's ID on an empty data directory: it has forgotten its Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
 
 A membership change needs a leader and a quorum. A cluster that has lost its quorum cannot change its membership: recover from a backup. Run one node from it, or rebuild the whole cluster from it with the [upgrading guide's rebuild procedure](./upgrading.md#cluster-purged-log-upgrade).
@@ -890,12 +902,24 @@ A membership change needs a leader and a quorum. A cluster that has lost its quo
 Needs a system-realm token — see [System-realm tokens](#system-realm-tokens).
 
 ```bash
-curl -s http://10.0.0.1:8420/admin/cluster/status \
+curl -s --cacert /etc/hearth/certs/https-ca.crt https://10.0.0.1:8420/admin/cluster/status \
   -H "Authorization: Bearer <system-admin-token>" \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 ```
 
 `role` is one of `"leader"`, `"follower"`, `"candidate"`, `"learner"`, or `"unknown"`. `is_healthy` reflects whether the peer appears in the leader's replication map. `peers_drift` is `true` when this node's `cluster.peers` names other voters than its Raft membership (see [`cluster.peers` after a membership change](#clusterpeers-after-a-membership-change)). `settings_not_ready` and `settings_differ` name the settings that differ from the other nodes (see [Settings that every node must share](#settings-that-every-node-must-share)).
+
+**Watch the cluster on `/metrics`.** Each node exports its own view, updated every 250 ms:
+
+| Metric | Alert when |
+|---|---|
+| `hearth_cluster_has_leader` | it is `0` on a node for more than 10 s: that node takes no writes, and soon no reads |
+| `hearth_cluster_is_leader` | its sum over all nodes is not `1` for more than 10 s |
+| `hearth_cluster_silent_voters` | it is above `0` on the leader for more than a minute: a voter is down or cut off |
+| `hearth_cluster_last_log_index` − `hearth_cluster_applied_index` | it grows: the node applies the log more slowly than it arrives. Compare `hearth_cluster_applied_index` with the leader's to see how far a follower is behind |
+| `hearth_cluster_term` | it rises often: each new term is an election |
+
+`hearth_cluster_voters` is the number of voters in the membership the node knows.
 
 **Alert on `hearth_control_epoch_bumps_owed` staying above 0.** A control — a token or session
 revocation, a DPoP key block, a realm status change, a user deletion — is applied on the node that
@@ -1079,39 +1103,39 @@ cluster.
 
 ### Graceful Shutdown
 
-Before shutting down the leader node, step it down so the cluster elects a
-replacement while the old leader is still reachable:
+Stop a node with `SIGTERM`, as `systemctl stop hearth` does. **A leader hands over first**: it asks a
+follower that holds the whole log to take over, and keeps serving and answering its peers until
+that follower leads. Reads go on. Writes, sign-ins included, wait for the new leader and are sent
+to it, in general for less than a second. A probe of `/readyz` in that moment can answer `503` with
+`no_leader`. Then the node drains its requests and stops.
+
+The hand-over takes at most 5 s, and at most half of `operational.shutdown_timeout_secs`. When no
+follower takes over in that time, for example because the other voters are down, the node logs
+`this node stops as the leader` at `WARN` and stops. The others then elect a leader 4.5 to 6 s after
+they last heard from it.
+
+To move the leadership without stopping the node, call:
 
 ```bash
-# Step this node down before stopping the process
-curl -s -X POST http://10.0.0.1:8420/admin/cluster/transfer-leadership \
+curl -s --cacert /etc/hearth/certs/https-ca.crt -X POST https://10.0.0.1:8420/admin/cluster/transfer-leadership \
   -H "Authorization: Bearer <system-admin-token>" \
   -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000"
 # => {"new_leader_id": 2, "exact_target": false}
-
-# Then stop the process
-systemctl stop hearth
 ```
 
-> **This is a step-down, not a targeted transfer.** openraft 0.9.25 — the
-> version Hearth pins — has no API for handing leadership to a *chosen* peer;
-> `Trigger::transfer_leader` arrived in 0.10. A request body that names a
-> `target_node_id` is therefore **refused with `422`** and nothing changes —
-> the server will not step down and then report success for a handover it did
-> not perform. Send no body (or `{}`) and read `new_leader_id` to find out
+> **This is a step-down, not a targeted transfer.** You cannot choose the new
+> leader: openraft 0.9.25, the version Hearth pins, has no API for it. A request
+> body that names a `target_node_id` is therefore **refused with `422`** and
+> nothing changes. Send no body (or `{}`) and read `new_leader_id` to find out
 > which voter won the election. Any other field in the body is refused with
 > `400`, so a misspelled target (`targetNodeId`, `target`) is never silently
 > dropped. `exact_target` is **deprecated** and always `false`; it stays in
 > the response for older clients.
 
-> **It is not instantaneous, and it is not free.** The endpoint works by
-> letting the followers' leader leases expire, so the cluster has **no leader**
-> for `leader_lease + election_timeout` — 4.5 to 6 seconds under Hearth's Raft
-> configuration. Writes during that window wait for the new leader, up to
-> `cluster.write_timeout_ms` plus 2 s. The call returns once a different node
-> has won and this node has accepted that it no longer leads, or fails after
-> 20 s. A second call meanwhile is refused with `409`. When the call fails or
-> its client goes away, the node sends heartbeats again.
+> The call returns once a different node has won and this node has accepted that
+> it no longer leads, or fails after 20 s. A second call meanwhile is refused
+> with `409`. When the call fails or its client goes away, the node stays the
+> leader and takes writes again.
 
 ---
 

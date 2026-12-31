@@ -20,25 +20,6 @@ A node's attempt-tracker state SHALL NOT leave the node. A snapshot SHALL NOT ca
 - **AND** the follower installs a snapshot that does not contain the realm
 - **THEN** the follower holds no data for that realm
 
-### Requirement: M1 A leader steps down before a graceful shutdown
-When a cluster node that is the leader receives a shutdown signal, it SHALL hand over leadership before it stops its Raft peer connections. From the signal until the handover ends, it SHALL answer a write that it would propose with `503` and `HEARTH_CLUSTER_UNAVAILABLE`. It SHALL NOT answer such a write with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. The handover SHALL end within `operational.shutdown_timeout_secs`. When no other node wins an election in that time, the node SHALL log a warning and continue its shutdown. A follower SHALL shut down without a handover.
-
-#### Scenario: The leader is stopped with SIGTERM
-- **WHEN** the leader of a healthy 5-node cluster receives `SIGTERM`
-- **THEN** another node becomes leader before the old leader's process exits
-- **AND** writes succeed on the remaining nodes after the new leader is elected
-
-#### Scenario: A write reaches the stopping leader
-- **WHEN** the leader has received `SIGTERM`
-- **AND** a client sends a write to that node before its process exits
-- **THEN** the node answers `503` with `HEARTH_CLUSTER_UNAVAILABLE`
-- **AND** the write is not applied on any node
-
-#### Scenario: No successor can be elected
-- **WHEN** the leader receives `SIGTERM` while a majority of the other voters is down
-- **THEN** the node logs a warning that the handover did not complete
-- **AND** the process exits within `operational.shutdown_timeout_secs`
-
 ### Requirement: C3 Every node stores the same timestamp for a record
 A timestamp stored in a replicated record SHALL be identical on every node. It SHALL come from the clock of the node that handled the request. Timestamps of records that different nodes handled MAY be out of order by up to the clock offset between those nodes.
 

@@ -11,4 +11,7 @@ delta specs against `openspec/specs/` before work starts.
 | `cluster-local-state-and-clock` | Cluster mode is experimental; the work is "defects first, one node". No task is started. |
 | `cluster-audit-chain` | Same reason. No task is started. |
 
+The part of `cluster-local-state-and-clock` about graceful shutdown (G6, promise M1) was built in
+`openspec/changes/cluster-short-outages` on 2026-12-31. Its tasks 2.x are void.
+
 Resumed changes: `cluster-read-fencing` moved back to `openspec/changes/` on 2026-11-26.

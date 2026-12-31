@@ -854,6 +854,14 @@ impl IncomingRpcDispatch for HeldAdoption {
         IncomingRpcDispatch::node_info(&*self.engine).await
     }
 
+    fn has_leader(&self) -> bool {
+        IncomingRpcDispatch::has_leader(&*self.engine)
+    }
+
+    async fn take_leadership(&self, leader: u64) -> Result<(), String> {
+        IncomingRpcDispatch::take_leadership(&*self.engine, leader).await
+    }
+
     async fn forward_membership_change(
         &self,
         payload: &[u8],

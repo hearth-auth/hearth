@@ -31,6 +31,15 @@ pub struct ClusterConfig {
 }
 
 impl ClusterConfig {
+    #[must_use]
+    pub fn tls_files(&self) -> [(&'static str, &std::path::Path); 3] {
+        [
+            ("cluster.tls_cert_path", &self.tls_cert_path),
+            ("cluster.tls_key_path", &self.tls_key_path),
+            ("cluster.tls_ca_cert_path", &self.tls_ca_cert_path),
+        ]
+    }
+
     pub const DEFAULT_WRITE_TIMEOUT_MS: u64 = 10_000;
 
     pub const FORWARD_GRACE_MS: u64 = 2_000;

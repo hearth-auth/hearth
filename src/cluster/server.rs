@@ -21,8 +21,9 @@ use crate::cluster::rpc::{
     raft_service_server::{RaftService, RaftServiceServer},
     AppendEntriesRequest, AppendEntriesResponse, ForwardAuditedWriteRequest,
     ForwardAuditedWriteResponse, ForwardMembershipChangeRequest, ForwardMembershipChangeResponse,
-    ForwardWriteRequest, ForwardWriteResponse, GetNodeInfoRequest, GetNodeInfoResponse,
-    InstallSnapshotRequest, InstallSnapshotResponse, VoteRequest, VoteResponse,
+    ForwardWriteRequest, ForwardWriteResponse, GetLeaderContactRequest, GetLeaderContactResponse,
+    GetNodeInfoRequest, GetNodeInfoResponse, InstallSnapshotRequest, InstallSnapshotResponse,
+    TakeLeadershipRequest, TakeLeadershipResponse, VoteRequest, VoteResponse,
 };
 use crate::cluster::wire::MAX_PEER_MESSAGE_BYTES;
 use crate::cluster::ClusterConfig;
@@ -78,6 +79,13 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
     ) -> impl std::future::Future<Output = Result<Vec<u8>, String>> + Send;
 
     fn node_info(&self) -> impl std::future::Future<Output = Result<NodeInfo, String>> + Send;
+
+    fn has_leader(&self) -> bool;
+
+    fn take_leadership(
+        &self,
+        leader: u64,
+    ) -> impl std::future::Future<Output = Result<(), String>> + Send;
 
     fn forward_membership_change(
         &self,
@@ -384,6 +392,32 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
                 Status::unavailable(e)
             })
     }
+
+    pub(crate) fn serve_get_leader_contact(
+        &self,
+        metadata: &MetadataMap,
+        peer_certs: Option<&[CertificateDer<'static>]>,
+        _request: GetLeaderContactRequest,
+    ) -> Result<GetLeaderContactResponse, Status> {
+        self.admit(metadata, peer_certs, PeerRpc::GetLeaderContact)?;
+        Ok(GetLeaderContactResponse {
+            has_leader: self.dispatch.has_leader(),
+        })
+    }
+
+    pub(crate) async fn serve_take_leadership(
+        &self,
+        metadata: &MetadataMap,
+        peer_certs: Option<&[CertificateDer<'static>]>,
+        _request: TakeLeadershipRequest,
+    ) -> Result<TakeLeadershipResponse, Status> {
+        let admitted = self.admit(metadata, peer_certs, PeerRpc::TakeLeadership)?;
+        self.dispatch
+            .take_leadership(admitted.claim.source)
+            .await
+            .map(|()| TakeLeadershipResponse {})
+            .map_err(Status::failed_precondition)
+    }
 }
 
 #[tonic::async_trait]
@@ -458,6 +492,27 @@ impl<D: IncomingRpcDispatch> RaftService for RaftRpcHandler<D> {
         let certs = request.peer_certs();
         let (metadata, _, body) = request.into_parts();
         self.serve_forward_membership_change(&metadata, certs.as_deref().map(Vec::as_slice), body)
+            .await
+            .map(Response::new)
+    }
+
+    async fn get_leader_contact(
+        &self,
+        request: Request<GetLeaderContactRequest>,
+    ) -> Result<Response<GetLeaderContactResponse>, Status> {
+        let certs = request.peer_certs();
+        let (metadata, _, body) = request.into_parts();
+        self.serve_get_leader_contact(&metadata, certs.as_deref().map(Vec::as_slice), body)
+            .map(Response::new)
+    }
+
+    async fn take_leadership(
+        &self,
+        request: Request<TakeLeadershipRequest>,
+    ) -> Result<Response<TakeLeadershipResponse>, Status> {
+        let certs = request.peer_certs();
+        let (metadata, _, body) = request.into_parts();
+        self.serve_take_leadership(&metadata, certs.as_deref().map(Vec::as_slice), body)
             .await
             .map(Response::new)
     }
@@ -631,6 +686,14 @@ impl IncomingRpcDispatch for NoopDispatch {
     }
 
     async fn node_info(&self) -> Result<NodeInfo, String> {
+        Err("Raft engine not initialised".to_string())
+    }
+
+    fn has_leader(&self) -> bool {
+        false
+    }
+
+    async fn take_leadership(&self, _leader: u64) -> Result<(), String> {
         Err("Raft engine not initialised".to_string())
     }
 

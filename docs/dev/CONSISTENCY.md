@@ -10,7 +10,7 @@ membership rules are in `openspec/specs/cluster-membership/spec.md`. W7 is in th
 back to `openspec/changes/`.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).
 This document keeps the target model, the evidence for each status and the open items (G3,
-G6, G7 and G8; G1, G2, G4, G5 and G9 are closed).
+G7 and G8; G1, G2, G4, G5, G6 and G9 are closed).
 Requirement levels follow RFC 2119 (MUST / SHOULD / MAY).
 Scope: what a client of a multi-node Hearth cluster may rely on — for writes, reads,
 revocations, clocks and membership. The implementation lives under `src/cluster/`, with the
@@ -439,12 +439,22 @@ What this does not cover:
   whose leader runs a release that does not send the role. The guides forbid it: a
   replacement always gets a new ID.
 - Since #988, a holder of a cluster-CA certificate for a node ID that is not retired, who also
-  knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. openraft 0.9.25
-  has no PreVote, so a forged `Vote` with a higher term can force a step-down. The owner
+  knows the cluster ID, can send `AppendEntries`, `InstallSnapshot` and `Vote`. A node asks the
+  others before it starts an election (below), but a voter does not check that a sender did, so a
+  forged `Vote` with a higher term can force a step-down. The owner
   accepted this on 2026-12-01: a stolen node certificate is already a compromised node.
 - `POST /admin/cluster/transfer-leadership` is an untargeted step-down: openraft 0.9.25 has no
   targeted transfer. While the node steps down it takes no new proposals: its own writes wait,
-  and it answers forwarded ones "not the leader". Shutdown does not call it (G6).
+  and it answers forwarded ones "not the leader". It keeps its heartbeats, so all nodes serve
+  reads, and asks followers that hold its whole log to campaign (`src/cluster/engine/step_down.rs`).
+  A leader that gets `SIGTERM` or `SIGINT` does the same before its peer server stops, for at most
+  5 s and at most half of `operational.shutdown_timeout_secs`.
+
+**Elections.** openraft 0.9.25 has no PreVote. Hearth switches openraft's elections by timeout off
+and on (`src/cluster/engine/elections.rs`): a node may campaign only while a majority of each voter
+configuration, itself included, answers `GetLeaderContact` with "no leader". A voter that does not
+answer does not count. So a node that was cut off, paused or restarted joins the running leader and
+does not raise the term. The votes themselves are openraft's, unchanged.
 
 ---
 
@@ -476,7 +486,6 @@ are build steps for finishing cluster mode, not regressions.
 | ID | Blocks | Today | To build |
 |---|---|---|---|
 | **G3** | Section 7 | The snapshot builder skips only the two applied-state rows and the kept audit events (`write_snapshot`, `state_machine.rs`). Tracker rows travel to the installing node and replace its own. | Exclude the other node-local key families from snapshot build and from the install's delete phase. |
-| **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | Shutdown calls only `raft.shutdown()` (`src/cli/serve.rs:391` → `engine.rs:546-552`). | Step down before the drain when the node is leader. |
 | **G7** | W8 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
 | **G8** | C3 | `leader_timestamp` is discarded at apply (`state_machine.rs:499-531`). | Apply the leader's timestamp to replicated records, or drop the C3 promise. |
 
@@ -487,6 +496,7 @@ Closed:
 | **G1** | R2, V2 | OpenSpec change `cluster-read-fencing` (2026-11): the read gate's contact check, the leader's quorum-ack age on each `AppendEntries`, the apply wait, and the credential checks that ask the gate before any cache. Before it, the gate measured only the unapplied backlog, and a partitioned follower or a deposed leader served reads and accepted revoked sessions with no time limit. |
 | **G2** | R3, R4 | The same change: a snapshot install holds the gate closed from before its delete phase until a contact after the cache rebuild. Before it, reads during an install saw a partly installed store. |
 | **G5** | Section 6 | OpenSpec change `cluster-membership-changes` (#942; PRs #955 to #995, 2026-11 and 2026-12): the `/admin/cluster/members` routes and the `hearth cluster members` CLI add, promote, remove and replace members on a running cluster, through joint consensus, one change at a time (section 6, W6). Before it, no code called `add_learner` or `change_membership`: a dead voter stayed a voter, and a 3-node cluster with one dead node tolerated no further failure. |
+| **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | OpenSpec change `cluster-short-outages` (2026-12): a stopping leader hands over before its peer server stops (section 6). Before it, a graceful stop left the cluster without a leader for 4.5 to 6 s, and a step-down over the API stopped the heartbeats and did the same to the reads. |
 | **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. A live member's ID on a data directory without its `raft.db` takes no part in Raft, and its process ends as soon as a peer tells it that it was a member. Still not detected: an older copy of the data directory that contains `raft.db` (section 6). Both stay forbidden. |
 
 ---

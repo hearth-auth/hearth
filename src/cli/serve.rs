@@ -33,10 +33,13 @@ use crate::cli::startup_panel::StartupStats;
 use crate::cli::tls::build_tls_acceptor;
 use crate::cli::tls::run_serve_tls;
 use crate::report_startup_fatal;
+use hearth::webhook::dispatcher::DeliveringNode;
 
 pub(crate) use cluster_file::{not_applied, ClusterFile};
 
 const CLUSTER_FILE_INTERVAL: Duration = Duration::from_secs(2);
+
+const LONGEST_STEP_DOWN: Duration = Duration::from_secs(5);
 
 mod background;
 mod cluster_file;
@@ -104,7 +107,8 @@ pub(crate) async fn run_serve(
     let running = effective_config_path(config_path.as_deref())
         .map(|path| RestartSettings::read(&path))
         .unwrap_or_default();
-    let node = storage::open_storage(&config, &running, &shutdown_signal_rx).await?;
+    let (peer_stop_tx, peer_stop_rx) = tokio::sync::watch::channel(None);
+    let node = storage::open_storage(&config, &running, &peer_stop_rx).await?;
 
     let joined = || node.cluster.joined();
     let add_command = config
@@ -145,6 +149,7 @@ pub(crate) async fn run_serve(
     spawn_webhook_dispatcher(
         Arc::clone(&audit_chain.webhook_engine),
         Arc::clone(&node.clock),
+        delivering_node(&node.cluster),
         audit_chain.webhook_rx,
         wh_shutdown_rx,
     );
@@ -174,12 +179,17 @@ pub(crate) async fn run_serve(
     drop(node.start_up_reads);
 
     let drain_secs = config.operational.shutdown_timeout_secs;
-    let mut core_stop = drain_on_signal_or_end(shutdown_signal_tx, drain_secs, &node.cluster);
+    let core_stop = drain_on_signal_or_end(shutdown_signal_tx, drain_secs, &node.cluster);
+    let stepped_down = step_down_on_signal(&node.cluster, &shutdown_signal_rx, drain_secs);
 
     let reloader = reloader_for(&engines, &protocol, &onboarding, dev, cluster_file, running);
     let mut drain_incomplete =
         serve_until_shutdown(&config, protocol, reloader, tls, &shutdown_signal_rx).await?;
 
+    if let Err(e) = stepped_down.await {
+        error!(error = %e, "the step-down before the stop ended early");
+    }
+    let _ = peer_stop_tx.send(Some(tokio::time::Instant::now()));
     drain_incomplete |=
         !drain_peer_listeners(node.raft_server, &shutdown_signal_rx, drain_secs).await;
     node.cluster.shutdown().await;
@@ -190,6 +200,13 @@ pub(crate) async fn run_serve(
 
     let _ = std::fs::remove_file(&pid_file_path);
 
+    result_of_the_stop(core_stop, drain_incomplete)
+}
+
+fn result_of_the_stop(
+    mut core_stop: tokio::sync::oneshot::Receiver<String>,
+    drain_incomplete: bool,
+) -> Result<(), Box<dyn std::error::Error>> {
     if let Ok(reason) = core_stop.try_recv() {
         return Err(reason.into());
     }
@@ -253,6 +270,19 @@ fn drain_on_signal_or_end(
         let _ = reason_tx.send(cluster.must_end().await);
     });
     reason_rx
+}
+
+fn step_down_on_signal(
+    cluster: &Arc<hearth::cluster::ClusterEngine>,
+    shutdown_signal_rx: &ShutdownSignal,
+    drain_secs: u64,
+) -> tokio::task::JoinHandle<()> {
+    let wait = LONGEST_STEP_DOWN.min(Duration::from_secs(drain_secs) / 2);
+    let (cluster, signal) = (Arc::clone(cluster), shutdown_signal_rx.clone());
+    tokio::spawn(async move {
+        shutdown_requested(signal).await;
+        cluster.step_down_before_stop(wait).await;
+    })
 }
 
 async fn drain_peer_listeners(
@@ -408,9 +438,16 @@ fn check_admin_css() -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+fn delivering_node(cluster: &Arc<hearth::cluster::ClusterEngine>) -> DeliveringNode {
+    let id = cluster.node_id();
+    let cluster = Arc::clone(cluster);
+    DeliveringNode::of_cluster(id, move || cluster.accepts_writes())
+}
+
 fn spawn_webhook_dispatcher(
     wh_engine: Arc<dyn hearth::webhook::WebhookEngine>,
     wh_clock: Arc<dyn hearth::core::Clock>,
+    wh_node: DeliveringNode,
     webhook_rx: hearth::webhook::dispatcher::AuditEventReceiver,
     wh_shutdown_rx: tokio::sync::watch::Receiver<()>,
 ) {
@@ -418,6 +455,7 @@ fn spawn_webhook_dispatcher(
         hearth::webhook::dispatcher::run_dispatcher(
             wh_engine,
             wh_clock,
+            wh_node,
             webhook_rx,
             wh_shutdown_rx,
         )

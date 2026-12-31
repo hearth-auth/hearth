@@ -3,12 +3,13 @@ use std::sync::atomic::Ordering;
 use openraft::error::{ClientWriteError, RaftError};
 use openraft::metrics::WaitError;
 use openraft::raft::ClientWriteResponse;
+use openraft::RaftMetrics;
 use tracing::warn;
 
 use crate::cluster::network::{ForwardFailure, ForwardedCall};
 use crate::cluster::types::{
     FollowerStamp, ForwardDeadline, ForwardedWrite, ForwardedWriteOutcome, HearthLogResponse,
-    HearthRaftConfig, RaftCommand,
+    HearthNode, HearthRaftConfig, RaftCommand,
 };
 use crate::cluster::wire::{self, MAX_COMMAND_BYTES};
 use crate::core::RealmId;
@@ -46,6 +47,22 @@ struct PlaceInFlight<'a> {
 }
 
 pub(super) const MAX_ROUTING_ROUNDS: usize = 4;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct Leadership {
+    pub(super) node: u64,
+    pub(super) term: u64,
+}
+
+impl Leadership {
+    pub(super) fn in_report(report: &RaftMetrics<u64, HearthNode>) -> Option<Self> {
+        report.current_leader.map(|node| Self {
+            node,
+            term: report.current_term,
+        })
+    }
+}
+
 impl ClusterEngine {
     pub(super) async fn propose(&self, cmd: RaftCommand) -> Result<(), ClusterError> {
         self.propose_with_response(cmd).await.map(|_| ())
@@ -62,7 +79,7 @@ impl ClusterEngine {
         let ends_access = crate::storage::is_ending_access();
         let deadline = tokio::time::Instant::now() + self.write_timeout + FORWARD_GRACE;
         let mut forwards = 0_u8;
-        let mut refused_by: Option<u64> = None;
+        let mut refused_by: Option<Leadership> = None;
         let mut named: Option<u64> = None;
         let mut stale: Option<FollowerStamp> = None;
 
@@ -86,10 +103,13 @@ impl ClusterEngine {
                     leader_addr: self.current_leader_addr(),
                 });
             };
-            let leader = match named.take().or(hint).filter(|l| Some(*l) != refused_by) {
-                Some(leader) => leader,
+            let term = raft.metrics().borrow().current_term;
+            let known = named.take().or(hint).map(|node| Leadership { node, term });
+            let leadership = match known.filter(|known| Some(*known) != refused_by) {
+                Some(leadership) => leadership,
                 None => self.await_leader(raft, refused_by, deadline).await?,
             };
+            let leader = leadership.node;
             if Some(leader) == self.self_node_id {
                 continue;
             }
@@ -125,7 +145,7 @@ impl ClusterEngine {
                 }
                 ForwardAttempt::Retryable(next) if forwards == 0 => {
                     forwards += 1;
-                    refused_by = Some(leader);
+                    refused_by = Some(leadership);
                     named = next;
                 }
                 ForwardAttempt::Retryable(_) => {
@@ -248,19 +268,19 @@ impl ClusterEngine {
     pub(super) async fn await_leader(
         &self,
         raft: &openraft::Raft<HearthRaftConfig>,
-        exclude: Option<u64>,
+        exclude: Option<Leadership>,
         deadline: tokio::time::Instant,
-    ) -> Result<u64, ClusterError> {
+    ) -> Result<Leadership, ClusterError> {
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         let found = raft
             .wait(Some(remaining))
             .metrics(
-                |m| m.current_leader.is_some_and(|l| Some(l) != exclude),
+                |m| Leadership::in_report(m).is_some_and(|l| Some(l) != exclude),
                 "a leader to forward a write to",
             )
             .await;
-        match found.ok().and_then(|m| m.current_leader) {
-            Some(leader) => Ok(leader),
+        match found.ok().as_ref().and_then(Leadership::in_report) {
+            Some(leadership) => Ok(leadership),
             None => Err(ClusterError::NotLeader {
                 leader_addr: self.current_leader_addr(),
             }),

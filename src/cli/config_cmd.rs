@@ -375,21 +375,24 @@ fn config_validate_cluster_master_key_warning(config: &Config) -> Option<String>
 }
 
 fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>) {
-    for (field, path_opt) in [
-        ("server.tls_cert_path", &config.server.tls_cert_path),
-        ("server.tls_key_path", &config.server.tls_key_path),
-        (
-            "server.tls_client_ca_path",
-            &config.server.tls_client_ca_path,
-        ),
-    ] {
-        if let Some(path) = path_opt {
-            if !path.exists() {
-                issues.push(ValidationIssue {
-                    field: field.to_string(),
-                    reason: format!("file not found at path '{}'", path.display()),
-                });
-            }
+    let server = &config.server;
+    let of_clients = [
+        ("server.tls_cert_path", &server.tls_cert_path),
+        ("server.tls_key_path", &server.tls_key_path),
+        ("server.tls_client_ca_path", &server.tls_client_ca_path),
+    ]
+    .into_iter()
+    .filter_map(|(field, path)| Some((field, path.as_deref()?)));
+    let of_peers = config
+        .cluster
+        .iter()
+        .flat_map(hearth::config::ClusterConfig::tls_files);
+    for (field, path) in of_clients.chain(of_peers) {
+        if !path.exists() {
+            issues.push(ValidationIssue {
+                field: field.to_string(),
+                reason: format!("file not found at path '{}'", path.display()),
+            });
         }
     }
 }
@@ -653,6 +656,38 @@ pub(crate) mod tests {
         assert!(
             config_validate_cluster_master_key_warning(&config).is_none(),
             "a cluster section with no peers replicates to nobody"
+        );
+    }
+
+    #[test]
+    fn config_validate_names_each_peer_tls_file_that_is_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let present = dir.path().join("node.crt");
+        std::fs::write(&present, "certificate").expect("write the certificate");
+        let mut cluster = cluster_config_with_peers(2);
+        cluster.tls_cert_path = present;
+        let mut config = Config::dev();
+        config.cluster = Some(cluster);
+
+        let mut issues = Vec::new();
+        config_validate_tls_files(&config, &mut issues);
+
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|i| (i.field.as_str(), i.reason.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "cluster.tls_key_path",
+                    "file not found at path '/etc/hearth/node.key'"
+                ),
+                (
+                    "cluster.tls_ca_cert_path",
+                    "file not found at path '/etc/hearth/ca.crt'"
+                ),
+            ]
         );
     }
 

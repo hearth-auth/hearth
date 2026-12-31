@@ -386,7 +386,7 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         if count > 0 {
             let applied = u128::from(u64::try_from(count).unwrap_or(u64::MAX));
             let entries_per_sec = applied * 1_000_000 / elapsed.as_micros().max(1);
-            info!(
+            debug!(
                 entries = count,
                 elapsed_ms = elapsed.as_millis(),
                 entries_per_sec,

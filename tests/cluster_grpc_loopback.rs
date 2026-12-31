@@ -3,6 +3,7 @@ use hearth_test_support::ports::free_port;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -248,6 +249,12 @@ impl TestCluster {
         } else {
             Err(applied)
         }
+    }
+
+    fn node_address(&self, node_id: u64) -> String {
+        let metrics = self.engines[0].raft_metrics().expect("metrics");
+        let node = metrics.membership_config.membership().get_node(&node_id);
+        node.expect("a member").addr.clone()
     }
 
     fn engine_for(&self, node_id: u64) -> &Arc<ClusterEngine> {
@@ -1074,6 +1081,9 @@ async fn a_step_down_finishes_while_every_node_keeps_writing() {
 async fn a_second_step_down_is_refused_while_the_first_one_runs() {
     let (cluster, leader, _) = cluster_with_committed_baseline(None, 2).await;
     let engine = cluster.engine_for(leader);
+    for follower in cluster.peers_of(leader) {
+        cluster.partition(leader, follower);
+    }
     let mut first = Box::pin(engine.transfer_leadership());
     let started = tokio::time::timeout(Duration::from_millis(100), first.as_mut()).await;
     assert!(
@@ -1087,6 +1097,7 @@ async fn a_second_step_down_is_refused_while_the_first_one_runs() {
         "{second:?}"
     );
 
+    cluster.heal_all();
     let new_leader = first.as_mut().await.expect("the first step-down goes on");
     assert_ne!(new_leader, leader);
     drop(first);
@@ -1101,6 +1112,9 @@ async fn a_cancelled_step_down_leaves_the_leader_in_place() {
         (metrics.current_term, metrics.current_leader)
     };
     let before = term(&cluster);
+    for follower in cluster.peers_of(leader) {
+        cluster.partition(leader, follower);
+    }
 
     let cancelled = tokio::time::timeout(
         Duration::from_millis(300),
@@ -1111,6 +1125,7 @@ async fn a_cancelled_step_down_leaves_the_leader_in_place() {
         matches!(cancelled, Err(tokio::time::error::Elapsed { .. })),
         "the step-down was still running"
     );
+    cluster.heal_all();
 
     poll::throughout(Duration::from_secs(8), async || {
         let now = term(&cluster);
@@ -1122,4 +1137,201 @@ async fn a_cancelled_step_down_leaves_the_leader_in_place() {
     })
     .await;
     cluster.shutdown();
+}
+
+async fn gated_cluster(n: usize) -> (TestCluster, u64) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let _ = tracing_subscriber::fmt::try_init();
+    let (cluster, leader, _) =
+        commit_baseline(TestCluster::build_with_limits(n, None, None).await, 2).await;
+    (cluster, leader)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_node_that_was_cut_off_comes_back_without_an_election() {
+    let (cluster, leader) = gated_cluster(3).await;
+    let peers = cluster.peers_of(leader);
+    let (cut_off, healthy) = (peers[0], peers[1]);
+    let term = cluster.current_term(leader);
+    let still_led = |phase: &str| {
+        for node in [leader, healthy] {
+            let now = cluster.current_term(node);
+            if now != term {
+                return Err(format!(
+                    "{phase}: node {node} went from term {term} to {now}"
+                ));
+            }
+            if let Some(reason) = cluster.engine_for(node).not_ready_reason() {
+                return Err(format!("{phase}: node {node} is not ready: {reason}"));
+            }
+        }
+        Ok(())
+    };
+    poll::eventually(Duration::from_secs(10), async || {
+        still_led("before the cut")
+    })
+    .await;
+
+    for other in [leader, healthy] {
+        cluster.partition(cut_off, other);
+    }
+    poll::throughout(Duration::from_secs(9), async || still_led("during the cut")).await;
+    assert_eq!(
+        cluster.current_term(cut_off),
+        term,
+        "a node that no majority would vote for starts no election"
+    );
+
+    cluster.heal_all();
+    poll::throughout(Duration::from_secs(4), async || still_led("after the cut")).await;
+    assert_eq!(cluster.engine_for(cut_off).not_ready_reason(), None);
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_write_that_waits_for_an_election_goes_to_the_leader_that_is_elected_again() {
+    let (cluster, leader) = gated_cluster(3).await;
+    let peers = cluster.peers_of(leader);
+    let (cut_off, writer) = (peers[0], peers[1]);
+    let term = cluster.current_term(leader);
+    poll::eventually(Duration::from_secs(10), async || {
+        let metrics = cluster.engine_for(writer).raft_metrics().expect("metrics");
+        if metrics.current_leader == Some(leader) {
+            Ok(())
+        } else {
+            Err(format!("{:?}", metrics.current_leader))
+        }
+    })
+    .await;
+    for other in [leader, writer] {
+        cluster.partition(cut_off, other);
+    }
+
+    let addr = cluster.node_address(leader);
+    let as_the_cut_off =
+        tokio::sync::Mutex::new(peer_client(&cluster, cut_off, cut_off, leader, &addr).await);
+    let last_log = cluster
+        .engine_for(leader)
+        .raft_metrics()
+        .and_then(|m| m.last_applied);
+    poll::eventually(Duration::from_secs(10), async || {
+        use openraft::network::{RPCOption, RaftNetwork};
+        let vote = openraft::Vote::new(term + 1, cut_off);
+        let request = openraft::raft::VoteRequest::new(vote, last_log);
+        let answer = as_the_cut_off
+            .lock()
+            .await
+            .vote(request, RPCOption::new(Duration::from_secs(5)))
+            .await
+            .map_err(|e| e.to_string())?;
+        if answer.vote_granted {
+            Ok(())
+        } else {
+            Err(format!("{answer:?}"))
+        }
+    })
+    .await;
+
+    let started = Instant::now();
+    let written = cluster
+        .engine_for(writer)
+        .put(&baseline_realm(), b"during-the-election", b"v")
+        .await;
+    let took = started.elapsed();
+    let elected = cluster.engine_for(writer).raft_metrics().expect("metrics");
+    assert_eq!(
+        elected.current_leader,
+        Some(leader),
+        "the same node was elected again"
+    );
+    assert!(elected.current_term > term);
+    written.unwrap_or_else(|e| panic!("the write failed after {took:?}: {e}"));
+    assert!(
+        took < Duration::from_secs(8),
+        "the write took {took:?}, longer than the election"
+    );
+    cluster.shutdown();
+}
+
+async fn longest_refusal(engine: Arc<ClusterEngine>, stop: Arc<AtomicBool>) -> Duration {
+    let realm = baseline_realm();
+    let mut longest = Duration::ZERO;
+    let mut last_served = Instant::now();
+    let mut ticks = tokio::time::interval(Duration::from_millis(5));
+    while !stop.load(Ordering::Acquire) {
+        if engine.get(&realm, b"base0").await.is_ok() {
+            longest = longest.max(last_served.elapsed());
+            last_served = Instant::now();
+        }
+        ticks.tick().await;
+    }
+    longest.max(last_served.elapsed())
+}
+
+async fn a_step_down_is_short(nodes: usize) {
+    let (cluster, leader) = gated_cluster(nodes).await;
+    let stop = Arc::new(AtomicBool::new(false));
+    poll::eventually(Duration::from_secs(10), async || {
+        for engine in &cluster.engines {
+            engine
+                .get(&baseline_realm(), b"base0")
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+        Ok::<(), String>(())
+    })
+    .await;
+    let readers: Vec<_> = cluster
+        .engines
+        .iter()
+        .map(|e| tokio::spawn(longest_refusal(Arc::clone(e), Arc::clone(&stop))))
+        .collect();
+
+    let started = Instant::now();
+    let new_leader = cluster
+        .engine_for(leader)
+        .transfer_leadership()
+        .await
+        .expect("the step-down finishes");
+    let took = started.elapsed();
+    assert_ne!(new_leader, leader);
+    for engine in &cluster.engines {
+        engine
+            .put(&baseline_realm(), b"after", b"v")
+            .await
+            .expect("every node writes after the step-down");
+    }
+    let writes_back = started.elapsed();
+    poll::throughout(Duration::from_secs(2), || async {
+        let report = cluster.engine_for(new_leader).raft_metrics();
+        let leader = report.and_then(|m| m.current_leader);
+        (leader == Some(new_leader)).then_some(()).ok_or(leader)
+    })
+    .await;
+    stop.store(true, Ordering::Release);
+    let mut refused = Vec::new();
+    for reader in readers {
+        refused.push(reader.await.expect("reader"));
+    }
+
+    assert!(took < Duration::from_secs(2), "the step-down took {took:?}");
+    assert!(
+        writes_back < Duration::from_secs(3),
+        "every node took a write again after {writes_back:?}"
+    );
+    assert!(
+        refused.iter().all(|gap| *gap < Duration::from_secs(1)),
+        "the longest time without a served read on each node: {refused:?}"
+    );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_step_down_of_three_nodes_keeps_reads_and_soon_takes_writes() {
+    a_step_down_is_short(3).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_step_down_of_five_nodes_keeps_reads_and_soon_takes_writes() {
+    a_step_down_is_short(5).await;
 }
