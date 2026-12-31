@@ -969,6 +969,8 @@ pub struct OidcDiscoveryDocument {
     pub claims_supported: Vec<String>,
     pub token_endpoint_auth_methods_supported: Vec<String>,
     pub code_challenge_methods_supported: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_values_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_endpoint: Option<String>,
@@ -1055,6 +1057,8 @@ pub struct JarClaims {
     pub max_age: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_token_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_hint: Option<String>,
 }
 
 impl JarClaims {
@@ -1088,6 +1092,7 @@ impl JarClaims {
             prompt: self.prompt,
             max_age: self.max_age,
             id_token_hint: self.id_token_hint,
+            login_hint: self.login_hint,
         })
     }
 }
@@ -1116,6 +1121,7 @@ pub struct PushedAuthorizationRequest {
     pub prompt: Option<String>,
     pub max_age: Option<u32>,
     pub id_token_hint: Option<String>,
+    pub login_hint: Option<String>,
 }
 
 impl PushedAuthorizationRequest {
@@ -1183,6 +1189,8 @@ pub struct StoredPushedAuthorizationRequest {
     pub(crate) max_age: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) id_token_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) login_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,
@@ -1268,6 +1276,7 @@ pub struct DeviceAuthorizationResponse {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
+    pub verification_uri_complete: String,
     pub expires_in: i64,
     pub interval: i64,
 }

@@ -199,6 +199,22 @@ impl Rig {
         (status, location, String::from_utf8_lossy(&body).to_string())
     }
 
+    async fn open(&self, uri: &str) -> (StatusCode, String) {
+        let resp = web::router(self.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &self.cookies)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).to_string())
+    }
+
     async fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
         self.state
             .identity
@@ -471,4 +487,58 @@ async fn approving_wrong_codes_counts_like_any_other_wrong_code() {
         Some(&StatusCode::TOO_MANY_REQUESTS),
         "{answers:?}"
     );
+}
+
+#[tokio::test]
+async fn a_link_with_the_code_fills_the_form_and_approves_nothing() {
+    let rig = rig();
+    let (client, device_code, user_code) = rig.start().await;
+    let grouped = format!("{}-{}", &user_code[..4], &user_code[4..]);
+    for page in ["/ui/device", "/ui/realms/default/device"] {
+        let (status, html) = rig.open(&format!("{page}?user_code={user_code}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(html.contains(&format!("value=\"{grouped}\"")), "{html}");
+        assert!(!html.contains(CLIENT_NAME), "the person goes on: {html}");
+    }
+    assert!(
+        matches!(
+            rig.poll(&client, &device_code).await,
+            Err(IdentityError::AuthorizationPending)
+        ),
+        "opening the link must not approve the device"
+    );
+}
+
+#[tokio::test]
+async fn a_code_in_a_link_is_shown_as_text() {
+    let rig = rig();
+    let (status, html) = rig
+        .open("/ui/device?user_code=%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("value=\"SCRI-PTAL\""), "{html}");
+}
+
+#[tokio::test]
+async fn a_typed_code_may_have_other_case_spaces_and_dashes() {
+    let rig = rig();
+    let (client, device_code, user_code) = rig.start().await;
+    let (head, tail) = user_code.split_at(4);
+    for typed in [
+        format!("{head}-{tail}"),
+        format!("+{}+{}+", head.to_lowercase(), tail.to_lowercase()),
+        format!("{head}%E2%80%93{tail}"),
+    ] {
+        let (status, _, html) = rig.post(&format!("user_code={typed}")).await;
+        assert_eq!(status, StatusCode::OK, "{typed}");
+        assert!(html.contains(CLIENT_NAME), "{typed}");
+        assert!(html.contains(&format!("{head}-{tail}")), "{typed}: {html}");
+    }
+    let (_, location, _) = rig
+        .post(&format!("user_code={head}-{tail}&decision=approve"))
+        .await;
+    assert_eq!(location.as_deref(), Some("/ui/device?flash=approved"));
+    rig.poll(&client, &device_code)
+        .await
+        .expect("the approved device collects its tokens");
 }

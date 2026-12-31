@@ -100,6 +100,7 @@ fn par_request_with_pkce(client_id: hearth::core::ClientId) -> PushedAuthorizati
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     }
 }
 
@@ -150,6 +151,7 @@ fn public_client_without_pkce_rejected() {
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     };
 
     assert!(
@@ -183,6 +185,7 @@ fn non_code_response_type_rejected() {
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     };
 
     assert!(

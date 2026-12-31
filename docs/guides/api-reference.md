@@ -313,7 +313,7 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | OAuth/OIDC | `POST` | `/revoke` | RFC 7009 revocation |
 | OAuth/OIDC | `POST` | `/introspect` | RFC 7662 introspection |
 | OAuth/OIDC | `GET` | `/userinfo` | OIDC UserInfo |
-| OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
+| OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start. `verification_uri_complete` is the page with the code filled in, for a link or a QR code |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
 | OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Ends the browser session and the sessions of every client signed in from it, and notifies their back-channel and front-channel URIs |
@@ -374,6 +374,26 @@ An app redeems the token of the link at `/token` with
 `grant_type=urn:hearth:grant-type:magic-link` and `token`. It sends its `client_id`, and its secret
 if it has one, as for a code. The tokens belong to that app: `scope` and `mfa_required` count, and a
 DPoP proof binds them. Only a first-party app can use this grant, because no consent page is shown.
+
+---
+
+## Browser sign-in requests
+
+What `GET /authorize` does with some of the standard parameters. They work the same in the query, in a
+signed request object (JAR) and in a pushed request (PAR).
+
+| Parameter | What Hearth does |
+|---|---|
+| `login_hint` | Passes it to the sign-in page, to fill in the e-mail field |
+| `prompt=login`, `prompt=select_account` | Shows the sign-in page to a signed-in user too, where they can also pick another account |
+| `prompt=consent` | Shows the consent page every time. A first-party app gets it too, but its decision is not stored |
+| `prompt=none` | Shows no page. The app gets a code, or `login_required`, `consent_required` or `interaction_required` |
+| `nonce` | Puts it in the ID token unchanged. Your app compares it with the one it sent. Hearth does not refuse a `nonce` that it saw before, so a sign-in link can be opened again; each code works once |
+
+A wrong request goes back to your app with `error`, and an `error_description` that says what to
+change: `unsupported_response_type` when `response_type` is not `code`, for example. Hearth shows its
+own error page only when it cannot trust the address: an unknown `client_id`, or a `redirect_uri` that
+the client did not register.
 
 ---
 

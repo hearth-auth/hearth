@@ -2088,14 +2088,16 @@ async fn a_request_refused_at_the_last_step_goes_back_to_the_app() {
     let first = continue_target(&first).expect("first answer");
     assert!(first.contains("code="), "{first}");
 
-    let again = authorize_get(&rig, &cookie, &[("nonce", "n1")]).await;
-    let again = location_header(&again).expect("an answer for the app, not an error page");
-    assert!(again.starts_with("https://app.example.com/cb?"), "{again}");
+    let wrong = authorize_get(&rig, &cookie, &[("dpop_jkt", "short")]).await;
+    let wrong = location_header(&wrong).expect("an answer for the app, not an error page");
+    assert!(wrong.starts_with("https://app.example.com/cb?"), "{wrong}");
     assert_eq!(
-        query_param(&again, "error").as_deref(),
+        query_param(&wrong, "error").as_deref(),
         Some("invalid_request")
     );
-    assert_eq!(query_param(&again, "state").as_deref(), Some("xyz"));
+    let why = query_param(&wrong, "error_description").expect("a description");
+    assert!(why.starts_with("dpop_jkt%20must%20be"), "{why}");
+    assert_eq!(query_param(&wrong, "state").as_deref(), Some("xyz"));
 }
 
 #[tokio::test]

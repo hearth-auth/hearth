@@ -440,6 +440,7 @@ impl DeviceFlowEngine for EmbeddedIdentityEngine {
 
         Ok(crate::identity::oidc::DeviceAuthorizationResponse {
             device_code,
+            verification_uri_complete: format!("{device_page}?user_code={user_code}"),
             user_code,
             verification_uri: device_page,
             expires_in,

@@ -171,6 +171,7 @@ impl From<&domain::DeviceAuthorizationResponse> for pb::DeviceAuthorizationRespo
             device_code: r.device_code.clone(),
             user_code: r.user_code.clone(),
             verification_uri: r.verification_uri.clone(),
+            verification_uri_complete: r.verification_uri_complete.clone(),
             expires_in: r.expires_in,
             interval: r.interval,
         }

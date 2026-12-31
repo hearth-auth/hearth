@@ -1070,8 +1070,11 @@ type DeviceAuthorizationResponse struct {
 	VerificationUri string                 `protobuf:"bytes,3,opt,name=verification_uri,json=verificationUri,proto3" json:"verification_uri,omitempty"`
 	ExpiresIn       int64                  `protobuf:"varint,4,opt,name=expires_in,json=expiresIn,proto3" json:"expires_in,omitempty"`
 	Interval        int64                  `protobuf:"varint,5,opt,name=interval,proto3" json:"interval,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// `verification_uri` with the `user_code` in its query, for a link or a QR
+	// code. The user still confirms the sign-in on the page.
+	VerificationUriComplete string `protobuf:"bytes,6,opt,name=verification_uri_complete,json=verificationUriComplete,proto3" json:"verification_uri_complete,omitempty"`
+	unknownFields           protoimpl.UnknownFields
+	sizeCache               protoimpl.SizeCache
 }
 
 func (x *DeviceAuthorizationResponse) Reset() {
@@ -1137,6 +1140,13 @@ func (x *DeviceAuthorizationResponse) GetInterval() int64 {
 		return x.Interval
 	}
 	return 0
+}
+
+func (x *DeviceAuthorizationResponse) GetVerificationUriComplete() string {
+	if x != nil {
+		return x.VerificationUriComplete
+	}
+	return ""
 }
 
 // Request to revoke an OAuth 2.0 token (RFC 7009).
@@ -2399,7 +2409,7 @@ const file_hearth_identity_v1_oauth_proto_rawDesc = "" +
 	"\x06_scopeB\x10\n" +
 	"\x0e_client_secretB\x18\n" +
 	"\x16_client_assertion_typeB\x13\n" +
-	"\x11_client_assertion\"\xc1\x01\n" +
+	"\x11_client_assertion\"\xfd\x01\n" +
 	"\x1bDeviceAuthorizationResponse\x12\x1f\n" +
 	"\vdevice_code\x18\x01 \x01(\tR\n" +
 	"deviceCode\x12\x1b\n" +
@@ -2407,7 +2417,8 @@ const file_hearth_identity_v1_oauth_proto_rawDesc = "" +
 	"\x10verification_uri\x18\x03 \x01(\tR\x0fverificationUri\x12\x1d\n" +
 	"\n" +
 	"expires_in\x18\x04 \x01(\x03R\texpiresIn\x12\x1a\n" +
-	"\binterval\x18\x05 \x01(\x03R\binterval\"o\n" +
+	"\binterval\x18\x05 \x01(\x03R\binterval\x12:\n" +
+	"\x19verification_uri_complete\x18\x06 \x01(\tR\x17verificationUriComplete\"o\n" +
 	"\x16TokenRevocationRequest\x12\x14\n" +
 	"\x05token\x18\x01 \x01(\tR\x05token\x12+\n" +
 	"\x0ftoken_type_hint\x18\x02 \x01(\tH\x00R\rtokenTypeHint\x88\x01\x01B\x12\n" +

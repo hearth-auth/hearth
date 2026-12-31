@@ -284,6 +284,7 @@ fn discovery_document_serde_round_trip() {
             "client_secret_basic".to_string(),
         ],
         code_challenge_methods_supported: vec!["S256".to_string()],
+        prompt_values_supported: vec!["none".to_string()],
         grant_types_supported: vec![
             "authorization_code".to_string(),
             "client_credentials".to_string(),

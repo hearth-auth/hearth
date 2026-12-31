@@ -386,6 +386,10 @@ fn discovery_document_correct_metadata() {
     assert!(doc
         .code_challenge_methods_supported
         .contains(&"S256".to_string()));
+    assert_eq!(
+        doc.prompt_values_supported,
+        ["none", "login", "consent", "select_account"]
+    );
 }
 
 #[test]

@@ -47,6 +47,9 @@ impl EmbeddedIdentityEngine {
                 "private_key_jwt".to_string(),
             ],
             code_challenge_methods_supported: vec!["S256".to_string()],
+            prompt_values_supported: ["none", "login", "consent", "select_account"]
+                .map(str::to_string)
+                .to_vec(),
             grant_types_supported: vec![
                 "authorization_code".to_string(),
                 "refresh_token".to_string(),

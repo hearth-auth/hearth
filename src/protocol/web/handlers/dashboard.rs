@@ -185,7 +185,7 @@ pub async fn logout_submit(
         Ok(frames) => frames,
         Err(e) => {
             tracing::warn!(error = %e, "logout: sign_out failed");
-            Vec::new()
+            return super::handlers_common::lookup_failed(&e);
         }
     };
 

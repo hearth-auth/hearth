@@ -1,0 +1,12 @@
+{% extends "ui/_layout.html" %}
+{% block title %}Bad request{% endblock %}
+{% block body %}
+<div class="flex flex-col items-center py-16 text-center">
+  <div class="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-ht-surface-elevated">
+    <svg class="h-8 w-8 text-ht-content-muted" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+  </div>
+  <h1 class="mb-2 font-display text-2xl font-medium text-ht-content-primary">Bad request</h1>
+  <p class="mb-6 text-sm text-ht-content-muted">{{ message }}</p>
+  <a href="/ui/" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Return to the dashboard</a>
+</div>
+{% endblock %}
