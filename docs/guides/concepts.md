@@ -8,7 +8,7 @@ If you want to skip straight to running commands, see [Getting Started](getting-
 
 ## Realms
 
-A **realm** is a fully isolated tenant namespace. Every user, session, OAuth client, role assignment, and signing key belongs to exactly one realm. Data never crosses realm boundaries — every storage key is prefixed with the realm ID at the lowest layer, and every OIDC endpoint is realm-scoped via the `X-Realm-ID` request header.
+A **realm** is a fully isolated tenant namespace. Every user, session, OAuth client, role assignment, and signing key belongs to exactly one realm. Data never crosses realm boundaries — every storage key is prefixed with the realm ID at the lowest layer, and every OIDC endpoint belongs to one realm, which its address names: `/realms/{name}/…`.
 
 ### When to use one realm vs. many
 
@@ -23,9 +23,9 @@ Realms are declared in `hearth.yaml` and reconciled at startup. A realm absent f
 
 ### URL routing
 
-Every HTTP request includes `X-Realm-ID: <uuid>`. Hearth uses this to scope storage lookups, select the correct Ed25519 signing key, and enforce that the bearer token's realm matches the target realm. A mismatch returns `401`.
+A request names its realm in one of two ways: in the path, `/realms/{name}/…`, or with the header `X-Realm-ID: <uuid>`, which the admin API and the addresses without a realm in the path need. Hearth uses the realm to scope storage lookups, select the Ed25519 signing key, and check that the bearer token belongs to it. A token of another realm gets `401`.
 
-For production deployments with subdomain-per-tenant routing, configure your reverse proxy to inject `X-Realm-ID` from the subdomain, and set each realm's `oidc.issuer` to its subdomain URL.
+Each realm's issuer is `{oidc.issuer}/realms/{name}`. See [Multi-tenancy routing in depth](#multi-tenancy-routing-in-depth).
 
 ---
 
@@ -77,15 +77,15 @@ Roles can declare `parents` — a child role inherits all parent permissions wit
 
 ```json
 {
-  "sub":         "usr_01hx...",
-  "iss":         "https://auth.example.com",
+  "sub":         "0e459c89-a973-4495-a8de-57f9d9056249",
+  "iss":         "https://auth.example.com/realms/acme",
   "aud":         "hearth",
   "iat":         1715000000,
   "exp":         1715000900,
   "roles":       ["billing-admin"],
   "groups":      ["finance-team"],
   "permissions": ["billing.read", "billing.write"],
-  "oid":         "org_01hy..."
+  "oid":         "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f"
 }
 ```
 
@@ -95,10 +95,18 @@ Roles can declare `parents` — a child role inherits all parent permissions wit
 
 OAuth scopes (`openid`, `profile`, `email`, `billing:manage`) and RBAC permissions are separate axes:
 
-- **Scopes** are what the *OAuth client* requests — they filter which claims appear in the token and limit what the client can do on behalf of the user.
-- **Permissions** are what the *user* is allowed to do — resolved from roles regardless of scope.
+- **Scopes** are what the *OAuth client* requests — they select the profile claims that it gets, and a scope bundle limits which permissions it gets.
+- **Permissions** are what the *user* is allowed to do — resolved from roles.
 
-A scope bundle maps a scope string to a subset of permissions. Even if a user has `billing.write`, a token issued with `scope=openid profile` will not include that permission. This lets you issue narrowly-scoped tokens for third-party integrations without changing the user's underlying role assignments.
+A scope bundle maps a scope string to a set of permissions. What a token carries depends on the `trust_level` of the application:
+
+| Request | First-party application | Third-party application (the default) |
+|---|---|---|
+| Only OpenID Connect scopes, such as `openid profile` | All permissions of the user | No permissions |
+| A bundle, such as `billing:manage` | Only the permissions of the requested bundles | The scope in `scope`, but only tool permissions (`tool.*`, `toolgroup.*`) in `permissions` |
+| A bundle with a permission that the user does not hold | The scope is left out. If no other bundle is left, the token carries all permissions of the user | The request fails with `invalid_scope` |
+
+So an API that a third-party application calls checks the `scope` claim. An API that your own applications call checks `permissions`.
 
 ---
 
@@ -108,7 +116,7 @@ A scope bundle maps a scope string to a subset of permissions. Even if a user ha
   User authenticates
         │
         ▼
-  POST /authorize  ──►  authorization code  (10-min TTL, single-use)
+  POST /authorize  ──►  authorization code  (60-second TTL, single-use)
         │
         ▼
   POST /token      ──►  access token  (15-min TTL, signed JWT)
@@ -160,6 +168,8 @@ that application each mark the family revoked; the next refresh on it fails with
 
 ### Key endpoints
 
+The first five exist under the realm's address, `/realms/{name}/token` and so on. Without that prefix they need the `X-Realm-ID` header, and answer `400` when it is missing.
+
 | Endpoint | Purpose |
 |---|---|
 | `POST /authorize` | With a JSON body: starts auth code flow (machine path — requires `Authorization: Bearer <token>`); returns a short-lived, single-use code. Token `sub` is used as the user identity. With a form body (`application/x-www-form-urlencoded`): the browser path, the same as `GET /authorize`. |
@@ -167,11 +177,11 @@ that application each mark the family revoked; the next refresh on it fails with
 | `GET  /userinfo` | Returns scope-filtered profile claims for a valid access token |
 | `POST /revoke` | Revokes a refresh token and its entire grant family — only for the client the token was issued to |
 | `POST /introspect` | Server-side token validation (RFC 7662); use when you can't verify Ed25519 locally. Confidential clients only — a caller without a client secret or `private_key_jwt` assertion gets `401 invalid_client` |
-| `GET  /jwks` | Per-realm Ed25519 public keys for local JWT verification |
+| `GET /realms/{name}/.well-known/jwks.json` | The realm's public keys for local JWT verification. `/jwks`, `/certs` and `/.well-known/jwks.json` without a realm hold the keys of the server itself, never those of a realm |
 
 ### JWKS and signing keys
 
-Each realm has its own Ed25519 signing key, stored under the system realm namespace and lazy-loaded on first use. The key is rotated when you delete and recreate a realm. The JWKS endpoint publishes the current public key; your services should cache it and refresh on unknown `kid`.
+Each realm has its own Ed25519 signing key, stored under the system realm namespace and lazy-loaded on first use. `hearth realm rotate-signing-key` gives a realm a new key. The JWKS endpoint of the realm publishes the current public key, and the old one during the grace period; your services should cache it and refresh on unknown `kid`.
 
 ---
 
@@ -222,7 +232,7 @@ Realm: "my-saas"
 
 When a user's token is issued in an org context, the `oid` claim is set and org-scoped role assignments contribute to `permissions`. Alice's `billing.write` permission from `org.admin` only applies when `oid` matches `acme-corp` — she cannot access Globex data.
 
-→ See [Organizations guide](organizations.md) for invitation flows, membership management, and cascading deletes.
+→ See [Organizations guide](organizations.mdx) for invitation flows, membership management, and cascading deletes.
 
 ---
 
@@ -258,8 +268,8 @@ When a federated login arrives with an email that matches an existing local acco
 ## Further reading
 
 - [Getting Started](getting-started.mdx) — SDK quickstart and PKCE walkthrough
-- [RBAC guide](rbac.md) — creating roles, assigning permissions, managing groups, SDK helpers
-- [Organizations guide](organizations.md) — B2B multi-tenancy within a realm
+- [RBAC guide](rbac.mdx) — creating roles, assigning permissions, managing groups, SDK helpers
+- [Organizations guide](organizations.mdx) — B2B multi-tenancy within a realm
 - [Federation examples](hearth-yaml-examples/federation.md) — Google, GitHub, Apple, SAML YAML config
 - [Security hardening](security-hardening.md) — production TLS, token TTLs, rate limiting
 - [Configuration reference](configuration-reference.md#realmsnamefederation) — full federation field reference

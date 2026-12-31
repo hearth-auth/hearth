@@ -262,8 +262,15 @@ An outside app that acts for a user gets the scopes that the user agrees to on t
 3. Your API or MCP server checks the `scope` or the `permissions` of the token, or asks
    `POST /oauth/authorize` or `POST /v1/tools/invoke`.
 
-The consent page lists the tools of each scope. The token carries exactly these tool permissions, as
-far as the user holds them, and no role, group or other permission. What a later change does:
+The consent page lists the tools of each scope. The token carries exactly these tool permissions, and
+no role, group or other permission.
+
+The user must hold **every** permission of a scope that the app asks for. If one is missing, the sign-in
+ends at the app with `invalid_scope` ("a requested scope is not available"), and the message does not name
+the scope. Many MCP clients ask for every scope that the server names, so one missing permission then keeps
+the user out of the whole server. If your users hold different tools, declare one scope per tool or per role.
+
+What a later change does:
 
 - **You add a tool to a scope.** The app keeps the tools that the user agreed to. Its next token
   renewal answers `consent_required`: send the user to the authorization endpoint again.
@@ -307,7 +314,8 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | Discovery | `GET` | `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata |
 | Discovery | `GET` | `/.well-known/oauth-authorization-server/realms/{realm}` | The realm's metadata at its RFC 8414 address (also `/.well-known/openid-configuration/realms/{realm}`) |
 | Discovery | `GET` | `/.well-known/oauth-protected-resource`, `…/realms/{realm}` | RFC 9728 metadata: which issuer to use |
-| Discovery | `GET` | `/jwks` | Per-realm public signing keys (aliases: `/certs`, `/.well-known/jwks.json`) |
+| Discovery | `GET` | `/realms/{realm}/.well-known/jwks.json` | The realm's public signing keys: verify the realm's tokens with these |
+| Discovery | `GET` | `/jwks` | Keys of the server itself, not of a realm, also with `X-Realm-ID` (aliases: `/certs`, `/.well-known/jwks.json`) |
 | OAuth/OIDC | `GET`/`POST` | `/authorize` | Authorization request — `GET` is the browser redirect entry point, `POST` the form-post variant |
 | OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code). The answer states the real `expires_in` and the granted `scope`; a refresh can send a smaller `scope` |
 | OAuth/OIDC | `POST` | `/revoke` | RFC 7009 revocation |
@@ -318,9 +326,9 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
 | OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Ends the browser session and the sessions of every client signed in from it, and notifies their back-channel and front-channel URIs |
 | Admin | `GET`/`POST` | `/admin/users` | List / create users |
-| Admin | `POST` | `/admin/users/bulk` | Bulk user creation (max 10,000 users per request) |
+| Admin | `POST` | `/admin/users/bulk` | Create or disable many users in one request, see [below](#create-or-disable-many-users) |
 | Admin | `POST` | `/admin/users/import` | Import users from JSON (max 10,000 users per request) |
-| Admin | `GET` | `/admin/users/export` | Export users as JSON |
+| Admin | `GET` | `/admin/users/export` | Export users as one JSON object, or one user per line with `?format=ndjson` |
 | Admin | `GET`/`PATCH`/`DELETE` | `/admin/users/{id}` | Read / partially update / delete a user |
 | Admin | `GET`/`POST` | `/admin/users/{id}/roles` | List / assign roles to a user |
 | Admin | `GET` | `/admin/users/{id}/consents` | List a user's active OAuth consents |
@@ -364,11 +372,109 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 
 All `/admin/*` routes require a bearer token whose `permissions` claim contains `hearth.admin` for the target realm (typically via the seed `realm.admin` role). SCIM routes use a realm-scoped bearer token. The path names the realm, so an IdP needs only the base URL `/realms/{realm_name}/scim/v2` and the token. The same SCIM routes are also served under `/scim/v2`, where the `X-Realm-ID` header selects the realm (see the [SCIM Provisioning guide](scim-provisioning.md)).
 
-Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
+Without a realm in the path, the OAuth endpoints need the header `X-Realm-ID` with the realm's UUID, and answer `400` when it is missing. Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
-The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
+The six `/webauthn/*` routes answer under the realm's address too, for example `/realms/{realm_name}/webauthn/register/begin`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
 
 `POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+
+---
+
+## Get an admin token for a realm
+
+The admin API works on one realm per request, and it accepts only a token of that realm: a user of the
+realm who holds `hearth.admin` signs in and gets it. The token of the console page **API Tokens** and of
+`hearth admin token` belongs to the system realm, and answers `401` for any other. A
+`client_credentials` token carries no permissions, so it is refused too.
+
+Do steps 1 and 2 once per realm. The examples use the realm `acme`.
+
+**1. Declare an app for the sign-in** in `hearth.yaml`, then run
+`hearth config reload -c /etc/hearth/hearth.yaml` on the host, or restart the server. The device flow needs only `curl` and a browser, which may run on another computer:
+
+```yaml
+realms:
+  acme:
+    applications:
+      admin-cli:
+        name: Admin CLI
+        trust_level: first_party   # a third-party app gets no permissions
+        grant_types: ["urn:ietf:params:oauth:grant-type:device_code"]
+```
+
+**2. Give a user of the realm the role `realm.admin`.** Sign in to the console at `/ui/admin/login`. Under
+**Realms → acme → Users**, create the user or open one, and assign the role `realm.admin` with the scope
+**Realm-wide**. Under **Realms → acme → Applications**, copy the client ID of Admin CLI.
+
+**3. Get the token.** Start the flow:
+
+```bash
+HEARTH=https://auth.example.com
+CLIENT_ID="<client ID of Admin CLI>"
+
+DEVICE=$(curl -fsS "$HEARTH/realms/acme/device_authorization" -d client_id="$CLIENT_ID" -d scope=openid)
+echo "$DEVICE" | jq -r '"Open \(.verification_uri) and enter \(.user_code)"'
+```
+
+Open the address, sign in as the user of step 2, enter the code and approve. Then fetch the token:
+
+```bash
+ADMIN_TOKEN=$(curl -fsS "$HEARTH/realms/acme/token" \
+  -d grant_type=urn:ietf:params:oauth:grant-type:device_code \
+  -d device_code="$(echo "$DEVICE" | jq -r .device_code)" \
+  -d client_id="$CLIENT_ID" | jq -r .access_token)
+
+# The realm's UUID, for X-Realm-ID, is the claim `tid` of the token
+REALM_ID=$(echo "$ADMIN_TOKEN" | jq -rR 'split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson.tid')
+
+curl -fsS "$HEARTH/admin/users" -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID"
+```
+
+The code is valid for 10 minutes, and the token for 15 (`token.access_token_ttl`). Repeat step 3 for a new
+token. For a script that runs longer, add `refresh_token` to `grant_types`: the answer then also holds a
+`refresh_token`. An administrator who loses the role is refused from the next call on.
+
+On a `serve --dev` server of a `dev-endpoints` build, `POST /admin/bootstrap` answers with such a token for
+the realm `dev-realm`.
+
+---
+
+## Create or disable many users
+
+`POST /admin/users/bulk` needs `hearth.users.admin`. The request body can be up to 1 MiB; a larger one answers `413`.
+`operation` says what it does:
+
+```bash
+curl -s -X POST http://127.0.0.1:8420/admin/users/bulk \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"operation":"create","users":[
+        {"email":"ada@example.com","display_name":"Ada"},
+        {"email":"bob@example.com","display_name":"Bob","first_name":"Bob","last_name":"Ray","attributes":{"team":"ops"}}]}'
+
+curl -s -X POST http://127.0.0.1:8420/admin/users/bulk \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"operation":"disable","user_ids":["<user-uuid>","<user-uuid>"]}'
+```
+
+An entry of `users` takes `email`, `display_name`, `first_name`, `last_name` and `attributes`. It takes no
+password: use `/admin/users/import` for users with a password hash.
+
+The answer is `200` also when single entries failed, so read `results`:
+
+```json
+{
+  "results": [
+    {"success": true, "user": {"id": "e7ee0a71-db5d-49d4-a56a-a8aa61e61d00", "email": "ada@example.com"}},
+    {"index": 1, "error": "a user with this email already exists"}
+  ]
+}
+```
+
+Fields with the value `0` or `false` are left out: an entry without `index` is the first one, and an entry
+without `success` failed. `user` is the whole user record and comes only with `create`. An unknown
+`operation`, or a `user_ids` entry that is not a UUID, answers `400` and changes nothing.
 
 ---
 
@@ -395,20 +501,23 @@ endpoint requires a Bearer token carrying
 `hearth.clients.admin` (or the umbrella `hearth.admin`). Unauthenticated calls receive
 `401 Unauthorized`.
 
-### Required header
+### Required headers
 
 ```http
 Authorization: Bearer <admin-token>
+X-Realm-ID: <realm-uuid>
 ```
 
 ### Example
 
 ```bash
-# Obtain an admin token first (dev: use the bootstrap token)
+# See "Get an admin token for a realm" above
 ADMIN_TOKEN="<your-admin-token>"
+REALM_ID="<realm-uuid>"
 
 curl -s -X POST http://127.0.0.1:8420/clients \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
   -H "Content-Type: application/json" \
   -d '{
     "client_name": "My App",
@@ -416,6 +525,14 @@ curl -s -X POST http://127.0.0.1:8420/clients \
     "grant_types": ["authorization_code"]
   }'
 ```
+
+Without `X-Realm-ID` the answer is `400`; `POST /realms/<realm-name>/clients` does the same without the header.
+For the token, see [Get an admin token for a realm](#get-an-admin-token-for-a-realm). A browser app also needs
+its origins in [`cors_origins`](browser-spa-tokens.md#allow-the-origin-of-your-app).
+
+The client JSON of the admin API does not show every setting. You can set `trust_level`, `cors_origins`,
+`mfa_required`, `token_exchange_clients` and the logout addresses, but no answer shows them: keep your own
+record, or declare the application in `hearth.yaml`.
 
 A token without `hearth.clients.admin` receives `403 Forbidden`. Creating, changing or deleting a
 first-party app (`trust_level`) needs `hearth.admin`; `hearth.clients.admin` alone receives `403`.
@@ -468,7 +585,7 @@ Regenerate secret**. A public client answers `400`, an unknown one `404`.
 `POST /admin/applications`, `POST /clients` and `PATCH /admin/applications/{id}` accept the
 RFC 9449 §5.2 client metadata `dpop_bound_access_tokens` (boolean, default `false`); so do
 `POST /register` and `POST /realms/<realm-name>/register`, which echo it in the registration
-response when it is `true`. The client JSON returned by the admin routes always carries it.
+response when it is `true`. The client JSON returned by the admin routes carries it only when it is `true`.
 When `true`, every token request from that client — `authorization_code`, `refresh_token`,
 `client_credentials`, `jwt-bearer`, `device_code` and token exchange — must carry a `DPoP` proof
 header, or it is refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof key
@@ -605,24 +722,27 @@ Hearth accepts credentials in two forms (RFC 6749 §2.3.1). HTTP Basic Auth is p
 ### `grant_type=authorization_code` — code exchange
 
 Confidential clients must authenticate when redeeming an authorization code. The server
-returns `401 invalid_client` if the secret is missing or wrong.
+returns `401 invalid_client` if the secret is missing or wrong. The secret does not replace PKCE: with the
+default `require_pkce: true`, an exchange without the `code_verifier` answers `400 invalid_grant`.
 
 ```bash
 # HTTP Basic Auth (preferred)
-curl -s -X POST http://127.0.0.1:8420/token \
+curl -s -X POST http://127.0.0.1:8420/realms/<realm-name>/token \
   -u "<client-id>:<client-secret>" \
   -d "grant_type=authorization_code" \
   -d "code=<auth-code>" \
+  -d "code_verifier=<pkce-verifier>" \
   -d "redirect_uri=https://myapp.example.com/callback"
 ```
 
 ```bash
 # Body parameters (alternative)
-curl -s -X POST http://127.0.0.1:8420/token \
+curl -s -X POST http://127.0.0.1:8420/realms/<realm-name>/token \
   -d "grant_type=authorization_code" \
   -d "client_id=<client-id>" \
   -d "client_secret=<client-secret>" \
   -d "code=<auth-code>" \
+  -d "code_verifier=<pkce-verifier>" \
   -d "redirect_uri=https://myapp.example.com/callback"
 ```
 
@@ -637,7 +757,7 @@ bound to the client that originally received it. A refresh token issued to clien
 cannot be redeemed by client B or by an unauthenticated request.
 
 ```bash
-curl -s -X POST http://127.0.0.1:8420/token \
+curl -s -X POST http://127.0.0.1:8420/realms/<realm-name>/token \
   -u "<client-id>:<client-secret>" \
   -d "grant_type=refresh_token" \
   -d "refresh_token=<refresh-token>"
@@ -707,13 +827,15 @@ A service or an agent exchanges a user's access token (`subject_token`) for a de
 
 ### Realm-scoped token endpoint
 
-The realm-scoped endpoint (`POST /realms/<realm-name>/token`) enforces the same rules:
+The examples above use the realm-scoped endpoint, `POST /realms/<realm-name>/token`. `POST /token` enforces the same rules and needs the header `X-Realm-ID`:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8420/realms/myrealm/token \
+curl -s -X POST http://127.0.0.1:8420/token \
+  -H "X-Realm-ID: <realm-uuid>" \
   -u "<client-id>:<client-secret>" \
   -d "grant_type=authorization_code" \
   -d "code=<auth-code>" \
+  -d "code_verifier=<pkce-verifier>" \
   -d "redirect_uri=https://myapp.example.com/callback"
 ```
 

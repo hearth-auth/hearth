@@ -290,6 +290,10 @@ export async function GET(request: NextRequest) {
 }
 ```
 
+Every cookie here has to be `sameSite: "lax"`, also the one with the access token. The callback is the end of a
+chain of redirects that started on Hearth's site. When your app is on another site, the browser does not send a
+`strict` cookie on the redirect to `/dashboard`: the first page after the login looks signed out.
+
 Refresh with `loginClient.refreshTokens(refreshToken)`. Hearth rotates refresh tokens, so
 store the new one when it is present.
 

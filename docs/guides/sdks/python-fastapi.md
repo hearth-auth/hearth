@@ -11,7 +11,7 @@ description: >
 This guide is for **FastAPI developers** who want to protect routes with Hearth tokens. The `hearth-sdk` package ships a dedicated FastAPI adapter — `hearth.fastapi` — that integrates with FastAPI's `Depends()` injection system and types verified claims so they propagate into OpenAPI schema generation automatically.
 
 :::note[Dedicated adapter vs generic ASGI middleware]
-This page covers the `hearth.fastapi` adapter, which uses `Depends()` injection and returns a typed `VerifiedClaims` object per route handler. For **Starlette** (without FastAPI's DI layer) or any other ASGI app, use the generic [`RequirePermissionMiddleware`](./python.md#asgi--starlette) from `hearth.middleware` instead.
+This page covers the `hearth.fastapi` adapter, which uses `Depends()` injection and returns a typed `VerifiedClaims` object per route handler. For **Starlette** (without FastAPI's DI layer) or any other ASGI app, use the generic [`RequirePermissionMiddleware`](./python.mdx#middleware) from `hearth.middleware` instead.
 :::
 
 ## Install
@@ -77,14 +77,16 @@ from hearth.fastapi import require_permission
 ReadDocs  = require_permission("docs.read",  dep=auth)
 WriteDocs = require_permission("docs.write", dep=auth)
 
-@app.get("/docs")
+@app.get("/documents")
 def list_docs(claims: ReadDocs):
     return {"docs": []}
 
-@app.post("/docs")
+@app.post("/documents")
 def create_doc(claims: WriteDocs):
     return {"created": True, "author": claims.sub}
 ```
+
+Do not put your own route on `GET /docs`: FastAPI serves its API page there, without a token, and your handler never runs.
 
 `ReadDocs` is an `Annotated[VerifiedClaims, Depends(...)]` type alias — FastAPI injects the verified claims **and** enforces the permission in one annotation. Routes with an insufficient permission receive `HTTP 403 Forbidden`.
 
@@ -107,7 +109,7 @@ Every protected route receives a `VerifiedClaims` object with all JWT claims pre
 Helper methods for inline checks:
 
 ```python
-@app.get("/docs")
+@app.get("/documents")
 def list_docs(claims: VerifiedClaims = Depends(auth)):
     if not claims.has_permission("docs.read"):
         raise HTTPException(status_code=403)
@@ -196,7 +198,7 @@ app = FastAPI()
 def profile(claims: VerifiedClaims = Depends(auth)):
     return {"sub": claims.sub, "roles": claims.roles}
 
-@app.post("/docs")
+@app.post("/documents")
 def create_doc(claims: WriteDocs):
     return {"created": True, "author": claims.sub}
 ```
@@ -209,7 +211,7 @@ HEARTH_BASE_URL=http://127.0.0.1:8420 HEARTH_REALM_ID=<realm-name> uvicorn main:
 
 ## Next steps
 
-- [Python SDK quickstart](./python.md) — `HearthClient`, PKCE login, and the generic WSGI/ASGI middleware for Flask and Starlette
+- [Python SDK quickstart](./python.mdx) — `HearthClient`, PKCE login, and the generic WSGI/ASGI middleware for Flask and Starlette
 - [Django adapter](./python-django.md) — class-based `MIDDLEWARE` integration and `@require_permission` decorator for Django
 - [RBAC guide](/docs/rbac) — roles, groups, permissions, and JWT claim structure
-- [Permission delivery modes](./python.md#permission-delivery-modes) — full comparison of embedded, introspection, and decision modes
+- [Permission delivery modes](./python.mdx#permission-delivery-modes) — full comparison of embedded, introspection, and decision modes
