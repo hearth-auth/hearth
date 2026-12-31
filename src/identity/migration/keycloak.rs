@@ -10,7 +10,7 @@ use crate::identity::migration::credentials::{
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, total, Entries};
 use crate::identity::migration::restrictions::{
-    client_settings_note, exact_redirect_uris, no_consent_note, pkce_note, realm_mfa_note,
+    client_settings_note, consent_page_note, exact_redirect_uris, pkce_note, realm_mfa_note,
     redirect_uri_notes, service_note, third_party_note, KeptRestrictions,
 };
 use crate::identity::migration::target::{
@@ -263,7 +263,7 @@ impl KeycloakImporter {
         report: &mut MigrationReport,
     ) {
         let mut third_party = Vec::new();
-        let mut without_consent = Vec::new();
+        let mut new_consent_page = Vec::new();
         let mut clients = Vec::new();
         for (idx, kc) in export.clients.iter().enumerate() {
             if BUILT_IN_CLIENTS.contains(&kc.client_id.as_str()) {
@@ -293,7 +293,7 @@ impl KeycloakImporter {
                         client_id: client.client_id().clone(),
                     });
                     if kc.consent_required == Some(false) {
-                        without_consent.push(client_name.clone());
+                        new_consent_page.push(client_name.clone());
                     }
                     third_party.push(client_name);
                     clients.push(client);
@@ -308,7 +308,7 @@ impl KeycloakImporter {
         }
 
         report.warnings.extend(third_party_note(&third_party));
-        report.warnings.extend(no_consent_note(&without_consent));
+        report.warnings.extend(consent_page_note(&new_consent_page));
         report.warnings.extend(service_note(&clients));
 
         report.warnings.extend(pkce_note(&report.applications));
@@ -580,7 +580,6 @@ impl KeycloakImporter {
             grant_types,
             slug: None,
             trust_level: crate::identity::ClientTrustLevel::ThirdParty,
-            require_consent: kc.consent_required,
             declared_scopes: Vec::new(),
             consent_spans_orgs: false,
             id_token_signed_response_alg: None,

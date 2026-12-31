@@ -16,6 +16,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
 - **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
+- **Breaking:** a third-party application always asks the user for consent, also when it was imported from Keycloak with `"consentRequired": false`. This includes applications that an earlier release imported: their users see the consent page at the next sign-in, and until then a refresh is refused with `invalid_grant` (`consent_required`) and the application can use no tool in their name. For your own applications set `trust_level` to `first_party`. The import report names the applications that had no consent page in Keycloak.
 
 ### Fixed
 
