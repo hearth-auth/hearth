@@ -813,6 +813,13 @@ also counts, with no field. The token of an app or a device is as old as the
 sign-in that approved it, not as old as the token. A method that the realm no
 longer offers still counts as held: its owner confirms with it.
 
+**The first second factor needs a mailed code too.** When the account holds no
+TOTP and no passkey, the person signed in with only a password, and the server
+delivers mail, the answer is `403 step_up_required` also with the right
+`password`. The person opens `/ui/account/mailed-code` on the Hearth host and
+enters the code sent to the address of the account, in the browser session that
+approved your application. Then repeat the call with the same token.
+
 The `assertion` object carries the result of a `navigator.credentials.get()`
 ceremony started at `POST /webauthn/auth/begin`. All fields are base64url, no
 padding:

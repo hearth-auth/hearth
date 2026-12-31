@@ -212,6 +212,13 @@ impl SecondFactors {
     }
 
     #[must_use]
+    pub fn mailed_code_before_set_up(self, sign_in: SignInMethod, proof: MfaProof) -> bool {
+        let only_a_password = proof == MfaProof::None
+            && matches!(sign_in, SignInMethod::Password | SignInMethod::Unknown);
+        only_a_password && !self.totp_enrolled && !self.passkey_enrolled
+    }
+
+    #[must_use]
     pub fn next_step_for_app(
         self,
         sign_in: SignInMethod,

@@ -333,6 +333,14 @@ cluster share this count.
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
+### First sign-in of an account that you made
+
+An account that you make or import with a password belongs to its owner only when nobody else can use that password first. Hearth asks for a code sent to the address of the account before somebody who proved only a password sets up the first TOTP or passkey. This needs a mail transport that delivers.
+
+With `email.transport: log` there is no such code: whoever signs in first with the password sets up the second factor, and the account is theirs. On such a server, give every account its own random password, tell only the owner, and let the owner sign in at once. With mail, send a [password email](./admin-api.md#send-a-password-email) instead of choosing a password.
+
+The code protects the set-up, not the session. In a realm with `mfa_required: false`, the password alone still signs in.
+
 ### Admin API rate limit
 
 | Config key | Default | Effect |

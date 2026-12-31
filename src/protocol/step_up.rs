@@ -1,9 +1,15 @@
+use std::sync::Arc;
+
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde::Deserialize;
 
-use crate::core::FormSecret;
-use crate::identity::{CleartextPassword, StepUpAssertion, StepUpError, StepUpProof};
+use crate::core::{FormSecret, RealmId, UserId};
+use crate::identity::federation::is_placeholder_address;
+use crate::identity::{
+    CleartextPassword, EmailService, IdentityError, IdentityFacade, MfaProof, SignInMethod,
+    SignedIn, StepUpAssertion, StepUpError, StepUpProof,
+};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,6 +31,43 @@ pub struct StepUpAssertionBody {
     pub signature: String,
     #[serde(default)]
     pub user_handle: Option<String>,
+}
+
+pub(crate) async fn needs_mailed_code(
+    identity: &IdentityFacade,
+    email: Option<&Arc<EmailService>>,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    sign_in: SignInMethod,
+    proof: MfaProof,
+) -> Result<bool, IdentityError> {
+    if !email.is_some_and(|service| service.delivers()) {
+        return Ok(false);
+    }
+    let factors = identity.second_factors(realm_id, user_id).await?;
+    if !factors.mailed_code_before_set_up(sign_in, proof) {
+        return Ok(false);
+    }
+    let user = identity.get_user(realm_id, user_id)?;
+    Ok(user.is_some_and(|user| !is_placeholder_address(user.email())))
+}
+
+pub(crate) async fn require_mailed_code(
+    identity: &IdentityFacade,
+    email: Option<&Arc<EmailService>>,
+    realm_id: &RealmId,
+    user_id: &UserId,
+    signed_in: SignedIn,
+) -> Result<(), StepUpError> {
+    let SignedIn { sign_in, proof, .. } = signed_in;
+    match needs_mailed_code(identity, email, realm_id, user_id, sign_in, proof).await {
+        Ok(false) => Ok(()),
+        Ok(true) => Err(StepUpError::MailedCodeRequired),
+        Err(e) => {
+            tracing::warn!(error = %e, "step-up: factor lookup failed");
+            Err(StepUpError::Required)
+        }
+    }
 }
 
 fn decode(value: &str) -> Vec<u8> {

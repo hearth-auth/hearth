@@ -69,7 +69,14 @@ async fn email_otp_does_not_verify_for_a_different_address() {
 
     let nonce = harness
         .identity()
-        .issue_email_otp(realm.id(), "mallory@example.com", HMAC_KEY, &svc, None, now)
+        .issue_email_otp(
+            realm.id(),
+            "mallory@example.com",
+            HMAC_KEY,
+            &svc,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue_email_otp");
     let code = sender.last_otp_code().expect("code");
 
@@ -107,7 +114,14 @@ async fn email_otp_issue_verify_round_trip() {
 
     let nonce = harness
         .identity()
-        .issue_email_otp(realm.id(), "alice@example.com", HMAC_KEY, &svc, None, now)
+        .issue_email_otp(
+            realm.id(),
+            "alice@example.com",
+            HMAC_KEY,
+            &svc,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue_email_otp should succeed");
 
     assert!(!nonce.is_empty(), "nonce must be non-empty");
@@ -151,7 +165,14 @@ async fn email_otp_wrong_code_returns_invalid() {
 
     let nonce = harness
         .identity()
-        .issue_email_otp(realm.id(), "bob@example.com", HMAC_KEY, &svc, None, now)
+        .issue_email_otp(
+            realm.id(),
+            "bob@example.com",
+            HMAC_KEY,
+            &svc,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue_email_otp");
 
     let code = sender.last_otp_code().expect("code");
@@ -190,7 +211,7 @@ async fn email_otp_expired_returns_invalid() {
             "carol@example.com",
             HMAC_KEY,
             &svc,
-            None,
+            hearth::identity::MailedCodeUse::SecondFactor,
             issue_ts,
         )
         .expect("issue_email_otp");
@@ -234,7 +255,14 @@ async fn email_otp_replay_fails() {
 
     let nonce = harness
         .identity()
-        .issue_email_otp(realm.id(), "dave@example.com", HMAC_KEY, &svc, None, now)
+        .issue_email_otp(
+            realm.id(),
+            "dave@example.com",
+            HMAC_KEY,
+            &svc,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue_email_otp");
 
     let code = sender.last_otp_code().expect("code");
@@ -272,7 +300,14 @@ async fn email_otp_attempt_exhaustion_returns_invalid() {
 
     let nonce = harness
         .identity()
-        .issue_email_otp(realm.id(), "eve@example.com", HMAC_KEY, &svc, None, now)
+        .issue_email_otp(
+            realm.id(),
+            "eve@example.com",
+            HMAC_KEY,
+            &svc,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue_email_otp");
 
     let code = sender.last_otp_code().expect("code");
@@ -329,7 +364,7 @@ async fn email_otp_realm_expiry_override() {
             "frank@example.com",
             HMAC_KEY,
             &svc,
-            None,
+            hearth::identity::MailedCodeUse::SecondFactor,
             issue_ts,
         )
         .expect("issue_email_otp");
@@ -352,6 +387,42 @@ async fn email_otp_realm_expiry_override() {
         matches!(err, hearth::identity::IdentityError::EmailOtpSpent),
         "expected EmailOtpSpent after realm-level expiry, got {err:?}"
     );
+}
+
+#[tokio::test]
+async fn a_realm_without_email_codes_still_confirms_an_address() {
+    use hearth::identity::{IdentityError, MailedCodeUse};
+
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let identity = harness.identity();
+    let request = CreateRealmRequest {
+        name: format!("passkeys-only-{}", uuid::Uuid::new_v4()),
+        config: Some(RealmConfig {
+            mfa_methods: Some(vec!["webauthn".to_string()]),
+            ..RealmConfig::default()
+        }),
+    };
+    let realm = identity.create_realm(&request).expect("create realm");
+    let sender = CapturingEmailSender::new();
+    let svc = make_email_service(sender.clone());
+    let to = "grace@example.com";
+    let issue = |purpose| identity.issue_email_otp(realm.id(), to, HMAC_KEY, &svc, purpose, 1_000);
+
+    let refused = issue(MailedCodeUse::SecondFactor).expect_err("not a second factor here");
+    let only_named = matches!(
+        refused,
+        IdentityError::MfaMethodNotAllowed {
+            method: "email_otp"
+        }
+    );
+    assert!(only_named, "{refused:?}");
+    assert_eq!(sender.last_otp_code(), None);
+
+    let nonce = issue(MailedCodeUse::Address).expect("the address can be confirmed");
+    let code = sender.last_otp_code().expect("code");
+    identity
+        .verify_email_otp(realm.id(), &nonce, to, &code, HMAC_KEY, 1_001)
+        .expect("the code confirms the address");
 }
 
 #[test]
@@ -413,7 +484,14 @@ async fn user_email_otp_enabled_starts_false_and_set_on_enrollment() {
     let now = now_unix_ts();
     let nonce = harness
         .identity()
-        .issue_email_otp(realm.id(), user.email(), HMAC_KEY, &svc, None, now)
+        .issue_email_otp(
+            realm.id(),
+            user.email(),
+            HMAC_KEY,
+            &svc,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue_email_otp");
 
     let code = sender
@@ -465,7 +543,14 @@ async fn the_code_mail_names_the_configured_lifetime() {
         let svc = make_email_service(sender.clone());
         harness
             .identity()
-            .issue_email_otp(realm.id(), "t@example.com", HMAC_KEY, &svc, None, 1_000)
+            .issue_email_otp(
+                realm.id(),
+                "t@example.com",
+                HMAC_KEY,
+                &svc,
+                hearth::identity::MailedCodeUse::SecondFactor,
+                1_000,
+            )
             .expect("issue");
         let sent = sender.messages.lock().unwrap();
         let mail = sent.last().expect("one mail");

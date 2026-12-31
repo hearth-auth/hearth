@@ -165,7 +165,9 @@
   <div id="passkey-manager" class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <div class="flex items-center justify-between mb-4">
       <h2 class="text-base font-semibold text-ht-content-primary">Passkeys</h2>
-      {% if offers.passkey %}
+      {% if offers.passkey && mailed_code_first %}
+      <a href="/ui/account/mailed-code" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Confirm your email address to add a passkey</a>
+      {% else if offers.passkey %}
       <button id="passkey-register-btn" type="button"
               class="inline-flex items-center gap-1.5 rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider disabled:opacity-50">
         <svg id="passkey-register-spinner" class="h-4 w-4 animate-spin" viewBox="0 0 24 24" fill="none" aria-hidden="true" hidden><circle class="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" stroke-width="4"/><path class="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/></svg>

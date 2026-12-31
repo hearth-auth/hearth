@@ -172,7 +172,7 @@ impl EmbeddedIdentityEngine {
             .unwrap_or_else(|| session.browser().clone()))
     }
 
-    fn current_sign_in(
+    pub(super) fn current_sign_in(
         &self,
         realm_id: &RealmId,
         in_the_cookie: &SessionId,

@@ -119,6 +119,23 @@ impl Browser {
         self.send(uri, req, Body::from(body)).await
     }
 
+    pub async fn confirm_mailed_code(
+        &mut self,
+        page: &str,
+        last_mail: impl FnOnce() -> String,
+    ) -> Response {
+        let (send, verify) = (format!("{page}/send"), format!("{page}/verify"));
+        let asked = body_text(self.get(page).await).await;
+        let form = self.post_form(&send, &hidden_fields(&asked, &send)).await;
+        let mut fields = hidden_fields(&body_text(form).await, &verify);
+        let mail = last_mail();
+        let code = mail
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .find(|word| word.len() == 6 && word.bytes().all(|b| b.is_ascii_digit()));
+        fields.push(("code".to_string(), code.expect("a mailed code").to_string()));
+        self.post_form(&verify, &fields).await
+    }
+
     async fn send(
         &mut self,
         uri: &str,

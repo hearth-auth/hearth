@@ -62,7 +62,7 @@ fn mailer(outbox: &Outbox) -> Arc<EmailService> {
 struct Rig {
     browser: Browser,
     outbox: Outbox,
-    _harness: TestHarness,
+    harness: TestHarness,
     _dir: tempfile::TempDir,
 }
 
@@ -127,7 +127,7 @@ async fn rig(config: RealmConfig, email_otp: bool) -> Rig {
     Rig {
         browser: Browser::new(web::router(state)),
         outbox,
-        _harness: harness,
+        harness,
         _dir: dir,
     }
 }
@@ -192,14 +192,20 @@ async fn the_right_email_code_signs_in_on_the_page_after_a_wrong_one() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_right_code_finishes_a_required_totp_set_up_after_a_wrong_one() {
     const PAGE: &str = "/ui/mfa-enroll-required";
+    const LINK: &str = "/ui/realms/forms/magic-link";
     const ACTIVATE: &str = "/ui/mfa-enroll-required/activate";
     let config = RealmConfig {
         mfa_required: Some(true).into(),
         ..RealmConfig::default()
     };
     let mut rig = rig(config, false).await;
-    let page = open(&mut rig.browser, LOGIN).await;
-    let (_, next) = submit(&mut rig.browser, &page, LOGIN, &GOOD).await;
+    let identity = rig.harness.identity();
+    let realm = identity.get_realm_by_name("forms").expect("lookup");
+    let link = identity.request_magic_link(realm.expect("realm").id(), EMAIL);
+    let link = format!("{LINK}?token={}", link.expect("link").token());
+    rig.browser.get(&link).await;
+    let page = open(&mut rig.browser, LINK).await;
+    let (_, next) = submit(&mut rig.browser, &page, LINK, &[]).await;
     assert_eq!(next, PAGE);
     let page = open(&mut rig.browser, PAGE).await;
     let secret = page

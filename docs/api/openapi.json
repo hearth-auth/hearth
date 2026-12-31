@@ -5745,7 +5745,7 @@
     "/webauthn/register/begin": {
       "post": {
         "summary": "Begin WebAuthn credential registration",
-        "description": "First-party tokens only: a token issued to a third-party client is refused with 403 `forbidden`. Requires a step-up proof. An access token alone is one factor, so enrolling with it would turn a stolen token into a permanent credential. An account that holds TOTP or a passkey supplies `totp_code`, or an `assertion` that verified the user; an account that holds only a password supplies `password`. An account that holds none of them, or whose user proved a second factor at sign-in, needs no field within 5 minutes of the sign-in.\n\nAlso served under `/realms/{realm_name}/webauthn/register/begin`, where the path names the realm and no `X-Realm-ID` header is needed.\n",
+        "description": "First-party tokens only: a token issued to a third-party client is refused with 403 `forbidden`. Requires a step-up proof. An access token alone is one factor, so enrolling with it would turn a stolen token into a permanent credential. An account that holds TOTP or a passkey supplies `totp_code`, or an `assertion` that verified the user; an account that holds only a password supplies `password`. An account that holds none of them, or whose user proved a second factor at sign-in, needs no field within 5 minutes of the sign-in. Before the first TOTP or passkey of an account, a person who signed in with only a password also confirms a mailed code at `/ui/account/mailed-code`, when the server delivers mail; until then the answer is `step_up_required`.\n\nAlso served under `/realms/{realm_name}/webauthn/register/begin`, where the path names the realm and no `X-Realm-ID` header is needed.\n",
         "operationId": "webauthnRegisterBegin",
         "tags": [
           "Auth"
@@ -5814,7 +5814,7 @@
             "description": "PublicKeyCredentialCreationOptions JSON. Carries `extensions` (`prf: {}`, `largeBlob: {support: \"required\"}`) when the realm's attestation policy sets `require_prf` / `require_large_blob`.\n"
           },
           "403": {
-            "description": "`forbidden` \u2014 the token was issued to a third-party client; or `step_up_required` \u2014 no step-up proof was supplied, or it did not verify.\n"
+            "description": "`forbidden` \u2014 the token was issued to a third-party client; or `step_up_required` \u2014 no step-up proof was supplied, it did not verify, or the mailed code is missing (see above).\n"
           },
           "429": {
             "description": "`too_many_attempts` (`error_code` `HEARTH_RATE_LIMITED`) \u2014 the account is locked out: too many wrong passwords (the login lockout) or TOTP codes (the TOTP guess budget). No proof is checked until the lockout ends; retry after the `Retry-After` hint (seconds).\n",

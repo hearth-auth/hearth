@@ -132,6 +132,14 @@ These pages are served by the Hearth browser UI. They require the `hearth_ra_ses
 
 An enrolment or verification action the user has **already satisfied** when its page is reached — TOTP or a passkey for `ENROLL_MFA`, email OTP for `ENROLL_EMAIL_OTP`, a verified address for `VERIFY_EMAIL`, no missing value for `COMPLETE_PROFILE` — is recorded as completed (`RequiredActionAutoCleared` audit event), removed from the account, and the login continues. An enrolment that the realm's `mfa_methods` does not allow is cleared the same way (reason `method_not_offered`), unless the login requires MFA and the realm offers neither TOTP nor passkeys; then the page answers `409`. A user who holds a TOTP or passkey that the realm no longer offers, and who has not used it in this sign-in, is asked for it once before `ENROLL_MFA` shows the set-up.
 
+A user who signed in with a password and holds no TOTP and no passkey first enters a code that Hearth mails to the address of the account, at `/required-action/enroll-mfa/mailed-code`. So a first password that somebody else knows or guesses is not enough to set up the second factor of the account. Hearth does not ask when:
+
+- the user signed in with a mailed link, a provider, or a password and a mailed code;
+- the user opened the link of `VERIFY_EMAIL` in the browser that is signing in;
+- the server delivers no mail (`email.transport: log`), or the provider gave no address for the account.
+
+When `ENROLL_EMAIL_OTP` is also pending, it comes first, and its code is enough for both. The account page asks for the same code once in a session, also when the user opened the link of `VERIFY_EMAIL` on the way to an application and had no enrolment to do there.
+
 When the enrolment is part of an authorization request, the new factor counts for that request: the ID token's `amr` names it, and the browser gets a new session that records it.
 
 ### The page for missing details

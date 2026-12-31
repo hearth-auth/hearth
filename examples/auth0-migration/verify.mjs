@@ -76,7 +76,11 @@ function sessionCookiePresent(res) {
 
 async function leadsToSecondFactor(res) {
   const body = await res.clone().text();
-  return res.ok && !sessionCookiePresent(res) && body.includes('/ui/mfa-enroll-required');
+  return (
+    res.ok &&
+    !sessionCookiePresent(res) &&
+    /\/ui\/mfa-enroll-required|\/required-action\/enroll-mfa/.test(body)
+  );
 }
 
 /// Submits the realm-scoped login form with redirects disabled so the 303 and

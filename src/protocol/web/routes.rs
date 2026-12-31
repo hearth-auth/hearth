@@ -366,6 +366,18 @@ fn account_security_routes(routes: WebRouter) -> WebRouter {
             axum::routing::get(account::email_page).post(account::email_submit),
         )
         .route(
+            "/account/mailed-code",
+            axum::routing::get(account::mailed_code_page),
+        )
+        .route(
+            "/account/mailed-code/send",
+            axum::routing::post(account::mailed_code_send),
+        )
+        .route(
+            "/account/mailed-code/verify",
+            axum::routing::post(account::mailed_code_verify),
+        )
+        .route(
             "/account/password",
             axum::routing::post(account::account_change_password),
         )
@@ -1113,6 +1125,18 @@ fn required_action_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRoute
             axum::routing::get(required_action::enroll_mfa_page)
                 .post(required_action::enroll_mfa_submit)
                 .route_layer(cont.clone()),
+        )
+        .route(
+            "/required-action/enroll-mfa/mailed-code",
+            axum::routing::get(required_action::mailed_code_page),
+        )
+        .route(
+            "/required-action/enroll-mfa/mailed-code/send",
+            axum::routing::post(required_action::mailed_code_send),
+        )
+        .route(
+            "/required-action/enroll-mfa/mailed-code/verify",
+            axum::routing::post(required_action::mailed_code_verify).route_layer(cont.clone()),
         )
         .route(
             "/required-action/enroll-mfa/old-code",

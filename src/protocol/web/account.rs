@@ -29,6 +29,7 @@ use super::templates::{render, Flash};
 use super::WebState;
 
 mod email;
+mod mailed_code;
 mod sessions;
 pub(super) mod step_up;
 pub(super) use step_up::sign_in_url;
@@ -39,6 +40,8 @@ pub use email::{
     admin_change_link, admin_change_link_submit, change_link, change_link_submit, email_page,
     email_submit, ChangeEmailForm,
 };
+pub(super) use mailed_code::before_passkey;
+pub use mailed_code::{mailed_code_page, mailed_code_send, mailed_code_verify, NextPage, SendForm};
 pub use sessions::{revoke_other_sessions, revoke_session, sessions_index, RevokeSessionForm};
 
 #[derive(Template)]
@@ -48,6 +51,7 @@ struct AccountIndexTemplate {
     set_password_url: Option<String>,
     mfa_enabled: bool,
     offers: OfferedMethods,
+    mailed_code_first: bool,
     has_allowed_passkey: bool,
     passkey_credentials: Vec<PasskeyRow>,
     chrome: bool,
@@ -93,6 +97,7 @@ async fn account_page(
         set_password_url: set_password_url(state, session).await,
         mfa_enabled: factors.holds_totp(),
         offers: factors.offered,
+        mailed_code_first: mailed_code::owed(state, session).await.is_err(),
         has_allowed_passkey: factors.passkey(),
         passkey_credentials: load_passkey_rows(state, session).await,
         chrome: true,
@@ -410,6 +415,10 @@ pub async fn totp_enroll_form(State(state): State<Arc<WebState>>, session: UiSes
         return render(&tmpl);
     }
 
+    if let Some(first) = mailed_code::before_totp(&state, &session).await {
+        return first;
+    }
+
     let realm_id = session.realm_id.clone();
     let user_id = session.user_id.clone();
     let identity = state.identity.clone();
@@ -502,6 +511,9 @@ pub async fn totp_activate(
         return resp;
     }
 
+    if mailed_code::owed(&state, &session).await.is_err() {
+        return Redirect::to(TOTP_PAGE).into_response();
+    }
     match state
         .identity
         .load_pending_totp_secret(
@@ -1114,6 +1126,9 @@ pub async fn passkey_register_begin(
         Ok(generation) => generation,
         Err(resp) => return resp,
     };
+    if let Err(e) = mailed_code::owed(&state, &session).await {
+        return step_up_error_response(&e);
+    }
     if super::passkey_prompt::takes_ticket(&state, &session, &headers).await {
         let proof = Some("sign_in_ticket");
         audit_mfa_event(&state, &session, "passkey_register_start", proof);

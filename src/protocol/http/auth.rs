@@ -1033,14 +1033,20 @@ pub(crate) async fn extract_first_party_user_auth(
         .map(|(user_id, _)| user_id)
 }
 
+pub(crate) struct FirstPartySignIn {
+    pub(crate) user_id: UserId,
+    pub(crate) signed_in: crate::identity::SignedIn,
+    pub(crate) browser: crate::identity::SignedIn,
+    pub(crate) access_generation: uuid::Uuid,
+}
+
 pub(crate) async fn extract_first_party_user_sign_in(
     headers: &HeaderMap,
     state: &AppState,
     realm_id: &RealmId,
     htm: &str,
     htu: &str,
-) -> Result<(UserId, crate::identity::SignedIn, uuid::Uuid), (StatusCode, Json<serde_json::Value>)>
-{
+) -> Result<FirstPartySignIn, (StatusCode, Json<serde_json::Value>)> {
     let (user_id, claims) = first_party_claims(headers, state, realm_id, htm, htu).await?;
     let refused = |e: crate::identity::IdentityError| identity_error_to_response(&e);
     let access_generation = state
@@ -1058,7 +1064,20 @@ pub(crate) async fn extract_first_party_user_sign_in(
         crate::identity::SignedIn::never,
         crate::identity::SignedIn::from,
     );
-    Ok((user_id, signed_in, access_generation))
+    let behind = match &session {
+        Some(app) => state.identity.sign_in_behind(realm_id, app.id()).await,
+        None => Ok(None),
+    };
+    let browser = behind
+        .map_err(refused)?
+        .as_ref()
+        .map_or(signed_in, crate::identity::SignedIn::from);
+    Ok(FirstPartySignIn {
+        user_id,
+        signed_in,
+        browser,
+        access_generation,
+    })
 }
 
 async fn first_party_claims(
@@ -1361,80 +1380,7 @@ pub(crate) async fn resolve_realm_by_name(
 }
 
 #[cfg(test)]
-mod proto_json_tests {
-    use super::proto_to_rest_json;
-    use crate::protocol::proto::identity::v1 as pb;
-
-    #[test]
-    fn coerces_proto_int64_field_to_json_number() {
-        let resp = pb::ClientCredentialsResponse {
-            access_token: "tok".to_string(),
-            token_type: "Bearer".to_string(),
-            expires_in: 3600,
-            scope: Some("openid".to_string()),
-        };
-        let v = proto_to_rest_json(&resp);
-        let expires = v.get("expiresIn").or_else(|| v.get("expires_in"));
-        let expires = expires.expect("expires_in field present in serialized proto");
-        assert!(
-            expires.is_number(),
-            "int64 field must be coerced to a JSON number, got: {expires:?}"
-        );
-        assert_eq!(expires.as_i64(), Some(3600));
-    }
-
-    #[test]
-    fn preserves_large_int64_without_precision_loss() {
-        let big: i64 = 9_007_199_254_740_993;
-        let v = proto_to_rest_json(&serde_json::json!({ "users": [{ "exp": big.to_string() }] }));
-        assert_eq!(v["users"][0]["exp"].as_i64(), Some(big));
-    }
-
-    #[test]
-    fn a_string_of_digits_stays_a_string() {
-        let v = proto_to_rest_json(&serde_json::json!({
-            "display_name": "007",
-            "attributes": { "exp": "42" },
-        }));
-        assert_eq!(v["display_name"].as_str(), Some("007"));
-        assert_eq!(v["attributes"]["exp"].as_str(), Some("42"));
-    }
-
-    #[test]
-    fn every_int64_field_of_the_protos_is_listed() {
-        let protos = [
-            include_str!("../../../proto/hearth/identity/v1/identity.proto"),
-            include_str!("../../../proto/hearth/identity/v1/oauth.proto"),
-            include_str!("../../../proto/hearth/rbac/v1/rbac.proto"),
-            include_str!("../../../proto/hearth/events/v1/audit.proto"),
-        ];
-        let mut declared: Vec<&str> = protos
-            .iter()
-            .flat_map(|proto| proto.lines())
-            .filter_map(|line| {
-                let mut words = line
-                    .split_whitespace()
-                    .skip_while(|word| *word == "optional");
-                matches!(words.next(), Some("int64" | "uint64")).then(|| words.next())?
-            })
-            .collect();
-        declared.sort_unstable();
-        declared.dedup();
-        assert_eq!(declared, super::PROTO_INT64_FIELDS);
-    }
-
-    #[test]
-    fn leaves_non_integer_strings_untouched() {
-        let v = proto_to_rest_json(&serde_json::json!({
-            "token": "abc123def",
-            "flag": true,
-            "empty": "",
-        }));
-        assert_eq!(v["token"].as_str(), Some("abc123def"));
-        assert_eq!(v["flag"].as_bool(), Some(true));
-        assert_eq!(v["empty"].as_str(), Some(""));
-    }
-}
+mod proto_json_tests;
 
 #[cfg(test)]
 mod rate_limit_attribution_tests {

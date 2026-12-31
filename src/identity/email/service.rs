@@ -694,6 +694,11 @@ impl EmailService {
     pub fn sender(&self) -> &SharedEmailSender {
         &self.sender
     }
+
+    #[must_use]
+    pub fn delivers(&self) -> bool {
+        self.sender.delivers()
+    }
 }
 
 pub fn duration_in_words(duration: Duration) -> String {

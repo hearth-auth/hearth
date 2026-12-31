@@ -46,6 +46,7 @@ pub enum StepUpError {
     WrongPassword,
     SecondFactorRequired,
     SignInAgain,
+    MailedCodeRequired,
     Overloaded { retry_after: std::time::Duration },
     SecondFactorNotEnrolled,
     Locked { retry_after: std::time::Duration },
@@ -67,6 +68,10 @@ impl std::fmt::Display for StepUpError {
             Self::SignInAgain => {
                 f.write_str("Sign in again, then make this change within five minutes.")
             }
+            Self::MailedCodeRequired => f.write_str(
+                "The first second factor of this account needs a code sent by email. Open \
+                 /ui/account/mailed-code, enter the code, then try again.",
+            ),
             Self::Overloaded { .. } => f.write_str("step-up verification shed — overloaded"),
             Self::SecondFactorNotEnrolled => {
                 f.write_str("step-up needs a second factor and the account holds none")

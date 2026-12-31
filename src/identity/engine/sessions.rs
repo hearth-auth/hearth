@@ -1297,6 +1297,38 @@ impl SessionEngine for EmbeddedIdentityEngine {
         Ok(())
     }
 
+    fn sign_in_behind(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        match self.get_session(realm_id, session_id)? {
+            Some(app) if app.is_app() => Ok(self
+                .current_sign_in(realm_id, app.browser())?
+                .map(|(sign_in, _)| sign_in)),
+            other => Ok(other),
+        }
+    }
+
+    fn record_mailed_code(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<(), IdentityError> {
+        let row_lock = self.session_row_lock(realm_id, session_id);
+        // INVARIANT: guard held only across the sync load + check + persist; no .await in scope.
+        let _row = row_lock.hold();
+        loop {
+            let (mut session, unchanged) = self.refreshable_session_locked(realm_id, session_id)?;
+            session.record_mailed_code();
+            let rows = Self::slid_session_rows(&session)?;
+            if self.write_if(realm_id, &[unchanged], &rows, &[])? {
+                self.recache_session(realm_id, &session);
+                return Ok(());
+            }
+        }
+    }
+
     fn list_sessions_by_user(
         &self,
         realm_id: &RealmId,

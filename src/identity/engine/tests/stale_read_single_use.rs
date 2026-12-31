@@ -546,7 +546,14 @@ fn an_email_otp_is_redeemed_once_despite_a_stale_read() {
     let now = u64::try_from(now_secs(&f)).expect("now");
     let nonce = f
         .engine
-        .issue_email_otp(&f.realm, ADDRESS, KEY, &service, None, now)
+        .issue_email_otp(
+            &f.realm,
+            ADDRESS,
+            KEY,
+            &service,
+            crate::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue");
     let body = sender
         .0
@@ -722,7 +729,14 @@ fn an_email_otp_guess_budget_holds_despite_a_stale_read() {
     let now = u64::try_from(now_secs(&f)).expect("now");
     let nonce = f
         .engine
-        .issue_email_otp(&f.realm, ADDRESS, KEY, &service, None, now)
+        .issue_email_otp(
+            &f.realm,
+            ADDRESS,
+            KEY,
+            &service,
+            crate::identity::MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue");
     let body = sender
         .0

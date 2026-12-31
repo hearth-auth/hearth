@@ -130,7 +130,7 @@ The Keycloak importer (`src/identity/migration/keycloak.rs`) processes:
 
 Four things to know before you switch traffic:
 
-- **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
+- **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. When the server can send mail, the user first enters a code sent to the address of the account. Set `realms.<name>.auth.mfa_required: false` to opt out.
 - **A user whose e-mail address Keycloak does not mark as verified** (`emailVerified` is `false` or absent) must verify it at the first sign-in. Set up [email delivery](configuration-reference.md) first.
 - **Users sign in with their e-mail address.** Usernames are not imported. The report counts the users whose username is not their address: tell them before you switch traffic.
 - **Every client is imported as a third party application.** Its tokens carry no roles and no permissions except `tool.*` ones, whatever scopes it requests, and users see a consent page unless the export says `"consentRequired": false`. The report lists the applications that have no consent page. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API. Do this for each application that reads roles or permissions from the token.

@@ -193,6 +193,12 @@ impl Rig {
         self.mailbox.0.lock().expect("mailbox").clone()
     }
 
+    fn sign_in_link(&self) -> String {
+        let link = self.h.identity().request_magic_link(&self.realm, ANA);
+        let link = link.expect("link");
+        format!("/ui/realms/acme/magic-link?token={}", link.token())
+    }
+
     async fn mailed_link(&self) -> String {
         let mail = tokio::time::timeout(std::time::Duration::from_secs(10), async {
             loop {
@@ -785,10 +791,9 @@ async fn a_first_set_up_offers_an_app_and_a_passkey() {
         mfa_required: Some(true).into(),
         ..RealmConfig::default()
     };
-    let (rig, user) = Rig::with_user(config.clone()).await;
-    rig.set_password(&user);
+    let (rig, _) = Rig::with_user(config.clone()).await;
     let mut browser = rig.browser();
-    let next = rig.sign_in(&mut browser, PASSWORD).await;
+    let next = follow(&mut browser, &rig.sign_in_link()).await;
     let set_up = "/ui/mfa-enroll-required";
     assert_eq!(location(&next).as_deref(), Some(set_up));
     let page = body_text(browser.get(set_up).await).await;
@@ -808,10 +813,9 @@ async fn a_first_set_up_offers_an_app_and_a_passkey() {
         mfa_methods: Some(vec!["totp".to_string()]),
         ..config
     };
-    let (rig, user) = Rig::with_user(only_app).await;
-    rig.set_password(&user);
+    let (rig, _) = Rig::with_user(only_app).await;
     let mut browser = rig.browser();
-    rig.sign_in(&mut browser, PASSWORD).await;
+    follow(&mut browser, &rig.sign_in_link()).await;
     let page = browser.get(&format!("{set_up}?with=passkey")).await;
     let page = body_text(page).await;
     assert!(page.contains("Scan this QR code"), "{page}");
@@ -844,13 +848,7 @@ async fn a_full_realm_says_so_only_after_the_right_password() {
     let page = body_text(full).await;
     assert!(page.contains(limit), "{page}");
 
-    let link = rig
-        .h
-        .identity()
-        .request_magic_link(&rig.realm, ANA)
-        .expect("link");
-    let link = format!("/ui/realms/acme/magic-link?token={}", link.token());
-    let full = follow(&mut rig.browser(), &link).await;
+    let full = follow(&mut rig.browser(), &rig.sign_in_link()).await;
     assert_eq!(full.status(), StatusCode::TOO_MANY_REQUESTS);
     let page = body_text(full).await;
     assert!(page.contains(limit), "{page}");

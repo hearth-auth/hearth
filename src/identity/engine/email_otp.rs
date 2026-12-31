@@ -1,6 +1,7 @@
 use crate::core::{LockUnpoisoned, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::otp::MailedCodeUse;
 use crate::identity::prelude::*;
 use crate::storage::Precondition;
 
@@ -54,18 +55,29 @@ impl EmbeddedIdentityEngine {
 }
 
 impl EmbeddedIdentityEngine {
+    fn require_mailed_code_use(
+        &self,
+        realm_id: &RealmId,
+        purpose: MailedCodeUse,
+    ) -> Result<(), IdentityError> {
+        match purpose {
+            MailedCodeUse::SecondFactor => self.require_mfa_method(realm_id, "email_otp"),
+            MailedCodeUse::Address => Ok(()),
+        }
+    }
+
     pub(super) fn send_email_otp(
         &self,
         realm_id: &RealmId,
         email: &str,
         otp_hmac_key_bytes: &[u8],
         email_service: &crate::identity::email::EmailService,
-        realm_branding: Option<&crate::identity::email::EmailBranding>,
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<String, IdentityError> {
         use crate::identity::otp::{self as otp_mod, StoredOtp, OTP_EXPIRY_SECS, OTP_MAX_ATTEMPTS};
 
-        self.require_mfa_method(realm_id, "email_otp")?;
+        self.require_mailed_code_use(realm_id, purpose)?;
 
         let resend_suffix = otp_mod::recipient_resend_key_suffix(&email.to_ascii_lowercase());
         self.count_otp_resend(
@@ -96,6 +108,7 @@ impl EmbeddedIdentityEngine {
             expiry_unix_ts,
             max_attempts,
         )?;
+        let stored = StoredOtp { purpose, ..stored };
 
         let otp_key = keys::encode_email_pending_otp(&nonce);
         let otp_bytes = serde_json::to_vec(&stored).map_err(|e| IdentityError::Serialization {
@@ -106,7 +119,7 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)?;
 
         email_service
-            .send_otp_email(email, digits.as_str(), expiry_secs, realm_branding)
+            .send_otp_email(email, digits.as_str(), expiry_secs, None)
             .map_err(|e| IdentityError::Internal {
                 reason: format!(
                     "email OTP delivery failed: {}",
@@ -129,7 +142,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         use crate::identity::otp::StoredOtp;
 
-        self.require_mfa_method(realm_id, "email_otp")?;
         let otp_key = keys::encode_email_pending_otp(nonce);
 
         let redemption_lock =
@@ -147,6 +159,7 @@ impl EmbeddedIdentityEngine {
             serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
                 reason: e.to_string(),
             })?;
+        self.require_mailed_code_use(realm_id, stored.purpose)?;
 
         if stored.is_expired(now_unix_ts) {
             let _ = self.storage.delete(realm_id, &otp_key);
