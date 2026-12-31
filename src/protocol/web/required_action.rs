@@ -1,3 +1,4 @@
+mod complete_profile;
 mod email_otp;
 mod enroll_email_otp;
 mod enroll_mfa;
@@ -7,6 +8,7 @@ mod passkey;
 mod update_password;
 mod verify_email;
 
+pub use complete_profile::{complete_profile_page, complete_profile_submit};
 pub use old_factor::{
     old_code_form, old_code_submit, old_passkey_begin, old_passkey_complete, old_passkey_form,
     old_recovery_code_form, OldCodeForm,

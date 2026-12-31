@@ -15,9 +15,10 @@ use hearth::identity::federation::{
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
-    AgentOwner, AuthorizationRequest, CodeChallengeMethod, CreateAgentRequest,
-    DeviceAuthorizationRequest, MfaProof, RegistrationOptions, RequiredAction, SessionContext,
-    TokenExchangeRequest, TokenIssuanceContext, UpdateUserRequest,
+    AgentOwner, AttributeDefinition, AttributeDefinitions, AttributeType, AuthorizationRequest,
+    CodeChallengeMethod, CreateAgentRequest, DeviceAuthorizationRequest, MfaProof,
+    RegistrationOptions, RequiredAction, SessionContext, TokenExchangeRequest,
+    TokenIssuanceContext, UpdateUserRequest,
 };
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 
@@ -97,6 +98,8 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
         "ra-verify-email-page" => ra_verify_email_page(fx, v).await,
         "ra-verify-email-confirm" => ra_verify_email_confirm(fx, v).await,
         "ra-update-password" => ra_update_password(fx, v).await,
+        "ra-complete-profile-page" => ra_complete_profile_page(fx, v).await,
+        "ra-complete-profile" => ra_complete_profile(fx, v).await,
         "ra-email-otp-page" => ra_email_otp_page(fx, v).await,
         "ra-email-otp-verify" => ra_email_otp_verify(fx, v).await,
         "ra-enroll-mfa-page" => ra_enroll_mfa_page(fx, v).await,
@@ -582,6 +585,40 @@ async fn ra_update_password(fx: &Fx, v: Option<Violation>) -> bool {
     fields.push(("current_password".to_string(), PASSWORD.to_string()));
     fields.push(("new_password".to_string(), new.to_string()));
     fields.push(("confirm_password".to_string(), new.to_string()));
+    fx.violate(v, None, fx.uid());
+    b.post_form(&page, &fields).await;
+    b.has_cookie("hearth_ui_session")
+}
+
+async fn ra_complete_profile_page(fx: &Fx, v: Option<Violation>) -> bool {
+    let (mut b, page) = login_with_actions(fx, vec![RequiredAction::CompleteProfile], None).await;
+    assert_eq!(page, "/required-action/COMPLETE_PROFILE");
+    fx.violate(v, None, fx.uid());
+    b.get(&page).await;
+    b.has_cookie("hearth_ui_session")
+}
+
+async fn ra_complete_profile(fx: &Fx, v: Option<Violation>) -> bool {
+    fx.edit_realm(|c| {
+        let phone = AttributeDefinition {
+            key: "phone".to_string(),
+            label: None,
+            type_: AttributeType::String,
+            required: true,
+            ask_user: true,
+            description: None,
+            enum_values: Vec::new(),
+        };
+        c.attribute_definitions = Some(AttributeDefinitions {
+            users: vec![phone],
+            ..Default::default()
+        });
+    });
+    let (mut b, page) = login_with_actions(fx, vec![RequiredAction::CompleteProfile], None).await;
+    assert_eq!(page, "/required-action/COMPLETE_PROFILE");
+    let html = open(&mut b, &page).await;
+    let mut fields = hidden_fields(&html, &page);
+    fields.push(("attr.phone".to_string(), "555 0100".to_string()));
     fx.violate(v, None, fx.uid());
     b.post_form(&page, &fields).await;
     b.has_cookie("hearth_ui_session")
