@@ -58,7 +58,7 @@ export function redactTokens(value: string): string {
 
 /** Without quoted text: Node.js quotes a refused header value or a JSON body, which can hold a token. */
 function maskQuotes(message: string): string {
-  return message.replace(/"[^"]*"/g, '"…"');
+  return message.replace(/".*"/gs, '"…"');
 }
 
 /** `err`, or a copy without the text that its message quotes. */

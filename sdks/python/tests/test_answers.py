@@ -90,7 +90,7 @@ class TestAnswerSize:
         with pytest.raises(HearthError) as raised:
             _client().jwks()
         assert raised.value.status_code == 502
-        assert len(raised.value.message) == 1 << 20
+        assert len(raised.value.message) == 1024
 
     def test_a_compressed_answer_is_read(self, respx_mock):
         respx_mock.get(JWKS_URL).mock(

@@ -66,7 +66,7 @@ class _CappedHttp(httpx.Client):
                 body += chunk
                 if len(body) > _MAX_ANSWER_BYTES:
                     if resp.is_error:  # the status says enough
-                        del body[_MAX_ANSWER_BYTES:]
+                        del body[1024:]
                         break
                     raise httpx.RequestError(
                         f"the answer exceeds {_MAX_ANSWER_BYTES} bytes", request=request

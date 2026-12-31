@@ -116,8 +116,9 @@ done
 # and localhost:8420 as the issuer, where the browser goes to sign in.
 # Generate a temp copy with the ports that are used.
 _tmp_dir="$(mktemp -d /tmp/hearth-demo-XXXXXX)"
-sed -e "s|http://localhost:5173|http://localhost:${FRONTEND_PORT}|g" \
+sed -e "s|http://localhost:5173|http://localhost:@FRONTEND@|g" \
     -e "s|http://localhost:8420|http://localhost:${HEARTH_PORT}|g" \
+    -e "s|@FRONTEND@|${FRONTEND_PORT}|g" \
     "$CONFIG" > "$_tmp_dir/hearth.yaml"
 CONFIG="$_tmp_dir/hearth.yaml"
 

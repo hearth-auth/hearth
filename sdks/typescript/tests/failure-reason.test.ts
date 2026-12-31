@@ -130,10 +130,10 @@ describe("the reason in the message", () => {
     expect(inspect(lower)).not.toContain("OiJFZERTQSJ9");
   });
 
-  it("does not repeat a body that is not JSON", async () => {
+  it.each(["eyJhbGci.secret.x", '{"a":"secret","b":x}'])("does not repeat %s", async (body) => {
     vi.stubGlobal(
       "fetch",
-      vi.fn(async () => new Response(`eyJhbGci.${"secret"}.x`)),
+      vi.fn(async () => new Response(body)),
     );
     const err = await rejection(introspectionClient("https://auth.example.com/i").introspect("t"));
     expect(err.cause).toBeInstanceOf(SyntaxError);
