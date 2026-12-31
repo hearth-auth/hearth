@@ -442,7 +442,7 @@ fn permit_of_this_call() -> Option<Arc<SharedPermit>> {
     OF_ENGINE_CALL.try_with(Arc::clone).ok()
 }
 
-pub(super) async fn admitted_for_hashing<T>(
+pub(crate) async fn admitted_for_hashing<T>(
     realm: &RealmId,
     call: impl std::future::Future<Output = Result<T, IdentityError>>,
 ) -> Result<T, IdentityError> {
@@ -509,6 +509,8 @@ pub(super) fn without_permit<T>(
     let create = shared.held.lock_unpoisoned().create.take();
     drop(create);
     let out = work();
+    let slot = shared.gate.acquire_again(shared.class)?;
+    shared.held.lock_unpoisoned().slot = Some(slot);
     if shared.creates {
         let create = user_create_gate().try_admit()?;
         shared.held.lock_unpoisoned().create = Some(create);

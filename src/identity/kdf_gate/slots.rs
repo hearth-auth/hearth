@@ -23,6 +23,10 @@ impl Waiter {
             Self::Thread(waiter) => waiter.send(slot).map_err(|refused| refused.0),
         }
     }
+
+    fn gave_up(&self) -> bool {
+        matches!(self, Self::Task(waiter) if waiter.is_closed())
+    }
 }
 
 struct Queues {
@@ -84,10 +88,14 @@ impl Slots {
     fn join(self: &Arc<Self>, class: KdfClass, waiter: Waiter) {
         let mut queues = self.queues.lock_unpoisoned();
         if queues.free == 0 {
-            match class {
-                KdfClass::Trusted => queues.trusted.push_back(waiter),
-                KdfClass::Untrusted => queues.untrusted.push_back(waiter),
+            let queue = match class {
+                KdfClass::Trusted => &mut queues.trusted,
+                KdfClass::Untrusted => &mut queues.untrusted,
+            };
+            while queue.front().is_some_and(Waiter::gave_up) {
+                queue.pop_front();
             }
+            queue.push_back(waiter);
             return;
         }
         queues.free -= 1;

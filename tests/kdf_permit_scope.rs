@@ -1,17 +1,18 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{header, Request};
 use hearth::audit::{AuditEngine, EmbeddedAuditEngine};
-use hearth::core::{Clock, SystemClock};
+use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    gate, init_gate, CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityFacade, KdfGateConfig,
-    RealmConfig, RegisterUserRequest, RegistrationPolicy, UpdateUserRequest, User, UserStatus,
+    admin_gate, gate, init_gate, CleartextPassword, CreateRealmRequest, CreateUserRequest,
+    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, IdentityError,
+    IdentityFacade, KdfGateConfig, PasswordPolicy, RealmConfig, RegisterUserRequest,
+    RegistrationPolicy, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -23,6 +24,7 @@ const PASSWORD: &str = "correct horse battery staple";
 const NEW_PASSWORD: &str = "a brand new passphrase";
 const SESSION_ROW: &str = "ses:id:";
 const CREDENTIAL_ROW: &str = "cred:user:";
+const RESET_LINK_CLAIM: &str = "consumed:reset:";
 const NOT_WRITTEN: usize = usize::MAX;
 
 struct Rig {
@@ -272,15 +274,140 @@ async fn a_registration_is_written_without_a_permit() {
     assert_eq!(free.load(Ordering::SeqCst), 1);
 }
 
+fn assert_shed<T: std::fmt::Debug>(call: &str, answer: Result<T, IdentityError>) {
+    assert!(
+        matches!(answer, Err(IdentityError::KdfOverloaded { .. })),
+        "{call}: {answer:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn an_administrators_password_write_holds_no_permit() {
+async fn a_call_that_hashes_asks_for_a_permit_on_its_own() {
     let rig = rig();
-    let free = rig.free_permits_at_next_write_of(CREDENTIAL_ROW);
+    let (realm, user) = (rig.realm.id(), rig.user.id());
+    let facade = &rig.facade;
+    let new_user = CreateUserRequest {
+        email: "grace@example.com".to_string(),
+        display_name: "Grace".to_string(),
+        ..Default::default()
+    };
+    let held = gate().admit().await.expect("the only permit");
 
-    rig.facade
-        .set_password(rig.realm.id(), rig.user.id(), password(NEW_PASSWORD))
+    assert_shed(
+        "set_password",
+        facade
+            .set_password(realm, user, password(NEW_PASSWORD))
+            .await,
+    );
+    assert_shed(
+        "verify_password",
+        facade
+            .verify_password(realm, user, password(PASSWORD))
+            .await,
+    );
+    assert_shed(
+        "check_new_password",
+        facade
+            .check_new_password(realm, user, password(NEW_PASSWORD))
+            .await,
+    );
+    assert_shed(
+        "create_user_with_password",
+        facade
+            .create_user_with_password(realm, &new_user, password(PASSWORD), UserStatus::Active)
+            .await,
+    );
+    assert_shed(
+        "verify_totp_enrollment",
+        facade.verify_totp_enrollment(realm, user, "123456").await,
+    );
+    assert_shed(
+        "confirm_totp_replacement",
+        facade
+            .confirm_totp_replacement(realm, user, uuid::Uuid::new_v4(), "123456")
+            .await,
+    );
+    assert_shed(
+        "regenerate_recovery_codes",
+        facade.regenerate_recovery_codes(realm, user).await,
+    );
+
+    drop(held);
+    assert!(facade
+        .verify_password(realm, user, password(PASSWORD))
         .await
-        .expect("password set");
+        .expect("verified"));
+    assert_eq!(gate().available_permits(), 1);
+}
 
-    assert_eq!(free.load(Ordering::SeqCst), 1);
+#[tokio::test(flavor = "multi_thread")]
+async fn an_operators_password_takes_a_permit_of_the_admin_gate() {
+    let rig = rig();
+    let operator = rig
+        .identity
+        .create_admin_user(&CreateUserRequest {
+            email: "root@example.com".to_string(),
+            display_name: "Root".to_string(),
+            ..Default::default()
+        })
+        .expect("operator");
+    let system = RealmId::new(uuid::Uuid::nil());
+    let set = async || {
+        rig.facade
+            .set_password(&system, operator.id(), password(PASSWORD))
+            .await
+    };
+    let flood = gate().admit().await.expect("the only shared permit");
+    set()
+        .await
+        .expect("a tenant flood does not stop an operator");
+    drop(flood);
+
+    let mut admin = Vec::new();
+    while admin_gate().available_permits() > 0 {
+        admin.push(admin_gate().admit().await.expect("an admin permit"));
+    }
+    assert_shed("set_password of an operator", set().await);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_link_survives_a_shed_of_its_last_hash() {
+    let rig = rig();
+    let realm = rig.realm.id();
+    let policy = PasswordPolicy {
+        history_depth: Some(2),
+        ..PasswordPolicy::default()
+    };
+    let config = RealmConfig {
+        password_policy: Some(policy),
+        ..rig.realm.config().clone()
+    };
+    let update = UpdateRealmRequest {
+        config: Some(config),
+        ..Default::default()
+    };
+    rig.identity.update_realm(realm, &update).expect("policy");
+    let token = rig
+        .identity
+        .request_password_reset(realm, "ada@example.com")
+        .expect("reset")
+        .expect("token");
+    let reset = async || {
+        let reset = rig
+            .facade
+            .reset_password_with_token(realm, &token, password(NEW_PASSWORD));
+        gate().admitted(reset).await.expect("admitted")
+    };
+    let flood = Arc::new(Mutex::new(None));
+    let starts = Arc::clone(&flood);
+    rig.storage.before_next_write(RESET_LINK_CLAIM, move || {
+        let admit = tokio::runtime::Handle::current().block_on(gate().admit());
+        *starts.lock().expect("flood") = Some(admit.expect("a free permit"));
+    });
+
+    assert_shed("the last hash of the reset", reset().await);
+
+    rig.storage.assert_hook_ran();
+    flood.lock().expect("flood").take();
+    reset().await.expect("the same link sets the password");
 }

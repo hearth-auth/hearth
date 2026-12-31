@@ -665,9 +665,7 @@ impl CredentialEngine for EmbeddedIdentityEngine {
             }
         });
         if result.is_err() {
-            if let Err(e) = self.storage.delete(realm_id, &marker) {
-                tracing::warn!(error = %e, "failed to release a refused UPDATE_PASSWORD claim");
-            }
+            self.release_single_use(realm_id, &marker);
         }
         result
     }

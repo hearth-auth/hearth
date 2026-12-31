@@ -318,6 +318,9 @@ pub async fn admin_user_create_submit(
         .await
     {
         Ok(user) => user_created_response(&state, &session, &target, &user),
+        Err(e @ IdentityError::KdfOverloaded { retry_after }) => {
+            user_create_overloaded_page(render_error(e.to_string()), retry_after.as_secs().max(1))
+        }
         Err(e) => render_error(user_create_error_message(e)),
     }
 }

@@ -453,6 +453,13 @@ pub async fn enroll_mfa_submit(
             return Redirect::to("/required-action/enroll-mfa").into_response();
         }
         Err(IdentityError::InvalidToken) => return Redirect::to("/ui/login").into_response(),
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            return super::super::handlers::kdf_shed_html_response(
+                &state,
+                retry_after,
+                Some("/required-action/enroll-mfa".to_string()),
+            );
+        }
         Err(e) => {
             tracing::warn!(error = %e, "enroll_mfa_submit: verify_totp_enrollment failed");
             return enroll_mfa_error_page(
