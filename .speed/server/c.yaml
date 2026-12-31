@@ -1,0 +1,7 @@
+server: {bind_address: "127.0.0.1", port: 8912}
+security: {load_test_unthrottled: true}
+storage: {data_dir: "${WS_DATA}", fsync: true, wal_max_size_bytes: 16777216, max_writes_in_flight: ${WS_LIMIT}}
+oidc: {issuer: "http://127.0.0.1:8912"}
+email: {transport: mailcatcher}
+metrics: {enabled: true}
+operational: {max_connections: 20000, max_connections_per_ip: 20000}
