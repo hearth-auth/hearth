@@ -72,11 +72,17 @@ fn run(
                 () = wake.notified() => {}
             }
             while !stopping.load(Ordering::Acquire) {
-                let n = engine.compact_partial()?;
-                if n == 0 {
-                    break;
+                match engine.compact_partial() {
+                    Ok(0) => break,
+                    Ok(n) => merged += n,
+                    Err(e) => {
+                        tracing::warn!(
+                            error = %e,
+                            "SST files were not merged; the next flush tries again"
+                        );
+                        break;
+                    }
                 }
-                merged += n;
             }
         }
     })
@@ -154,6 +160,35 @@ mod tests {
                 "key {i} is lost"
             );
         }
+    }
+
+    #[test]
+    fn a_worker_goes_on_after_a_merge_that_failed() {
+        let realm = RealmId::generate();
+        let dir = tempfile::tempdir().expect("tempdir");
+        let engine = open(dir.path());
+        bulk_write(&engine, &realm, 48);
+        let before = sst_count(dir.path());
+        let next = std::fs::read_dir(dir.path())
+            .expect("read data dir")
+            .filter_map(|e| e.ok()?.path().file_stem()?.to_str()?.parse::<u64>().ok())
+            .max()
+            .expect("an SST")
+            + 1;
+        std::fs::create_dir(dir.path().join(format!("{next:06}.sst.tmp")))
+            .expect("a directory where the first merge wants its file");
+
+        let worker = CompactionWorker::start(Arc::clone(&engine)).expect("start");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while sst_count(dir.path()) > 16 && std::time::Instant::now() < deadline {
+            engine.compaction_notify().notify_one();
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+
+        let after = sst_count(dir.path());
+        assert!(after <= 16, "{after} of {before} SSTs are left");
+        let merged = worker.stop().expect("the worker still runs");
+        assert!(merged > 0, "the worker merged no SST");
     }
 
     #[test]

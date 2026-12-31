@@ -266,25 +266,27 @@ impl EmbeddedStorageEngine {
         let key_registry = Arc::new(key_registry);
 
         let open_started = std::time::Instant::now();
-        let mut wal = Wal::open_listed(
-            &config.data_dir.join("hearth.wal"),
-            config.wal_config.clone(),
-            &*fs,
-            &*key_registry,
-            Some(Arc::clone(&manifest)),
-        )?;
-        let wal_read = open_started.elapsed();
-
+        // INVARIANT: the SSTs are opened first. Opening the log writes it again, and a start that
+        // is refused must leave every file as it was.
         let files = Arc::new(SstFiles::open(
-            manifest,
+            Arc::clone(&manifest),
             &config,
             Arc::clone(&fs),
             Arc::clone(&key_registry),
         )?);
         let ssts_opened = open_started.elapsed();
+        let mut wal = Wal::open_listed(
+            &config.data_dir.join("hearth.wal"),
+            config.wal_config.clone(),
+            &*fs,
+            &*key_registry,
+            Some(manifest),
+        )?;
+        files.hold()?.delete_retired();
+        let wal_read = open_started.elapsed();
         let wal_records = open::replay_wal(&wal, &files)?;
         let sst_files = files.readers.load().len();
-        open::log_opened(wal_records, sst_files, open_started, wal_read, ssts_opened);
+        open::log_opened(wal_records, sst_files, open_started, ssts_opened, wal_read);
 
         let rotation = Arc::clone(&files);
         wal.set_pre_rotate_fn(move |wal| {
@@ -903,6 +905,12 @@ impl StorageEngine for EmbeddedStorageEngine {
         }
 
         wal_result
+    }
+
+    fn await_writes_so_far(&self) -> Result<(), StorageError> {
+        let wal = self.wal_for_a_write();
+        wal.refuse_if_fenced()?;
+        wal.await_applied_durable(|| self.trigger_flush())
     }
 
     fn put_if_absent(
