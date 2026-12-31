@@ -282,8 +282,14 @@ fn install_admission_gates(config: &Config) {
         max_in_flight = kdf_gate_cfg.max_in_flight,
         max_queue_wait_ms =
             u64::try_from(kdf_gate_cfg.max_queue_wait.as_millis()).unwrap_or(u64::MAX),
+        trusted_max_queue_wait_ms =
+            u64::try_from(kdf_gate_cfg.trusted_max_queue_wait.as_millis()).unwrap_or(u64::MAX),
+        nice = kdf_gate_cfg.nice,
         "kdf admission gate installed from security.password.kdf"
     );
+    if kdf_gate_cfg.nice > 0 && !cfg!(target_os = "linux") {
+        warn!("security.password.kdf.nice has no effect on this platform");
+    }
 
     let user_create_gate_cfg = config.operational.user_create.resolve();
     hearth::identity::init_user_create_gate(user_create_gate_cfg);

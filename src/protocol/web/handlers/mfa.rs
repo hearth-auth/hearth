@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    gate, is_totp_code, FactorEnrolment, IdentityError, KdfGateError, MfaProof, RequiredAction,
+    admitted_for_hashing, is_totp_code, FactorEnrolment, IdentityError, MfaProof, RequiredAction,
     SecondFactor, SecondFactors, SessionContext, SignInStep,
 };
 use crate::protocol::client_info::PeerAddr;
@@ -415,32 +415,26 @@ pub(in crate::protocol::web) async fn verify_code(
             state.identity.verify_totp(realm_id, user_id, code).await
         });
     }
-    match gate()
-        .admitted(async {
-            if check.withdrawn {
-                state
-                    .identity
-                    .verify_withdrawn_totp(realm_id, user_id, code)
-                    .await
-            } else {
-                state
-                    .identity
-                    .verify_recovery_code(realm_id, user_id, code)
-                    .await
-            }
-        })
-        .await
-    {
-        Ok(result) => Ok(result),
-        Err(KdfGateError::Overloaded { retry_after }) => Err(kdf_shed_html_response(
+    let checked = admitted_for_hashing(realm_id, async {
+        if check.withdrawn {
+            state
+                .identity
+                .verify_withdrawn_totp(realm_id, user_id, code)
+                .await
+        } else {
+            state
+                .identity
+                .verify_recovery_code(realm_id, user_id, code)
+                .await
+        }
+    });
+    match checked.await {
+        Err(IdentityError::KdfOverloaded { retry_after }) => Err(kdf_shed_html_response(
             state,
             retry_after,
             Some(with_return_to(check.page, check.return_to)),
         )),
-        Err(KdfGateError::Join(e)) => {
-            tracing::warn!(error = %e, "mfa-challenge: recovery-code task failed");
-            Err(internal_error_response())
-        }
+        result => Ok(result),
     }
 }
 
@@ -585,12 +579,7 @@ async fn finish_mfa_sign_in(
         )
         .await?;
     let secure = state.is_secure_request(headers);
-    let cookies = issue_auth_cookies(
-        &state.cookie_secret,
-        &pending.realm_id,
-        session.id(),
-        secure,
-    );
+    let cookies = issue_auth_cookies(state, &pending.realm_id, &session, secure);
 
     let location = pending.return_to.as_deref().unwrap_or("/ui");
     let mut response = Redirect::to(location).into_response();
@@ -878,6 +867,11 @@ fn enrol_failure_response(state: &WebState, headers: &HeaderMap, error: Identity
             StatusCode::UNPROCESSABLE_ENTITY,
         ),
         IdentityError::MfaNotEnabled => Redirect::to("/ui/mfa-enroll-required").into_response(),
+        IdentityError::KdfOverloaded { retry_after } => kdf_shed_html_response(
+            state,
+            retry_after,
+            Some("/ui/mfa-enroll-required".to_string()),
+        ),
         e => {
             tracing::warn!(error = %e, "forced verify_totp_enrollment failed");
             enrol_error_page(

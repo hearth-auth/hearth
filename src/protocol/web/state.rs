@@ -3,9 +3,10 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::device_cookie::DeviceCookies;
 use super::{etag_for, etag_for_bytes, secret_reveal, CookieSecret, APP_CSS_FALLBACK};
 use crate::audit::{Actor, AuditEngine};
-use crate::config::{Config, EnvVarWarning};
+use crate::config::{Config, DeviceCookiesYaml, EnvVarWarning};
 use crate::core::RealmId;
 use crate::identity::onboarding::OnboardingService;
 use crate::identity::{EmailService, IdentityFacade, SessionContext};
@@ -53,6 +54,7 @@ pub struct WebState {
     pub agent_approval_enabled: bool,
     pub abuse_guards: Arc<crate::abuse::runtime::AbuseGuards>,
     pub device_approval_guard: Arc<crate::abuse::device_approval::DeviceApprovalGuard>,
+    pub device_cookies: Arc<DeviceCookies>,
     pub secret_reveals: Arc<secret_reveal::SecretReveals>,
     pub webhook: Option<Arc<dyn crate::webhook::WebhookEngine>>,
     pub export_rate_limiter: Arc<ExportRateLimiter>,
@@ -162,6 +164,7 @@ impl WebState {
             device_approval_guard: Arc::new(
                 crate::abuse::device_approval::DeviceApprovalGuard::new(),
             ),
+            device_cookies: Arc::new(DeviceCookies::new(DeviceCookiesYaml::default())),
             secret_reveals: Arc::new(secret_reveal::SecretReveals::default()),
             webhook: None,
             export_rate_limiter: Arc::new(ExportRateLimiter::new()),
@@ -180,6 +183,12 @@ impl WebState {
         guard: Arc<crate::abuse::device_approval::DeviceApprovalGuard>,
     ) -> Self {
         self.device_approval_guard = guard;
+        self
+    }
+
+    #[must_use]
+    pub fn with_device_cookies(mut self, config: &DeviceCookiesYaml) -> Self {
+        self.device_cookies = Arc::new(DeviceCookies::new(config.clone()));
         self
     }
 

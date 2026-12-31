@@ -199,6 +199,7 @@ identity_facade! {
             capability: &str,
         ) -> Result<bool, IdentityError>;
     }
+    hashing {}
     infallible {}
     own_error {}
     effect_only {}

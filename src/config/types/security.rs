@@ -52,6 +52,8 @@ pub struct SecurityYaml {
     #[serde(default)]
     pub adaptive_backoff: AdaptiveBackoffYaml,
     #[serde(default)]
+    pub device_cookies: DeviceCookiesYaml,
+    #[serde(default)]
     pub login_providers: LoginProvidersYaml,
 }
 
@@ -291,10 +293,16 @@ pub struct KdfAdmissionYaml {
     pub admin_max_in_flight: Option<usize>,
     #[serde(default = "KdfAdmissionYaml::default_max_queue_wait_ms")]
     pub max_queue_wait_ms: u64,
+    #[serde(default = "KdfAdmissionYaml::default_trusted_max_queue_wait_ms")]
+    pub trusted_max_queue_wait_ms: u64,
     #[serde(default)]
     pub admin_max_queue_wait_ms: Option<u64>,
     #[serde(default = "KdfAdmissionYaml::default_retry_after_seconds")]
     pub retry_after_seconds: u64,
+    #[serde(default = "KdfAdmissionYaml::default_pressure_window_secs")]
+    pub pressure_window_secs: u64,
+    #[serde(default = "KdfAdmissionYaml::default_nice")]
+    pub nice: u8,
 }
 
 impl Default for KdfAdmissionYaml {
@@ -303,8 +311,11 @@ impl Default for KdfAdmissionYaml {
             max_in_flight: None,
             admin_max_in_flight: None,
             max_queue_wait_ms: Self::default_max_queue_wait_ms(),
+            trusted_max_queue_wait_ms: Self::default_trusted_max_queue_wait_ms(),
             admin_max_queue_wait_ms: None,
             retry_after_seconds: Self::default_retry_after_seconds(),
+            pressure_window_secs: Self::default_pressure_window_secs(),
+            nice: Self::default_nice(),
         }
     }
 }
@@ -314,8 +325,20 @@ impl KdfAdmissionYaml {
         250
     }
 
+    const fn default_trusted_max_queue_wait_ms() -> u64 {
+        crate::identity::DEFAULT_TRUSTED_MAX_QUEUE_WAIT_MS
+    }
+
     const fn default_retry_after_seconds() -> u64 {
         1
+    }
+
+    const fn default_pressure_window_secs() -> u64 {
+        crate::identity::DEFAULT_PRESSURE_WINDOW_SECS
+    }
+
+    const fn default_nice() -> u8 {
+        crate::identity::DEFAULT_KDF_NICE
     }
 }
 
@@ -368,6 +391,7 @@ impl Default for SecurityYaml {
             outbound_volume_shield: OutboundVolumeShieldYaml::default(),
             cross_realm_aggregation_cap: CrossRealmAggCapYaml::default(),
             adaptive_backoff: AdaptiveBackoffYaml::default(),
+            device_cookies: DeviceCookiesYaml::default(),
             login_providers: LoginProvidersYaml::default(),
         }
     }
@@ -422,6 +446,26 @@ impl SecurityYaml {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct DeviceCookiesYaml {
+    pub enabled: bool,
+    pub ttl_days: u32,
+    pub max_failures: usize,
+    pub deny_list_capacity: usize,
+}
+
+impl Default for DeviceCookiesYaml {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            ttl_days: 90,
+            max_failures: 5,
+            deny_list_capacity: 100_000,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CaptchaYaml {
     pub provider: CaptchaProviderKind,
@@ -433,6 +477,8 @@ pub struct CaptchaYaml {
     pub window_secs: u64,
     #[serde(default = "CaptchaYaml::default_challenge_ttl_secs")]
     pub challenge_ttl_secs: u64,
+    #[serde(default = "CaptchaYaml::default_kdf_pressure")]
+    pub kdf_pressure: bool,
 }
 
 impl CaptchaYaml {
@@ -441,6 +487,9 @@ impl CaptchaYaml {
     }
     const fn default_challenge_ttl_secs() -> u64 {
         1_800
+    }
+    const fn default_kdf_pressure() -> bool {
+        true
     }
 }
 

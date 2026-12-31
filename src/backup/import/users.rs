@@ -2,7 +2,7 @@ use std::io::BufRead;
 
 use tracing::warn;
 
-use crate::identity::credentials::check_importable_hash;
+use crate::identity::credentials::check_hash_can_sign_in;
 use crate::identity::email::mask_email_address;
 use crate::identity::{IdentityError, ImportUserRequest};
 
@@ -165,7 +165,7 @@ impl RealmRestore<'_> {
         let Some(credential) = &req.credential else {
             return;
         };
-        if let Err(e) = check_importable_hash(&credential.phc_string) {
+        if let Err(e) = check_hash_can_sign_in(&credential.phc_string) {
             self.report.conflicts.push(Conflict {
                 entity_type: "password".to_string(),
                 identifier: req.email.clone(),

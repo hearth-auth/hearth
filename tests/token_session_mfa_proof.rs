@@ -138,7 +138,7 @@ fn signed_in(rig: &Rig, proof: MfaProof) -> Browser {
             },
         )
         .expect("browser session");
-    let issued = web::auth::issue_auth_cookies(
+    let issued = web::auth::session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         session.id(),

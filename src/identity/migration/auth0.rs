@@ -4,7 +4,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::core::{ClientId, OrganizationId, RealmId, UserId};
-use crate::identity::migration::auth0_credentials::parse_auth0_credential;
+use crate::identity::migration::auth0_credentials::{
+    parse_auth0_credential, ParsedAuth0Credential,
+};
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, Entries};
 use crate::identity::migration::restrictions::{
@@ -251,6 +253,17 @@ impl Auth0Importer {
         Ok(report)
     }
 
+    fn importable_credential(
+        &self,
+        realm_id: &RealmId,
+        credential: &Auth0PasswordHash,
+    ) -> Result<ParsedAuth0Credential, MigrationError> {
+        let parsed = parse_auth0_credential(credential)?;
+        self.identity
+            .check_importable_hash(realm_id, &parsed.phc_string)?;
+        Ok(parsed)
+    }
+
     fn import_single_user(
         &self,
         realm_id: &RealmId,
@@ -278,7 +291,7 @@ impl Auth0Importer {
         let mut warnings = Vec::new();
         let mut credential_skipped = false;
         let credential = match au.custom_password_hash.as_ref() {
-            Some(raw) => match parse_auth0_credential(raw) {
+            Some(raw) => match self.importable_credential(realm_id, raw) {
                 Ok(parsed) => Some(RawCredential {
                     phc_string: parsed.phc_string,
                     created_at_micros: None,
@@ -296,6 +309,11 @@ impl Auth0Importer {
                     warnings.push(format!(
                         "user {email}: credential skipped (parse error: {reason})"
                     ));
+                    None
+                }
+                Err(MigrationError::Identity(IdentityError::InvalidInput { reason })) => {
+                    credential_skipped = true;
+                    warnings.push(format!("user {email}: credential skipped ({reason})"));
                     None
                 }
                 Err(e) => return Err(e),

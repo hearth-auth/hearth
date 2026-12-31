@@ -250,7 +250,7 @@ fn signed_in_browser_with(
             },
         )
         .expect("session");
-    let issued = web::auth::issue_auth_cookies(
+    let issued = web::auth::session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         session.id(),

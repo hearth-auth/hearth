@@ -12,11 +12,12 @@ use hearth::identity::email::{EmailBranding, EmailError, EmailMessage, EmailSend
 use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    init_user_create_gate, user_create_gate, CleartextPassword, CreateInvitationRequest,
-    CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OrganizationRole, RealmConfig,
-    RegistrationPolicy, RequiredAction, UpdateRealmRequest, UpdateUserRequest, User,
-    UserCreateGateConfig, UserCreatePermit, UserStatus,
+    gate, init_gate, init_user_create_gate, user_create_gate, CleartextPassword,
+    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
+    CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, KdfGateConfig,
+    KdfPermit, OrganizationRole, RealmConfig, RegistrationPolicy, RequiredAction,
+    UpdateRealmRequest, UpdateUserRequest, User, UserCreateGateConfig, UserCreatePermit,
+    UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -35,6 +36,8 @@ const LEAK_MESSAGE: &str = "This password appears in a known data leak. Choose a
 #[derive(Default)]
 struct Lookup {
     fills_the_server: AtomicBool,
+    starts_a_flood: AtomicBool,
+    flood: Mutex<Option<KdfPermit>>,
     place: Mutex<Option<UserCreatePermit>>,
 }
 
@@ -48,6 +51,10 @@ impl HibpTransport for Lookup {
         if self.fills_the_server.load(Ordering::SeqCst) {
             let place = user_create_gate().try_admit().expect("a free place");
             *self.place.lock().expect("place") = Some(place);
+        }
+        if self.starts_a_flood.load(Ordering::SeqCst) {
+            let admit = tokio::runtime::Handle::current().block_on(gate().admit());
+            *self.flood.lock().expect("flood") = Some(admit.expect("a free permit"));
         }
         Ok(if prefix == LEAKED_SHA1.0 {
             format!("{}:9", LEAKED_SHA1.1)
@@ -86,6 +93,7 @@ struct Browser(BTreeMap<String, String>);
 struct Answer {
     status: StatusCode,
     location: String,
+    retry_after: String,
     cookies: Vec<String>,
     body: String,
 }
@@ -226,11 +234,12 @@ impl Browser {
 
 async fn read(resp: Response) -> Answer {
     let headers = resp.headers();
-    let location = headers
-        .get(header::LOCATION)
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
+    let text_of = |name| {
+        let value = headers.get(name).and_then(|v| v.to_str().ok());
+        value.unwrap_or_default().to_string()
+    };
+    let location = text_of(header::LOCATION);
+    let retry_after = text_of(header::RETRY_AFTER);
     let cookies = headers
         .get_all(header::SET_COOKIE)
         .iter()
@@ -241,6 +250,7 @@ async fn read(resp: Response) -> Answer {
     Answer {
         status,
         location,
+        retry_after,
         cookies,
         body: String::from_utf8_lossy(&bytes).to_string(),
     }
@@ -378,6 +388,52 @@ async fn whoever_opens_the_mail_elsewhere_can_choose_a_new_password() {
         )
         .await;
     assert_eq!(replay.status, StatusCode::GONE);
+    assert!(rig.opens(NEW));
+}
+
+fn rig_with_one_permit() -> Rig {
+    assert!(init_gate(KdfGateConfig {
+        max_in_flight: 1,
+        ..KdfGateConfig::default()
+    }));
+    rig()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_registration_that_a_full_server_refuses_is_not_counted() {
+    let rig = rig_with_one_permit();
+    let register = async || Browser::default().register(&rig, OWNER).await.status;
+
+    rig.lookup.starts_a_flood.store(true, Ordering::SeqCst);
+    assert_eq!(register().await, StatusCode::SERVICE_UNAVAILABLE);
+    rig.lookup.starts_a_flood.store(false, Ordering::SeqCst);
+    rig.lookup.flood.lock().expect("flood").take();
+
+    for n in 1..=3 {
+        assert_eq!(register().await, StatusCode::SEE_OTHER, "registration {n}");
+    }
+    assert_eq!(register().await, StatusCode::BAD_REQUEST, "the limit is 3");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_password_on_a_full_server_leaves_the_mailed_link_valid() {
+    let rig = rig_with_one_permit();
+    let (_, token) = rig.registered().await;
+    let mut elsewhere = Browser::default();
+    let page = elsewhere.open(&rig, &token).await;
+    let chosen = [("new_password", NEW), ("new_password_confirm", NEW)];
+
+    rig.lookup.starts_a_flood.store(true, Ordering::SeqCst);
+    let shed = elsewhere.confirm(&rig, &page, &chosen).await;
+    assert_eq!(shed.status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(shed.retry_after, "1");
+    assert_eq!(rig.user().status(), UserStatus::PendingVerification);
+
+    rig.lookup.starts_a_flood.store(false, Ordering::SeqCst);
+    rig.lookup.flood.lock().expect("flood").take();
+    let page = elsewhere.send(&rig, "GET", PAGE, &[]).await;
+    let done = elsewhere.confirm(&rig, &page, &chosen).await;
+    assert_eq!(done.status, StatusCode::OK, "{}", done.body);
     assert!(rig.opens(NEW));
 }
 

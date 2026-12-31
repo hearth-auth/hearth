@@ -7,6 +7,8 @@ use subtle::ConstantTimeEq;
 
 use crate::core::RealmId;
 use crate::identity::email::{EmailError, EmailService};
+use crate::identity::facade::off_thread;
+use crate::identity::kdf_gate::{admin_gate, with_a_permit};
 use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UserId, UserStatus,
 };
@@ -444,6 +446,24 @@ impl OnboardingService {
         })
     }
 
+    pub async fn complete_setup_off_thread(
+        self: &Arc<Self>,
+        (admin_email, admin_display_name): (String, String),
+        admin_password: CleartextPassword,
+        verification_base_url: String,
+    ) -> Result<SetupOutcome, OnboardingError> {
+        let service = Arc::clone(self);
+        off_thread("complete_setup", None, move || {
+            Ok(service.complete_setup(
+                &admin_email,
+                &admin_display_name,
+                &admin_password,
+                &verification_base_url,
+            ))
+        })
+        .await?
+    }
+
     fn waiting_admin(
         &self,
         email: &str,
@@ -454,7 +474,9 @@ impl OnboardingService {
         let waits = UserStatus::PendingVerification;
         if let Some(user) = self.identity.get_user_by_email(&realm_id, email)? {
             if user.status() == waits {
-                self.identity.set_password(&realm_id, user.id(), password)?;
+                with_a_permit(admin_gate(), || {
+                    self.identity.set_password(&realm_id, user.id(), password)
+                })?;
                 return Ok(user.id().clone());
             }
         }
@@ -463,9 +485,10 @@ impl OnboardingService {
             display_name: display_name.to_string(),
             ..Default::default()
         };
-        let user = self
-            .identity
-            .create_user_with_password(&realm_id, &request, password, waits)?;
+        let user = with_a_permit(admin_gate(), || {
+            self.identity
+                .create_user_with_password(&realm_id, &request, password, waits)
+        })?;
         Ok(user.id().clone())
     }
 

@@ -426,8 +426,10 @@ The `/metrics` endpoint returns metrics in Prometheus text exposition format (`t
 | `hearth_kdf_permits` | gauge | — | Configured max concurrent Argon2id operations (`security.password.kdf.max_in_flight`) |
 | `hearth_kdf_admin_permits` | gauge | — | Configured max concurrent Argon2id operations reserved for admin login (`security.password.kdf.admin_max_in_flight`) |
 | `hearth_kdf_queue_wait_seconds` | histogram | — | Seconds spent waiting for a KDF permit (successful acquisitions only) |
-| `hearth_kdf_compute_seconds` | histogram | — | Wall-clock seconds for one Argon2id operation (excludes queue wait) |
+| `hearth_kdf_compute_seconds` | histogram | — | Wall-clock seconds of the Argon2id work of one permit. It holds no queue wait and, since the permit ends with the hash, no session issuance, storage write or audit write |
 | `hearth_kdf_shed_total` | counter | — | Argon2id operations shed (`503`/`Retry-After`) due to a full KDF queue (HEA-1887) |
+| `hearth_kdf_trusted_admitted_total` | counter | — | Sign-ins from a known device (a valid device cookie) that got a permit of the shared pool |
+| `hearth_kdf_pressure` | gauge | — | `1` while a sign-in was shed in the last `security.password.kdf.pressure_window_secs` seconds on this node, else `0` |
 | `hearth_user_create_in_flight` | gauge | — | User creates holding a user-create admission permit (#446) |
 | `hearth_user_create_permits` | gauge | — | Configured max concurrent user creates (`operational.user_create.max_in_flight`) |
 | `hearth_user_create_queue_wait_seconds` | histogram | — | Seconds a user create waited for an admission permit (successful acquisitions only) |
@@ -869,7 +871,7 @@ rely on their answer. In a cluster, use the
 #### `security.password.kdf`
 
 Bounded **admission control** for the Argon2id KDF path (HEA-1887 / R1). Password
-hashing and verification run on Tokio's blocking pool; without a bound, offered
+hashing and verification run on dedicated threads, one per permit; without a bound, offered
 concurrency past the core count oversubscribes the CPU and — at ~19 MiB per
 OWASP-parameter op — memory, turning a modest login burst into a multi-second p99
 tail (this was the confirmed mechanism behind the C9/HEA-1879 issuance tail, *not*
@@ -889,11 +891,14 @@ is released. Hearth-generated client secrets are SHA-256 and never take a permit
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `max_in_flight` | integer | host **core count** | Maximum concurrent Argon2id operations. Omit (or `null`) to default to [`available_parallelism`] — the Little's-Law bound at which Argon2id throughput saturates, so higher values buy no throughput and only add queue latency. An explicit `0` is **rejected at startup**. Calibrate against your hardware using the C7/HEA-1875 saturation sweep. |
-| `admin_max_in_flight` | integer | `2` | Maximum concurrent Argon2id operations reserved for **admin login** (`/ui/admin/login`), in a *separate* permit pool (HEA-1892 / F2). Admin login never draws from the shared `max_in_flight` pool, so a flood against a tenant realm's login form cannot exhaust it and lock the operator out of the admin console. Omit to default to a small reserved lane; an explicit `0` is **rejected at startup**. |
+| `max_in_flight` | integer | host **core count** | Maximum concurrent Argon2id operations. Omit (or `null`) to default to [`available_parallelism`] — the Little's-Law bound at which Argon2id throughput saturates, so higher values buy no throughput and only add queue latency. An explicit `0` or a value above `1024` is **rejected at startup**. Calibrate against your hardware using the C7/HEA-1875 saturation sweep. |
+| `admin_max_in_flight` | integer | `2` | Maximum concurrent Argon2id operations reserved for **admin login** (`/ui/admin/login`), in a *separate* permit pool (HEA-1892 / F2). Admin login never draws from the shared `max_in_flight` pool, so a flood against a tenant realm's login form cannot exhaust it and lock the operator out of the admin console. Omit to default to a small reserved lane; an explicit `0` or a value above `1024` is **rejected at startup**. |
 | `max_queue_wait_ms` | integer | `250` | Milliseconds a request waits for a permit before it is shed with `503`. Applies to the **shared** pool. Set it to roughly the patience of a user staring at the login form: too low sheds logins that a slightly longer wait would have served, too high converts shedding into queue latency. Omit to default; an explicit `0` is **rejected at startup** (it would shed every *contended* login). |
 | `admin_max_queue_wait_ms` | integer | `2500` | Milliseconds an **admin login** waits for a permit before it is shed (HEA-1895). Deliberately far longer than `max_queue_wait_ms`: admin login prefers *queueing* over *shedding* — its latency budget is seconds and its volume is low, so a longer wait on the tiny reserved pool denies a distributed flood the steady-state `503` it would otherwise hold the console in. The pool is only a couple of permits, so a longer wait cannot grow its memory footprint unboundedly. Omit to default; an explicit `0` is **rejected at startup**. |
+| `trusted_max_queue_wait_ms` | integer | `2500` | Milliseconds a sign-in from a **known device** waits for a permit of the shared pool before it is shed. A known device sends a valid device cookie for the account that signs in (`security.device_cookies`). Such a sign-in goes ahead of every waiting sign-in without one. An explicit `0` is **rejected at startup**. |
 | `retry_after_seconds` | integer | `1` | `Retry-After` value (seconds) advertised on a shed response. Shared by both pools. |
+| `pressure_window_secs` | integer | `10` | Seconds that the node counts as under pressure after it shed a sign-in without a device cookie. While it lasts, `hearth_kdf_pressure` is `1`, and a sign-in form can ask for a CAPTCHA (`security.captcha.kdf_pressure`). Each node decides for itself. An explicit `0` is **rejected at startup**. |
+| `nice` | integer | `10` | How much lower the CPU priority of the hashing threads is than that of the threads that serve requests, from `0` (the same) to `19`. On a full CPU, token checks and refreshes then stay fast while passwords are hashed. A higher value protects them more, and leaves less CPU for sign-ins when other requests fill the CPU. Linux only: on other systems the server logs at startup that it has no effect. A value above `19` is **rejected at startup**. |
 
 ```yaml
 security:
@@ -903,8 +908,15 @@ security:
       admin_max_in_flight: 2         # reserved pool for /ui/admin/login (HEA-1892)
       max_queue_wait_ms: 250         # shared-pool shed threshold
       admin_max_queue_wait_ms: 2500  # admin prefers queueing over shedding (HEA-1895)
+      trusted_max_queue_wait_ms: 2500 # sign-ins from a known device
       retry_after_seconds: 1
+      pressure_window_secs: 10
+      nice: 10                       # lower CPU priority of the hashing threads (Linux)
 ```
+
+A permit covers the Argon2id work and ends with it. The rest of the request (the
+second factor, the session, storage and audit writes) runs without one. A request
+that has to hash again later waits for a new permit, for at most 10 seconds.
 
 The allocation-free abuse fast-rejects on the login form — CSRF double-submit,
 cross-origin POST, and the per-IP login rate limit — run **before** a KDF permit
@@ -1055,17 +1067,19 @@ they could never enforce a block.
 | Self-registration rate | per email (hashed) | **Yes** — WAL-persisted and rehydrated at startup |
 | Self-registration rate | per source IP | **No** — in-memory only, cleared on restart |
 | MFA failed-attempt counter | per user | **Yes** — WAL-persisted and rehydrated at startup |
+| Wrong passwords of a known browser, and the ignored device cookies (A-53) | per device cookie | **No** — in-memory only, cleared on restart |
 
 Email addresses are never stored in the clear in a rate-limit key: the key
 suffix is a digest, and the rehydrator recomputes the same digest so the
 in-memory key matches the one the writer used.
 
-**Security implication:** one counter — the per-source-IP arm of the
-self-registration limiter — is cleared by a restart. An attacker who triggers or
-waits for a restart gets a fresh registration budget from a single IP. The
-per-email arm of the same limiter survives, so the bypass only helps an attacker
-who is also varying the address. Every other limit above holds across a restart,
-including a rolling one.
+**Security implication:** a restart clears two counters. One is the per-source-IP
+arm of the self-registration limiter: an attacker who triggers or waits for a
+restart gets a fresh registration budget from a single IP. The per-email arm of
+the same limiter survives, so the bypass only helps an attacker who is also
+varying the address. The other is the count of wrong passwords per device cookie:
+it only helps somebody who holds a valid device cookie of the account. Every other
+limit above holds across a restart, including a rolling one.
 
 **Recommended mitigations:**
 
@@ -1116,7 +1130,7 @@ security:
 #### Abuse-prevention guards
 
 The abuse-prevention guards documented in [`openspec/specs/abuse-prevention/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/abuse-prevention/spec.md) are configured here. **Every
-one is off by default** — an existing configuration is unaffected until an
+one except the device cookies (A-53) is off by default** — an existing configuration is unaffected until an
 operator opts in, which is the fail-open posture openspec/specs/abuse-prevention/spec.md requires.
 
 Until the keys below existed, `security:` carried `deny_unknown_fields` and none
@@ -1145,6 +1159,61 @@ failed passkey assertions count toward `challenge_threshold`; a magic-link
 request does not. Every challenge writes an `AbuseDetected` audit event
 (metadata `ip`, `username` where the endpoint has one, `guard`, `surface`), at
 most one per guard, IP and username per window.
+
+##### `security.captcha.kdf_pressure` (A-54)
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `kdf_pressure` | bool | `true` | Challenge sign-ins from unknown browsers while password hashing is overloaded. Needs a CAPTCHA provider; without one it does nothing. |
+
+Password hashing is overloaded while the shared admission gate
+(`security.password.kdf`) refused a sign-in in the last `pressure_window_secs`.
+In that time the login page shows the widget to every password attempt without
+a valid device cookie (A-53), before the attempt takes hashing capacity. A solved
+CAPTCHA lets that one attempt continue. The admin console and the JSON sign-in
+endpoints are not challenged by this guard. The overload belongs to the node: a
+flood on one realm switches the challenge on for the login pages of every realm on
+that node. Each challenge writes an
+`AbuseDetected` audit event with `guard: "a54"`, at most one per realm in each
+`pressure_window_secs`; it names the IP and username of the first challenge. The
+widget needs JavaScript; a browser with a device cookie is not challenged.
+
+##### `security.device_cookies` (A-53)
+
+A completed sign-in on the hosted pages (password, passkey, email link or
+federation, after every second factor) puts a signed cookie in the browser,
+`__Host-hearth_device_<realm-id>`. It proves only that this account signed in from
+this browser before; the password is still needed. A later password attempt for
+the same account from that browser:
+
+- is hashed before the attempts of unknown browsers when hashing is busy;
+- is not refused by the lockout of the account (`login_per_account`), and does not
+  count for it, so another person's wrong passwords do not keep the user out of the
+  sign-in form;
+- is not challenged by A-54.
+
+An account gets these advantages for one attempt at a time and for at most 10
+password checks per 15 minutes on each node. After that its attempts are
+ordinary ones.
+
+When the password of the account changes, the lockout applies again to every cookie
+from before the change, until the next completed sign-in renews it.
+
+All other limits apply as usual, among them `login_per_ip`, A-3 and A-16. The
+lockout also still applies where a signed-in user enters the password again: when
+Hearth asks for it before a sensitive change, and to change the password.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `true` | Whether device cookies are issued and checked. |
+| `ttl_days` | integer | `90` | Lifetime of a cookie, `1` to `36500`. Each sign-in renews it. |
+| `max_failures` | integer | `5` | Wrong passwords with one cookie, however slowly, before the node ignores that cookie until it expires. The next completed sign-in sets a new cookie. |
+| `deny_list_capacity` | integer | `100000` | Ignored cookies that a node remembers, and separately the same number of cookies with fewer wrong passwords. When a list is full, the cookies that expire first are dropped. |
+
+Browsers accept the cookie only over HTTPS (and on `localhost`). The counts and
+the list of ignored cookies are kept in memory on each node, and a restart clears
+them. The key is derived from the cookie secret that all nodes of a cluster share,
+so each node accepts the cookies of the others.
 
 ##### `security.distributed_attack_detector` (A-3)
 
@@ -2484,6 +2553,11 @@ Every field's default value at a glance.
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |
+| `security.captcha` | `kdf_pressure` | `true` |
+| `security.device_cookies` | `enabled` | `true` |
+| `security.device_cookies` | `ttl_days` | `90` |
+| `security.device_cookies` | `max_failures` | `5` |
+| `security.device_cookies` | `deny_list_capacity` | `100000` |
 | `security.distributed_attack_detector` | `enabled` | `false` |
 | `security.distributed_attack_detector` | `window` | `"300s"` |
 | `security.distributed_attack_detector` | `username_per_ip_threshold` | `20` |

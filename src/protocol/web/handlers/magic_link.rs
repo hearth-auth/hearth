@@ -323,7 +323,7 @@ async fn start_magic_link_session(
         .start_session(realm.id(), user_id, access_generation, session_ctx)
         .await?;
 
-    let cookies = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), secure);
+    let cookies = issue_auth_cookies(state, realm.id(), &session, secure);
     state.set_current_realm(realm.id().clone());
 
     let mut response = Redirect::to(return_to).into_response();

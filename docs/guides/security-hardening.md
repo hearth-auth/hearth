@@ -175,7 +175,7 @@ per request by presenting any secret at `/token`, `/as/par`, `/introspect`, `/re
 travel in browser authorization requests, and a `hearth.yaml` application's id is a UUID v5 that
 anyone can compute from the realm and the application key. Every such verification therefore runs
 behind the same process-wide admission gate as password hashing
-(`security.password.kdf.max_in_flight`), on the blocking pool; when the gate is saturated the
+(`security.password.kdf.max_in_flight`), on its own threads; when the gate is saturated the
 request is shed with `503` and `Retry-After`, exactly like a login. The gate
 caps the CPU and memory this can consume, but under such a flood legitimate Argon2id clients and
 password logins share the shed; a client whose secret has verified since the last start does not
@@ -336,6 +336,22 @@ cluster share this count.
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
+The lockout does not apply to the sign-in form in a browser from which the user signed in before. That
+browser holds a device cookie, `__Host-hearth_device_<realm-id>` (`Secure`, `HttpOnly`, 90 days), so
+another person's wrong passwords do not keep the user out. The cookie gives no access by itself. After 5
+wrong passwords, however slowly they come, a node ignores the cookie until it expires. After a password
+change the lockout applies again until the next completed sign-in. The per-IP limit always applies. Hearth does not end the cookie at sign-out. On shared computers, or if you
+want the lockout to hold for every browser, turn the cookies off with
+[`security.device_cookies.enabled: false`](configuration-reference.md#securitydevice_cookies-a-53).
+
+### Sign-in during a login flood
+
+When more password sign-ins arrive than the node can hash, attempts with a device cookie go first and
+other attempts can get `503`. If you configure a CAPTCHA provider (`security.captcha`), other attempts
+get a CAPTCHA before they take hashing capacity
+([`kdf_pressure`](configuration-reference.md#securitycaptchakdf_pressure-a-54)). All realms on a node
+share its hashing capacity, so a flood on one realm switches this CAPTCHA on for every realm on the node.
+
 ### Admin API rate limit
 
 | Config key | Default | Effect |
@@ -370,6 +386,7 @@ people register from one office address. `0` disables it and logs a `WARN` at st
 |---|---|
 | Per-account lockout (`login_per_account`) | **Yes** — WAL-persisted |
 | Per-IP login flood (`login_per_ip`) | **Yes** — WAL-persisted |
+| Wrong passwords per device cookie (`device_cookies`) | **No** — in-memory only |
 | Magic-link / password-reset request rate | **Yes** — WAL-persisted |
 | Self-registration rate, per email address | **Yes** — WAL-persisted |
 | Registrations from one address (`registration_per_hour`) | **No** — in-memory only |

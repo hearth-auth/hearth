@@ -49,13 +49,25 @@ The value is `base64url(version || nonce[16] || issued_at || account_tag[16] || 
 
 - `account_tag = HMAC-SHA256(k_realm, "acct" || normalized login identifier)[..16]`. The identifier is the normalized email the user typed. No PII is readable in the cookie.
 - `mac = HMAC-SHA256(k_realm, everything before it)`.
-- `k_realm` is derived with HKDF-SHA256 from realm key material that every cluster node holds, with the info label `hearth device cookie v1`. See open question 1.
+- `k_realm = HMAC-SHA256(cookie secret, "hearth device cookie v1" || realm id)`. The cookie secret is the 32-byte secret that already signs the browser session cookies. It is made once and stored sealed in the system realm. Every cluster node and every restart reads the same value, and it never rotates (only its seal does). Thus no previous key is needed.
 
 An attempt is **trusted** when all of these are true: the MAC verifies (constant-time compare), the version is known, `issued_at` is inside `ttl_days`, the realm matches, the `account_tag` matches the submitted identifier, and the nonce is not on the node's deny list.
 
+An attempt is also untrusted while another trusted attempt for the same account runs or waits on this node. An attempt gives this place back while it waits for the CAPTCHA provider, and takes it again after the token is verified.
+
+An account has at most 10 trusted attempts that begin a password check in 15 minutes, right and wrong passwords together (constants; the count is in memory, per node and bounded like the deny list). Without these two limits, a number of ordinary accounts that sign in correctly in a loop could fill the trusted queue. Ten is far above what a person needs in 15 minutes.
+
+The failure of an attempt is decided when the attempt ends. An attempt that began its password check and did not prove the password counts, also when the client went away. An attempt that never reached the check (shed by the gate, or challenged) does not count. With one attempt per account at a time, parallel guesses with one cookie cannot pass `max_failures`.
+
+A trusted attempt does not touch the per-account lockout: a wrong password does not count for it, and a right password does not clear it. If it cleared the lockout, the owner's sign-in would give an attacker fresh guesses.
+
+The exemption from the lockout ends when a new password is set: the lockout checks and counts an attempt with an older cookie as an ordinary one. Thus an old cookie does not survive a password reset, and it gives nothing when an address passes to another account. The engine compares the cookie's `issued_at` with the time at which the stored password was set, after the gate, so classification still reads no storage. The old cookie keeps its place in the queue, which the 10 attempts bound.
+
+The cookie is issued in the one function that makes the cookies of a new browser session. Each caller runs after `start_session`, which refuses a sign-in that still owes a factor. Default `ttl_days` is `90`: long enough for a user who signs in once a quarter.
+
 The check needs no storage read and no user lookup. Thus it runs before the gate at almost no cost, and it is the same for known and unknown addresses.
 
-Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures` inside `failure_window_secs`, the nonce goes on the deny list until it expires. The deny list is bounded (LRU, `deny_list_capacity`).
+Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures`, the node denies the nonce until it expires. The count has no window: somebody who guesses slowly with a stolen cookie gets `max_failures` guesses in all, and a person who mistypes gets a new cookie with the next sign-in. The denied cookies and the counts of the others are two lists, each bounded by `deny_list_capacity`, and each drops the cookies that expire first. So typing errors of many people never push out a denied cookie.
 
 *Alternatives considered:*
 
@@ -89,6 +101,8 @@ The same rule applies to the other gated callers: password reset, change passwor
 
 `hearth_kdf_compute_seconds` then measures Argon2id work only.
 
+As built, a request is admitted at the edge as before, and its permit travels with the request. The engine runs each Argon2id operation through the gate, which takes the permit, runs the operation on a gate worker and frees the permit at once. So no caller needs splitting by hand, and a caller that someone adds later follows the rule too. A hash outside a request, or in a request that asked for no permit, takes one of the shared gate. Operations that belong together (the verify and its re-hash, a set of recovery codes) keep one permit. A request that hashes again after it gave its permit back waits for a new one for at most 10 seconds. No lock that a permit holder needs is held during that wait.
+
 The expected gain is small, about 10% or less, because the gated part is already mostly hash CPU. The main value is a correct metric and a correct gate.
 
 ### D4. A dedicated KDF worker pool with one reused buffer per worker
@@ -99,6 +113,8 @@ Each worker owns one Argon2 block buffer, sized for the default parameters (19 M
 
 A realm with a raised cost (`password_memory_cost`) may need a larger buffer. The worker then grows its buffer to that size and keeps it. The pool's memory bound becomes `workers × largest configured memory cost`. This bound is fixed, and startup logs it.
 
+As built, the buffers come from the store that `main` already had when this change was built (`src/identity/argon2_pool.rs`): it keeps at most `max_in_flight + admin_max_in_flight` buffers of the configured size, clears each one after use, and logs its size at startup. With one worker per permit, that is one buffer per worker. A hash with other parameters allocates its own memory for that one run, so no worker keeps a larger buffer.
+
 This removes a 19 MiB allocation, its page faults and its zeroing from each hash. It also removes one source of the glibc arena retention found in round 2. The `M_ARENA_MAX` fix stays.
 
 *Alternatives considered:*
@@ -108,7 +124,9 @@ This removes a 19 MiB allocation, its page faults and its zeroing from each hash
 
 ### D5. KDF workers run at a lower CPU priority
 
-On Linux, each KDF worker thread sets its own nice value to `security.password.kdf.nice` (default `5`) at start. Linux nice applies to each thread. Under the CFS scheduler, nice `5` gives a weight of 335 against 1024 for nice `0`. Thus a busy Tokio worker gets about 3 times the CPU share of a busy KDF worker. When Tokio workers are idle, the KDF workers use the whole CPU, so the peak login rate does not change at low load.
+On Linux, each KDF worker thread sets its own nice value to `security.password.kdf.nice` (default `10`) at start. Linux nice applies to each thread. Nice `10` gives a weight of 110 against 1024 for nice `0`. Thus a busy Tokio worker gets about 9 times the CPU share of a busy KDF worker. When Tokio workers are idle, the KDF workers use the whole CPU, so the peak login rate does not change at low load.
+
+The first default was `5` (about 3 times the share). The measurement in D7 showed that it is not enough for the latency of the other requests. `19` protects them best, but a busy Tokio worker then gets about 70 times the share: on a node whose CPU is full with other requests, nobody could sign in with a password. `10` leaves sign-ins about a tenth.
 
 `0` disables the change. On other platforms the setting does nothing, and startup logs that.
 
@@ -121,9 +139,13 @@ Setting the nice value needs a system call. The identity layer must not contain 
 
 ### D6. The gate publishes a pressure signal
 
-The shared gate is **under pressure** while it shed at least one untrusted waiter in the last `pressure_window_secs` (default `10`). The gate exposes the state as a cheap atomic read and as the gauge `hearth_kdf_pressure` (`0` or `1`).
+The shared gate is **under pressure** while it shed at least one untrusted login-form attempt in the last `pressure_window_secs` (default `10`). The gate exposes the state as a cheap atomic read and as the gauge `hearth_kdf_pressure` (`0` or `1`).
 
 A-54 reads this state before the gate. Under pressure, an untrusted login-form attempt gets the A-16 challenge response when a CAPTCHA provider is configured. A solved CAPTCHA lets that one attempt continue. Without a provider, A-54 does nothing, and the gate sheds as before.
+
+A shed of another request that hashes, such as an introspection with a client secret, does not start the pressure: otherwise a few such requests could keep the challenge on for every new browser while no sign-in is refused. A challenge writes at most one audit event per realm in each window, because a challenged attempt costs the sender nothing and may not fill the audit log.
+
+A-54 covers the login form only. The JSON sign-in endpoints hash no password, so they add no load to the gate. The admin console's login uses the admin pool, so the pressure of the shared gate does not challenge it.
 
 ### D7. Goodput past saturation: profile first, then choose the mechanism
 
@@ -132,6 +154,17 @@ The spec sets a budget (served rate at 2× the sustained rate ≥ 90% of the sus
 1. D5 alone. Lower-priority hashing may let the request work finish without stretching the hashes.
 2. Under pressure, an untrusted attempt that finds the untrusted queue at least `max_in_flight` long is shed at once, without the 250 ms wait.
 3. Under pressure, the shed response is a fixed page body, not a rendered template.
+
+**Measured** with `loadtest/live/login-flood.sh` on one virtual machine (Intel Xeon 2.6 GHz, the server on 2 CPUs, k6 on 2 others; sustained: 50 logins/s, 1,500 refreshes/s, 2,000 introspections/s, 2,000 userinfo calls/s, all found with the server before this change). The logins are offered at 100/s, and each other journey at half its sustained rate. Two runs each:
+
+| Server | Logins served/s | `refresh` p99 ms, quiet to flood | `introspect` p99 ms | `userinfo` p99 ms |
+|---|---|---|---|---|
+| Before this change | 49.0 / 60.9 | 6.0 to 61.9 / 7.5 to 41.5 | 3.7 to 52.6 / 4.1 to 25.5 | 5.1 to 55.7 / 4.2 to 22.1 |
+| `nice: 5` | 62.6 / 62.6 | 3.7 to 17.9 / 4.2 to 13.7 | 2.4 to 9.2 / 2.6 to 11.0 | 3.5 to 9.4 / 3.0 to 7.7 |
+| `nice: 10` | 62.0 / 60.7 | 4.1 to 12.4 / 5.7 to 9.5 | 2.2 to 16.3 / 2.9 to 13.0 | 7.8 to 7.8 / 3.4 to 6.4 |
+| `nice: 19` | 62.3 / 63.4 | 4.4 to 7.8 / 3.8 to 9.3 | 2.7 to 5.2 / 4.2 to 7.5 | 5.6 to 10.5 / 3.5 to 6.0 |
+
+The goodput budget (45/s here) is met, so mechanisms 2 and 3 are not built. The latency budget (at most twice the quiet p99) is met in 3 of 6 cases with `nice: 10` and in 5 of 6 with `nice: 19`; the server before this change missed all 6. At most 0.1% of the other requests failed with `nice: 10` and `19`. Two earlier runs with `nice: 5`, on a less quiet machine, gave 49.6 and 57.7 logins/s and a p99 of 13 to 61 ms in the flood.
 
 ### D8. Budgets come from the live load-test journeys
 
@@ -142,7 +175,7 @@ The new budgets in `performance-budgets` are graded by the live journeys (`loadt
 - [A stolen device cookie gives priority and avoids the account lockout for one account] → The attacker still needs the password. The cookie is `HttpOnly`, `Secure` and `__Host-`. Each nonce allows only `max_failures` wrong passwords before it is denied.
 - [A device cookie on a shared computer] → It helps the next person only for the same account, and only with that account's password. Sign-out does not remove it, because it carries no session. An operator can turn the guard off.
 - [A device cookie is a persistent identifier] → It is first-party, it is used only for sign-in security, and it holds no readable personal data. Privacy documentation must describe it.
-- [Untrusted attempts starve under constant trusted load] → Trusted volume is real-user volume. Each trusted nonce is limited by `max_failures`. The pressure gauge and the shed counters show the condition.
+- [Untrusted attempts starve under constant trusted load] → Trusted volume can also come from accounts that an attacker owns. One account gets one trusted attempt at a time and 10 per 15 minutes on each node. To keep a node that hashes 40 passwords per second busy with trusted attempts takes about 3,600 accounts. The pressure gauge and the shed counters show the condition.
 - [The per-node deny list allows `max_failures` per nonce on each node] → This matches the per-node attempt trackers in `cluster-consistency`. A cluster of N nodes allows N × `max_failures` at most.
 - [The meaning of `hearth_kdf_compute_seconds` changes] → It is recorded in `CHANGELOG.md` under Changed. Hearth has no deployed dashboards.
 - [Nice has less effect when other processes on the host also use CPU] → The budgets are measured on a dedicated node. The setting is documented as a priority between Hearth's own threads.
@@ -158,7 +191,7 @@ Hearth has no deployed users. The change ships in one release:
 
 ## Open Questions
 
-1. **The root of `k_realm`.** Which existing realm key material does every cluster node hold, and does it rotate? If the signing keys rotate, the HKDF input must be a stable secret, or a rotation must accept the previous key for `ttl_days`.
-2. **The thread-priority call.** Use the `thread-priority` crate, or a `libc::setpriority` wrapper in a layer that permits `unsafe`?
-3. **Default `ttl_days`.** The draft uses `90`. A longer value helps users who sign in rarely. A shorter value limits the value of a stolen cookie.
-4. **Should A-54 also cover the JSON sign-in endpoints?** The draft covers the login form only, because the KDF flood that matters targets the hosted form.
+1. **The root of `k_realm`.** Answered in D1: the cookie secret of the browser sessions.
+2. **The thread-priority call.** Resolved: `rustix` (`getpriority_process` and `setpriority_process`), a safe API of a crate that the server already depends on. No new crate, no `unsafe`. On Linux the call with no process id sets the priority of the calling thread alone.
+3. **Default `ttl_days`.** Answered in D1: `90`.
+4. **Should A-54 also cover the JSON sign-in endpoints?** Answered in D6: no.

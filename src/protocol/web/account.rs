@@ -13,9 +13,9 @@ use qrcode::QrCode;
 use crate::core::FormSecret;
 use crate::identity::email::SignInChange;
 use crate::identity::{
-    is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment, IdentityError,
-    MfaProof, OfferedMethods, RegistrationOptions, RequiredAction, SecondFactors, SessionContext,
-    StepUpError,
+    gate_for_realm, is_totp_code, AuthenticationOptions, CleartextPassword, FactorEnrolment,
+    IdentityError, MfaProof, OfferedMethods, RegistrationOptions, RequiredAction, SecondFactors,
+    SessionContext, StepUpError,
 };
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::step_up::{step_up_error_response, StepUpProofBody};
@@ -554,11 +554,7 @@ pub async fn totp_activate(
             );
         }
         Err(StepUpError::Overloaded { retry_after }) => {
-            return super::handlers::kdf_shed_html_response(
-                &state,
-                retry_after,
-                Some("/ui/account/totp".to_string()),
-            );
+            return totp_page_shed(&state, retry_after);
         }
         Err(e) => return render_totp_error(&state, &session, &e.to_string()).await,
     }
@@ -595,6 +591,7 @@ pub async fn totp_activate(
         }
         Err(IdentityError::MfaNotEnabled) => Redirect::to("/ui/account/totp").into_response(),
         Err(IdentityError::MfaAlreadyEnabled) => Redirect::to("/ui/account").into_response(),
+        Err(IdentityError::KdfOverloaded { retry_after }) => totp_page_shed(&state, retry_after),
         Err(e) => {
             tracing::warn!(error = %e, "verify_totp_enrollment failed");
             render_totp_error(&state, &session, "Unable to activate MFA right now.").await
@@ -608,6 +605,10 @@ pub struct DisableTotpForm {
     pub csrf: String,
     #[serde(default)]
     pub current_totp_code: String,
+}
+
+fn totp_page_shed(state: &WebState, retry_after: std::time::Duration) -> Response {
+    super::handlers::kdf_shed_html_response(state, retry_after, Some(TOTP_PAGE.to_string()))
 }
 
 async fn check_confirming_code(
@@ -846,20 +847,23 @@ pub async fn totp_regenerate_codes(
         return resp;
     }
 
-    let proof = match check_confirming_code(&state, &session, &form.current_totp_code).await {
-        Ok(proof) => proof,
-        Err(page) => return page,
+    let (realm_id, user_id) = (&session.realm_id, &session.user_id);
+    let replaced = gate_for_realm(realm_id).admitted_as_one(async {
+        let proof = check_confirming_code(&state, &session, &form.current_totp_code).await?;
+        let codes = state.identity.regenerate_recovery_codes(realm_id, user_id);
+        Ok((proof, codes.await))
+    });
+    let (proof, result) = match Box::pin(replaced).await.map_err(IdentityError::from) {
+        Ok(Ok(replaced)) => replaced,
+        Ok(Err(page)) => return page,
+        Err(e) => ("", Err(e)),
     };
-
-    let realm_id = session.realm_id.clone();
-    let user_id = session.user_id.clone();
-    let identity = state.identity.clone();
-    let result = identity
-        .regenerate_recovery_codes(&realm_id, &user_id)
-        .await;
 
     let codes = match result {
         Ok(c) => c,
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            return totp_page_shed(&state, retry_after);
+        }
         Err(IdentityError::MfaNotEnabled) => {
             return Redirect::to("/ui/account/totp").into_response();
         }

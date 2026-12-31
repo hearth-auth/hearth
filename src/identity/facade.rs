@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::kdf_gate::admitted_for_hashing;
 use super::migration::cross_realm::{CrossRealmMigrateOptions, CrossRealmMigrationReport};
 use super::migration::MigrationHistoryRecord;
 use super::prelude::*;
@@ -27,8 +28,8 @@ use super::{
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
-    User, UserId, UserInfoResponse, UserStatus, VerificationOrigin, WebAuthnAuthResult,
-    WebAuthnCredentialInfo, Webhook, WebhookId,
+    User, UserId, UserInfoResponse, VerificationOrigin, WebAuthnAuthResult, WebAuthnCredentialInfo,
+    Webhook, WebhookId,
 };
 use crate::storage::Precondition;
 
@@ -37,9 +38,10 @@ mod calls;
 mod agents;
 mod carried;
 mod construct;
+mod hashing;
 mod off_thread;
 use carried::Carried;
-use off_thread::off_thread;
+pub(super) use off_thread::off_thread;
 pub use off_thread::MAX_IDENTITY_CALLS;
 
 #[derive(Clone)]
@@ -134,12 +136,6 @@ identity_facade! {
             identity: &federation::ExternalIdentity,
             address: federation::FederatedAddress,
         ) -> Result<User, IdentityError>;
-        fn create_user_with_password(
-            realm_id: &RealmId,
-            request: &CreateUserRequest,
-            password: CleartextPassword,
-            status: UserStatus,
-        ) -> Result<User, IdentityError>;
         fn create_admin_user(request: &CreateUserRequest) -> Result<User, IdentityError>;
         fn update_user(
             realm_id: &RealmId,
@@ -200,23 +196,14 @@ identity_facade! {
             user_id: &UserId,
             audit_ctx: &AuditContext,
         ) -> Result<(), IdentityError>;
-        fn check_new_password(
+        fn password_has_expired(
             realm_id: &RealmId,
             user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn set_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
-        fn verify_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
         ) -> Result<bool, IdentityError>;
-        fn password_has_expired(realm: &RealmId, user: &UserId) -> Result<bool, IdentityError>;
-        fn has_password_credential(realm: &RealmId, user: &UserId) -> Result<bool, IdentityError>;
+        fn has_password_credential(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<bool, IdentityError>;
         fn check_ip_login_rate_limit(realm_id: &RealmId, ip: &str) -> Result<(), IdentityError>;
         fn change_password(
             realm_id: &RealmId,
@@ -459,28 +446,15 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Option<String>, IdentityError>;
-        fn verify_totp_enrollment(
+        fn start_totp_replacement(
             realm_id: &RealmId,
             user_id: &UserId,
-            code: &str,
         ) -> Result<(), IdentityError>;
-        fn start_totp_replacement(realm: &RealmId, user: &UserId) -> Result<(), IdentityError>;
         fn pending_totp_replacement(
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Option<TotpEnrollment>, IdentityError>;
-        fn confirm_totp_replacement(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            access_generation: uuid::Uuid,
-            code: &str,
-        ) -> Result<uuid::Uuid, IdentityError>;
         fn verify_totp(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            code: &str,
-        ) -> Result<(), IdentityError>;
-        fn verify_recovery_code(
             realm_id: &RealmId,
             user_id: &UserId,
             code: &str,
@@ -520,10 +494,6 @@ identity_facade! {
             nonce: &str,
             exp_secs: u64,
         ) -> Result<bool, IdentityError>;
-        fn regenerate_recovery_codes(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<Vec<String>, IdentityError>;
         fn load_pending_recovery_codes(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -1049,6 +1019,10 @@ identity_facade! {
             realm_id: &RealmId,
             run: types::RestoreRunId,
         ) -> Result<(), IdentityError>;
+        fn check_importable_hash(
+            realm_id: &RealmId,
+            phc_string: &str,
+        ) -> Result<(), IdentityError>;
         fn import_user(
             realm_id: &RealmId,
             request: &ImportUserRequest,
@@ -1309,6 +1283,7 @@ identity_facade! {
         ) -> Result<CrossRealmMigrationReport, IdentityError>;
         fn realm_move_history() -> Result<Vec<MigrationHistoryRecord>, IdentityError>;
     }
+    hashing {}
     infallible {
         fn login_lockout_remaining(
             realm_id: &RealmId,

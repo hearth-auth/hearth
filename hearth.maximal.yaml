@@ -185,6 +185,9 @@ security:
     kdf:                                    # Argon2id admission control
       max_in_flight: 8                      # null = host core count
       max_queue_wait_ms: 250                # then 503 + Retry-After
+      trusted_max_queue_wait_ms: 2500       # the same for a browser that signed in before
+      pressure_window_secs: 10              # "overloaded" lasts this long after a 503
+      nice: 10                              # lower CPU priority of the hashing threads (Linux)
       admin_max_in_flight: 2                # reserved pool for admin login
       admin_max_queue_wait_ms: 2000         # admin prefers queueing to shedding
       retry_after_seconds: 1
@@ -199,6 +202,7 @@ security:
     challenge_threshold: 25                 # failures in `window_secs` per IP
     window_secs: 60
     challenge_ttl_secs: 1800
+    kdf_pressure: true                      # challenge unknown browsers while hashing is overloaded
     turnstile:
       site_key: "1x00000000000000000000AA"  # Cloudflare's always-passes test key
       secret_key: "${TURNSTILE_SECRET_KEY}"
@@ -214,6 +218,11 @@ security:
                                             # besides the public authorities
 
   # --- Abuse guards constructed on the production path (audit §4.17#9) ------
+  device_cookies:
+    enabled: true
+    ttl_days: 90
+    max_failures: 5                         # wrong passwords per cookie
+    deny_list_capacity: 100000              # per node
   adaptive_backoff:
     durations: ["1m", "5m", "30m", "24h"]   # nth offence -> nth duration
     offense_cooldown: "7d"                  # clean streak that resets the ladder

@@ -143,20 +143,15 @@ async fn import_users_blocking(
                 continue;
             }
         };
-        let credential = match entry.password_hash.as_deref() {
-            None => None,
-            Some(hash) => match crate::identity::credentials::check_importable_hash(hash) {
-                Ok(()) => Some(crate::identity::RawCredential {
+        let credential =
+            entry
+                .password_hash
+                .as_deref()
+                .map(|hash| crate::identity::RawCredential {
                     phc_string: hash.to_string(),
                     created_at_micros: None,
                     pepper_version: None,
-                }),
-                Err(e) => {
-                    entry_errors.push(Some(format!("password_hash: {e}")));
-                    continue;
-                }
-            },
-        };
+                });
         entry_errors.push(None);
         requests.push(crate::identity::ImportUserRequest {
             id: None,

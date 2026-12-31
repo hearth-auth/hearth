@@ -315,8 +315,21 @@ The import refuses an entry when its hash:
 
 - is in another format (for example unsalted MD5, or `$argon2i$`);
 - is malformed;
-- asks for a work factor above the ceilings that sign-in applies: bcrypt cost 17; Argon2 `m` 1 GiB, `t` 64, `p` 16; scrypt `ln` 20, `r` 32, `p` 16; PBKDF2 2,000,000 rounds;
+- has a work factor above the import limit (see the table);
 - is a PBKDF2 hash with a digest shorter than 16 bytes.
+
+The import limits are:
+
+| Format | Import limit |
+|---|---|
+| `$argon2id$` | 8 times the memory and 8 times the work of Hearth's default hash: `m` at most 155,648 (KiB), and `m` × `t` at most 311,296 (for example `m=65536,t=4` or `m=19456,t=16`); `t` at most 64, `p` at most 16 |
+| bcrypt | cost 13 |
+| `$scrypt$` | N × `r` × `p` at most that of `ln=17,r=8,p=1`, `r` at most 32, `p` at most 16 |
+| `$pbkdf2-sha256$` | 1,200,000 iterations with a digest of up to 32 bytes, 600,000 with a digest of up to 64 bytes; a salt and a digest of at most 64 bytes |
+
+When the realm's own Argon2id cost (`password_memory_cost` and `password_time_cost`, from the realm or from `auth`) is higher than one of these limits, the import also accepts Argon2id hashes up to that cost.
+
+The error names the parameter and the limit. Import such a user without `password_hash`, and send the user a password email. The limit applies to new imports only: a user whose stored hash is above it still signs in, and a restore of a Hearth backup keeps every hash.
 
 The check reads the hash only and runs no key derivation.
 
@@ -329,7 +342,7 @@ The check reads the hash only and runs no key derivation.
   "total": 2,
   "results": [
     {"email": "ada@example.com", "id": "0b6f...", "error": null},
-    {"email": "bob@example.com", "error": "password_hash: invalid input: bcrypt cost 18 exceeds the maximum ..."}
+    {"email": "bob@example.com", "error": "invalid input: password_hash: bcrypt cost 14 is above the import limit of 13; ..."}
   ]
 }
 ```

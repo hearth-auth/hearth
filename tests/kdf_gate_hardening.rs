@@ -129,6 +129,7 @@ async fn saturate_shared_gate() -> (tokio::task::JoinHandle<()>, std::sync::mpsc
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(40),
         retry_after: Duration::from_secs(2),
+        ..KdfGateConfig::default()
     });
     assert!(
         installed,

@@ -8,7 +8,7 @@ use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
 };
-use hearth::protocol::web::auth::issue_auth_cookies;
+use hearth::protocol::web::auth::session_cookies;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
 use tower::ServiceExt as _;
@@ -109,7 +109,7 @@ pub fn signed_in(h: &TestHarness, realm: &RealmId, user: &UserId) -> String {
         .create_session(realm, user, &context)
         .expect("session");
     let secret = CookieSecret::from_bytes(COOKIE_SECRET);
-    let cookies = issue_auth_cookies(&secret, realm, session.id(), false);
+    let cookies = session_cookies(&secret, realm, session.id(), false);
     let session = cookies.session_cookie.split(';').next().expect("cookie");
     format!("{session}; hearth_ui_csrf={CSRF}")
 }

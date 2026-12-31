@@ -11,7 +11,7 @@ use hearth::identity::{
     EmbeddedIdentityEngine, IdentityConfig, RealmConfig, RegistrationPolicy, SessionContext,
     UpdateUserRequest, UserStatus,
 };
-use hearth::protocol::web::auth::{issue_auth_cookies, CookieSecret, CSRF_COOKIE};
+use hearth::protocol::web::auth::{session_cookies, CookieSecret, CSRF_COOKIE};
 use hearth::protocol::web::{self, WebState};
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -177,7 +177,7 @@ async fn make_session_cookie_header(state: &WebState) -> String {
         .await
         .expect("create session");
 
-    let cookies = issue_auth_cookies(&state.cookie_secret, realm.id(), session.id(), false);
+    let cookies = session_cookies(&state.cookie_secret, realm.id(), session.id(), false);
     let session_pair = cookies.session_cookie.split(';').next().unwrap_or("");
     format!("{session_pair}; {CSRF_COOKIE}={FIXED_CSRF}")
 }

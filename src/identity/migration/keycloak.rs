@@ -4,7 +4,9 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::core::{ClientId, RealmId, UserId};
-use crate::identity::migration::credentials::{parse_keycloak_credential, KeycloakCredential};
+use crate::identity::migration::credentials::{
+    parse_keycloak_credential, KeycloakCredential, ParsedKeycloakCredential,
+};
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, total, Entries};
 use crate::identity::migration::restrictions::{
@@ -373,6 +375,17 @@ impl KeycloakImporter {
         report.role_assignments_written = written;
     }
 
+    fn importable_credential(
+        &self,
+        realm_id: &RealmId,
+        credential: &KeycloakCredential,
+    ) -> Result<ParsedKeycloakCredential, MigrationError> {
+        let parsed = parse_keycloak_credential(credential)?;
+        self.identity
+            .check_importable_hash(realm_id, &parsed.phc_string)?;
+        Ok(parsed)
+    }
+
     fn import_single_user(
         &self,
         realm_id: &RealmId,
@@ -414,7 +427,7 @@ impl KeycloakImporter {
         let mut warnings = Vec::new();
         let mut credential_skipped = false;
         let credential = match ku.credentials.iter().find(|c| c.kind == "password") {
-            Some(password_cred) => match parse_keycloak_credential(password_cred) {
+            Some(password_cred) => match self.importable_credential(realm_id, password_cred) {
                 Ok(parsed) => Some(RawCredential {
                     pepper_version: None,
                     phc_string: parsed.phc_string,
@@ -427,6 +440,11 @@ impl KeycloakImporter {
                     warnings.push(format!(
                         "user {email}: credential skipped (unsupported algorithm '{algorithm}')"
                     ));
+                    None
+                }
+                Err(MigrationError::Identity(IdentityError::InvalidInput { reason })) => {
+                    credential_skipped = true;
+                    warnings.push(format!("user {email}: credential skipped ({reason})"));
                     None
                 }
                 Err(e) => return Err(e),
