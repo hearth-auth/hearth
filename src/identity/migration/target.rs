@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 use crate::core::RealmId;
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::restrictions::imported_realm_config;
-use crate::identity::types::{RealmRestoreStart, RestoreRunId, IMPORT_MARK};
+use crate::identity::types::{RealmRestoreStart, RestoreRunId, UnfinishedRestore, IMPORT_MARK};
 use crate::identity::{
     CreateRealmRequest, IdentityEngine, IdentityError, RealmStatus, UpdateRealmRequest,
 };
@@ -17,11 +17,18 @@ pub(super) fn start_realm(
     id: Option<RealmId>,
 ) -> Result<RealmId, MigrationError> {
     crate::identity::validation::validate_realm_name(name)?;
+    let mut import = import_run();
     if let Some(realm) = identity.get_realm_by_name(name)? {
         if !realm.is_unfinished_import() {
             return Err(MigrationError::RealmExists {
                 name: name.to_string(),
             });
+        }
+        if realm
+            .unfinished_restore()
+            .is_some_and(UnfinishedRestore::was_suspended)
+        {
+            import.status = RealmStatus::Suspended;
         }
         if !matches!(
             realm.status(),
@@ -44,7 +51,6 @@ pub(super) fn start_realm(
         name: name.to_string(),
         config: Some(imported_realm_config()),
     };
-    let import = import_run();
     let realm = identity.import_realm(&request, id, None, Some(&import))?;
     identity.stop_realm_restore(realm.id(), import.run)?;
     Ok(realm.id().clone())

@@ -195,24 +195,49 @@ fn an_unfinished_import_is_not_activated_and_can_be_run_again_or_deleted() {
 }
 
 #[test]
-fn an_unfinished_import_that_an_administrator_suspended_is_run_again() {
+fn an_unfinished_import_that_an_administrator_suspended_ends_suspended() {
     let export = KeycloakImporter::parse(EXPORT.as_bytes()).expect("parse");
-    let portal = Portal::new();
-    portal.storage.arm(12, false);
-    assert!(importer(&portal).import_realm(&export, None).is_err());
-    portal.storage.arm(NEVER, true);
-    let realm = portal.engine.get_realm_by_name("acme").expect("read");
-    let realm = realm.expect("the unfinished realm").id().clone();
-    let suspend = UpdateRealmRequest {
-        status: Some(RealmStatus::Suspended),
-        ..UpdateRealmRequest::default()
-    };
-    portal
-        .engine
-        .update_realm(&realm, &suspend)
-        .expect("suspend");
+    let mut interrupted_again = 0;
+    for write in 0.. {
+        let portal = Portal::new();
+        portal.storage.arm(12, false);
+        assert!(importer(&portal).import_realm(&export, None).is_err());
+        portal.storage.arm(NEVER, true);
+        let unfinished = || {
+            let realm = portal.engine.get_realm_by_name("acme").expect("read");
+            realm.map(|realm| realm.id().clone())
+        };
+        let set = |status| {
+            let change = UpdateRealmRequest {
+                status: Some(status),
+                ..UpdateRealmRequest::default()
+            };
+            let realm = unfinished().expect("the realm");
+            portal.engine.update_realm(&realm, &change)
+        };
+        set(RealmStatus::Suspended).expect("suspend");
 
-    let report = importer(&portal).import_realm(&export, None);
+        portal.storage.arm(write, false);
+        let second = importer(&portal).import_realm(&export, None);
+        let reached = portal.storage.writes.load(Ordering::SeqCst) > write;
+        portal.storage.arm(NEVER, true);
+        if second.is_err() {
+            if unfinished().is_none() {
+                continue;
+            }
+            interrupted_again += 1;
+            let third = importer(&portal).import_realm(&export, None);
+            assert_eq!(third.expect("import again").users_imported, 2);
+        }
 
-    assert_eq!(report.expect("import again").users_imported, 2);
+        let realm = portal.engine.get_realm_by_name("acme").expect("read");
+        let status = realm.expect("realm").status();
+        assert_eq!(status, RealmStatus::Suspended, "stopped at write {write}");
+        let opened = set(RealmStatus::Active).expect("unsuspend");
+        assert_eq!(opened.status(), RealmStatus::Active);
+        if !reached {
+            break;
+        }
+    }
+    assert!(interrupted_again > 10, "only {interrupted_again} runs");
 }

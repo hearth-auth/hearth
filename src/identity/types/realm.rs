@@ -447,9 +447,11 @@ impl Realm {
             RealmStatus::Active if closed_before_archive => RealmStatus::Suspended,
             status => status,
         };
-        if status == RealmStatus::Active
-            || (status == RealmStatus::Suspended && !self.is_unfinished_import())
-        {
+        if status == RealmStatus::Suspended && self.is_unfinished_import() {
+            if let Some(import) = self.unfinished_restore.as_mut() {
+                import.status = status;
+            }
+        } else if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
             self.unfinished_restore = None;
         }
         self.suspended_before_archive = match status {

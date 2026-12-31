@@ -91,10 +91,14 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(), IdentityError> {
         let claimed = self.claimed_restore(start);
         let result = self.modify_realm(realm_id, |realm| {
-            if self.may_claim(realm, start.run)?.archive != claimed.archive {
+            let stopped = self.may_claim(realm, start.run)?;
+            if stopped.archive != claimed.archive {
                 return Err(IdentityError::RealmRestoreLost);
             }
-            realm.begin_restore(claimed.clone());
+            realm.begin_restore(UnfinishedRestore {
+                status: stopped.status,
+                ..claimed.clone()
+            });
             Ok(())
         });
         self.claim_written(start.run, result)
