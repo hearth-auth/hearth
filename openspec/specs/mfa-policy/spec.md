@@ -2,7 +2,9 @@
 
 ## Purpose
 When a sign-in needs a second factor, which factors count, and how an organization or a realm changes that rule.
+
 ## Requirements
+
 ### Requirement: MFA is required by default
 A realm SHALL require MFA when neither the realm nor the global `auth.mfa_required` setting is present.
 
@@ -357,7 +359,7 @@ When the token endpoint redeems an authorization code, a refresh token or a devi
 - **THEN** the MFA requirement does not refuse it
 
 ### Requirement: A required-action page does only the step that the flow asks for
-Hearth SHALL start or finish a step of the required-action flow only while that step is pending in the flow. A page request for another step SHALL be redirected to the step that is next, a JSON request for another step SHALL answer `409`, and both SHALL change nothing.
+Hearth SHALL start or finish a step of the required-action flow only while that step is pending in the flow. A page request for another step SHALL be redirected to the step that is next, a JSON request for another step SHALL answer `409`, and both SHALL change nothing. Before the flow opens a session, Hearth SHALL read the stored actions of the user again. An action that an administrator added in the meantime SHALL come first.
 
 #### Scenario: Step that is not pending
 - **WHEN** a browser in a flow that asks only for `VERIFY_EMAIL` opens the page to set up an authenticator app
@@ -366,6 +368,10 @@ Hearth SHALL start or finish a step of the required-action flow only while that 
 #### Scenario: Mail for a step that is not pending
 - **WHEN** a browser in a flow that does not ask for `VERIFY_EMAIL` asks for the verification mail again
 - **THEN** Hearth sends no mail and redirects to the step that is next
+
+#### Scenario: One more action during the last step
+- **WHEN** an administrator adds `VERIFY_EMAIL` to a user who is just setting a new password in the flow, and the user finishes that step
+- **THEN** Hearth asks for `VERIFY_EMAIL`, and there is no session yet
 
 ### Requirement: Wrong e-mail codes count before they are checked
 At sign-in and at the set-up of e-mail codes, Hearth SHALL count an attempt before it checks the code, SHALL count a wrong code as a failed second factor of the user, and SHALL give the attempts back after a correct one. While the second factor is locked, Hearth SHALL answer `429` and SHALL NOT turn e-mail codes on.
@@ -556,4 +562,3 @@ A wrong code SHALL count for the lock of the second factor. The code SHALL work 
 #### Scenario: Change of the address
 - **WHEN** a user who signed in with a password and holds no second factor asks on the account page to change the email address, and the server delivers mail
 - **THEN** Hearth first asks for a code mailed to the current address, and sends nothing to the new address before that
-

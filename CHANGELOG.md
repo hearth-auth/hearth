@@ -170,6 +170,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
 - **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
+- **Breaking:** a sign-in through an outside provider is refused when it lacks the user ID that you match people by: the claim that `claim_mappings` names for `sub`, or the attribute that `attribute_map` names for `external_sub`. Before, Hearth used the provider's own user ID instead, which can be the ID of another person. If your mapping never worked, for example because of a typing error, nobody can sign in through that provider after the upgrade. Before you upgrade, let the provider send the claim for every user, correct its name, or remove the mapping. See [Providers that match people by another user ID](docs/guides/upgrading.md#providers-that-match-people-by-another-user-id). (#1291)
+- A back-channel logout notice that did not arrive is sent again, at most three times within 42 seconds. An app can receive the same logout token more than once. (#1291)
 
 ### Fixed
 
@@ -280,6 +282,13 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - `hearth config validate` reports a certificate, key or CA file of the `cluster` section that does not exist, and a node that cannot read one names the setting and the file.
 - **Linux ARM64:** `hearth --version` names its own release. The program of a release gave the version of the release before. (#1245)
 - A change whose audit event is lost is always logged at `error`, with the action and the target. Some were logged at `warn`, and one line had no target.
+- An action that an administrator gives a user during the last required step comes before the session. (#1291)
+- A SAML or Apple sign-in as another person ends the session that the browser held before, as every other sign-in does. (#1291)
+- An authorization request of an app without the `authorization_code` grant returns to the app with `unauthorized_client`. A full disk or an unavailable cluster answers with a `503` page. (#1291)
+- A backup request for a realm that the caller may not export spends none of the caller's export quota. (#1291)
+- The pages for a locked account at a provider link and for an ended session lead back to the sign-in page of the realm. (#1291)
+- TypeScript SDK: `requirePermission()` refuses introspection without client credentials when it is set up. (#1291)
+- PHP SDK: empty client credentials count as missing. (#1291)
 
 ### Removed
 
@@ -311,6 +320,9 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - TypeScript SDK: a session in the browser's storage belongs to one realm and one client. Another app on the same origin with the same storage prefix no longer sends or removes its tokens. (#1257)
 - **Cluster:** a token or session that is revoked directly after its sign-in is revoked, whichever node takes the request.
 - When a first-party app asks for a scope that the user does not hold, together with a standard scope such as `openid`, the browser sign-in issues a token without `permissions`, as the device flow does and the `custom-permissions` specification requires. The token carried the user's permissions. An app that needs all permissions of its user asks only for standard scopes. App sign-ins made before the upgrade keep their permissions when they are refreshed: to apply the rule to them, end those sessions (`DELETE /admin/sessions/{id}`, or sign out the user) (#1246).
+- A CAPTCHA challenge of an address ends only with a solved CAPTCHA or after `challenge_ttl_secs`. (#1291)
+- The in-memory counters of sign-in and registration attempts hold at most 100,000 entries each. (#1291)
+- A request for a password link takes the same time whether or not the address has an account. (#1291)
 
 ## [6.0.0] — 2026-12-29
 
