@@ -752,6 +752,8 @@
       return;
     }
     create.hidden = false;
+    var codeNote = document.getElementById('passkey-prompt-code-note');
+    if (codeNote) codeNote.hidden = false;
 
     function post(url, body, headers) {
       return fetch(url, {
@@ -769,6 +771,10 @@
     }
 
     create.addEventListener('click', function () {
+      if (root.dataset.codeUrl) {
+        window.location.assign(root.dataset.codeUrl);
+        return;
+      }
       create.disabled = true;
       leave.disabled = true;
       label.textContent = 'Waiting for your passkey…';

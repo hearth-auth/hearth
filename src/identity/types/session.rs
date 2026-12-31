@@ -417,6 +417,12 @@ impl Session {
         self.mfa_proof
     }
 
+    pub(crate) fn record_mailed_code(&mut self) {
+        if self.mfa_proof == MfaProof::None {
+            self.mfa_proof = MfaProof::EmailOtp;
+        }
+    }
+
     pub fn sign_in(&self) -> SignInMethod {
         self.sign_in
     }

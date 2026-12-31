@@ -292,6 +292,16 @@ async fn open(browser: &mut Browser, page: &str) -> String {
     body_text(resp).await
 }
 
+async fn open_first_set_up(rig: &Rig, browser: &mut Browser) -> String {
+    let confirmed = browser
+        .confirm_mailed_code("/required-action/enroll-mfa/mailed-code", || {
+            rig.outbox.last_mail()
+        })
+        .await;
+    assert_eq!(location(&confirmed).as_deref(), Some(PASSKEY_PAGE));
+    open(browser, PASSKEY_PAGE).await
+}
+
 async fn submit(
     browser: &mut Browser,
     html: &str,
@@ -1050,7 +1060,7 @@ async fn a_password_only_user_enrols_a_passkey_during_login() {
     let (mut browser, next) = log_in(&rig, "pk-enrol@example.com").await;
     assert_eq!(next, PASSKEY_PAGE, "the login detours to passkey enrolment");
 
-    let html = open(&mut browser, PASSKEY_PAGE).await;
+    let html = open_first_set_up(&rig, &mut browser).await;
     assert!(
         html.contains("data-ra-passkey"),
         "the page runs the registration"
@@ -1123,7 +1133,7 @@ async fn passkey_registration_refuses_requests_without_the_page_token() {
     let rig = build_rig_with(&["webauthn"], true);
     let user = password_only_user(&rig, "pk-csrf@example.com");
     let (mut browser, _) = log_in(&rig, "pk-csrf@example.com").await;
-    let html = open(&mut browser, PASSKEY_PAGE).await;
+    let html = open_first_set_up(&rig, &mut browser).await;
     let csrf = page_csrf(&html);
 
     let forged = browser
@@ -1186,7 +1196,7 @@ async fn passkey_registration_options_request_the_extensions_the_policy_requires
         let email = format!("pk-ext-{prf}@example.com");
         password_only_user(&rig, &email);
         let (mut browser, _) = log_in(&rig, &email).await;
-        let html = open(&mut browser, PASSKEY_PAGE).await;
+        let html = open_first_set_up(&rig, &mut browser).await;
         let csrf = page_csrf(&html);
         let resp = browser
             .post_json(
@@ -1218,7 +1228,7 @@ async fn a_passkey_that_does_not_prove_user_verification_is_refused() {
     let rig = build_rig_with(&["webauthn"], true);
     let user = password_only_user(&rig, "pk-uv@example.com");
     let (mut browser, _) = log_in(&rig, "pk-uv@example.com").await;
-    let html = open(&mut browser, PASSKEY_PAGE).await;
+    let html = open_first_set_up(&rig, &mut browser).await;
     let csrf = page_csrf(&html);
     let challenge = begin_registration(&mut browser, &csrf).await;
     let touch_only = webauthn_helper::TestAuthenticator::new(RP_ID)
@@ -1237,7 +1247,7 @@ async fn a_registration_challenge_is_single_use() {
     let rig = build_rig_with(&["webauthn"], true);
     let user = password_only_user(&rig, "pk-replay@example.com");
     let (mut browser, _) = log_in(&rig, "pk-replay@example.com").await;
-    let html = open(&mut browser, PASSKEY_PAGE).await;
+    let html = open_first_set_up(&rig, &mut browser).await;
     let csrf = page_csrf(&html);
     let challenge = begin_registration(&mut browser, &csrf).await;
     let authenticator = webauthn_helper::TestAuthenticator::new(RP_ID);
@@ -1281,9 +1291,9 @@ async fn a_challenge_from_another_required_action_session_is_refused() {
     let (mut victim_browser, _) = log_in(&rig, "pk-victim@example.com").await;
     let (mut attacker_browser, _) = log_in(&rig, "pk-attacker@example.com").await;
 
-    let victim_html = open(&mut victim_browser, PASSKEY_PAGE).await;
+    let victim_html = open_first_set_up(&rig, &mut victim_browser).await;
     let victim_csrf = page_csrf(&victim_html);
-    let attacker_html = open(&mut attacker_browser, PASSKEY_PAGE).await;
+    let attacker_html = open_first_set_up(&rig, &mut attacker_browser).await;
     let attacker_csrf = page_csrf(&attacker_html);
 
     let challenge = begin_registration(&mut attacker_browser, &attacker_csrf).await;
@@ -1465,7 +1475,7 @@ async fn a_new_password_and_a_first_totp_in_one_flow_end_at_the_app() {
         let done = if page == "/required-action/UPDATE_PASSWORD" {
             change_password(&mut browser, &page).await
         } else {
-            let html = open(&mut browser, &page).await;
+            let html = open_first_set_up(&rig, &mut browser).await;
             let secret = rig
                 .identity
                 .load_pending_totp_secret(&rig.realm_id, &user, None)
@@ -1939,6 +1949,7 @@ async fn an_expired_or_ended_step_leads_back_to_the_realm() {
             PASSKEY_PAGE,
             "/required-action/enroll-mfa/old-code",
             "/required-action/enroll-mfa/old-passkey",
+            "/required-action/enroll-mfa/mailed-code",
         ] {
             let back = browser.get(page).await;
             assert_eq!(location(&back).as_deref(), Some(login.as_str()), "{page}");
@@ -1951,6 +1962,7 @@ async fn an_expired_or_ended_step_leads_back_to_the_realm() {
             VERIFY_PAGE,
             "/required-action/ENROLL_EMAIL_OTP/send",
             PASSKEY_PAGE,
+            "/required-action/enroll-mfa/mailed-code/send",
         ] {
             let fields = [
                 ("_csrf".to_string(), csrf.clone()),
@@ -2025,7 +2037,7 @@ async fn a_realm_that_forbids_none_asks_for_an_attestation_during_the_sign_in() 
     });
     password_only_user(&rig, "pk-direct@example.com");
     let (mut browser, _) = log_in(&rig, "pk-direct@example.com").await;
-    let html = open(&mut browser, PASSKEY_PAGE).await;
+    let html = open_first_set_up(&rig, &mut browser).await;
     let csrf = page_csrf(&html);
     let token = [("x-csrf-token", csrf.as_str())];
     let answer = browser

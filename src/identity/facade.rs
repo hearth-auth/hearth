@@ -15,9 +15,9 @@ use super::{
     CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec, DeviceAuthorizationRequest,
     DeviceAuthorizationResponse, FederationLinkExport, IdentityError, ImportClientRequest,
     ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationAcceptor, InvitationDetails,
-    InvitationId, JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MfaFactorExport,
-    MfaProof, OAuthClient, OidcDiscoveryDocument, OidcTokenResponse, OperatorToken,
-    OperatorTokenIssuer, Organization, OrganizationId, OrganizationInvitation,
+    InvitationId, JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MailedCodeUse,
+    MfaFactorExport, MfaProof, OAuthClient, OidcDiscoveryDocument, OidcTokenResponse,
+    OperatorToken, OperatorTokenIssuer, Organization, OrganizationId, OrganizationInvitation,
     OrganizationMembership, OrganizationRole, Page, PageRequest, PagedResult, PasswordEmail,
     PasswordEmailKind, PendingAuthorizationRequest, PushedAuthorizationRequest,
     PushedAuthorizationResponse, Realm, RealmId, RealmStatus, RefreshBindContext,
@@ -53,14 +53,8 @@ pub struct IdentityFacade {
 identity_facade! {
     hot_path {
         fn get_user(realm_id: &RealmId, user_id: &UserId) -> Result<Option<User>, IdentityError>;
-        fn get_user_by_email(
-            realm_id: &RealmId,
-            email: &str,
-        ) -> Result<Option<User>, IdentityError>;
-        fn access_generation(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<uuid::Uuid, IdentityError>;
+        fn get_user_by_email(realm: &RealmId, email: &str) -> Result<Option<User>, IdentityError>;
+        fn access_generation(realm: &RealmId, user: &UserId) -> Result<uuid::Uuid, IdentityError>;
         fn get_session(
             realm_id: &RealmId,
             session_id: &SessionId,
@@ -247,6 +241,11 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<(), IdentityError>;
+        fn sign_in_behind(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<Session>, IdentityError>;
+        fn record_mailed_code(realm: &RealmId, session: &SessionId) -> Result<(), IdentityError>;
         fn list_sessions_by_user(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -1207,7 +1206,7 @@ identity_facade! {
             email: &str,
             otp_hmac_key_bytes: &[u8],
             email_service: &Arc<email::EmailService>,
-            realm_branding: Option<&email::EmailBranding>,
+            purpose: MailedCodeUse,
             now_unix_ts: u64,
         ) -> Result<String, IdentityError>;
         fn verify_email_otp(

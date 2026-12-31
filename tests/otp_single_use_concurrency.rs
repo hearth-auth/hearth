@@ -208,7 +208,7 @@ async fn email_otp_is_redeemable_once_under_concurrency() {
             "race@example.com",
             EMAIL_HMAC_KEY,
             &service,
-            None,
+            hearth::identity::MailedCodeUse::SecondFactor,
             now,
         )
         .expect("issue_email_otp");

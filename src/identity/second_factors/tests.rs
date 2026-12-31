@@ -410,3 +410,25 @@ fn a_person_chooses_between_an_app_and_a_passkey_only_where_both_count() {
     assert!(!set_up("webauthn", ""), "a passkey is the only way there");
     assert!(!set_up("any", "webauthn"));
 }
+
+#[test]
+fn only_a_bare_password_owes_a_mailed_code_before_the_first_factor() {
+    for (enrolled, (sign_in, proof), owed) in [
+        ("", PASSWORD, true),
+        ("email_otp", PASSWORD, true),
+        ("", (SignInMethod::Unknown, NO_PROOF), true),
+        ("", (Password, EmailOtp), false),
+        ("", (Password, Proved), false),
+        ("", LINK, false),
+        ("", FEDERATED, false),
+        ("", (Passkey, NO_PROOF), false),
+        ("totp", PASSWORD, false),
+        ("webauthn", PASSWORD, false),
+    ] {
+        for offered in ["any", "email_otp"] {
+            let factors = factors(offered, enrolled);
+            let answer = factors.mailed_code_before_set_up(sign_in, proof);
+            assert_eq!(answer, owed, "{offered} {enrolled:?} {sign_in:?} {proof:?}");
+        }
+    }
+}

@@ -23,9 +23,10 @@ use super::super::handlers::{
 };
 use super::super::templates::{render, Flash};
 use super::super::{link_token, WebState};
+use super::mailed_code;
 use super::step_up::{self, ProofFields, StepUpView};
 
-const PAGE: &str = "/ui/account/email";
+pub(super) const PAGE: &str = "/ui/account/email";
 
 const SENT: &str = "If this address can be used, a link is on its way to it. Your address changes \
      when you open the link, within 24 hours.";
@@ -87,7 +88,10 @@ async fn page(
 }
 
 pub async fn email_page(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    page(&state, &session, None, None).await
+    match mailed_code::before_new_address(&state, &session).await {
+        Some(first) => first,
+        None => page(&state, &session, None, None).await,
+    }
 }
 
 #[derive(Deserialize)]
@@ -108,6 +112,9 @@ pub async fn email_submit(
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
+    }
+    if let Some(first) = mailed_code::before_new_address(&state, &session).await {
+        return first;
     }
     let access_generation = match step_up::generation_before_the_proof(&state, &session) {
         Ok(generation) => generation,

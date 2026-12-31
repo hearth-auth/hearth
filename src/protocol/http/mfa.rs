@@ -17,7 +17,9 @@ use crate::identity::{
 use crate::protocol::abuse_challenge::{gate_api_sign_in, ChallengedAttempt, Surface};
 use crate::protocol::client_info::PeerAddr;
 use crate::protocol::magic_link_mail::{authorization_page, MagicLinkMail};
-use crate::protocol::step_up::{step_up_error_response, StepUpAssertionBody, StepUpProofBody};
+use crate::protocol::step_up::{
+    require_mailed_code, step_up_error_response, StepUpAssertionBody, StepUpProofBody,
+};
 
 use super::{
     extract_realm_id, identity_error_to_response, make_ip_rate_limit_response,
@@ -220,24 +222,39 @@ async fn webauthn_register_begin(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let (user_id, signed_in, access_generation) =
-        match super::auth::extract_first_party_user_sign_in(
-            &headers,
-            &state,
-            &realm_id,
-            method.as_str(),
-            &htu,
-        )
-        .await
-        {
-            Ok(u) => u,
-            Err(e) => return e.into_response(),
-        };
+    let super::auth::FirstPartySignIn {
+        user_id,
+        signed_in,
+        browser,
+        access_generation,
+    } = match super::auth::extract_first_party_user_sign_in(
+        &headers,
+        &state,
+        &realm_id,
+        method.as_str(),
+        &htu,
+    )
+    .await
+    {
+        Ok(u) => u,
+        Err(e) => return e.into_response(),
+    };
     let (origin, rp_id) = match pinned_origin_and_rp_id(&state).await {
         Ok(pinned) => pinned,
         Err(response) => return response,
     };
     let discoverable = body.discoverable.unwrap_or(true);
+    if let Err(e) = require_mailed_code(
+        &state.identity,
+        state.email.as_ref(),
+        &realm_id,
+        &user_id,
+        browser,
+    )
+    .await
+    {
+        return step_up_error_response(&e);
+    }
     if let Err(e) = verify_step_up(
         &state.identity,
         &realm_id,
@@ -615,7 +632,9 @@ async fn webauthn_delete_credential(
         Ok(issuer) => format!("{issuer}{}", uri.path()),
         Err(response) => return response,
     };
-    let (user_id, signed_in, _) = match super::auth::extract_first_party_user_sign_in(
+    let super::auth::FirstPartySignIn {
+        user_id, signed_in, ..
+    } = match super::auth::extract_first_party_user_sign_in(
         &headers,
         &state,
         &realm_id,
