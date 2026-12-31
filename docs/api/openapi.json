@@ -20248,11 +20248,11 @@
       },
       "AdminWebhook": {
         "type": "object",
+        "description": "The secret is never part of an answer.",
         "required": [
           "id",
           "realm_id",
           "url",
-          "secret",
           "enabled",
           "event_filters",
           "created_at",
@@ -20268,9 +20268,6 @@
             "format": "uuid"
           },
           "url": {
-            "type": "string"
-          },
-          "secret": {
             "type": "string"
           },
           "enabled": {

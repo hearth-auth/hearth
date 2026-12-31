@@ -64,14 +64,6 @@ class AdminWebhookNormalizer implements DenormalizerInterface, NormalizerInterfa
             $object->setUrl(null);
             unset($data['url']);
         }
-        if (\array_key_exists('secret', $data) && $data['secret'] !== null) {
-            $object->setSecret($data['secret']);
-            unset($data['secret']);
-        }
-        elseif (\array_key_exists('secret', $data) && $data['secret'] === null) {
-            $object->setSecret(null);
-            unset($data['secret']);
-        }
         if (\array_key_exists('enabled', $data) && $data['enabled'] !== null) {
             $object->setEnabled($data['enabled']);
             unset($data['enabled']);
@@ -121,7 +113,6 @@ class AdminWebhookNormalizer implements DenormalizerInterface, NormalizerInterfa
         $dataArray['id'] = $data->getId();
         $dataArray['realm_id'] = $data->getRealmId();
         $dataArray['url'] = $data->getUrl();
-        $dataArray['secret'] = $data->getSecret();
         $dataArray['enabled'] = $data->getEnabled();
         $values = [];
         foreach ($data->getEventFilters() as $value) {

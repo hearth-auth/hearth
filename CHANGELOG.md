@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ### Added
 
+- **Admin console:** an administrator can turn off e-mail codes for one user who no longer gets them. Hearth then asks this user for no code and no new set-up, and the audit log names the administrator. The action `ENROLL_EMAIL_OTP` brings the codes back. See [Turn off email codes for one user](docs/guides/required-actions.md#turn-off-email-codes-for-one-user).
+- **Account page:** after a user adds an authenticator app or a passkey, the page offers to sign out the other devices.
 - After a sign-in without a passkey, the hosted pages offer to create one ("Create a passkey" or "Not now"). `passkey_prompt` (`every_login`, `interval`, `off`) and `passkey_prompt_interval_days` in `hearth.yaml` set how often, under `auth` for the server and under `realms.<name>.auth` for a realm. The default is `every_login`: set `passkey_prompt: "off"` to keep the sign-in as it was. The counter `hearth_passkey_prompt_total` shows how users answer. (#1275)
 - The sign-in page has an **Email me a sign-in link** form in every realm that allows `magic_link`. The answer is the same whether or not the address has an account. (#1275)
 - A magic link brings the person back to the application. The sign-in page keeps the application through the mail, and `POST /v1/{realm}/auth/magic-link` takes an optional `return_to`, an authorization URL of the realm. SDKs: `requestMagicLink(email, { returnTo })` (TypeScript), `request_magic_link(email, return_to=...)` (Python) and `RequestMagicLinkTo` (Go). (#1275)
@@ -115,6 +117,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Breaking:** when `sub` of an OIDC provider is mapped to a claim that only userinfo has, that claim is now the identity. Hearth used the plain `sub` until now, so people get a new identity at their next sign-in. (#1267)
 - **Breaking:** on a server whose `oidc.issuer` or `token.issuer` ends with a slash, tokens that were issued with the doubled slash stop working at the upgrade. Its users sign in again. (#1268)
 - **Breaking:** SDKs: the generated admin clients have the new routes and bodies. In Go, generated methods that gained a body or query parameters have a new signature: backup create and restore, leadership transfer, group roles, permission grants, webhook list and webhook deliveries. The Go types `ProtobufAny`, `V1Empty`, `V1RevokeConsentResponse`, `AdminBulkUsersJSONBody`, `AdminCreateWebhookJSONBody` and `AdminUpdateWebhookJSONBody` are gone, and so are the matching models in Python. The last three have a struct in their place: `AdminBulkUsersRequest`, `AdminCreateWebhookRequest` and `AdminUpdateWebhookRequest`. The handwritten clients did not change. (#1276)
+- A password change refuses the current password as the new one, whatever `password_policy.history_depth` says. The change that a required action asks for did so already.
+- A password change writes one `credential_changed` event with the user as the actor. It wrote two of them and a `credential_set`, most without an actor.
 - `POST /admin/users/{id}/password-email` no longer answers `409` in a realm that allows `magic_link` or `passkey` but not `password`. It sends the welcome email with a link that signs in once. (#1275)
 - A person without administrator rights gets the account page after the sign-in, not the page "Hearth admin console". `/ui` leads there. (#1275)
 - `/ui/account/consents` is now a redirect to `/ui/account/applications`. The two pages showed the same list. (#1275)
@@ -287,6 +291,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ### Security
 
+- **Breaking:** the answers of `/admin/webhooks` no longer hold `secret`. Keep your own copy, or set a new one with `PUT /admin/webhooks/{id}`. The generated Python client of an earlier SDK expects the field: update the SDK together with the server. See [Webhook secrets](docs/guides/upgrading.md#webhook-secrets).
+- A change to a user, group, role or organization by an administrator without `hearth.admin` is now refused also when an affected user becomes a stronger administrator while the request runs, in the admin API and in SCIM. `POST /admin/users/bulk` (`disable`) reports such a user as an error in that user's result. When admin rights change all the time during a request, the answer is `503` and nothing is changed. (#1290)
 - The answer to a request for a sign-in link takes the same time whether or not the address has an account, on the page and in the API. (#1275)
 - Magic links and password links that were mailed before the realm switched the method off no longer work. (#1275)
 - A passkey ID that another user of the realm registered as a discoverable passkey is refused in every registration. A registration that did not report the passkey as discoverable could take it. (#1275)

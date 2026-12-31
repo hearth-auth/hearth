@@ -1827,13 +1827,13 @@ export interface components {
         AdminUserPermissionList: {
             items: components["schemas"]["AdminUserPermission"][];
         };
+        /** @description The secret is never part of an answer. */
         AdminWebhook: {
             /** Format: uuid */
             id: string;
             /** Format: uuid */
             realm_id: string;
             url: string;
-            secret: string;
             enabled: boolean;
             /** @description The audit actions that are sent, such as `UserCreated`; a request writes the same action as `user_created`. An empty list sends all, except those of single tokens. */
             event_filters: string[];

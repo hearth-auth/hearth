@@ -415,9 +415,14 @@ impl EmbeddedIdentityEngine {
                 .waiting_account_rows(realm_id, user_id, RESET_LINK_USED)?
                 .unwrap_or_default();
             let password = (new_password, history_depth);
-            if let Some(changed) =
-                self.store_vetted_password(realm_id, user_id, password, seen, proof)?
-            {
+            if let Some(changed) = self.store_vetted_password(
+                realm_id,
+                user_id,
+                password,
+                seen,
+                proof,
+                AuditAction::CredentialSet,
+            )? {
                 return Ok(changed);
             }
         }

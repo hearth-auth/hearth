@@ -338,6 +338,7 @@ impl Auth0Importer {
                 },
                 email_verified: au.email_verified,
                 email_otp_enabled: false,
+                email_codes_off: false,
                 created_at: None,
                 updated_at: None,
             }),

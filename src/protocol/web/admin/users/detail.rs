@@ -1,3 +1,7 @@
+use crate::audit::{AuditAction, AuditMetadata, CreateAuditEvent};
+use crate::core::UserId;
+use crate::protocol::web::auth::UiSession;
+
 use super::{
     collect_realm_permissions, escape_json_for_script, format_ts, permission_names_after_denies,
     Arc, AvailableRole, OrgMembershipRow, RealmId, User, UserPermissionGrantRow, UserSessionRow,
@@ -142,4 +146,32 @@ pub(super) fn user_attribute_pairs(user: &User) -> Vec<(String, String)> {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect()
+}
+
+#[derive(serde::Serialize)]
+struct FactorOff {
+    method: &'static str,
+    via: &'static str,
+}
+
+pub(super) fn audit_email_codes_off(
+    state: &WebState,
+    session: &UiSession,
+    realm: &RealmId,
+    user: &UserId,
+) {
+    crate::protocol::audit_log::record(
+        state.audit.as_ref(),
+        &CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: session.user_id.as_uuid().to_string(),
+            action: AuditAction::MfaDisabled,
+            resource_type: "credential".to_string(),
+            resource_id: user.as_uuid().to_string(),
+            metadata: Some(AuditMetadata::of(&FactorOff {
+                method: "email_code",
+                via: "admin",
+            })),
+        },
+    );
 }

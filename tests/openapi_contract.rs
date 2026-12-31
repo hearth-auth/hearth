@@ -891,11 +891,20 @@ async fn webhooks_and_permission_grants_match_the_spec() {
             201,
         )
         .await;
+    let created = hook.to_string();
     let hook = format!("/admin/webhooks/{}", s(&hook, "id"));
-    f.get("/admin/webhooks").await;
-    f.get(&hook).await;
-    f.call("PUT", &hook, Some(json!({"enabled": false})), 200)
-        .await;
+    let listed = f.get("/admin/webhooks").await.to_string();
+    let read = f.get(&hook).await.to_string();
+    let change = json!({"enabled": false, "secret": "another secret of sixteen bytes"});
+    let changed = f.call("PUT", &hook, Some(change), 200).await.to_string();
+    for (answer, body) in [
+        ("create", created),
+        ("list", listed),
+        ("read", read),
+        ("change", changed),
+    ] {
+        assert!(!body.contains("secret"), "{answer}: {body}");
+    }
     f.get(&format!("{hook}/deliveries")).await;
     f.delete(&hook).await;
 

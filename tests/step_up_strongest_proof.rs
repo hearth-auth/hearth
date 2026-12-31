@@ -345,7 +345,10 @@ async fn activate(browser: &mut Browser, set_up: &TotpSetUp, proof: &[(&str, &st
     fields.extend(proof.iter().map(|(k, v)| (k.to_string(), v.to_string())));
     let resp = browser.post_form(ACTIVATE, &fields).await;
     if resp.status() == StatusCode::SEE_OTHER {
-        assert_eq!(location(&resp).as_deref(), Some("/ui/account"));
+        assert_eq!(
+            location(&resp).as_deref(),
+            Some("/ui/account?factor_added=1")
+        );
     }
     resp.status()
 }

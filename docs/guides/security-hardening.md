@@ -202,6 +202,7 @@ them with at least 32 bytes of cryptographic randomness.
 ### Webhook signing secrets
 
 Webhook signing secrets are HMAC-SHA256 keys. Generate at least 32 bytes of randomness.
+The admin API never shows a secret again: keep your own copy where the receiver reads it.
 Verify the signature of every incoming webhook delivery. `X-Hearth-Signature` also covers the time of
 sending, so a receiver can refuse old copies: [Refuse old messages](./webhooks.mdx#refuse-old-messages).
 

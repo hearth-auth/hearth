@@ -9,7 +9,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BeforeUserWrite, BulkResult, CreateScimUserRequest, CreateUserRequest,
     DeclaredUser, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange, OrganizationMembership,
-    ScimUserChange, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
+    RequiredAction, ScimUserChange, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::OperatorTurn;
@@ -259,7 +259,7 @@ impl EmbeddedIdentityEngine {
     }
 
     pub(super) fn deserialize_user(bytes: &[u8]) -> Result<User, IdentityError> {
-        crate::codec::decode::<crate::identity::types::user::UserStorageRecord>(bytes)
+        crate::identity::types::user::decode_user_record(bytes)
             .map(User::from_storage_record)
             .map_err(|reason| IdentityError::Serialization { reason })
     }
@@ -416,8 +416,15 @@ impl EmbeddedIdentityEngine {
         actions.retain(|action| !request.remove_required_actions.contains(action));
         user.set_required_actions(actions);
 
+        if request
+            .add_required_actions
+            .contains(&RequiredAction::EnrollEmailOtp)
+        {
+            user.set_email_codes_off(false);
+        }
         if let Some(enabled) = request.email_otp_enabled {
             user.set_email_otp_enabled(enabled);
+            user.set_email_codes_off(!enabled);
         }
 
         user.set_updated_at(self.clock.now());

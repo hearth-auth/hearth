@@ -125,6 +125,7 @@ struct UserDetailTemplate {
     user_id: String,
     sessions: Vec<UserSessionRow>,
     mfa_enabled: bool,
+    can_turn_off_email_codes: bool,
     webauthn_credentials: Vec<WebAuthnCredRow>,
     org_memberships: Vec<OrgMembershipRow>,
     is_user_admin: bool,
@@ -253,6 +254,8 @@ pub async fn admin_user_detail(
     );
 
     let attributes = detail::user_attribute_pairs(&user);
+    let can_turn_off_email_codes = user.email_otp_enabled()
+        || (target.0.config().asks_everyone_for_email_codes() && !user.email_codes_off());
 
     let page = render(&UserDetailTemplate {
         user_id: uid.as_uuid().to_string(),
@@ -260,6 +263,7 @@ pub async fn admin_user_detail(
         realm_name: target.0.name().to_string(),
         sessions,
         mfa_enabled,
+        can_turn_off_email_codes,
         webauthn_credentials,
         org_memberships,
         is_user_admin,
@@ -427,6 +431,61 @@ pub async fn admin_user_disable_mfa(
         &target,
         &user_id,
         "MFA has been disabled for this user.",
+        "success",
+    )
+}
+
+pub async fn admin_user_turn_off_email_codes(
+    State(state): State<Arc<WebState>>,
+    RequireAdmin(session): RequireAdmin,
+    target: TargetRealm,
+    AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
+    headers: axum::http::HeaderMap,
+    FriendlyForm(form): FriendlyForm<CsrfOnlyForm>,
+) -> Response {
+    if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
+        return resp;
+    }
+    let Ok(uid) = user_id.parse::<uuid::Uuid>().map(crate::core::UserId::new) else {
+        return super::handlers_common::not_found("User not found");
+    };
+
+    let off = crate::identity::UpdateUserRequest {
+        email_otp_enabled: Some(false),
+        remove_required_actions: vec![crate::identity::RequiredAction::EnrollEmailOtp],
+        ..Default::default()
+    };
+    if let Err(e) = state
+        .identity_as(&session)
+        .update_user(target.id(), &uid, &off)
+        .await
+    {
+        tracing::warn!(error = %e, "turning e-mail codes off failed");
+        return back_to_user(
+            &state,
+            &headers,
+            &target,
+            &user_id,
+            "E-mail codes could not be turned off.",
+            "error",
+        );
+    }
+    detail::audit_email_codes_off(&state, &session, target.id(), &uid);
+    crate::protocol::sign_in_change_mail::notify_sign_in_change(
+        &state.identity,
+        state.email.as_ref(),
+        &state.audit,
+        target.id(),
+        &uid,
+        crate::identity::email::SignInChange::EmailOtpRemoved,
+    )
+    .await;
+    back_to_user(
+        &state,
+        &headers,
+        &target,
+        &user_id,
+        "E-mail codes have been turned off for this user.",
         "success",
     )
 }

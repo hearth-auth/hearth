@@ -708,17 +708,13 @@ async fn inject_enroll_email_otp_if_needed(
     realm_config: Option<&crate::identity::RealmConfig>,
     actions: &mut Vec<RequiredAction>,
 ) {
-    if user.email_otp_enabled() {
+    if user.email_otp_enabled() || user.email_codes_off() {
         return;
     }
     if actions.contains(&RequiredAction::EnrollEmailOtp) {
         return;
     }
-    let email_otp_required = realm_config
-        .and_then(|c| c.mfa_methods.as_ref())
-        .is_some_and(|methods| methods.iter().any(|m| m == "email_otp"));
-
-    if !email_otp_required {
+    if !realm_config.is_some_and(crate::identity::RealmConfig::asks_everyone_for_email_codes) {
         return;
     }
 

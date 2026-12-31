@@ -190,6 +190,7 @@ fn form_routes(rig: &Rig) -> Vec<String> {
     vec![
         format!("/ui/admin/realms/{realm}/users/{uid}/reset-password"),
         format!("/ui/admin/realms/{realm}/users/{uid}/disable-mfa"),
+        format!("/ui/admin/realms/{realm}/users/{uid}/turn-off-email-codes"),
         format!("/ui/admin/realms/{realm}/users/{uid}/reset-mfa-codes"),
         format!("/ui/admin/realms/{realm}/users/{uid}/sessions/{uid}/revoke"),
         format!("/ui/admin/realms/{realm}/users/{uid}/webauthn/AAAA/revoke"),

@@ -485,7 +485,7 @@ async fn totp_activate_enables_mfa_with_valid_code() {
             .headers()
             .get(header::LOCATION)
             .and_then(|v| v.to_str().ok()),
-        Some("/ui/account"),
+        Some("/ui/account?factor_added=1"),
     );
     assert!(rig
         .identity

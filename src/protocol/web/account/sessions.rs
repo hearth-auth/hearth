@@ -187,6 +187,11 @@ fn audit_self_session_revoke(state: &Arc<WebState>, session: &UiSession, target:
     );
 }
 
+pub(super) async fn others_signed_in(state: &Arc<WebState>, session: &UiSession) -> bool {
+    let rows = load_session_rows(state, session).await;
+    rows.iter().any(|row| !row.is_current)
+}
+
 async fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<AccountSessionRow> {
     let app_names = state
         .identity

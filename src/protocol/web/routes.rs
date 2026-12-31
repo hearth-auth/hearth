@@ -649,6 +649,10 @@ fn admin_user_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(admin::admin_user_disable_mfa),
         )
         .route(
+            "/admin/realms/{realm}/users/{id}/turn-off-email-codes",
+            axum::routing::post(admin::admin_user_turn_off_email_codes),
+        )
+        .route(
             "/admin/realms/{realm}/users/{id}/reset-mfa-codes",
             axum::routing::post(admin::admin_user_reset_mfa_codes),
         )

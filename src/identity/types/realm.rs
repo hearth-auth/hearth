@@ -588,6 +588,13 @@ impl RealmConfig {
     }
 
     #[must_use]
+    pub fn asks_everyone_for_email_codes(&self) -> bool {
+        self.mfa_methods
+            .as_ref()
+            .is_some_and(|methods| methods.iter().any(|m| m == "email_otp"))
+    }
+
+    #[must_use]
     pub fn asks_everyone_for_a_passkey(&self) -> bool {
         self.first_sign_in_is_by_mail() && !self.allows_auth_method("magic_link")
     }
