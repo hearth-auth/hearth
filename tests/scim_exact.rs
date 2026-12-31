@@ -1403,6 +1403,7 @@ async fn a_missing_required_attribute_is_named_and_not_a_server_error() {
                             label: None,
                             type_: AttributeType::default(),
                             required: true,
+                            ask_user: false,
                             description: None,
                             enum_values: Vec::new(),
                         }],

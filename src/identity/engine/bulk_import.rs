@@ -9,6 +9,7 @@ use crate::identity::{keys, validation};
 use crate::storage::write_pipeline::WRITE_PIPELINE_DEPTH;
 use crate::storage::{Precondition, RowWrite};
 
+use super::profile::ask_for_missing_details;
 use super::{audit_metadata, classify_phc_algorithm, EmbeddedIdentityEngine};
 
 pub(super) const IMPORT_PIPELINE_DEPTH: usize = 64;
@@ -191,6 +192,9 @@ impl EmbeddedIdentityEngine {
         if !request.attributes.is_empty() {
             Self::validate_user_attributes(&request.attributes)?;
             user.set_attributes(request.attributes.clone());
+        }
+        if let Some(realm) = live_realm {
+            ask_for_missing_details(&mut user, realm.attribute_definitions.as_ref());
         }
 
         let user_bytes = Self::serialize_user(&user)?;
