@@ -67,7 +67,9 @@ function sessionCookiePresent(resp) {
 async function leadsToSecondFactor(resp) {
   const body = await resp.clone().text();
   return (
-    resp.ok && !sessionCookiePresent(resp) && body.includes("/ui/mfa-enroll-required")
+    resp.ok &&
+    !sessionCookiePresent(resp) &&
+    /\/ui\/mfa-enroll-required|\/required-action\/enroll-mfa/.test(body)
   );
 }
 

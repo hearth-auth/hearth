@@ -316,6 +316,19 @@ struct TotpSetUp {
     code: String,
 }
 
+async fn confirm_address(rig: &Rig, browser: &mut Browser, page: &str) -> Option<String> {
+    let last = || rig.mail.0.lock().expect("mailbox").last().cloned();
+    let confirmed = browser
+        .confirm_mailed_code(page, || last().expect("a mail"))
+        .await;
+    location(&confirmed)
+}
+
+async fn confirm_address_in_account(rig: &Rig, browser: &mut Browser) {
+    let next = confirm_address(rig, browser, "/ui/account/mailed-code").await;
+    assert_eq!(next.as_deref(), Some("/ui/account"));
+}
+
 async fn open_totp(rig: &Rig, browser: &mut Browser) -> TotpSetUp {
     let page = body_text(browser.get(TOTP_PAGE).await).await;
     let marker = "hearth-secret\">";
@@ -532,7 +545,15 @@ async fn a_passkey_added_through_the_api_mails_the_user() {
         )
         .with_email(Some(Arc::clone(&rig.email))),
     ));
-    let pair = user_token_pair(rig.h.identity(), &rig.realm, &rig.user);
+    let proved = SessionContext {
+        mfa_proof: MfaProof::EmailOtp,
+        ..SessionContext::default()
+    };
+    let identity = rig.h.identity();
+    let session = identity.create_session(&rig.realm, &rig.user, &proved);
+    let pair = identity
+        .issue_tokens(&rig.realm, &rig.user, session.expect("session").id())
+        .expect("tokens");
     let call = |path: &str, body: String| {
         let request = Request::post(path)
             .header("x-realm-id", rig.realm.as_uuid().to_string())
@@ -850,6 +871,8 @@ async fn a_started_totp_set_up_belongs_to_the_session_that_started_it() {
     rig.set_password();
     let mut other = rig.sign_in(SignInMethod::Password, MfaProof::None);
     let mut owner = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    confirm_address_in_account(&rig, &mut other).await;
+    confirm_address_in_account(&rig, &mut owner).await;
     let set_up = open_totp(&rig, &mut owner).await;
     let codes = other.get(RECOVERY_CODES).await;
     assert_eq!(codes.status(), StatusCode::NOT_FOUND);
@@ -1049,7 +1072,7 @@ impl Rig {
 async fn a_user_changes_the_address_after_a_fresh_proof_and_through_the_new_mailbox() {
     let rig = rig().await;
     rig.set_password();
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     assert!(body_text(browser.get("/ui/account").await)
         .await
         .contains(EMAIL));
@@ -1110,7 +1133,7 @@ async fn a_user_changes_the_address_after_a_fresh_proof_and_through_the_new_mail
 async fn a_link_changes_nothing_in_the_browser_of_somebody_else() {
     let rig = rig().await;
     rig.set_password();
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
     let link = rig.change_link_page(&mut browser).await;
     let fields = hidden_fields(&body_text(browser.get(&link).await).await, &link);
@@ -1152,7 +1175,7 @@ async fn a_user_changes_only_to_a_domain_that_the_realm_allows() {
     let rig = rig().await;
     rig.set_password();
     rig.allow_domain("corp.example");
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "{page}");
     assert!(page.contains("this domain"), "{page}");
@@ -1176,7 +1199,7 @@ async fn the_link_goes_to_the_address_that_the_account_gets() {
     ] {
         let rig = rig().await;
         rig.set_password();
-        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
         let (status, page) = ask_for(&mut browser, typed, PASSWORD).await;
         assert_eq!(status, StatusCode::OK, "{page}");
         let mail = rig.mail_to(stored).await;
@@ -1233,10 +1256,10 @@ async fn nothing_that_was_started_survives_an_access_that_ends_during_the_proof(
     let rig = rig_with(|config| config.credential = slow_hash).await;
     rig.set_password();
 
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     let ask = ask_for(&mut browser, NEW_ADDRESS, PASSWORD);
     end_the_access_while_the_password_is_checked(&rig, ask).await;
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     rig.mail_says(ASKED).await;
     let mailed = rig.mail.0.lock().expect("mailbox").clone();
     if mailed.iter().any(|mail| mail.starts_with(NEW_ADDRESS)) {
@@ -1290,7 +1313,7 @@ async fn a_taken_address_gets_the_same_answer_as_a_free_one() {
             let made = rig.h.identity().create_user(&rig.realm, &other);
             made.expect("the other account");
         }
-        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+        let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
         let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
         let (status, page) = ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
         answers.push((status, page.replace(&csrf, "")));
@@ -1310,7 +1333,7 @@ async fn a_taken_address_gets_the_same_answer_as_a_free_one() {
 async fn a_user_mails_only_a_few_links_an_hour() {
     let rig = rig().await;
     rig.set_password();
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     for address in ["a@example.com", "b@example.com", "c@example.com"] {
         let (status, page) = ask_for(&mut browser, address, PASSWORD).await;
         assert_eq!(status, StatusCode::OK, "{page}");
@@ -1327,7 +1350,7 @@ async fn a_user_mails_only_a_few_links_an_hour() {
 async fn a_user_whose_address_a_directory_manages_cannot_change_it() {
     let rig = rig().await;
     rig.set_password();
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     ask_for(&mut browser, NEW_ADDRESS, PASSWORD).await;
     rig.mail_to(NEW_ADDRESS).await;
     rig.h
@@ -1479,7 +1502,7 @@ async fn two_removals_at_once_leave_one_way_to_sign_in() {
 async fn a_wrong_password_names_only_the_password() {
     let rig = rig().await;
     rig.set_password();
-    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
+    let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::EmailOtp);
     for body in [json!({"password": "wrong-wrong-wrong-1"}), json!({})] {
         let (status, text) = post(&mut browser, REGISTER, body).await;
         assert_eq!(status, StatusCode::FORBIDDEN, "{text}");
@@ -1795,6 +1818,8 @@ impl Rig {
     }
 
     async fn set_up_totp(&self, browser: &mut Browser) -> String {
+        let next = confirm_address(self, browser, "/required-action/enroll-mfa/mailed-code").await;
+        assert_eq!(next.as_deref(), Some(ENROL_MFA));
         let page = body_text(browser.get(ENROL_MFA).await).await;
         let secret = page
             .split_once("break-all\">")

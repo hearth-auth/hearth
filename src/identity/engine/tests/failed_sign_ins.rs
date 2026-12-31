@@ -236,7 +236,7 @@ fn a_flood_of_failed_sign_ins_is_counted_and_not_all_recorded() {
     let user = create_test_user(&engine, &realm);
     let limit = usize::try_from(RECORDED_PER_WINDOW).expect("limit");
     for _ in 0..limit + 4 {
-        engine.record_failed_sign_in(&realm, "password", "unknown_account");
+        engine.record_failed_sign_in(&realm, None, "password", "unknown_account");
     }
     let wrong = CleartextPassword::new(b"not-the-password".to_vec());
     let _ = engine.verify_password(&realm, user.id(), &wrong);
@@ -253,15 +253,15 @@ fn a_flood_of_failed_sign_ins_is_counted_and_not_all_recorded() {
         limit,
         "a known and an unknown account share one limit"
     );
-    engine.record_failed_sign_in(&other, "password", "unknown_account");
+    engine.record_failed_sign_in(&other, None, "password", "unknown_account");
     assert_eq!(count(&other), 1, "another realm has its own limit");
 
     clock.advance(601 * 1_000_000);
-    engine.record_failed_sign_in(&realm, "password", "unknown_account");
+    engine.record_failed_sign_in(&realm, None, "password", "unknown_account");
     let next = last(&audit, &realm, AuditAction::LoginFailed);
     assert_eq!(next["not_recorded"], 5);
     clock.advance(1);
-    engine.record_failed_sign_in(&realm, "password", "unknown_account");
+    engine.record_failed_sign_in(&realm, None, "password", "unknown_account");
     let after = last(&audit, &realm, AuditAction::LoginFailed);
     assert!(
         after.get("not_recorded").is_none(),

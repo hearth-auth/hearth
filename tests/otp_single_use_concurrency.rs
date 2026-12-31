@@ -6,7 +6,7 @@ use hearth::core::{Clock, SystemClock};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, EmailBranding, EmailError, EmailMessage, EmailSender,
-    IdentityEngine, RealmConfig,
+    IdentityEngine, MailedCodeUse, RealmConfig,
 };
 
 const CONCURRENCY: usize = 6;
@@ -208,7 +208,7 @@ async fn email_otp_is_redeemable_once_under_concurrency() {
             "race@example.com",
             EMAIL_HMAC_KEY,
             &service,
-            None,
+            MailedCodeUse::SecondFactor,
             now,
         )
         .expect("issue_email_otp");
@@ -222,6 +222,7 @@ async fn email_otp_is_redeemable_once_under_concurrency() {
             "race@example.com",
             &code,
             EMAIL_HMAC_KEY,
+            MailedCodeUse::SecondFactor,
             now,
         )
     })

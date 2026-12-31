@@ -134,7 +134,7 @@ pub(super) async fn offer_after_sign_in(
     offered
 }
 
-fn page_url(return_to: &str, failed: bool) -> String {
+pub(super) fn page_url(return_to: &str, failed: bool) -> String {
     let mut query = form_urlencoded::Serializer::new(String::new());
     query.append_pair("return_to", return_to);
     if failed {
@@ -211,6 +211,7 @@ struct PasskeyPromptTemplate {
     ticket: FormSecret,
     return_to: String,
     retry_url: String,
+    code_url: Option<String>,
     failed: bool,
     chrome: bool,
     active: &'static str,
@@ -256,8 +257,10 @@ pub async fn page(
     let Some(ticket) = issue_ticket(&state, &session) else {
         return leave(&query.return_to, secure);
     };
+    let code_url = super::account::before_passkey(&state, &session, &query.return_to).await;
     let mut resp = render(&PasskeyPromptTemplate {
         ticket,
+        code_url,
         retry_url: page_url(&query.return_to, true),
         return_to: query.return_to,
         failed: query.failed.is_some(),

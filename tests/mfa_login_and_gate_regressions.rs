@@ -363,7 +363,14 @@ fn server_email_otp_key() -> Vec<u8> {
 async fn issue_email_otp(rig: &LoginRig, email: &str, key: &[u8]) -> String {
     rig.state
         .identity
-        .issue_email_otp(&rig.realm_id, email, key, &rig.service, None, now_secs())
+        .issue_email_otp(
+            &rig.realm_id,
+            email,
+            key,
+            &rig.service,
+            hearth::identity::MailedCodeUse::SecondFactor,
+            now_secs(),
+        )
         .await
         .expect("issue an email OTP")
 }

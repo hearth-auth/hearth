@@ -4,6 +4,7 @@ use crate::audit::{Actor, AuditAction, AuditContext};
 use crate::core::{LockUnpoisoned, RealmId, SessionId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::otp::MailedCodeUse;
 use crate::identity::prelude::*;
 use crate::identity::second_factors::{OfferedMethods, SecondFactors};
 use crate::identity::step_up::SignedIn;
@@ -963,7 +964,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         email: &str,
         otp_hmac_key_bytes: &[u8],
         email_service: &crate::identity::email::EmailService,
-        realm_branding: Option<&crate::identity::email::EmailBranding>,
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<String, IdentityError> {
         self.send_email_otp(
@@ -971,7 +972,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             email,
             otp_hmac_key_bytes,
             email_service,
-            realm_branding,
+            purpose,
             now_unix_ts,
         )
     }
@@ -983,6 +984,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
         email: &str,
         candidate_code: &str,
         otp_hmac_key_bytes: &[u8],
+        purpose: MailedCodeUse,
         now_unix_ts: u64,
     ) -> Result<(), IdentityError> {
         self.redeem_email_otp(
@@ -991,6 +993,7 @@ impl MfaEngine for EmbeddedIdentityEngine {
             email,
             candidate_code,
             otp_hmac_key_bytes,
+            purpose,
             now_unix_ts,
         )
     }

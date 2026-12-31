@@ -469,7 +469,7 @@ pub struct ValidateParams<'a> {
 impl SamlResponse {
     #[must_use]
     pub fn is_success(&self) -> bool {
-        self.status_code.ends_with("status:Success")
+        self.status_code == "urn:oasis:names:tc:SAML:2.0:status:Success"
     }
 
     #[must_use]
@@ -1113,6 +1113,22 @@ mod tests {
                 matches!(&err, IdentityError::Saml(SamlError::Parse { reason }) if reason.contains("duplicate")),
                 "{case}: wrong error: {err:?}"
             );
+        }
+    }
+
+    #[test]
+    fn only_the_exact_success_status_is_a_success() {
+        const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
+        let base = build_response_xml(&sample_builder());
+        for (status, accepted) in [
+            (SUCCESS, true),
+            ("urn:example:status:Success", false),
+            ("status:Success", false),
+            ("urn:oasis:names:tc:SAML:2.0:status:NoSuccess", false),
+        ] {
+            let xml = base.replacen(SUCCESS, status, 1);
+            let response = parse_response(xml.as_bytes()).expect("parse");
+            assert_eq!(response.refusal().is_none(), accepted, "{status}");
         }
     }
 
