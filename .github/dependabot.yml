@@ -26,6 +26,10 @@ updates:
       # redb 3 and newer have another file format and need Rust 1.90.
       - dependency-name: "redb"
         versions: [">=3"]
+      # Newer ones build only with a compiler of the same Unicode version, not
+      # with the pinned nightly.
+      - dependency-name: "ra-ap-rustc_lexer"
+        versions: [">=0.187"]
       # sha2 0.11 only fits hmac 0.13 and pbkdf2 0.13: move all three at once.
       - dependency-name: "sha2"
         versions: [">=0.11"]
