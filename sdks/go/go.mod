@@ -16,7 +16,7 @@ require (
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/google/uuid v1.6.0
 	github.com/labstack/echo/v5 v5.5.0
-	github.com/oapi-codegen/runtime v1.7.0
+	github.com/oapi-codegen/runtime v1.10.1
 	google.golang.org/genproto/googleapis/api v0.0.0-20260618152121-87f3d3e198d3
 )
 
