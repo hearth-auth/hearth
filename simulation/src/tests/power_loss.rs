@@ -154,7 +154,12 @@ fn store_with_a_flushed_and_an_unflushed_half(dir: &Path, realm: &RealmId) -> Ve
     keys
 }
 
-fn assert_no_power_loss_during_a_start_loses_a_row(store: &Path, realm: &RealmId, keys: &[String]) {
+fn assert_no_power_loss_during_a_start_loses_a_row(
+    store: &Path,
+    realm: &RealmId,
+    keys: &[String],
+    starts_cut_in_a_row: usize,
+) {
     for unsynced in MODES {
         let mut started = false;
         let mut cuts = 0;
@@ -175,6 +180,14 @@ fn assert_no_power_loss_during_a_start_loses_a_row(store: &Path, realm: &RealmId
             .is_ok();
 
             let disk = disk_after(&fs);
+            if !started && starts_cut_in_a_row > 1 {
+                assert_no_power_loss_during_a_start_loses_a_row(
+                    disk.path(),
+                    realm,
+                    keys,
+                    starts_cut_in_a_row - 1,
+                );
+            }
             let engine = EmbeddedStorageEngine::open(config(disk.path()))
                 .unwrap_or_else(|e| panic!("{unsynced:?}, cut {cuts}: no start: {e}"));
             for key in keys {
@@ -207,7 +220,7 @@ fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes(
     bytes.extend_from_slice(b"half a record");
     std::fs::write(&log, bytes).expect("tear the log");
 
-    assert_no_power_loss_during_a_start_loses_a_row(torn.path(), &realm, &keys);
+    assert_no_power_loss_during_a_start_loses_a_row(torn.path(), &realm, &keys, 2);
 }
 
 #[test]
@@ -216,7 +229,7 @@ fn simulation_power_loss_while_a_start_gives_the_log_a_new_key_keeps_acknowledge
     let realm = RealmId::generate();
     let keys = store_with_a_flushed_and_an_unflushed_half(store.path(), &realm);
 
-    assert_no_power_loss_during_a_start_loses_a_row(store.path(), &realm, &keys);
+    assert_no_power_loss_during_a_start_loses_a_row(store.path(), &realm, &keys, 2);
 }
 
 #[test]
