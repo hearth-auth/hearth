@@ -5,8 +5,8 @@ meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R
 (`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27, and W6
 (`cluster-membership-changes`, archived 2026-12-04), all under `openspec/changes/archive/`. The
 membership rules are in `openspec/specs/cluster-membership/spec.md`. W7
-(`cluster-audit-chain`, archived 2026-12-31) is in the first spec too. W8 and C3 are in the active
-change `openspec/changes/cluster-local-state-and-clock/`.
+(`cluster-audit-chain`, archived 2026-12-31), and W8 and C3
+(`cluster-local-state-and-clock`, archived 2026-12-31) are in the first spec too.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).
 This document keeps the target model, the evidence for each status and the items that were open
 (G1 to G9, all closed).
