@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::HeaderMap;
 use axum::response::{IntoResponse, Response};
 use serde_json::json;
@@ -50,7 +50,7 @@ pub async fn resource_type(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     one_of(&headers, &state, all_resource_types(&base), &id).await
 }
@@ -67,7 +67,7 @@ pub async fn schema(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     one_of(&headers, &state, all_schemas(&base), &id).await
 }

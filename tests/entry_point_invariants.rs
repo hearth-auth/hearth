@@ -463,6 +463,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
         "src/protocol/http.rs",
         &[
+            "ANY /scim/v2/ unknown_address",
             "GET /dev/probe-user dev_probe_user",
             "POST /dev/seed-password dev_seed_password",
         ],
@@ -487,6 +488,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "PUT /Groups/{id} replace_group",
             "DELETE /Groups/{id} delete_group",
             "PATCH /Groups/{id} patch_group",
+            "ANY / unknown_address",
+            "ANY /{*rest} unknown_address",
         ],
     ),
     (

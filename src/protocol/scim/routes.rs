@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::routing::{get, patch, post};
+use axum::routing::{any, get, patch, post};
 use axum::Router;
 
 use super::{discovery, error, groups, users};
@@ -35,6 +35,7 @@ pub fn router() -> Router<Arc<AppState>> {
                 .delete(groups::delete_group),
         )
         .route("/Groups/{id}", patch(groups::patch_group))
-        .fallback(error::unknown_address)
+        .route("/", any(error::unknown_address))
+        .route("/{*rest}", any(error::unknown_address))
         .method_not_allowed_fallback(error::unknown_method)
 }

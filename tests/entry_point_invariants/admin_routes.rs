@@ -275,6 +275,9 @@ fn admin_routes(tenant: &RealmId) -> Vec<AdminRoute> {
         let Some(prefix) = admin_prefix(&route) else {
             continue;
         };
+        if route.handler == "unknown_address" {
+            continue;
+        }
         let path = format!("{prefix}{}", route.path);
         let template = format!("{} {path}", route.method);
         let key = format!("{} {} {}", route.method, route.path, route.handler);

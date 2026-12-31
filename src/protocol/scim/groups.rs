@@ -1,7 +1,7 @@
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -276,9 +276,12 @@ async fn store_group(
         let changed = add_members.iter().chain(&remove_members).collect();
         check_member_ceiling(state, auth, changed).await?;
 
+        let compared_with_stored = change.replaces_members
+            || (!done.part_stored
+                && (change.display_name.is_some() || change.external_id != ExternalIdChange::Keep));
         let mut req = UpdateScimOrganizationRequest {
             expected_updated_at: asked_version
-                .or_else(|| change.replaces_members.then(|| stored.updated_at())),
+                .or_else(|| compared_with_stored.then(|| stored.updated_at())),
             add_members,
             remove_members,
             audit: Some(auth.audit_context()),
@@ -460,7 +463,7 @@ pub async fn get_group(
     GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("group not found").into_response();
@@ -710,7 +713,7 @@ pub async fn replace_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
     ScimBody(body): ScimBody<ScimGroup>,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
@@ -752,7 +755,7 @@ pub async fn patch_group(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
     ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
     if body.operations.len() > MAX_SCIM_OPERATIONS {
@@ -774,7 +777,7 @@ pub async fn delete_group(
     GroupsCaller(auth): GroupsCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("group not found").into_response();

@@ -1,4 +1,4 @@
-use super::{CreateUserRequest, UpdateUserRequest, UserStatus};
+use super::{CreateUserRequest, UpdateUserRequest, User, UserStatus};
 use crate::audit::AuditContext;
 use crate::core::{Timestamp, UserId};
 
@@ -25,6 +25,13 @@ pub struct UpdateScimUserRequest {
     pub external_id: ExternalIdChange,
     pub expected_updated_at: Option<Timestamp>,
     pub audit: Option<AuditContext>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ScimUserChange {
+    pub before: User,
+    pub after: User,
+    pub external_id_changed: bool,
 }
 
 #[derive(Debug, Clone, Default)]

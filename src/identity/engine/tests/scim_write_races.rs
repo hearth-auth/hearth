@@ -249,11 +249,16 @@ fn a_user_switched_off_during_a_scim_rename_stays_off() {
             .expect("switch off");
     });
 
-    f.engine
+    let change = f
+        .engine
         .update_scim_user(&f.realm, &id, &renamed("Renamed"), None)
         .expect("rename");
 
     f.assert_hook_ran();
+    assert_eq!(change.before.status(), UserStatus::Disabled);
+    assert_eq!(change.before.display_name(), "Off");
+    assert_eq!(change.after.display_name(), "Renamed");
+    assert!(!change.external_id_changed);
     let stored = f.stored(&id).expect("user");
     assert_eq!(stored.status(), UserStatus::Disabled);
     assert_eq!(stored.display_name(), "Renamed");

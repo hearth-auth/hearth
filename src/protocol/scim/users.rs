@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::Instrument as _;
 
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::Serialize;
@@ -12,8 +12,8 @@ use crate::abuse::{MAX_SCIM_OPERATIONS, SCIM_FILTER_SCAN_LIMIT};
 use crate::audit::{AuditAction, AuditContext};
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    CreateScimUserRequest, CreateUserRequest, ExternalIdChange, UpdateScimUserRequest,
-    UpdateUserRequest, User, UserStatus,
+    CreateScimUserRequest, CreateUserRequest, ExternalIdChange, ScimUserChange,
+    UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::protocol::admin_auth::{check_user_admin_ceiling, is_own_operator_account, OWN_ADMIN};
 use crate::protocol::audit_log::record_change;
@@ -151,17 +151,15 @@ fn audit(
     );
 }
 
-fn changed_attributes(before: &ScimUser, after: &ScimUser) -> Vec<&'static str> {
-    let name = |user: &ScimUser| {
-        let name = user.name.clone().unwrap_or_default();
-        (name.given_name, name.family_name)
-    };
+fn changed_attributes(change: &ScimUserChange) -> Vec<&'static str> {
+    let (before, after) = (&change.before, &change.after);
+    let name = |user: &User| (user.first_name().to_string(), user.last_name().to_string());
     [
-        ("userName", before.user_name != after.user_name),
-        ("externalId", before.external_id != after.external_id),
-        ("displayName", before.display_name != after.display_name),
+        ("userName", before.email() != after.email()),
+        ("externalId", change.external_id_changed),
+        ("displayName", before.display_name() != after.display_name()),
         ("name", name(before) != name(after)),
-        ("active", before.active != after.active),
+        ("active", before.status() != after.status()),
     ]
     .into_iter()
     .filter_map(|(attribute, differs)| differs.then_some(attribute))
@@ -311,7 +309,7 @@ pub async fn get_user(
     UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     let span = tracing::info_span!(
         "hearth.scim.users.get",
@@ -513,7 +511,7 @@ pub async fn replace_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
     ScimBody(body): ScimBody<ScimUser>,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
@@ -549,7 +547,6 @@ pub async fn replace_user(
         }
     }
 
-    let before = scim_user_with_external_id(&state, &auth.realm_id, &existing, &base).await;
     let address = match login_address(&body) {
         Ok(address) => address.to_string(),
         Err(e) => return e.into_response(),
@@ -573,15 +570,15 @@ pub async fn replace_user(
     };
     let actor = auth.user();
     let audit_ctx = auth.audit_context();
-    let user = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
+    let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
         .update_scim_user(&user_id, &req)
         .await
     {
-        Ok(u) => u,
+        Ok(change) => change,
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    updated_user_response(&state, &auth, &before, &user, &base).await
+    updated_user_response(&state, &auth, &change, &base).await
 }
 
 pub async fn patch_user(
@@ -589,7 +586,7 @@ pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
     ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
     if body.operations.len() > MAX_SCIM_OPERATIONS {
@@ -625,7 +622,6 @@ pub async fn patch_user(
         return resp;
     }
 
-    let before = scim_user_with_external_id(&state, &auth.realm_id, &existing, &base).await;
     let patch = match UserPatch::read(&id, existing.email(), &body.operations) {
         Ok(patch) => patch,
         Err(e) => return e.into_response(),
@@ -648,14 +644,14 @@ pub async fn patch_user(
     };
     let actor = auth.user();
     let audit_ctx = auth.audit_context();
-    let user = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
+    let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
         .update_scim_user(&user_id, &req)
         .await
     {
-        Ok(u) => u,
+        Ok(change) => change,
         Err(e) => return from_identity_error(&e).into_response(),
     };
-    updated_user_response(&state, &auth, &before, &user, &base).await
+    updated_user_response(&state, &auth, &change, &base).await
 }
 
 fn patched_user_update(patch: &UserPatch, existing: &User) -> Result<UpdateUserRequest, ScimError> {
@@ -681,10 +677,10 @@ fn patched_user_update(patch: &UserPatch, existing: &User) -> Result<UpdateUserR
 async fn updated_user_response(
     state: &AppState,
     auth: &ScimAuth,
-    before: &ScimUser,
-    user: &User,
+    change: &ScimUserChange,
     base: &ScimBase,
 ) -> Response {
+    let user = &change.after;
     let scim = scim_user_with_external_id(state, &auth.realm_id, user, base).await;
     audit(
         state,
@@ -693,7 +689,7 @@ async fn updated_user_response(
         user.id(),
         &json!({
             "external_id": scim.external_id,
-            "changed": changed_attributes(before, &scim),
+            "changed": changed_attributes(change),
             "active": scim.active,
         }),
     );
@@ -704,7 +700,7 @@ pub async fn delete_user(
     UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("user not found").into_response();

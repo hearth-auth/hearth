@@ -190,7 +190,7 @@ impl UserPatch {
     }
 }
 
-const NOT_STORED: [&str; 16] = [
+const NOT_STORED: [&str; 11] = [
     "name.formatted",
     "name.middleName",
     "name.honorificPrefix",
@@ -202,6 +202,9 @@ const NOT_STORED: [&str; 16] = [
     "preferredLanguage",
     "locale",
     "timezone",
+];
+
+const NOT_STORED_WITH_PARTS: [&str; 5] = [
     "phoneNumbers",
     "ims",
     "photos",
@@ -209,21 +212,54 @@ const NOT_STORED: [&str; 16] = [
     "x509Certificates",
 ];
 
+const ENTERPRISE_ATTRIBUTES: [&str; 5] = [
+    "employeeNumber",
+    "costCenter",
+    "organization",
+    "division",
+    "department",
+];
+
 fn is_not_stored(path: &str) -> bool {
-    let enterprise =
-        path.split_at_checked(ENTERPRISE_SCHEMA.len())
-            .is_some_and(|(schema, rest)| {
-                schema.eq_ignore_ascii_case(ENTERPRISE_SCHEMA)
-                    && (rest.is_empty() || rest.starts_with(':'))
-            });
-    enterprise
-        || NOT_STORED.iter().any(|name| {
-            path.split_at_checked(name.len())
-                .is_some_and(|(attribute, rest)| {
-                    attribute.eq_ignore_ascii_case(name)
-                        && (rest.is_empty() || rest.starts_with(['.', '[']))
+    let after = |name: &str| {
+        path.split_at_checked(name.len())
+            .and_then(|(start, rest)| start.eq_ignore_ascii_case(name).then_some(rest))
+    };
+    if let Some(rest) = after(ENTERPRISE_SCHEMA) {
+        let is_manager = |rest: &str| {
+            rest.split_at_checked("manager".len())
+                .is_some_and(|(name, parts)| {
+                    name.eq_ignore_ascii_case("manager") && names_parts(parts)
                 })
-        })
+        };
+        return rest.is_empty()
+            || rest.strip_prefix(':').is_some_and(|name| {
+                is_manager(name)
+                    || ENTERPRISE_ATTRIBUTES
+                        .iter()
+                        .any(|known| known.eq_ignore_ascii_case(name))
+            });
+    }
+    NOT_STORED
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case(path))
+        || NOT_STORED_WITH_PARTS
+            .iter()
+            .any(|name| after(name).is_some_and(names_parts))
+}
+
+fn names_parts(rest: &str) -> bool {
+    let sub_attribute = match rest.strip_prefix('[') {
+        None => rest,
+        Some(selected) => match selected.rsplit_once(']') {
+            Some((selector, sub_attribute)) if !selector.trim().is_empty() => sub_attribute,
+            _ => return false,
+        },
+    };
+    sub_attribute.is_empty()
+        || sub_attribute
+            .strip_prefix('.')
+            .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
 pub const ONE_ADDRESS: &str =

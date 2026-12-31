@@ -9,7 +9,7 @@ use crate::identity::prelude::*;
 use crate::identity::types::{
     AgentOwner, BeforeUserWrite, BulkResult, CreateScimUserRequest, CreateUserRequest,
     DeclaredUser, DemoSeedOutcome, DemoSeedSpec, ExternalIdChange, OrganizationMembership,
-    UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
+    ScimUserChange, UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::identity::{keys, validation};
 use crate::rbac::OperatorTurn;
@@ -318,7 +318,8 @@ impl EmbeddedIdentityEngine {
         let _ending = ending_access_with(request.status);
         let change = |user: &mut User| self.apply_user_update(realm_id, user, request);
         let link = || self.rows_of_the_turn(realm_id, turn);
-        self.update_user_and(realm_id, user_id, change, link, audit_ctx)
+        let updated = self.update_user_and(realm_id, user_id, change, link, audit_ctx)?;
+        Ok(updated.map(|(_, user)| user))
     }
 
     fn update_user_and(
@@ -328,7 +329,7 @@ impl EmbeddedIdentityEngine {
         change: impl Fn(&mut User) -> Result<(), IdentityError>,
         linked: impl Fn() -> Result<RowChange, IdentityError>,
         audit_ctx: Option<&AuditContext>,
-    ) -> Result<Made<User>, IdentityError> {
+    ) -> Result<Made<(User, User)>, IdentityError> {
         self.require_active_or_importing_realm(realm_id)?;
 
         let actor = audit_ctx.map_or(Actor::System, |ctx| ctx.actor.clone());
@@ -342,8 +343,7 @@ impl EmbeddedIdentityEngine {
                 rows.ends_access |= waiting.ends_access;
                 Ok(rows)
             })?
-            .ok_or(IdentityError::UserNotFound)?
-            .map(|(_, user)| user);
+            .ok_or(IdentityError::UserNotFound)?;
 
         updated = updated
             .and(self.record_audit(
@@ -355,7 +355,7 @@ impl EmbeddedIdentityEngine {
             ))
             .and(self.record_removed_sign_in(realm_id, user_id));
 
-        if updated.change.status() == UserStatus::Disabled {
+        if updated.change.1.status() == UserStatus::Disabled {
             let owner = AgentOwner::User(user_id.clone());
             updated = updated.and(self.cut_off_owned_agents(realm_id, &owner));
         }
@@ -899,8 +899,9 @@ impl UserEngine for EmbeddedIdentityEngine {
         user_id: &UserId,
         request: &UpdateScimUserRequest,
         turn: Option<&OperatorTurn>,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<ScimUserChange, IdentityError> {
         let _ending = ending_access_with(request.user.status);
+        let external_id_changed = std::cell::Cell::new(false);
         self.update_user_and(
             realm_id,
             user_id,
@@ -916,6 +917,7 @@ impl UserEngine for EmbeddedIdentityEngine {
             || {
                 let subject = ScimSubject::User(user_id);
                 let mut rows = self.external_id_rows(realm_id, subject, &request.external_id)?;
+                external_id_changed.set(!rows.changes_nothing());
                 let taken = self.rows_of_the_turn(realm_id, turn)?;
                 rows.conditions.extend(taken.conditions);
                 rows.puts.extend(taken.puts);
@@ -923,6 +925,11 @@ impl UserEngine for EmbeddedIdentityEngine {
             },
             request.audit.as_ref(),
         )?
+        .map(|(before, after)| ScimUserChange {
+            before,
+            after,
+            external_id_changed: external_id_changed.get(),
+        })
         .answer()
     }
 

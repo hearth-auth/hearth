@@ -112,9 +112,20 @@ impl Directory {
     }
 
     async fn send(&self, method: &str, path: &str, extra: &[(&str, &str)], body: Body) -> Answer {
+        self.send_to("/scim/v2", method, path, extra, body).await
+    }
+
+    async fn send_to(
+        &self,
+        base: &str,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        body: Body,
+    ) -> Answer {
         let mut request = Request::builder()
             .method(method)
-            .uri(format!("/scim/v2{path}"))
+            .uri(format!("{base}{path}"))
             .header("content-type", "application/scim+json")
             .header("x-realm-id", self.realm.as_uuid().to_string())
             .header("authorization", format!("Bearer {TOKEN}"));
@@ -1063,6 +1074,14 @@ async fn a_change_hearth_would_have_to_store_is_still_refused() {
         "groups",
         "roles",
         "emails[type eq \"home\"].value",
+        "title.foo",
+        "title.foo[",
+        "phoneNumbers[",
+        "phoneNumbers[]",
+        "phoneNumbers[type eq \"work\"]value",
+        "addresses.",
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:active",
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:",
     ] {
         d.patch(
             &format!("/Users/{id}"),
@@ -1238,20 +1257,30 @@ async fn a_page_outside_the_list_is_read_as_the_standard_says() {
 #[tokio::test]
 async fn an_unknown_address_or_method_gets_a_scim_error() {
     let d = Directory::new().await;
-    for (method, path, status) in [
-        ("GET", "/Me", StatusCode::NOT_FOUND),
-        ("POST", "/Bulk", StatusCode::NOT_FOUND),
-        ("GET", "/Users/a/b", StatusCode::NOT_FOUND),
-        ("POST", "/Users/.search", StatusCode::METHOD_NOT_ALLOWED),
-        ("DELETE", "/Users", StatusCode::METHOD_NOT_ALLOWED),
-    ] {
-        let answer = d.send(method, path, &[], Body::empty()).await;
-        answer.refused(status, None);
-        assert_eq!(
-            answer.headers.contains_key(header::ALLOW),
-            status == StatusCode::METHOD_NOT_ALLOWED,
-            "{method} {path}"
-        );
+    for base in ["/scim/v2", "/realms/acme/scim/v2"] {
+        for (method, path, status) in [
+            ("GET", "", StatusCode::NOT_FOUND),
+            ("GET", "/", StatusCode::NOT_FOUND),
+            ("GET", "/Me", StatusCode::NOT_FOUND),
+            ("POST", "/Bulk", StatusCode::NOT_FOUND),
+            ("GET", "/Users/a/b", StatusCode::NOT_FOUND),
+            ("POST", "/Users/.search", StatusCode::METHOD_NOT_ALLOWED),
+            ("DELETE", "/Users", StatusCode::METHOD_NOT_ALLOWED),
+        ] {
+            let answer = d.send_to(base, method, path, &[], Body::empty()).await;
+            assert_eq!(answer.status, status, "{method} {base}{path}");
+            answer.refused(status, None);
+            assert_eq!(
+                answer.headers.contains_key(header::ALLOW),
+                status == StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {base}{path}"
+            );
+        }
+    }
+    for path in ["/Users/%FF", "/Groups/%FF", "/Schemas/%FF"] {
+        d.send("GET", path, &[], Body::empty())
+            .await
+            .refused(StatusCode::NOT_FOUND, None);
     }
 }
 
