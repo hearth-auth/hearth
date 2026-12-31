@@ -1345,7 +1345,10 @@ pub(crate) async fn resolve_realm_by_name(
         Ok(Some(realm)) => Ok(realm.id().clone()),
         Ok(None) => Err((
             StatusCode::NOT_FOUND,
-            Json(serde_json::json!({"error": "realm_not_found"})),
+            Json(serde_json::json!({
+                "error": "realm_not_found",
+                "error_code": crate::protocol::error_codes::NOT_FOUND,
+            })),
         )
             .into_response()),
         Err(e) => {
