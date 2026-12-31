@@ -997,6 +997,13 @@ def test_split_base_table(base, setting, root, realm):
         ),
         ("https://h.example.com?x=1", "acme"),
         ("https://h.example.com#frag", "acme"),
+        # Not a realm name: each would send the request to another address.
+        ("https://h.example.com", "../x?y="),
+        ("https://h.example.com", ".."),
+        ("https://h.example.com", "acme/../other"),
+        ("https://h.example.com", "acme#"),
+        ("https://h.example.com", "acme\n"),
+        ("https://h.example.com/realms/acme%2F..%2Fother", ""),
     ],
 )
 def test_split_base_rejects(base, setting):

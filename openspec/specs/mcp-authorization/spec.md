@@ -54,11 +54,19 @@ A pushed request whose resource is removed before the code is asked for SHALL be
 - **THEN** the request is refused with `invalid_target`, and the code issues no token
 
 ### Requirement: A resource-scoped token names the resource in `aud`
-An access token issued for a `resource` MUST carry an `aud` claim that matches the requested resource URI. If no `resource` parameter is given, the token MUST be scoped to Hearth itself, the default audience. Hearth MAY accept several `resource` parameters in one request; each SHALL then produce a separate token.
+An access token issued for a `resource` MUST carry an `aud` claim that is the requested resource URI and nothing else, whatever grant issued it. If no `resource` parameter is given, the token MUST be scoped to Hearth itself, the default audience. Hearth MAY accept several `resource` parameters in one request; each SHALL then produce a separate token.
 
 #### Scenario: A token for an MCP server
 - **WHEN** a client completes an authorization code flow with `resource=https://mcp.example.com`
-- **THEN** the access token's `aud` includes `https://mcp.example.com`
+- **THEN** the access token's `aud` is `https://mcp.example.com`
+
+#### Scenario: A device asks for a resource
+- **WHEN** a client starts a device flow with `resource=https://mcp.example.com` and the user approves it
+- **THEN** the access token's `aud` is `https://mcp.example.com`, also after a refresh
+
+#### Scenario: A JWT-bearer grant for an unregistered resource
+- **WHEN** a client sends a `jwt-bearer` grant with a `resource` that is not a registered protected resource
+- **THEN** the response is `400 invalid_target`
 
 #### Scenario: No resource requested
 - **WHEN** a client completes a flow without a `resource` parameter
@@ -66,14 +74,14 @@ An access token issued for a `resource` MUST carry an `aud` claim that matches t
 
 #### Scenario: The audience survives refresh
 - **WHEN** a client refreshes an access token that was issued for a resource
-- **THEN** the new access token's `aud` still includes that resource
+- **THEN** the new access token's `aud` is still that resource alone
 
 ### Requirement: Protected Resource Metadata
-Hearth MUST support the RFC 9728 discovery flow. Hearth MUST publish its own Protected Resource Metadata (PRM) document at `/.well-known/oauth-protected-resource`. The PRM document MUST include `resource` (the server URI), `authorization_servers` (an array that holds Hearth's issuer URL), `scopes_supported` and `bearer_methods_supported`. An MCP server registered with Hearth MUST publish its own metadata at `/.well-known/oauth-protected-resource` on its own origin.
+Hearth MUST support the RFC 9728 discovery flow. Hearth MUST publish its own Protected Resource Metadata (PRM) document at `/.well-known/oauth-protected-resource`. The PRM document MUST include `resource` (the server URI), `authorization_servers` (an array that holds the issuer of `server.default_realm`, or of the only realm when there is one; with several realms and no default, Hearth's own issuer), `scopes_supported` and `bearer_methods_supported`. An MCP server registered with Hearth MUST publish its own metadata at `/.well-known/oauth-protected-resource` on its own origin.
 
 #### Scenario: Fetch Hearth's PRM
 - **WHEN** a client requests `GET /.well-known/oauth-protected-resource`
-- **THEN** the document's `authorization_servers` contains Hearth's issuer
+- **THEN** the document's `authorization_servers` contains that issuer
 - **AND** it carries `resource`, `scopes_supported` and `bearer_methods_supported`
 
 ### Requirement: Discovery advertises resource indicators
@@ -121,7 +129,7 @@ The registry SHALL key every protected resource by its `resource_uri` in the can
 - **THEN** the config load fails and names the duplicate `resource_uri`
 
 ### Requirement: A resource server introspects as its named client
-A resource server SHALL introspect as the client its entry names in `introspection_client`. That client MAY introspect any access token whose `aud` names the resource, including a token exchanged with `audience=` only, which carries no Hearth audience and which introspection otherwise refuses for every caller. Any other client SHALL get `active: false` unless the token's own claims name it. An `introspection_client` that is not an application of the realm SHALL be refused at config load. Without an `introspection_client`, an `audience=`-only token can only be verified offline, and it lapses at `exp`.
+A resource server SHALL introspect as the client its entry names in `introspection_client`. That client MAY introspect any access token whose `aud` names the resource, including a token exchanged with `audience=` only. Any other client SHALL get `active: false` unless the token's own claims name it. An `introspection_client` that is not an application of the realm SHALL be refused at config load. Without an `introspection_client`, an `audience=`-only token can only be verified offline, and it lapses at `exp`.
 
 #### Scenario: The named client introspects an audience-only token
 - **WHEN** the resource's `introspection_client` introspects a token exchanged with `audience=` set to the resource
@@ -129,7 +137,7 @@ A resource server SHALL introspect as the client its entry names in `introspecti
 
 #### Scenario: An unrelated client introspects the same token
 - **WHEN** a different client of the realm introspects that token
-- **THEN** the response is `active: false`
+- **THEN** the response is `active: false`, also when that client's `access_token_authorization` is `introspection` or `decision`
 
 #### Scenario: The named client does not exist
 - **WHEN** a `protected_resources` entry names an `introspection_client` that is not an application of the realm
@@ -176,4 +184,63 @@ Custom scopes MAY be registered per protected resource.
 #### Scenario: A non-MCP scope
 - **WHEN** a protected resource declares the scope `openid`
 - **THEN** the scope rule does not apply, and the declaration is accepted
+
+### Requirement: A resource-scoped token does not open Hearth's own APIs
+Hearth's own APIs SHALL refuse a token whose `aud` does not name Hearth with `401`: the admin API, SCIM, UserInfo and the account endpoints. A client that needs both SHALL ask for two tokens. The endpoints that serve resource servers SHALL accept a token that names a registered protected resource: introspection, the decision endpoint, token exchange and the tool check.
+
+#### Scenario: A resource token at Hearth's own API
+- **WHEN** a realm administrator's token issued for `https://mcp.example.com` calls `GET /admin/users`
+- **THEN** the response is `401`
+
+#### Scenario: The resource server asks for a decision
+- **WHEN** the resource server sends that token to `POST /oauth/authorize` with a permission the user holds
+- **THEN** the response is `200` with `{ "allowed": true }`
+
+### Requirement: Each realm has well-known documents for standard clients
+Hearth SHALL serve the discovery document of a realm at `/.well-known/oauth-authorization-server/realms/{realm}` (RFC 8414 §3.1) and `/.well-known/openid-configuration/realms/{realm}`, and a resource document at `/.well-known/oauth-protected-resource/realms/{realm}` whose `authorization_servers` holds the realm issuer. The document at `/.well-known/oauth-protected-resource` SHALL name the issuer of `server.default_realm`, or of the only realm when there is one.
+
+#### Scenario: A client starts from the resource document
+- **WHEN** a client reads `/.well-known/oauth-protected-resource/realms/acme` and then the RFC 8414 address of the issuer it names
+- **THEN** that document's `issuer` is the realm issuer, and its endpoints need no `X-Realm-ID`
+
+#### Scenario: One realm
+- **WHEN** a server has one realm and a client reads `/.well-known/oauth-protected-resource`
+- **THEN** `authorization_servers` holds the issuer of that realm
+
+### Requirement: A realm can accept Client ID Metadata Documents
+When a realm sets `client_id_metadata_documents`, Hearth SHALL accept an `https` address as `client_id` and read the client's name and redirect addresses from the JSON document there. The realm's discovery document SHALL then say `client_id_metadata_document_supported: true`. The client is public, third party and always asks for consent. The setting SHALL be off by default, and Hearth SHALL then make no such request.
+
+#### Scenario: An unregistered client signs a user in
+- **WHEN** a client whose document lists its redirect address starts a sign-in in a realm that accepts documents
+- **THEN** the user signs in, sees the consent page, and the client redeems the code with its address as `client_id`
+
+#### Scenario: The setting is off
+- **WHEN** a client uses an `https` address as `client_id` in a realm without the setting
+- **THEN** the response is `400`, and Hearth sends no request to that address
+
+#### Scenario: The setting is turned off later
+- **WHEN** a realm turns the setting off, and a known client from a document starts a sign-in with its address, its stored identifier or a pushed request
+- **THEN** the request is refused
+
+### Requirement: Reading a metadata document is limited
+Hearth SHALL read a metadata document only for a signed-in user, at most 10 times in 10 minutes for each user, over `https` to public addresses, without redirects. It SHALL refuse a document over 10 KB, one whose `client_id` is not its own address, and one with a `token_endpoint_auth_method` other than `none`. It SHALL read the document again at the first sign-in after an hour, and refuse the sign-in when that fails. These rules SHALL apply however the request names the client, a pushed request included. Hearth SHALL NOT unpack a compressed answer. A server SHALL read at most 16 documents at the same time.
+
+#### Scenario: Nobody is signed in
+- **WHEN** a browser with no session opens an authorization request with an `https` `client_id`
+- **THEN** the user is sent to sign in, and Hearth has sent no request to that address
+
+#### Scenario: The document names another client
+- **WHEN** the document's `client_id` differs from its address
+- **THEN** the authorization request is refused
+
+### Requirement: The consent page shows where a metadata client comes from
+For a client from a metadata document, the consent page SHALL show the host of the document and the host of the redirect address, and SHALL NOT show a logo from the document. It SHALL be shown at every sign-in: an earlier consent does not replace it.
+
+#### Scenario: An unknown application asks for access
+- **WHEN** a user reaches the consent page for such a client
+- **THEN** the page shows both hosts
+
+#### Scenario: The same application again
+- **WHEN** a user who approved such a client starts another sign-in to it
+- **THEN** the consent page is shown again, and a request with `prompt=none` gets `consent_required`
 

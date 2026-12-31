@@ -25,7 +25,7 @@ function isB64UrlCode(code: number): boolean {
  * A single linear scan: a backtracking regex would be open to ReDoS on input
  * such as `"eyJeyJeyJ…"`.
  */
-function redactTokens(value: string): string {
+export function redactTokens(value: string): string {
   let out = "";
   let i = 0;
   while (i < value.length) {
@@ -56,15 +56,48 @@ function redactTokens(value: string): string {
   return out;
 }
 
+/** Without quoted text: Node.js quotes a refused header value or a JSON body, which can hold a token. */
+function maskQuotes(message: string): string {
+  return message.replace(/".*"/gs, '"…"');
+}
+
+/** `err`, or a copy without the text that its message quotes. */
+function maskedCause(err: unknown): unknown {
+  if (!(err instanceof Error)) return err;
+  const message = maskQuotes(err.message);
+  if (message === err.message) return err;
+  const Kind = [SyntaxError, TypeError].find((kind) => err instanceof kind) ?? Error;
+  return new Kind(message);
+}
+
+/**
+ * Why a `fetch` failed, for an error message. Node.js says only "fetch failed"
+ * and keeps the reason (a refused connection, a bad certificate) in `cause`; a
+ * host with several addresses gives a cause with a `code` and no message.
+ */
+export function failureReason(err: unknown): string {
+  if (!(err instanceof Error)) return String(err);
+  const message = maskQuotes(err.message);
+  const cause = (err as { cause?: { message?: unknown; code?: unknown } | null }).cause;
+  const detail = cause?.message ? String(cause.message) : "";
+  const code = cause?.code && !detail.includes(String(cause.code)) ? String(cause.code) : "";
+  const reason = detail && code ? `${detail} (${code})` : detail || code;
+  return reason ? `${message}: ${reason}` : message;
+}
+
 /**
  * Base class for all Hearth SDK errors.
  *
  * JWT-shaped substrings in the message are replaced with `[redacted]`.
  */
 export class HearthSdkError extends Error {
-  constructor(message: string) {
+  /** The network or parse error behind it, when there is one. Text that its message quotes is left out. */
+  public readonly cause?: unknown;
+
+  constructor(message: string, cause?: unknown) {
     super(redactTokens(message));
     this.name = this.constructor.name;
+    if (cause !== undefined) this.cause = maskedCause(cause);
   }
 }
 
@@ -74,8 +107,8 @@ export class HearthSdkError extends Error {
  * handle all of them at once.
  */
 export class TokenVerificationError extends HearthSdkError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -93,21 +126,15 @@ export class ConfigurationError extends HearthSdkError {
  * Discovery 4.3) — surfaces here, before the token's own `iss` is read.
  */
 export class DiscoveryError extends HearthSdkError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
 /** Thrown when fetching or parsing the JWKS document fails. */
 export class JWKSFetchError extends HearthSdkError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -133,8 +160,8 @@ export class TokenNotYetValidError extends TokenVerificationError {
 
 /** Thrown when a token fails signature or structural validation. */
 export class TokenInvalidError extends TokenVerificationError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
@@ -166,11 +193,10 @@ export class TokenAudienceError extends TokenVerificationError {
 }
 
 /**
- * Thrown when a token has `token_type === "required_action"`: the subject must
- * complete pending actions before the token can be used for general API
- * access (spec §5). The browser SDK exports it for the shared error taxonomy;
- * Hearth itself resolves pending actions during `/authorize`, so
- * `handleCallback()` never receives such a token.
+ * Thrown when Hearth issues no tokens because the user must first complete
+ * actions, such as verifying the email address; today that is a magic-link
+ * exchange. A login leads the user through them: Hearth shows their pages
+ * during `/authorize`. A refresh fails with `invalid_grant` instead.
  */
 export class RequiredActionError extends HearthSdkError {
   constructor(
@@ -182,19 +208,24 @@ export class RequiredActionError extends HearthSdkError {
   }
 }
 
+/** The error for a refusal with pending actions; `undefined` for any other error body. */
+export function requiredActionError(body: unknown): RequiredActionError | undefined {
+  const { error, actions } = (body ?? {}) as { error?: unknown; actions?: unknown };
+  if (error !== "required_actions_pending") return undefined;
+  return new RequiredActionError(Array.isArray(actions) ? actions.map(String) : []);
+}
+
 /** Thrown when a token introspection request fails or returns inactive. */
 export class IntrospectionError extends HearthSdkError {
-  constructor(
-    message: string,
-    public readonly cause?: unknown,
-  ) {
-    super(message);
+  constructor(message: string, cause?: unknown) {
+    super(message, cause);
   }
 }
 
 /**
  * Thrown when an OAuth 2.0 token-endpoint request (code exchange, client credentials,
- * device flow, magic-link, etc.) returns a non-2xx HTTP response.
+ * device flow, magic-link, etc.) returns a non-2xx HTTP response, an answer that
+ * the SDK cannot use (`errorCode` `"invalid_response"`), or none.
  */
 export class OAuthFlowError extends HearthSdkError {
   constructor(
@@ -203,8 +234,9 @@ export class OAuthFlowError extends HearthSdkError {
     /** OAuth error code from the response body, or a summary message. */
     public readonly errorCode: string,
     message = `OAuth flow error ${statusCode}: ${errorCode}`,
+    cause?: unknown,
   ) {
-    super(message);
+    super(message, cause);
   }
 }
 

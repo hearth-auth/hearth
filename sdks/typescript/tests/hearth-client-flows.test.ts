@@ -391,3 +391,52 @@ describe("HearthClient discovery cache", () => {
     expect(await client.introspectionClient()).not.toBe(ic);
   });
 });
+
+// ── login options ──────────────────────────────────────────────────────────
+
+describe("HearthClient.beginLogin() options", () => {
+  it("puts organization, prompt and resource in the authorization URL", async () => {
+    stubFetch([]);
+    const { authorizationUrl } = await makeClient().beginLogin(
+      "https://app.example.com/cb",
+      undefined,
+      { organization: "acme", prompt: "login", resource: "https://api.example.com" },
+    );
+    const p = new URL(authorizationUrl).searchParams;
+    expect(p.get("scope")).toBe("openid");
+    expect(p.get("organization")).toBe("acme");
+    expect(p.get("prompt")).toBe("login");
+    expect(p.get("resource")).toBe("https://api.example.com");
+  });
+});
+
+// ── answers of the wrong shape or size ─────────────────────────────────────
+
+describe("HearthClient refuses a 2xx answer it cannot use", () => {
+  const flow = (answer: Response) => {
+    stubFetch([answer]);
+    return makeClient()
+      .refreshTokens("rt")
+      .catch((e: unknown) => e);
+  };
+
+  it.each([
+    ["not JSON", new Response("<html>opaque-value</html>")],
+    ["no access_token", json({ refresh_token: "opaque-value" })],
+    ["an access_token that is not text", json({ ...TOKEN_RESPONSE, access_token: ["a"] })],
+    ["null", new Response("null")],
+    ["more than 1 MiB", json({ ...TOKEN_RESPONSE, x: "a".repeat(1 << 20) })],
+  ])("tokens: %s", async (_name, answer) => {
+    const err = await flow(answer);
+    expect(err).toBeInstanceOf(OAuthFlowError);
+    expect(err).toMatchObject({ statusCode: 200, errorCode: "invalid_response" });
+    expect((err as Error).message).not.toContain("opaque-value");
+  });
+
+  it("permissions: a string in place of a list, which would match by substring", async () => {
+    stubFetch([json({ roles: [], groups: [], permissions: "no-write-access", scope: "" })]);
+    await expect(makeClient().mePermissions("at")).rejects.toMatchObject({
+      errorCode: "invalid_response",
+    });
+  });
+});
