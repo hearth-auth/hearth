@@ -98,7 +98,7 @@ async fn a_single_multi_mib_write_replicates_to_every_node() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
 async fn a_write_too_large_for_one_heartbeat_crosses_slow_links_and_the_leader_stays() {
-    const BYTES_PER_MS: u64 = 2_500;
+    const BYTES_PER_MS: u64 = 800;
     const DEFAULT_READ_LAG_THRESHOLD_MS: u64 = 1_250;
     let cluster = ThreeNodes::start_with_read_lag_threshold(DEFAULT_READ_LAG_THRESHOLD_MS).await;
     let realm = realm();
@@ -114,7 +114,7 @@ async fn a_write_too_large_for_one_heartbeat_crosses_slow_links_and_the_leader_s
         }
     }
 
-    let value = noise(0, 3 * 1024 * 1024 / 2);
+    let value = noise(0, 512 * 1024);
     leader
         .put(&realm, &big_key(0), &value)
         .await
