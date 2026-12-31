@@ -11,6 +11,11 @@ use crate::rbac::RbacError;
 
 use super::state::AppState;
 
+mod for_agents;
+
+use for_agents::any_audience_claims;
+pub(crate) use for_agents::refusal_with_reason;
+
 #[derive(Debug, Clone)]
 pub struct AdminAuth {
     pub(crate) realm_id: RealmId,
@@ -142,22 +147,6 @@ pub(crate) async fn enforce_admin_dpop(
     match outcome {
         Some(Err(rejection)) => rejection.into_response(),
         _ => next.run(req).await,
-    }
-}
-
-async fn any_audience_claims(
-    state: &AppState,
-    realm_id: &RealmId,
-    token: &str,
-) -> Result<std::sync::Arc<crate::identity::TokenClaims>, crate::identity::IdentityError> {
-    match state.identity.validate_token(realm_id, token) {
-        Err(crate::identity::IdentityError::InvalidToken) => {
-            state
-                .identity
-                .validate_resource_token(realm_id, token)
-                .await
-        }
-        validated => validated,
     }
 }
 
@@ -506,16 +495,6 @@ pub(crate) fn identity_error_to_response(
     if let IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } = err
     {
         body["error_description"] = serde_json::json!(reason);
-    }
-    (status, Json(body))
-}
-
-pub(crate) fn refusal_with_reason(
-    err: &crate::identity::IdentityError,
-) -> (StatusCode, Json<serde_json::Value>) {
-    let (status, Json(mut body)) = identity_error_to_response(err);
-    if let crate::identity::IdentityError::InvalidInput { reason } = err {
-        body["error_description"] = reason.as_str().into();
     }
     (status, Json(body))
 }
