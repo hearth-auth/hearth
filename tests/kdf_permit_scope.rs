@@ -184,26 +184,24 @@ async fn a_password_sign_in_writes_its_session_without_a_permit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_compute_metric_counts_no_session_write() {
-    const SLOW_WRITE: Duration = Duration::from_millis(1500);
     let rig = rig();
-    let compute = || {
-        let histogram = &hearth::metrics::metrics().kdf_compute_seconds;
-        (histogram.get_sample_count(), histogram.get_sample_sum())
+    let hashes = || {
+        hearth::metrics::metrics()
+            .kdf_compute_seconds
+            .get_sample_count()
     };
-    let (hashes, seconds) = compute();
-    rig.storage
-        .before_next_write(SESSION_ROW, || std::thread::sleep(SLOW_WRITE));
+    let before = hashes();
+    let at_write = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&at_write);
+    rig.storage.before_next_write(SESSION_ROW, move || {
+        *seen.lock().expect("seen") = Some(hashes());
+    });
 
     rig.sign_in().await;
 
-    rig.storage.assert_hook_ran();
-    let (hashes_after, seconds_after) = compute();
-    assert!(hashes_after > hashes, "the sign-in ran no hash");
-    assert!(
-        seconds_after - seconds < SLOW_WRITE.as_secs_f64(),
-        "{} s of hashing contains the session write",
-        seconds_after - seconds
-    );
+    let at_write = at_write.lock().expect("seen").expect("a session write");
+    assert!(at_write > before, "the hash is measured before the write");
+    assert_eq!(hashes(), at_write, "nothing after the write is measured");
 }
 
 #[tokio::test(flavor = "multi_thread")]
