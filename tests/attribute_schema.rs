@@ -21,6 +21,7 @@ fn string_def(key: &str, required: bool) -> AttributeDefinition {
         label: None,
         type_: AttributeType::String,
         required,
+        ask_user: false,
         description: None,
         enum_values: vec![],
     }
