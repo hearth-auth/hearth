@@ -1777,6 +1777,146 @@ async fn a_leader_that_is_asked_to_stop_hands_over_and_the_others_serve_on() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_follower_that_comes_back_far_behind_starts_and_is_ready() {
+    const MISSED_WRITES: usize = 600;
+    const AT_ONCE: usize = 16;
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    for config in &configs {
+        replace_in(
+            config,
+            "security:\n",
+            "security:\n  rate_limiting:\n    admin_per_minute: 0\n  request_shaper:\n    ip_rps: 0\n",
+        );
+    }
+    let (realm, admin) = seed_realm_admin(&f.seed);
+    let token = mint_token(&f.seed, &configs[0]);
+    let (mut servers, _) = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+    let leader = f.leader(nodes, &token).await;
+    let behind = (leader + 1) % 3;
+    servers[behind].0.kill().expect("kill the follower");
+    servers[behind].0.wait().expect("wait for the follower");
+
+    let mut writers = tokio::task::JoinSet::new();
+    for worker in 0..AT_ONCE {
+        let (client, url) = (f.client.clone(), node_url(&nodes[leader], "/admin/groups"));
+        let (realm, admin) = (realm.clone(), admin.clone());
+        writers.spawn(async move {
+            for n in 0..MISSED_WRITES / AT_ONCE {
+                let slug = format!("missed-{worker}-{n}");
+                let write = client.post(&url).bearer_auth(&admin);
+                let write = write.header("X-Realm-ID", &realm);
+                let write = write.json(&serde_json::json!({ "name": slug, "slug": slug }));
+                let answer = write.send().await.expect("the write ends");
+                assert_eq!(answer.status(), 201, "{answer:?}");
+            }
+        });
+    }
+    while let Some(written) = writers.join_next().await {
+        written.unwrap_or_else(|e| panic!("{e}\n{}", f.logs()));
+    }
+
+    let (back, _) = spawn_node(f.path(), &nodes[behind], &configs[behind]);
+    servers[behind] = back;
+    f.await_all(&nodes[behind..=behind], (200, "\"ready\""))
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_request_repeated_with_its_idempotency_key_changes_nothing() {
+    let f = &FourNodes::new();
+    let nodes = &f.nodes[..3];
+    let configs: Vec<PathBuf> = nodes
+        .iter()
+        .map(|n| write_config(f.path(), n, nodes))
+        .collect();
+    let (realm, admin) = seed_realm_admin(&f.seed);
+    let operator = mint_token(&f.seed, &configs[0]);
+    let second_operator = open_seed(&f.seed)
+        .0
+        .create_admin_user(&CreateUserRequest {
+            email: "second@hearth.example".into(),
+            display_name: "Second".into(),
+            ..Default::default()
+        })
+        .expect("a second operator");
+    let _servers = start_nodes(f.path(), &f.seed, nodes, &configs);
+    f.await_all(nodes, (200, "\"ready\"")).await;
+
+    let send = async |node: &NodeSpec, key: Option<&str>| {
+        let mut create = f.client.post(node_url(node, "/admin/webhooks"));
+        if let Some(key) = key {
+            create = create.header("Idempotency-Key", key);
+        }
+        let create = create.bearer_auth(&admin).header("X-Realm-ID", &realm);
+        let hook = serde_json::json!({
+            "url": "https://8.8.4.4/in", "secret": "a-secret-of-this-hook-0123456789",
+            "event_filters": ["user_created"],
+        });
+        let answer = create.json(&hook).send().await.expect("the request ends");
+        let status = answer.status().as_u16();
+        (status, answer.text().await.expect("body"))
+    };
+    let hooks_on = async |node: &NodeSpec| {
+        let list = f.client.get(node_url(node, "/admin/webhooks"));
+        let list = list.bearer_auth(&admin).header("X-Realm-ID", &realm);
+        let answer = list.send().await.expect("list").text().await.expect("body");
+        answer.matches("https://8.8.4.4/in").count()
+    };
+
+    let (status, body) = send(&nodes[0], Some("create-1")).await;
+    assert_eq!(status, 201, "{body}");
+    for node in nodes {
+        let (status, body) = send(node, Some("create-1")).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("HEARTH_REQUEST_REPEATED"), "{body}");
+        assert_eq!(hooks_on(node).await, 1);
+    }
+    assert_eq!(send(&nodes[1], Some("create-2")).await.0, 201);
+    assert_eq!(send(&nodes[1], None).await.0, 201);
+    assert_eq!(hooks_on(&nodes[1]).await, 3);
+    assert_eq!(send(&nodes[1], Some("not one word")).await.0, 400);
+
+    let post = async |(realm, token): (&str, &str),
+                      node: &NodeSpec,
+                      path: &str,
+                      key: &str,
+                      body: &serde_json::Value| {
+        let send = f.client.post(node_url(node, path)).bearer_auth(token);
+        let send = send.header("X-Realm-ID", realm);
+        let answer = send.header("Idempotency-Key", key).json(body).send().await;
+        let answer = answer.expect("the request ends");
+        let status = answer.status().as_u16();
+        (status, answer.text().await.expect("body"))
+    };
+    let person = serde_json::json!({ "email": "bulk@example.com", "display_name": "Bulk" });
+    let (status, body) = post((&realm, &admin), &nodes[0], "/admin/users", "p", &person).await;
+    assert_eq!(status, 201, "{body}");
+    let created: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+    let server = uuid::Uuid::nil().to_string();
+    for (who, user) in [
+        ((&*realm, &*admin), created["id"].clone()),
+        (
+            (&*server, &*operator),
+            serde_json::json!(second_operator.id().as_uuid()),
+        ),
+    ] {
+        let disable = serde_json::json!({ "operation": "disable", "user_ids": [user] });
+        let (status, body) = post(who, &nodes[0], "/admin/users/bulk", "bulk", &disable).await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"results\""), "{body}");
+        let (status, body) = post(who, &nodes[1], "/admin/users/bulk", "bulk", &disable).await;
+        assert_eq!(status, 409, "{body}");
+        assert!(body.contains("HEARTH_REQUEST_REPEATED"), "{body}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_reload_during_an_election_is_applied_once_by_the_new_leader() {
     a_reload_without_the_leader(false).await;
 }

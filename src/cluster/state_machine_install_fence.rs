@@ -6,7 +6,7 @@ use openraft::{CommittedLeaderId, Entry, EntryPayload, LogId, Snapshot};
 use tempfile::tempdir;
 use uuid::Uuid;
 
-use super::{HearthStateMachine, ObserverSlot};
+use super::{HearthStateMachine, ObserverSlot, Unsynced};
 use crate::cluster::read_gate::{ReadGate, Refusal};
 use crate::cluster::types::{HearthRaftConfig, RaftCommand};
 use crate::cluster::ReplicatedWriteObserver;
@@ -177,6 +177,7 @@ async fn fixture() -> Fixture {
         scans: AtomicUsize::new(0),
     });
     sm.engine = Arc::clone(&storage) as Arc<dyn StorageEngine>;
+    sm.unsynced = Arc::new(Unsynced::new(Arc::clone(&sm.engine)));
     sm.apply([put_entry(1, b"old")]).await.expect("apply");
     gate.record_contact_at(gate.now_ms());
     assert!(gate.allows(), "precondition: the follower is in contact");

@@ -248,6 +248,10 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<(), IdentityError>;
+        fn session_to_end(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<Session>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,

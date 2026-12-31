@@ -10,7 +10,7 @@ import type { Message } from "@bufbuild/protobuf";
  * Describes the file hearth/cluster/v1/raft.proto.
  */
 export const file_hearth_cluster_v1_raft: GenFile = /*@__PURE__*/
-  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSLiAQoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcBI2CgxsZWFkZXJfc3RhbXAYBCABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wQhsKGV9sZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMiYgoVQXBwZW5kRW50cmllc1Jlc3BvbnNlEg8KB3BheWxvYWQYASABKAwSOAoOZm9sbG93ZXJfc3RhbXAYAiABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wIjwKDUZvbGxvd2VyU3RhbXASFQoNcHJvY2Vzc19lcG9jaBgBIAEoBBIUCgxtb25vdG9uaWNfbXMYAiABKAQiXgoPRm9yd2FyZERlYWRsaW5lEjYKDGxlYWRlcl9zdGFtcBgBIAEoCzIgLmhlYXJ0aC5jbHVzdGVyLnYxLkZvbGxvd2VyU3RhbXASEwoLZ29vZF9mb3JfbXMYAiABKAQiHgoLVm90ZVJlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDCIfCgxWb3RlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIpChZJbnN0YWxsU25hcHNob3RSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiKgoXSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJcChNGb3J3YXJkV3JpdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwSNAoIZGVhZGxpbmUYAiABKAsyIi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkRGVhZGxpbmUiJwoURm9yd2FyZFdyaXRlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJjChpGb3J3YXJkQXVkaXRlZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEjQKCGRlYWRsaW5lGAIgASgLMiIuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZERlYWRsaW5lIi4KG0ZvcndhcmRBdWRpdGVkV3JpdGVSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMImcKHkZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEjQKCGRlYWRsaW5lGAIgASgLMiIuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZERlYWRsaW5lIjIKH0ZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIZChdHZXRMZWFkZXJDb250YWN0UmVxdWVzdCIuChhHZXRMZWFkZXJDb250YWN0UmVzcG9uc2USEgoKaGFzX2xlYWRlchgBIAEoCCIXChVUYWtlTGVhZGVyc2hpcFJlcXVlc3QiGAoWVGFrZUxlYWRlcnNoaXBSZXNwb25zZSIUChJHZXROb2RlSW5mb1JlcXVlc3QiswIKE0dldE5vZGVJbmZvUmVzcG9uc2USDwoHbm9kZV9pZBgBIAEoBBIXCgpjbHVzdGVyX2lkGAIgASgJSACIAQESFQoNYnVpbGRfdmVyc2lvbhgDIAEoCRI9ChFzaWduaW5nX2tleV9jaGVjaxgEIAEoDjIiLmhlYXJ0aC5jbHVzdGVyLnYxLlNpZ25pbmdLZXlDaGVjaxIZCgxzdG9yZV9kaWdlc3QYBSABKAxIAYgBARIbCg5ob2xkc19yYWZ0X2xvZxgHIAEoCEgCiAEBEjEKCHNldHRpbmdzGAYgASgLMh8uaGVhcnRoLmNsdXN0ZXIudjEuTm9kZVNldHRpbmdzQg0KC19jbHVzdGVyX2lkQg8KDV9zdG9yZV9kaWdlc3RCEQoPX2hvbGRzX3JhZnRfbG9nIp0CCgxOb2RlU2V0dGluZ3MSQgoKbXVzdF9tYXRjaBgBIAMoCzIuLmhlYXJ0aC5jbHVzdGVyLnYxLk5vZGVTZXR0aW5ncy5NdXN0TWF0Y2hFbnRyeRIWCg5wZXBwZXJfd3JpdHRlbhgCIAEoDBITCgtwZXBwZXJfcmVhZBgDIAMoDBI7CgZvdGhlcnMYBCADKAsyKy5oZWFydGguY2x1c3Rlci52MS5Ob2RlU2V0dGluZ3MuT3RoZXJzRW50cnkaMAoOTXVzdE1hdGNoRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgMOgI4ARotCgtPdGhlcnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAw6AjgBKpMBCg9TaWduaW5nS2V5Q2hlY2sSIQodU0lHTklOR19LRVlfQ0hFQ0tfVU5TUEVDSUZJRUQQABIeChpTSUdOSU5HX0tFWV9DSEVDS19OT1RfSEVMRBABEh8KG1NJR05JTkdfS0VZX0NIRUNLX1VOV1JBUFBFRBACEhwKGFNJR05JTkdfS0VZX0NIRUNLX0ZBSUxFRBADMrAHCgtSYWZ0U2VydmljZRJiCg1BcHBlbmRFbnRyaWVzEicuaGVhcnRoLmNsdXN0ZXIudjEuQXBwZW5kRW50cmllc1JlcXVlc3QaKC5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVzcG9uc2USRwoEVm90ZRIeLmhlYXJ0aC5jbHVzdGVyLnYxLlZvdGVSZXF1ZXN0Gh8uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlc3BvbnNlEmgKD0luc3RhbGxTbmFwc2hvdBIpLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlcXVlc3QaKi5oZWFydGguY2x1c3Rlci52MS5JbnN0YWxsU25hcHNob3RSZXNwb25zZRJfCgxGb3J3YXJkV3JpdGUSJi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXF1ZXN0GicuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZFdyaXRlUmVzcG9uc2USdAoTRm9yd2FyZEF1ZGl0ZWRXcml0ZRItLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRBdWRpdGVkV3JpdGVSZXF1ZXN0Gi4uaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZEF1ZGl0ZWRXcml0ZVJlc3BvbnNlElwKC0dldE5vZGVJbmZvEiUuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXF1ZXN0GiYuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXNwb25zZRKAAQoXRm9yd2FyZE1lbWJlcnNoaXBDaGFuZ2USMS5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlcXVlc3QaMi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlc3BvbnNlEmsKEEdldExlYWRlckNvbnRhY3QSKi5oZWFydGguY2x1c3Rlci52MS5HZXRMZWFkZXJDb250YWN0UmVxdWVzdBorLmhlYXJ0aC5jbHVzdGVyLnYxLkdldExlYWRlckNvbnRhY3RSZXNwb25zZRJlCg5UYWtlTGVhZGVyc2hpcBIoLmhlYXJ0aC5jbHVzdGVyLnYxLlRha2VMZWFkZXJzaGlwUmVxdWVzdBopLmhlYXJ0aC5jbHVzdGVyLnYxLlRha2VMZWFkZXJzaGlwUmVzcG9uc2VCQ1pBZ2l0aHViLmNvbS9oZWFydGhkYi9oZWFydGgvc2Rrcy9nby9nZW5lcmF0ZWQvY2x1c3Rlci92MTtjbHVzdGVydjFiBnByb3RvMw");
+  fileDesc("ChxoZWFydGgvY2x1c3Rlci92MS9yYWZ0LnByb3RvEhFoZWFydGguY2x1c3Rlci52MSKWAgoUQXBwZW5kRW50cmllc1JlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDBIlChhsZWFkZXJfcXVvcnVtX2Fja19hZ2VfbXMYAiABKARIAIgBARI9ChNmb2xsb3dlcl9zdGFtcF9lY2hvGAMgASgLMiAuaGVhcnRoLmNsdXN0ZXIudjEuRm9sbG93ZXJTdGFtcBI2CgxsZWFkZXJfc3RhbXAYBCABKAsyIC5oZWFydGguY2x1c3Rlci52MS5Gb2xsb3dlclN0YW1wEjIKC2VudHJ5X3BpZWNlGAUgASgLMh0uaGVhcnRoLmNsdXN0ZXIudjEuRW50cnlQaWVjZUIbChlfbGVhZGVyX3F1b3J1bV9hY2tfYWdlX21zIm0KCkVudHJ5UGllY2USDAoEdGVybRgBIAEoBBIPCgdub2RlX2lkGAIgASgEEg0KBWluZGV4GAMgASgEEhMKC2VudHJ5X2J5dGVzGAQgASgEEg4KBm9mZnNldBgFIAEoBBIMCgRkYXRhGAYgASgMIpYBChVBcHBlbmRFbnRyaWVzUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDBI4Cg5mb2xsb3dlcl9zdGFtcBgCIAEoCzIgLmhlYXJ0aC5jbHVzdGVyLnYxLkZvbGxvd2VyU3RhbXASHQoQZW50cnlfYnl0ZXNfaGVsZBgDIAEoBEgAiAEBQhMKEV9lbnRyeV9ieXRlc19oZWxkIjwKDUZvbGxvd2VyU3RhbXASFQoNcHJvY2Vzc19lcG9jaBgBIAEoBBIUCgxtb25vdG9uaWNfbXMYAiABKAQiXgoPRm9yd2FyZERlYWRsaW5lEjYKDGxlYWRlcl9zdGFtcBgBIAEoCzIgLmhlYXJ0aC5jbHVzdGVyLnYxLkZvbGxvd2VyU3RhbXASEwoLZ29vZF9mb3JfbXMYAiABKAQiHgoLVm90ZVJlcXVlc3QSDwoHcGF5bG9hZBgBIAEoDCIfCgxWb3RlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIpChZJbnN0YWxsU25hcHNob3RSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwiKgoXSW5zdGFsbFNuYXBzaG90UmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJcChNGb3J3YXJkV3JpdGVSZXF1ZXN0Eg8KB3BheWxvYWQYASABKAwSNAoIZGVhZGxpbmUYAiABKAsyIi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkRGVhZGxpbmUiJwoURm9yd2FyZFdyaXRlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCJjChpGb3J3YXJkQXVkaXRlZFdyaXRlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEjQKCGRlYWRsaW5lGAIgASgLMiIuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZERlYWRsaW5lIi4KG0ZvcndhcmRBdWRpdGVkV3JpdGVSZXNwb25zZRIPCgdwYXlsb2FkGAEgASgMImcKHkZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVxdWVzdBIPCgdwYXlsb2FkGAEgASgMEjQKCGRlYWRsaW5lGAIgASgLMiIuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZERlYWRsaW5lIjIKH0ZvcndhcmRNZW1iZXJzaGlwQ2hhbmdlUmVzcG9uc2USDwoHcGF5bG9hZBgBIAEoDCIZChdHZXRMZWFkZXJDb250YWN0UmVxdWVzdCIuChhHZXRMZWFkZXJDb250YWN0UmVzcG9uc2USEgoKaGFzX2xlYWRlchgBIAEoCCIXChVUYWtlTGVhZGVyc2hpcFJlcXVlc3QiGAoWVGFrZUxlYWRlcnNoaXBSZXNwb25zZSIUChJHZXROb2RlSW5mb1JlcXVlc3QiswIKE0dldE5vZGVJbmZvUmVzcG9uc2USDwoHbm9kZV9pZBgBIAEoBBIXCgpjbHVzdGVyX2lkGAIgASgJSACIAQESFQoNYnVpbGRfdmVyc2lvbhgDIAEoCRI9ChFzaWduaW5nX2tleV9jaGVjaxgEIAEoDjIiLmhlYXJ0aC5jbHVzdGVyLnYxLlNpZ25pbmdLZXlDaGVjaxIZCgxzdG9yZV9kaWdlc3QYBSABKAxIAYgBARIbCg5ob2xkc19yYWZ0X2xvZxgHIAEoCEgCiAEBEjEKCHNldHRpbmdzGAYgASgLMh8uaGVhcnRoLmNsdXN0ZXIudjEuTm9kZVNldHRpbmdzQg0KC19jbHVzdGVyX2lkQg8KDV9zdG9yZV9kaWdlc3RCEQoPX2hvbGRzX3JhZnRfbG9nIp0CCgxOb2RlU2V0dGluZ3MSQgoKbXVzdF9tYXRjaBgBIAMoCzIuLmhlYXJ0aC5jbHVzdGVyLnYxLk5vZGVTZXR0aW5ncy5NdXN0TWF0Y2hFbnRyeRIWCg5wZXBwZXJfd3JpdHRlbhgCIAEoDBITCgtwZXBwZXJfcmVhZBgDIAMoDBI7CgZvdGhlcnMYBCADKAsyKy5oZWFydGguY2x1c3Rlci52MS5Ob2RlU2V0dGluZ3MuT3RoZXJzRW50cnkaMAoOTXVzdE1hdGNoRW50cnkSCwoDa2V5GAEgASgJEg0KBXZhbHVlGAIgASgMOgI4ARotCgtPdGhlcnNFbnRyeRILCgNrZXkYASABKAkSDQoFdmFsdWUYAiABKAw6AjgBKpMBCg9TaWduaW5nS2V5Q2hlY2sSIQodU0lHTklOR19LRVlfQ0hFQ0tfVU5TUEVDSUZJRUQQABIeChpTSUdOSU5HX0tFWV9DSEVDS19OT1RfSEVMRBABEh8KG1NJR05JTkdfS0VZX0NIRUNLX1VOV1JBUFBFRBACEhwKGFNJR05JTkdfS0VZX0NIRUNLX0ZBSUxFRBADMrAHCgtSYWZ0U2VydmljZRJiCg1BcHBlbmRFbnRyaWVzEicuaGVhcnRoLmNsdXN0ZXIudjEuQXBwZW5kRW50cmllc1JlcXVlc3QaKC5oZWFydGguY2x1c3Rlci52MS5BcHBlbmRFbnRyaWVzUmVzcG9uc2USRwoEVm90ZRIeLmhlYXJ0aC5jbHVzdGVyLnYxLlZvdGVSZXF1ZXN0Gh8uaGVhcnRoLmNsdXN0ZXIudjEuVm90ZVJlc3BvbnNlEmgKD0luc3RhbGxTbmFwc2hvdBIpLmhlYXJ0aC5jbHVzdGVyLnYxLkluc3RhbGxTbmFwc2hvdFJlcXVlc3QaKi5oZWFydGguY2x1c3Rlci52MS5JbnN0YWxsU25hcHNob3RSZXNwb25zZRJfCgxGb3J3YXJkV3JpdGUSJi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkV3JpdGVSZXF1ZXN0GicuaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZFdyaXRlUmVzcG9uc2USdAoTRm9yd2FyZEF1ZGl0ZWRXcml0ZRItLmhlYXJ0aC5jbHVzdGVyLnYxLkZvcndhcmRBdWRpdGVkV3JpdGVSZXF1ZXN0Gi4uaGVhcnRoLmNsdXN0ZXIudjEuRm9yd2FyZEF1ZGl0ZWRXcml0ZVJlc3BvbnNlElwKC0dldE5vZGVJbmZvEiUuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXF1ZXN0GiYuaGVhcnRoLmNsdXN0ZXIudjEuR2V0Tm9kZUluZm9SZXNwb25zZRKAAQoXRm9yd2FyZE1lbWJlcnNoaXBDaGFuZ2USMS5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlcXVlc3QaMi5oZWFydGguY2x1c3Rlci52MS5Gb3J3YXJkTWVtYmVyc2hpcENoYW5nZVJlc3BvbnNlEmsKEEdldExlYWRlckNvbnRhY3QSKi5oZWFydGguY2x1c3Rlci52MS5HZXRMZWFkZXJDb250YWN0UmVxdWVzdBorLmhlYXJ0aC5jbHVzdGVyLnYxLkdldExlYWRlckNvbnRhY3RSZXNwb25zZRJlCg5UYWtlTGVhZGVyc2hpcBIoLmhlYXJ0aC5jbHVzdGVyLnYxLlRha2VMZWFkZXJzaGlwUmVxdWVzdBopLmhlYXJ0aC5jbHVzdGVyLnYxLlRha2VMZWFkZXJzaGlwUmVzcG9uc2VCQ1pBZ2l0aHViLmNvbS9oZWFydGhkYi9oZWFydGgvc2Rrcy9nby9nZW5lcmF0ZWQvY2x1c3Rlci92MTtjbHVzdGVydjFiBnByb3RvMw");
 
 /**
  * AppendEntries RPC request.
@@ -55,6 +55,14 @@ export type AppendEntriesRequest = Message<"hearth.cluster.v1.AppendEntriesReque
    * @generated from field: hearth.cluster.v1.FollowerStamp leader_stamp = 4;
    */
   leaderStamp?: FollowerStamp | undefined;
+
+  /**
+   * A piece of the next log entry, when that entry is too large for one
+   * request within the heartbeat interval. The payload then holds no entry.
+   *
+   * @generated from field: hearth.cluster.v1.EntryPiece entry_piece = 5;
+   */
+  entryPiece?: EntryPiece | undefined;
 };
 
 /**
@@ -63,6 +71,57 @@ export type AppendEntriesRequest = Message<"hearth.cluster.v1.AppendEntriesReque
  */
 export const AppendEntriesRequestSchema: GenMessage<AppendEntriesRequest> = /*@__PURE__*/
   messageDesc(file_hearth_cluster_v1_raft, 0);
+
+/**
+ * Bytes of one CBOR-encoded log entry. The follower keeps them until it holds
+ * the whole entry, and appends the entry with the request that completes it.
+ *
+ * @generated from message hearth.cluster.v1.EntryPiece
+ */
+export type EntryPiece = Message<"hearth.cluster.v1.EntryPiece"> & {
+  /**
+   * The ID of the log entry: its term, the leader of that term and its index.
+   *
+   * @generated from field: uint64 term = 1;
+   */
+  term: bigint;
+
+  /**
+   * @generated from field: uint64 node_id = 2;
+   */
+  nodeId: bigint;
+
+  /**
+   * @generated from field: uint64 index = 3;
+   */
+  index: bigint;
+
+  /**
+   * Size of the whole encoded entry.
+   *
+   * @generated from field: uint64 entry_bytes = 4;
+   */
+  entryBytes: bigint;
+
+  /**
+   * Where in the encoded entry the data starts.
+   *
+   * @generated from field: uint64 offset = 5;
+   */
+  offset: bigint;
+
+  /**
+   * @generated from field: bytes data = 6;
+   */
+  data: Uint8Array;
+};
+
+/**
+ * Describes the message hearth.cluster.v1.EntryPiece.
+ * Use `create(EntryPieceSchema)` to create a new message.
+ */
+export const EntryPieceSchema: GenMessage<EntryPiece> = /*@__PURE__*/
+  messageDesc(file_hearth_cluster_v1_raft, 1);
 
 /**
  * AppendEntries RPC response.
@@ -83,6 +142,15 @@ export type AppendEntriesResponse = Message<"hearth.cluster.v1.AppendEntriesResp
    * @generated from field: hearth.cluster.v1.FollowerStamp follower_stamp = 2;
    */
   followerStamp?: FollowerStamp | undefined;
+
+  /**
+   * How many bytes of the entry in entry_piece the follower holds, from its
+   * start. The leader sends the next piece from there. Unset when the request
+   * had no piece, and by a build that does not take pieces.
+   *
+   * @generated from field: optional uint64 entry_bytes_held = 3;
+   */
+  entryBytesHeld?: bigint | undefined;
 };
 
 /**
@@ -90,7 +158,7 @@ export type AppendEntriesResponse = Message<"hearth.cluster.v1.AppendEntriesResp
  * Use `create(AppendEntriesResponseSchema)` to create a new message.
  */
 export const AppendEntriesResponseSchema: GenMessage<AppendEntriesResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 1);
+  messageDesc(file_hearth_cluster_v1_raft, 2);
 
 /**
  * A reading of a node's monotonic clock: a follower's in an AppendEntries
@@ -120,7 +188,7 @@ export type FollowerStamp = Message<"hearth.cluster.v1.FollowerStamp"> & {
  * Use `create(FollowerStampSchema)` to create a new message.
  */
 export const FollowerStampSchema: GenMessage<FollowerStamp> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 2);
+  messageDesc(file_hearth_cluster_v1_raft, 3);
 
 /**
  * Until when the leader may propose a forwarded call, on the leader's own
@@ -152,7 +220,7 @@ export type ForwardDeadline = Message<"hearth.cluster.v1.ForwardDeadline"> & {
  * Use `create(ForwardDeadlineSchema)` to create a new message.
  */
 export const ForwardDeadlineSchema: GenMessage<ForwardDeadline> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 3);
+  messageDesc(file_hearth_cluster_v1_raft, 4);
 
 /**
  * Vote RPC request.
@@ -172,7 +240,7 @@ export type VoteRequest = Message<"hearth.cluster.v1.VoteRequest"> & {
  * Use `create(VoteRequestSchema)` to create a new message.
  */
 export const VoteRequestSchema: GenMessage<VoteRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 4);
+  messageDesc(file_hearth_cluster_v1_raft, 5);
 
 /**
  * Vote RPC response.
@@ -192,7 +260,7 @@ export type VoteResponse = Message<"hearth.cluster.v1.VoteResponse"> & {
  * Use `create(VoteResponseSchema)` to create a new message.
  */
 export const VoteResponseSchema: GenMessage<VoteResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 5);
+  messageDesc(file_hearth_cluster_v1_raft, 6);
 
 /**
  * InstallSnapshot RPC request (one chunk per call).
@@ -212,7 +280,7 @@ export type InstallSnapshotRequest = Message<"hearth.cluster.v1.InstallSnapshotR
  * Use `create(InstallSnapshotRequestSchema)` to create a new message.
  */
 export const InstallSnapshotRequestSchema: GenMessage<InstallSnapshotRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 6);
+  messageDesc(file_hearth_cluster_v1_raft, 7);
 
 /**
  * InstallSnapshot RPC response.
@@ -232,7 +300,7 @@ export type InstallSnapshotResponse = Message<"hearth.cluster.v1.InstallSnapshot
  * Use `create(InstallSnapshotResponseSchema)` to create a new message.
  */
 export const InstallSnapshotResponseSchema: GenMessage<InstallSnapshotResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 7);
+  messageDesc(file_hearth_cluster_v1_raft, 8);
 
 /**
  * ForwardWrite RPC request.
@@ -260,7 +328,7 @@ export type ForwardWriteRequest = Message<"hearth.cluster.v1.ForwardWriteRequest
  * Use `create(ForwardWriteRequestSchema)` to create a new message.
  */
 export const ForwardWriteRequestSchema: GenMessage<ForwardWriteRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 8);
+  messageDesc(file_hearth_cluster_v1_raft, 9);
 
 /**
  * ForwardWrite RPC response.
@@ -280,7 +348,7 @@ export type ForwardWriteResponse = Message<"hearth.cluster.v1.ForwardWriteRespon
  * Use `create(ForwardWriteResponseSchema)` to create a new message.
  */
 export const ForwardWriteResponseSchema: GenMessage<ForwardWriteResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 9);
+  messageDesc(file_hearth_cluster_v1_raft, 10);
 
 /**
  * ForwardAuditedWrite RPC request.
@@ -308,7 +376,7 @@ export type ForwardAuditedWriteRequest = Message<"hearth.cluster.v1.ForwardAudit
  * Use `create(ForwardAuditedWriteRequestSchema)` to create a new message.
  */
 export const ForwardAuditedWriteRequestSchema: GenMessage<ForwardAuditedWriteRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 10);
+  messageDesc(file_hearth_cluster_v1_raft, 11);
 
 /**
  * ForwardAuditedWrite RPC response.
@@ -328,7 +396,7 @@ export type ForwardAuditedWriteResponse = Message<"hearth.cluster.v1.ForwardAudi
  * Use `create(ForwardAuditedWriteResponseSchema)` to create a new message.
  */
 export const ForwardAuditedWriteResponseSchema: GenMessage<ForwardAuditedWriteResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 11);
+  messageDesc(file_hearth_cluster_v1_raft, 12);
 
 /**
  * ForwardMembershipChange RPC request.
@@ -356,7 +424,7 @@ export type ForwardMembershipChangeRequest = Message<"hearth.cluster.v1.ForwardM
  * Use `create(ForwardMembershipChangeRequestSchema)` to create a new message.
  */
 export const ForwardMembershipChangeRequestSchema: GenMessage<ForwardMembershipChangeRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 12);
+  messageDesc(file_hearth_cluster_v1_raft, 13);
 
 /**
  * ForwardMembershipChange RPC response.
@@ -376,7 +444,7 @@ export type ForwardMembershipChangeResponse = Message<"hearth.cluster.v1.Forward
  * Use `create(ForwardMembershipChangeResponseSchema)` to create a new message.
  */
 export const ForwardMembershipChangeResponseSchema: GenMessage<ForwardMembershipChangeResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 13);
+  messageDesc(file_hearth_cluster_v1_raft, 14);
 
 /**
  * GetLeaderContact RPC request. Empty: the asking node is named by the peer
@@ -392,7 +460,7 @@ export type GetLeaderContactRequest = Message<"hearth.cluster.v1.GetLeaderContac
  * Use `create(GetLeaderContactRequestSchema)` to create a new message.
  */
 export const GetLeaderContactRequestSchema: GenMessage<GetLeaderContactRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 14);
+  messageDesc(file_hearth_cluster_v1_raft, 15);
 
 /**
  * GetLeaderContact RPC response.
@@ -415,7 +483,7 @@ export type GetLeaderContactResponse = Message<"hearth.cluster.v1.GetLeaderConta
  * Use `create(GetLeaderContactResponseSchema)` to create a new message.
  */
 export const GetLeaderContactResponseSchema: GenMessage<GetLeaderContactResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 15);
+  messageDesc(file_hearth_cluster_v1_raft, 16);
 
 /**
  * TakeLeadership RPC request. Empty: the leader is named by the peer identity
@@ -431,7 +499,7 @@ export type TakeLeadershipRequest = Message<"hearth.cluster.v1.TakeLeadershipReq
  * Use `create(TakeLeadershipRequestSchema)` to create a new message.
  */
 export const TakeLeadershipRequestSchema: GenMessage<TakeLeadershipRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 16);
+  messageDesc(file_hearth_cluster_v1_raft, 17);
 
 /**
  * TakeLeadership RPC response. Empty: the node has started its election. The
@@ -447,7 +515,7 @@ export type TakeLeadershipResponse = Message<"hearth.cluster.v1.TakeLeadershipRe
  * Use `create(TakeLeadershipResponseSchema)` to create a new message.
  */
 export const TakeLeadershipResponseSchema: GenMessage<TakeLeadershipResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 17);
+  messageDesc(file_hearth_cluster_v1_raft, 18);
 
 /**
  * GetNodeInfo RPC request. Empty: the node it asks is named by the target
@@ -463,7 +531,7 @@ export type GetNodeInfoRequest = Message<"hearth.cluster.v1.GetNodeInfoRequest">
  * Use `create(GetNodeInfoRequestSchema)` to create a new message.
  */
 export const GetNodeInfoRequestSchema: GenMessage<GetNodeInfoRequest> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 18);
+  messageDesc(file_hearth_cluster_v1_raft, 19);
 
 /**
  * GetNodeInfo RPC response: what the node says about itself.
@@ -534,7 +602,7 @@ export type GetNodeInfoResponse = Message<"hearth.cluster.v1.GetNodeInfoResponse
  * Use `create(GetNodeInfoResponseSchema)` to create a new message.
  */
 export const GetNodeInfoResponseSchema: GenMessage<GetNodeInfoResponse> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 19);
+  messageDesc(file_hearth_cluster_v1_raft, 20);
 
 /**
  * The settings of a node, for a comparison with the other nodes. Each value is
@@ -579,7 +647,7 @@ export type NodeSettings = Message<"hearth.cluster.v1.NodeSettings"> & {
  * Use `create(NodeSettingsSchema)` to create a new message.
  */
 export const NodeSettingsSchema: GenMessage<NodeSettings> = /*@__PURE__*/
-  messageDesc(file_hearth_cluster_v1_raft, 20);
+  messageDesc(file_hearth_cluster_v1_raft, 21);
 
 /**
  * The outcome of a node's attempt to unwrap the system realm's global
@@ -749,7 +817,8 @@ export const RaftService: GenService<{
   /**
    * A leader that steps down asks a voter that holds its whole log to start
    * an election now, so that the cluster does not wait for a silent leader to
-   * time out. Only the leader the voter knows may ask.
+   * time out. Only the leader the voter knows may ask; a voter that knows no
+   * leader takes the request from any member.
    * Node-to-node only: it has no google.api.http binding and no REST route.
    *
    * @generated from rpc hearth.cluster.v1.RaftService.TakeLeadership

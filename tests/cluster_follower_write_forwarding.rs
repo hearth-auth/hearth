@@ -13,7 +13,7 @@ use cluster_fixture::{
 use hearth::audit::{AuditAction, AuditEngine, AuditQuery, CreateAuditEvent, EmbeddedAuditEngine};
 use hearth::cluster::peer_identity::{FirstStart, PeerStanding};
 use hearth::cluster::{
-    AuditChainWriter, ClusterEngine, ClusterId, FollowerStamp, ForwardDeadline,
+    AuditChainWriter, ClusterEngine, ClusterId, EntryPiece, FollowerStamp, ForwardDeadline,
     IncomingRpcDispatch, LeaderRpcAnswer, NodeInfo, StoreDigest,
 };
 use hearth::core::{Clock, FakeClock, RealmId, Timestamp, UserId};
@@ -814,6 +814,7 @@ impl IncomingRpcDispatch for HeldAdoption {
         follower_stamp_echo: Option<FollowerStamp>,
         leader_stamp: Option<FollowerStamp>,
         arrived: std::time::Instant,
+        piece: Option<EntryPiece>,
     ) -> Result<LeaderRpcAnswer, String> {
         IncomingRpcDispatch::append_entries(
             &*self.engine,
@@ -822,6 +823,7 @@ impl IncomingRpcDispatch for HeldAdoption {
             follower_stamp_echo,
             leader_stamp,
             arrived,
+            piece,
         )
         .await
     }

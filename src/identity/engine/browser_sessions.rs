@@ -55,7 +55,7 @@ impl EmbeddedIdentityEngine {
         for round in 0..=ROUNDS_AGAINST_NEW_SESSIONS {
             let last = round == ROUNDS_AGAINST_NEW_SESSIONS;
             let session = self
-                .load_session_raw(realm_id, session_id)?
+                .session_or_agreed_absence(realm_id, session_id)?
                 .ok_or(IdentityError::SessionNotFound)?;
             let user_id = session.user_id().clone();
             let latest = self.row_as_seen(realm_id, keys::encode_latest_session(&user_id))?;

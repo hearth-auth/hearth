@@ -25,6 +25,30 @@ pub struct AppendEntriesRequest {
     /// newest one from the present leader back with every call it forwards.
     #[prost(message, optional, tag = "4")]
     pub leader_stamp: ::core::option::Option<FollowerStamp>,
+    /// A piece of the next log entry, when that entry is too large for one
+    /// request within the heartbeat interval. The payload then holds no entry.
+    #[prost(message, optional, tag = "5")]
+    pub entry_piece: ::core::option::Option<EntryPiece>,
+}
+/// Bytes of one CBOR-encoded log entry. The follower keeps them until it holds
+/// the whole entry, and appends the entry with the request that completes it.
+#[derive(Clone, PartialEq, Eq, Hash, ::prost::Message)]
+pub struct EntryPiece {
+    /// The ID of the log entry: its term, the leader of that term and its index.
+    #[prost(uint64, tag = "1")]
+    pub term: u64,
+    #[prost(uint64, tag = "2")]
+    pub node_id: u64,
+    #[prost(uint64, tag = "3")]
+    pub index: u64,
+    /// Size of the whole encoded entry.
+    #[prost(uint64, tag = "4")]
+    pub entry_bytes: u64,
+    /// Where in the encoded entry the data starts.
+    #[prost(uint64, tag = "5")]
+    pub offset: u64,
+    #[prost(bytes = "vec", tag = "6")]
+    pub data: ::prost::alloc::vec::Vec<u8>,
 }
 /// AppendEntries RPC response.
 /// Payload is CBOR-encoded openraft::AppendEntriesResponse<u64>.
@@ -36,6 +60,11 @@ pub struct AppendEntriesResponse {
     /// next AppendEntries.
     #[prost(message, optional, tag = "2")]
     pub follower_stamp: ::core::option::Option<FollowerStamp>,
+    /// How many bytes of the entry in entry_piece the follower holds, from its
+    /// start. The leader sends the next piece from there. Unset when the request
+    /// had no piece, and by a build that does not take pieces.
+    #[prost(uint64, optional, tag = "3")]
+    pub entry_bytes_held: ::core::option::Option<u64>,
 }
 /// A reading of a node's monotonic clock: a follower's in an AppendEntries
 /// answer, the leader's in an AppendEntries request.

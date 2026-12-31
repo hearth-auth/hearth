@@ -578,7 +578,7 @@ struct DeliveryHeaders<'a> {
     delivery_id: &'a str,
 }
 
-fn sign_body(secret: &str, body: &[u8]) -> String {
+pub(super) fn sign_body(secret: &str, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key length");
     mac.update(body);
@@ -586,7 +586,7 @@ fn sign_body(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(result))
 }
 
-fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> String {
+pub(super) fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key length");
     mac.update(sent_at_secs.to_string().as_bytes());

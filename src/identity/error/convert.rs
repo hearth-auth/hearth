@@ -27,6 +27,15 @@ impl IdentityError {
         }
     }
 
+    pub(crate) fn refuse_repeat(&self) -> Result<(), Self> {
+        match self {
+            Self::Storage(e) if matches!(e.downcast_ref(), Some(StorageError::RequestRepeated)) => {
+                Err(StorageError::RequestRepeated.into())
+            }
+            _ => Ok(()),
+        }
+    }
+
     pub(crate) fn change_is_done(&self) -> bool {
         match self {
             Self::Storage(e) => matches!(e.downcast_ref(), Some(StorageError::AfterChange(_))),

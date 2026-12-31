@@ -20,6 +20,7 @@ use crate::rbac::tool_permissions::{
 };
 
 use super::access_cut::Made;
+use super::oauth::stored_row;
 use super::scope_grant::parse_org_claim;
 use super::EmbeddedIdentityEngine;
 
@@ -80,17 +81,11 @@ impl EmbeddedIdentityEngine {
         }
         if let Some(ref fid) = claims.fid {
             let family_key = keys::encode_grant_family(fid);
-            let Some(bytes) = self
-                .storage
-                .get(realm_id, &family_key)
-                .map_err(Self::storage_err)?
-            else {
+            let row = self.row_or_agreed_absence(realm_id, family_key)?;
+            let Some(bytes) = &row.expected else {
                 return Ok(false);
             };
-            let family: StoredGrantFamily =
-                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
+            let family: StoredGrantFamily = stored_row(bytes)?;
             return Ok(family.client_id.as_ref() == Some(client));
         }
         if claims.sid == "none" {

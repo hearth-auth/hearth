@@ -5944,6 +5944,11 @@
           "follower_stamp": {
             "$ref": "#/components/schemas/v1FollowerStamp",
             "description": "The follower's clock when it answered, for the leader to echo in its\nnext AppendEntries."
+          },
+          "entry_bytes_held": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many bytes of the entry in entry_piece the follower holds, from its\nstart. The leader sends the next piece from there. Unset when the request\nhad no piece, and by a build that does not take pieces."
           }
         },
         "description": "AppendEntries RPC response.\nPayload is CBOR-encoded openraft::AppendEntriesResponse<u64>."
@@ -6407,6 +6412,39 @@
       "v1Empty": {
         "type": "object",
         "description": "Empty response type for delete RPCs."
+      },
+      "v1EntryPiece": {
+        "type": "object",
+        "properties": {
+          "term": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The ID of the log entry: its term, the leader of that term and its index."
+          },
+          "node_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "index": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "entry_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the whole encoded entry."
+          },
+          "offset": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Where in the encoded entry the data starts."
+          },
+          "data": {
+            "type": "string",
+            "format": "byte"
+          }
+        },
+        "description": "Bytes of one CBOR-encoded log entry. The follower keeps them until it holds\nthe whole entry, and appends the entry with the request that completes it."
       },
       "v1FollowerStamp": {
         "type": "object",

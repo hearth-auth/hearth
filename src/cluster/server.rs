@@ -10,6 +10,7 @@ use tonic::transport::{Certificate, Identity, Server, ServerTlsConfig};
 use tonic::{Request, Response, Status};
 use tracing::{debug, info, warn};
 
+use crate::cluster::entry_pieces::EntryPiece;
 use crate::cluster::node_info::NodeInfo;
 use crate::cluster::peer_identity::{
     admit, certificate_node_id, Admission, FirstStart, LocalPeer, PeerClaim, PeerRefusal, PeerRpc,
@@ -54,6 +55,7 @@ pub trait IncomingRpcDispatch: Send + Sync + 'static {
         follower_stamp_echo: Option<FollowerStamp>,
         leader_stamp: Option<FollowerStamp>,
         arrived: Instant,
+        piece: Option<EntryPiece>,
     ) -> impl std::future::Future<Output = Result<LeaderRpcAnswer, String>> + Send;
 
     fn vote(
@@ -99,6 +101,7 @@ pub struct LeaderRpcAnswer {
     pub payload: Vec<u8>,
     pub accepted: bool,
     pub follower_stamp: Option<FollowerStamp>,
+    pub entry_bytes_held: Option<u64>,
 }
 
 const REFUSAL_WARN_INTERVAL_MS: u64 = 30_000;
@@ -256,6 +259,7 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
                 request.follower_stamp_echo.map(Into::into),
                 request.leader_stamp.map(Into::into),
                 arrived,
+                request.entry_piece.map(Into::into),
             )
             .await
             .map_err(|e| {
@@ -267,6 +271,7 @@ impl<D: IncomingRpcDispatch> RaftRpcHandler<D> {
         Ok(AppendEntriesResponse {
             payload: answer.payload,
             follower_stamp: answer.follower_stamp.map(Into::into),
+            entry_bytes_held: answer.entry_bytes_held,
         })
     }
 
@@ -657,6 +662,7 @@ impl IncomingRpcDispatch for NoopDispatch {
         _echo: Option<FollowerStamp>,
         _leader: Option<FollowerStamp>,
         _arrived: Instant,
+        _piece: Option<EntryPiece>,
     ) -> Result<LeaderRpcAnswer, String> {
         Err("Raft engine not initialised".to_string())
     }

@@ -432,6 +432,9 @@ impl EmbeddedIdentityEngine {
         let mut any_created = false;
         for (index, request) in requests.iter().enumerate() {
             let result = self.create_user(realm_id, request);
+            if let Err(e) = &result {
+                e.refuse_repeat()?;
+            }
             any_created |= result
                 .as_ref()
                 .map_or_else(IdentityError::change_is_done, |_| true);
@@ -469,8 +472,11 @@ impl EmbeddedIdentityEngine {
                 .and_then(|disabled| {
                     any_disabled = true;
                     disabled.finish().map(drop)
-                })
-                .map_err(|e| e.to_string());
+                });
+            if let Err(e) = &result {
+                e.refuse_repeat()?;
+            }
+            let result = result.map_err(|e| e.to_string());
             results.push(BulkResult { index, result });
         }
         if any_disabled {

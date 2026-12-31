@@ -8,6 +8,7 @@ use openraft::{Config as RaftConfig, Membership, RaftMetrics, ServerState};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
+use crate::cluster::entry_pieces::{ArrivingEntry, EntryPiece};
 use crate::cluster::leader_stamps::LeaderStamps;
 use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{HearthNetworkFactory, LeaderForwarder, PeerFaults};
@@ -243,6 +244,7 @@ pub struct ClusterEngine {
     self_node_id: Option<u64>,
     initial_members: Option<BTreeMap<u64, HearthNode>>,
     forming: Option<Arc<forming::Forming>>,
+    arriving_entry: ArrivingEntry,
     observer_slot: Option<ObserverSlot>,
     forwarding: Option<Forwarding>,
     clock_offset: ClockOffsetMonitor,
@@ -273,6 +275,7 @@ impl ClusterEngine {
             self_node_id: None,
             initial_members: None,
             forming: None,
+            arriving_entry: ArrivingEntry::default(),
             observer_slot: None,
             forwarding: None,
             clock_offset: ClockOffsetMonitor::default(),
@@ -473,6 +476,7 @@ impl ClusterEngine {
             self_node_id: Some(config.node_id),
             initial_members: Some(initial_members),
             forming: Some(forming),
+            arriving_entry: ArrivingEntry::default(),
             observer_slot: Some(observer_slot),
             forwarding: Some(forwarding),
             clock_offset: ClockOffsetMonitor::default(),
@@ -719,7 +723,7 @@ impl ClusterEngine {
         "unknown".to_string()
     }
 
-    fn leader_timestamp_now(&self) -> i64 {
+    pub(super) fn leader_timestamp_now(&self) -> i64 {
         self.clock.now().as_micros()
     }
 
@@ -1086,10 +1090,12 @@ impl IncomingRpcDispatch for ClusterEngine {
         follower_stamp_echo: Option<FollowerStamp>,
         leader_stamp: Option<FollowerStamp>,
         arrived: std::time::Instant,
+        piece: Option<EntryPiece>,
     ) -> Result<LeaderRpcAnswer, String> {
         let raft = self.raft.as_ref().ok_or("Raft not initialised")?;
-        let req: AppendEntriesRequest<HearthRaftConfig> = wire::decode(payload)?;
+        let mut req: AppendEntriesRequest<HearthRaftConfig> = wire::decode(payload)?;
         self.note_clock_offset(&req);
+        let entry_bytes_held = self.arriving_entry.take_in(piece, &mut req)?;
         let gate = self.read_gate.as_ref().ok_or("Raft not initialised")?;
         let contact_ms = gate.echoed_ms_at(follower_stamp_echo, gate.ms_at(arrived));
         let reach = LogReach::of(&req);
@@ -1114,6 +1120,7 @@ impl IncomingRpcDispatch for ClusterEngine {
             payload: wire::encode(&resp)?,
             accepted,
             follower_stamp: Some(gate.stamp()),
+            entry_bytes_held,
         })
     }
 
@@ -1147,6 +1154,7 @@ impl IncomingRpcDispatch for ClusterEngine {
             payload: wire::encode(&resp)?,
             accepted,
             follower_stamp: None,
+            entry_bytes_held: None,
         })
     }
 

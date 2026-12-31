@@ -99,6 +99,12 @@ where
         });
     }
 
+    pub(crate) fn clear(&self) {
+        for shard in &*self.shards {
+            shard.store(Arc::new(HashMap::new()));
+        }
+    }
+
     pub(crate) fn prepare<I>(&self, entries: I) -> PreparedShards<K, V>
     where
         I: IntoIterator<Item = (K, V)>,

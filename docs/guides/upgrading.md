@@ -903,8 +903,10 @@ from a backup.
   the system realm. Step 2 therefore takes it separately, offline, with this release's binary. A
   CLI `hearth backup create` without `--realm`, and a `POST /admin/backup` made by a system-realm
   caller **on this release**, both include it. Without it the rebuilt cluster has no
-  operator-console account and no supported way to create one (the setup URL is issued only while
-  the store holds no realm, and a restored store holds them all); tenant realms' own admins and
+  operator-console account, and no setup URL is issued, because a restored store holds realms. Make a
+  new administrator with `hearth admin create`
+  ([No administrator can sign in](./disaster-recovery.md#no-administrator-can-sign-in)). Until then,
+  tenant realms' own admins and
   API tokens keep working against `/admin` with their realm's `X-Realm-ID`, but the cluster
   endpoints (`/admin/cluster/*`) need a system-realm token.
 - **Sessions.** They are never exported. Every token bound to a session — every user's access and

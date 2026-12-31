@@ -67,7 +67,8 @@ service RaftService {
 
   // A leader that steps down asks a voter that holds its whole log to start
   // an election now, so that the cluster does not wait for a silent leader to
-  // time out. Only the leader the voter knows may ask.
+  // time out. Only the leader the voter knows may ask; a voter that knows no
+  // leader takes the request from any member.
   // Node-to-node only: it has no google.api.http binding and no REST route.
   rpc TakeLeadership(TakeLeadershipRequest) returns (TakeLeadershipResponse);
 }
@@ -93,6 +94,23 @@ message AppendEntriesRequest {
   // The leader's clock when it sent this request. The follower sends the
   // newest one from the present leader back with every call it forwards.
   FollowerStamp leader_stamp = 4;
+  // A piece of the next log entry, when that entry is too large for one
+  // request within the heartbeat interval. The payload then holds no entry.
+  EntryPiece entry_piece = 5;
+}
+
+// Bytes of one CBOR-encoded log entry. The follower keeps them until it holds
+// the whole entry, and appends the entry with the request that completes it.
+message EntryPiece {
+  // The ID of the log entry: its term, the leader of that term and its index.
+  uint64 term = 1;
+  uint64 node_id = 2;
+  uint64 index = 3;
+  // Size of the whole encoded entry.
+  uint64 entry_bytes = 4;
+  // Where in the encoded entry the data starts.
+  uint64 offset = 5;
+  bytes data = 6;
 }
 
 // AppendEntries RPC response.
@@ -102,6 +120,10 @@ message AppendEntriesResponse {
   // The follower's clock when it answered, for the leader to echo in its
   // next AppendEntries.
   FollowerStamp follower_stamp = 2;
+  // How many bytes of the entry in entry_piece the follower holds, from its
+  // start. The leader sends the next piece from there. Unset when the request
+  // had no piece, and by a build that does not take pieces.
+  optional uint64 entry_bytes_held = 3;
 }
 
 // A reading of a node's monotonic clock: a follower's in an AppendEntries

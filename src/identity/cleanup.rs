@@ -72,6 +72,7 @@ pub struct CleanupStats {
     pub approval_records_deleted: u64,
     pub invitations_deleted: u64,
     pub webhook_deliveries_deleted: u64,
+    pub repeat_marks_deleted: u64,
     pub transaction_ids_deleted: u64,
     pub retired_keys_deleted: u64,
     pub errors: u64,
@@ -115,6 +116,7 @@ impl CleanupStats {
             + self.approval_records_deleted
             + self.invitations_deleted
             + self.webhook_deliveries_deleted
+            + self.repeat_marks_deleted
             + self.transaction_ids_deleted
             + self.retired_keys_deleted
     }

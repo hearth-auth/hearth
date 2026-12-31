@@ -133,8 +133,8 @@ Hearth sends a `POST` request to your endpoint with a JSON body containing the a
 |---|---|
 | `Content-Type` | `application/json` |
 | `X-Hearth-Signature-256` | `sha256=<hex>` — HMAC-SHA256 of the body using your subscription secret. |
-| `X-Hearth-Timestamp` | When Hearth sent this attempt, in seconds since the Unix epoch. |
-| `X-Hearth-Signature` | `t=<seconds>,v1=<hex>`: HMAC-SHA256 of `<seconds>.<body>` using your subscription secret. Check it, and refuse an old time, to refuse a recorded request that somebody sends again. |
+| `X-Hearth-Signature` | `t=<seconds>,v1=<hex>` — HMAC-SHA256 of the time and the body. See [Refuse old messages](#refuse-old-messages). |
+| `X-Hearth-Timestamp` | When this attempt was sent, in seconds since the Unix epoch. The same value as `t`. |
 | `X-Hearth-Event` | The event type in the form of the table above, such as `user_created`. |
 | `X-Hearth-Delivery` | Unique delivery attempt ID. |
 
@@ -380,6 +380,35 @@ class WebhookController {
 
 </TabItem>
 </Tabs>
+
+---
+
+## Refuse old messages
+
+`X-Hearth-Signature-256` covers only the body, so a copy of a delivery passes that check at any later
+time. `X-Hearth-Signature` also covers the time of sending. Check it in place of the other header:
+
+1. Split the header `t=<seconds>,v1=<hex>`.
+2. Compute `HMAC-SHA256(secret, "<seconds>." + request_body_bytes)` and compare it with `v1` in constant time.
+3. Refuse the message when `<seconds>` is more than 300 seconds away from your own clock.
+
+```python
+import time
+
+def verify_with_time(secret: str, body: bytes, header: str) -> bool:
+    try:
+        parts = dict(part.split("=", 1) for part in header.split(","))
+        sent_at = int(parts["t"])
+        signature = parts["v1"]
+    except (KeyError, ValueError):
+        return False
+    signed = f"{sent_at}.".encode() + body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    genuine = hmac.compare_digest(expected.encode(), signature.encode())
+    return genuine and abs(time.time() - sent_at) <= 300
+```
+
+Each attempt has its own time and signature. Within the 300 seconds, use the event `id` to recognise a repeat.
 
 ---
 

@@ -121,6 +121,9 @@ impl Operators<'_> {
         let mut any_disabled = false;
         for (index, user_id) in user_ids.iter().enumerate() {
             let result = self.update_user(user_id, &req).await;
+            if let Err(e) = &result {
+                e.refuse_repeat()?;
+            }
             any_disabled |= result
                 .as_ref()
                 .map_or_else(IdentityError::change_is_done, |_| true);

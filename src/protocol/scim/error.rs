@@ -3,6 +3,8 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 use serde::Serialize;
 
+use crate::protocol::error_codes::REQUEST_REPEATED;
+
 pub const SCIM_ERROR_SCHEMA: &str = "urn:ietf:params:scim:api:messages:2.0:Error";
 
 #[derive(Debug, Clone)]
@@ -152,6 +154,10 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
         IdentityError::RealmNotFound | IdentityError::RealmSuspended => {
             ScimError::forbidden("realm unavailable")
         }
+        _ if err.wire_error_code() == Some(REQUEST_REPEATED) => ScimError::new(
+            StatusCode::CONFLICT,
+            format!("{REQUEST_REPEATED}: {err}; read the current state"),
+        ),
         _ if crate::protocol::http::credential_unavailable_response(err).is_some() => {
             ScimError::new(
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -162,5 +168,22 @@ pub fn from_identity_error(err: &crate::identity::IdentityError) -> ScimError {
             tracing::warn!(error = %err, "SCIM mapping to internal error");
             ScimError::internal()
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_request_is_a_conflict_and_not_a_reason_to_try_again() {
+        let repeated = from_identity_error(&crate::storage::StorageError::RequestRepeated.into());
+        assert_eq!(repeated.status, StatusCode::CONFLICT);
+        assert!(
+            repeated.detail.starts_with("HEARTH_REQUEST_REPEATED"),
+            "{repeated:?}"
+        );
+        let full = from_identity_error(&crate::storage::StorageError::DiskFull.into());
+        assert_eq!(full.status, StatusCode::SERVICE_UNAVAILABLE);
     }
 }

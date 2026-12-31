@@ -353,7 +353,7 @@ cluster:
 
 **Bootstrap:** On first cluster startup, the lowest node ID in `cluster.peers` initialises the cluster itself; the bootstrap API is accepted on that node only. A node with `join_existing: true` never initialises one. See the [Clustering guide](../guides/clustering.md) for the step-by-step sequence.
 
-**NTP requirement:** **NTP-synchronized clocks are a hard operational requirement for cluster mode.** Each Raft log entry carries a `leader_timestamp`, but records are not yet stamped from it ([CONSISTENCY.md](../dev/CONSISTENCY.md) G8): timestamps inside records come from the node that handled the request, and expiry checks use each node's clock with 60 s tolerance. Clock skew above 1 second causes a warning. Replication safety does not depend on clocks.
+**NTP requirement:** **NTP-synchronized clocks are a hard operational requirement for cluster mode.** Every node stores the same time for a record, the time of the node that handled the request ([CONSISTENCY.md](../dev/CONSISTENCY.md) C3), and expiry checks use each node's clock with 60 s tolerance. Clock skew above 1 second causes a warning. Replication safety does not depend on clocks.
 
 > **See also:** [Clustering guide](../guides/clustering.md) for bootstrap, quorum, cert generation, graceful shutdown, and backup strategy.
 

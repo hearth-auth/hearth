@@ -71,6 +71,7 @@ impl FakeDispatch {
             payload: self.serve()?,
             accepted: payload != REJECTED,
             follower_stamp: None,
+            entry_bytes_held: None,
         })
     }
 }
@@ -134,6 +135,7 @@ impl IncomingRpcDispatch for FakeDispatch {
         echo: Option<FollowerStamp>,
         _: Option<FollowerStamp>,
         arrived: Instant,
+        _: Option<EntryPiece>,
     ) -> Result<LeaderRpcAnswer, String> {
         self.arrivals.lock().unwrap().push(arrived);
         self.echoes.lock().unwrap().push(echo);
@@ -218,6 +220,7 @@ fn aer() -> AppendEntriesRequest {
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: None,
         leader_stamp: None,
+        entry_piece: None,
     }
 }
 
@@ -934,7 +937,7 @@ fn handler_is_clone() {
 async fn noop_dispatch_returns_error() {
     let d = NoopDispatch;
     let result = d
-        .append_entries(b"{}", None, None, None, Instant::now())
+        .append_entries(b"{}", None, None, None, Instant::now(), None)
         .await;
     assert!(result.is_err());
 }

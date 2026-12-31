@@ -15,7 +15,8 @@ impl EmbeddedIdentityEngine {
         family_id: &str,
     ) -> Result<bool, IdentityError> {
         loop {
-            let row = self.row_as_seen(realm_id, keys::encode_grant_family(family_id))?;
+            let key = keys::encode_grant_family(family_id);
+            let row = self.row_or_agreed_absence(realm_id, key)?;
             if let Some(ended) = self.revoke_family_as_seen(realm_id, family_id, row)? {
                 return Ok(ended);
             }

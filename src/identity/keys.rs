@@ -352,6 +352,11 @@ pub(crate) fn realm_id_scan_prefix() -> Vec<u8> {
     crate::core::REALM_ID_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn parse_realm_id(key: &[u8]) -> Option<RealmId> {
+    let uuid = std::str::from_utf8(key.strip_prefix(crate::core::REALM_ID_PREFIX.as_bytes())?);
+    uuid::Uuid::parse_str(uuid.ok()?).ok().map(RealmId::new)
+}
+
 pub(crate) fn encode_realm_name(name: &str) -> Vec<u8> {
     format!("{REALM_NAME_PREFIX}{name}").into_bytes()
 }

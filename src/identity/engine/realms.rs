@@ -41,6 +41,15 @@ impl EmbeddedIdentityEngine {
         Ok(())
     }
 
+    pub(super) fn forget_deleted_realm(&self, realm_id: &RealmId) {
+        self.realm_signing_keys.remove(realm_id);
+        self.realm_retiring_keys.remove(realm_id);
+        self.realm_id_token_rsa_keys.remove(realm_id);
+        self.realm_id_token_rsa_retiring_keys.remove(realm_id);
+        self.purge_realm_caches(realm_id);
+        self.audit.forget_realm(realm_id);
+    }
+
     pub(super) fn purge_realm_caches(&self, realm_id: &RealmId) {
         self.session_cache_gen.fetch_add(1, Ordering::SeqCst);
         std::sync::atomic::fence(Ordering::SeqCst);
@@ -538,16 +547,9 @@ impl RealmEngine for EmbeddedIdentityEngine {
             slug_cooldown_secs,
         )?;
 
-        {
-            let id = realm_id.clone();
-            self.realm_signing_keys.remove(&id);
-            self.realm_retiring_keys.remove(&id);
-            self.realm_id_token_rsa_keys.remove(&id);
-            self.realm_id_token_rsa_retiring_keys.remove(&id);
-            self.publish_control(Some(control::ControlOp::ForgetRealmStatus(id)));
-        }
-        self.purge_realm_caches(realm_id);
-        self.audit.forget_realm(realm_id);
+        let forget_status = control::ControlOp::ForgetRealmStatus(realm_id.clone());
+        self.publish_control(Some(forget_status));
+        self.forget_deleted_realm(realm_id);
         if let Some(realm) = &existing_realm {
             Self::remove_realm_record(self.storage.as_ref(), realm)?;
         }

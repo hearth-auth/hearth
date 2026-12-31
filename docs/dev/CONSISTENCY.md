@@ -5,12 +5,11 @@ meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R
 (`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27, and W6
 (`cluster-membership-changes`, archived 2026-12-04), all under `openspec/changes/archive/`. The
 membership rules are in `openspec/specs/cluster-membership/spec.md`. W7
-(`cluster-audit-chain`, archived 2026-12-31) is in the first spec too. One parked change proposes more promises, under
-`openspec/parked/cluster-local-state-and-clock/`. It is not part of the contract until it moves
-back to `openspec/changes/`.
+(`cluster-audit-chain`, archived 2026-12-31) is in the first spec too. W8 and C3 are in the active
+change `openspec/changes/cluster-local-state-and-clock/`.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).
-This document keeps the target model, the evidence for each status and the open items (G3,
-G7 and G8; G1, G2, G4, G5, G6 and G9 are closed).
+This document keeps the target model, the evidence for each status and the items that were open
+(G1 to G9, all closed).
 Requirement levels follow RFC 2119 (MUST / SHOULD / MAY).
 Scope: what a client of a multi-node Hearth cluster may rely on — for writes, reads,
 revocations, clocks and membership. The implementation lives under `src/cluster/`, with the
@@ -63,11 +62,17 @@ defined in `src/identity/error/wire_codes.rs:190-197`.
 | **W5** | A counter increment (`IncrementU64`) counts at most once per log entry, also when a snapshot install re-applies entries. | Implemented |
 | **W6** | A membership change loses no acknowledged write. After a node is added, promoted, removed or replaced, every voter shows every write acknowledged before and during the change, also when the leader changes, a partition happens or a node is killed with `kill -9` during it. | Implemented (cluster-membership-changes) |
 | **W7** | The audit hash chain stays one linear chain when two nodes append at the same time. | Implemented (cluster-audit-chain) |
-| **W8** | A client can retry an unknown-outcome write safely, because the server recognises the repeat. | Not yet implemented (G7) |
+| **W8** | A client that sends an `Idempotency-Key` with a `POST` or `PATCH` to the admin API or SCIM can send the same request again after an unknown outcome: the change is made at most once. The first replicated write of the request is conditional on a mark for the key and writes that mark in the same log entry, so the log order decides. A repeat after that answers `409` `HEARTH_REQUEST_REPEATED`, or the refusal that the changed state causes, and changes nothing. A mark is kept for 24 hours. | Implemented (cluster-local-state-and-clock) |
 | **W9** | A conditional write (`WriteBatchIf`) takes effect only if every row it names is unchanged at the write's own place in the log. A refused one changes nothing. | Implemented (cluster-conditional-writes) |
 
 W8 was W6 until 2026-12-02. The `cluster-membership-changes` spec gave W6 to the membership
-promise; the idempotent retry has no spec yet.
+promise. The mark covers the request, not each of its writes: when a request of several changes
+ended between two of them, a repeat is refused too. The client reads what is there and sends the
+missing part as a new request. A `PUT` or `DELETE` needs no key: its repeat has the same result. Rows
+beside the change take no mark: audit events, DPoP proof IDs and the secrets that a node makes at
+first use (`WriteTrace::beside_the_change`). A write that is merged with its audit event takes none
+either. The bulk import, a move of users to another realm, the restore of a backup and `/admin/cluster/` do not have this promise
+and refuse the header.
 
 Evidence:
 
@@ -289,7 +294,7 @@ revoked must stop working on every node.
 
 | ID | Promise | Status |
 |---|---|---|
-| **V1** | After a revocation is acknowledged, every node **in contact** rejects the revoked session, token (JTI) or permission within: replication delay + `RELOAD_MIN_SPACING` (200 ms) + `EPOCH_SYNC_INTERVAL_MICROS` (200 ms). | Implemented — bound not yet measured under faults |
+| **V1** | After a revocation is acknowledged, every node **in contact** rejects the revoked session, token (JTI) or permission within: replication delay + `RELOAD_MIN_SPACING` (200 ms) + `EPOCH_SYNC_INTERVAL_MICROS` (200 ms). | Implemented — measured with delays on the peer links (section 9) |
 | **V2** | A node that is not in contact MUST NOT accept a credential that it cannot prove is still live. It MUST answer unavailable instead (same rule as R2). | Implemented (cluster-read-fencing) |
 | **V3** | A revocation that cannot bump the control epoch is never forgotten. It is retried until it succeeds, or covered by the next leader's election bump. | Implemented |
 | **V4** | A refresh under way on any node never makes a revoked, suspended or deleted session live again. It spends its token and stores the successor in one log entry. | Implemented (cluster-conditional-writes) |
@@ -303,6 +308,10 @@ Evidence:
   `src/identity/engine/epochs.rs:20`). On every other node the reloader then drops the session and token-claims
   caches (`src/identity/engine/control.rs:781-786`). Reloads are at least `RELOAD_MIN_SPACING`
   apart (`control.rs:122`).
+- A revocation, a session end or a refresh that finds no row on its own node asks the log
+  before it answers: a conditional write with no rows that expects the row to be absent
+  (`row_or_agreed_absence`, `src/identity/engine/write_if.rs`). So it also reaches a session that
+  another node made a moment ago (`src/identity/engine/tests/stale_read_single_use.rs`).
 - An owed bump is retried with backoff. A node that becomes leader bumps the epoch once
   (`control.rs:74-88`).
 - **V2.** `validate_token`, the session lookup, refresh, introspection, the `/oauth/authorize`
@@ -324,19 +333,28 @@ Evidence:
 
 | ID | Promise | Status |
 |---|---|---|
-| **C1** | Safety does not depend on clocks. W1–W5 and R1 hold under any clock skew. Clocks may only affect liveness (elections) and expiry. | Implemented — not yet tested under skew |
+| **C1** | Safety does not depend on clocks. W1–W5 and R1 hold under any clock skew. Clocks may only affect liveness (elections) and expiry. | Implemented |
 | **C2** | Expiry checks tolerate up to `CLOCK_SKEW_SECS` (60 s) of skew between nodes (`mod.rs:204`, `src/identity/tokens.rs:64`). | Implemented |
-| **C3** | Timestamps stored in replicated records come from the leader's clock, so all nodes agree on them. | Not yet implemented (G8) |
+| **C3** | Every node stores the same time for a record: the time of the node that handled the request. Records that two nodes handled can be out of order by up to the clock offset between those nodes. | Implemented |
 | **C4** | A node warns when its clock differs from the leader's by more than 1 s. | Implemented (warn only) |
 
 Evidence:
 
 - Raft timers: heartbeat 250 ms (openraft ticks, and sends heartbeats, every 375 ms), election
   timeout 1,500–3,000 ms (`raft_config` in `engine.rs`).
-- Every `RaftCommand` carries a `leader_timestamp`, and the leader restamps forwarded commands.
-  But the state machine discards it at apply (`leader_timestamp: _`,
-  `state_machine.rs:499-531`). Timestamps inside the stored records come from the node that
-  built the record.
+- **C1.** `clocks_that_are_days_apart_break_no_write_or_read_promise` in
+  `tests/cluster_three_node_control_coherence.rs` runs three nodes whose clocks are days apart and
+  jump during the test. Every node writes, claims, counts and reads back at the same time, through
+  four changes of the leader. Raft timers and the read gate use the monotonic clock of each node.
+- **C3.** The node that handles a request builds the record with its own clock, and the record
+  replicates as bytes, so no other clock changes it. Two tests in
+  `tests/cluster_three_node_control_coherence.rs` give each node its own clock:
+  `a_user_created_on_a_follower_with_a_fast_clock_has_its_time_on_every_node` and
+  `records_created_on_nodes_with_skewed_clocks_keep_each_nodes_time`. An audit event has the time
+  of the leader, because the leader handles its append to the chain (W7).
+- **C4.** Every `RaftCommand` carries a `leader_timestamp`, and the leader restamps forwarded
+  commands. Only the clock-offset warning reads it (`src/cluster/engine/clock_offset.rs`). It is
+  never written into a record.
 
 ---
 
@@ -472,9 +490,10 @@ These are **not** replicated. A client MUST NOT expect them to agree between nod
 | Session, claims, RBAC, realm-status and blocklist caches | in memory | Kept coherent by the observer and the control epoch (V1). |
 | Raft applied-state rows (`\0raft:sm:applied`, `\0raft:sm:membership`) | `state_machine.rs:766-780` | Excluded from snapshots. |
 
-Attempt-tracker rows are node-local by design, but snapshots still carry them (G3). Audit events
-that a node keeps for later (`rl:audit_owed:`, see W3) are node-local too, and snapshots leave them
-out.
+Attempt-tracker rows are node-local by design. Audit events that a node keeps for later
+(`rl:audit_owed:`, see W3) are node-local too. A snapshot carries neither (`is_node_local_key`,
+`src/core/keyspace.rs`). A node that installs a snapshot keeps its own rows, drops such rows from a
+snapshot of an older build, and deletes every row of a realm that the snapshot no longer has.
 
 The secret that signs the browser cookies and the DPoP nonce secret of a realm are replicated: the
 node that needs one first stores it, with a conditional write, and all nodes use the stored one.
@@ -483,24 +502,18 @@ node that needs one first stores it, with a conditional write, and all nodes use
 
 ## 8. Not yet implemented
 
-Each item names the promise it blocks, what the code does today, and what must be built. These
-are build steps for finishing cluster mode, not regressions.
-
-| ID | Blocks | Today | To build |
-|---|---|---|---|
-| **G3** | Section 7 | The snapshot builder skips only the two applied-state rows and the kept audit events (`write_snapshot`, `state_machine.rs`). Tracker rows travel to the installing node and replace its own. | Exclude the other node-local key families from snapshot build and from the install's delete phase. |
-| **G7** | W8 | `RaftCommand` has no request ID. No idempotency key exists. | A client request ID, deduplicated in the state machine. |
-| **G8** | C3 | `leader_timestamp` is discarded at apply (`state_machine.rs:499-531`). | Apply the leader's timestamp to replicated records, or drop the C3 promise. |
-
-Closed:
+No item is open. Each row names the promise that the item blocked, and what closed it.
 
 | ID | Blocked | Closed by |
 |---|---|---|
 | **G1** | R2, V2 | OpenSpec change `cluster-read-fencing` (2026-11): the read gate's contact check, the leader's quorum-ack age on each `AppendEntries`, the apply wait, and the credential checks that ask the gate before any cache. Before it, the gate measured only the unapplied backlog, and a partitioned follower or a deposed leader served reads and accepted revoked sessions with no time limit. |
 | **G2** | R3, R4 | The same change: a snapshot install holds the gate closed from before its delete phase until a contact after the cache rebuild. Before it, reads during an install saw a partly installed store. |
+| **G3** | Section 7 | OpenSpec change `cluster-local-state-and-clock` (2026-12): snapshots carry no node-local rows, and an install keeps the node's own. Before it, a snapshot replaced a node's lockout counts with those of the node that built it. |
 | **G5** | Section 6 | OpenSpec change `cluster-membership-changes` (#942; PRs #955 to #995, 2026-11 and 2026-12): the `/admin/cluster/members` routes and the `hearth cluster members` CLI add, promote, remove and replace members on a running cluster, through joint consensus, one change at a time (section 6, W6). Before it, no code called `add_learner` or `change_membership`: a dead voter stayed a voter, and a 3-node cluster with one dead node tolerated no further failure. |
 | **G6** | [ARCHITECTURE.md §12.5](./ARCHITECTURE.md#125-graceful-shutdown) | OpenSpec change `cluster-short-outages` (2026-12): a stopping leader hands over before its peer server stops (section 6). Before it, a graceful stop left the cluster without a leader for 4.5 to 6 s, and a step-down over the API stopped the heartbeats and did the same to the reads. |
-| **G9** | Section 6 | The same change: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. A live member's ID on a data directory without its `raft.db` takes no part in Raft, and its process ends as soon as a peer tells it that it was a member. Still not detected: an older copy of the data directory that contains `raft.db` (section 6). Both stay forbidden. |
+| **G7** | W8 | OpenSpec change `cluster-local-state-and-clock` (2026-12): `Idempotency-Key`. Before it, a client had to read the state before each retry. |
+| **G8** | C3 | C3 restated (2026-12). It promised the time of the leader's clock, which the records do not have: the state machine applies records as bytes and cannot set a time inside them. C3 now promises what the code does, and two tests with one clock per node check it (section 5). |
+| **G9** | Section 6 | `cluster-membership-changes`, like G5: a replacement joins as a learner under a node ID never used before, a removed ID is retired for the life of the cluster, and peers check each other's node ID and cluster ID. A wiped node that initialises a cluster of its own gets a new cluster ID, and the real cluster refuses its RPCs. Before it, the documented replacement restarted a node under its old ID on an empty data directory, which discards its saved vote; in a Jepsen `replace` run (2026-10-07) a node replicating to the wiped node aborted on an integer underflow in openraft's progress tracking. A live member's ID on a data directory without its `raft.db` takes no part in Raft, and its process ends as soon as a peer tells it that it was a member. Still not detected: an older copy of the data directory that contains `raft.db` (section 6). Both stay forbidden. |
 
 ---
 
@@ -561,8 +574,8 @@ it: either a read showed the value before that write was invoked, or a node show
 and later showed that write. `staleness` passed again with this checker on 2026-11-27
 (300 s fault phase, 4058 reads checked).
 
-C1 has no test. Docker containers share one kernel clock, so a node cannot be given its own
-skew; C1 needs VMs.
+C1 has no Jepsen test: Docker containers share one kernel clock, so a node cannot be given its own
+skew. An integration test covers it (section 5).
 
 W5 has no Jepsen test. The only replicated counter is the control epoch, and no API returns
 its value; `/metrics` exports only `hearth_control_epoch_bump_failures_total` and

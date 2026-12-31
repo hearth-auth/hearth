@@ -45,7 +45,7 @@ impl EmbeddedIdentityEngine {
 
         let family_key = keys::encode_grant_family(fid);
         let (mut family, client_proves_itself) = loop {
-            let row = self.row_as_seen(realm_id, family_key.clone())?;
+            let row = self.row_or_agreed_absence(realm_id, family_key.clone())?;
             let bytes = row.expected.as_ref().ok_or(IdentityError::TokenRevoked)?;
             let family: StoredGrantFamily = stored_row(bytes)?;
             if self.grant_family_is_revoked(realm_id, &family)? {

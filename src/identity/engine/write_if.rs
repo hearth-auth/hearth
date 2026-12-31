@@ -64,6 +64,20 @@ impl EmbeddedIdentityEngine {
         Ok(Precondition { key, expected })
     }
 
+    pub(super) fn row_or_agreed_absence(
+        &self,
+        realm_id: &RealmId,
+        key: Vec<u8>,
+    ) -> Result<Precondition, IdentityError> {
+        let row = self.row_as_seen(realm_id, key)?;
+        if row.expected.is_some()
+            || self.write_if(realm_id, std::slice::from_ref(&row), &[], &[])?
+        {
+            return Ok(row);
+        }
+        self.row_as_seen(realm_id, row.key)
+    }
+
     pub(super) fn modify_row<T: Serialize + DeserializeOwned>(
         &self,
         realm_id: &RealmId,

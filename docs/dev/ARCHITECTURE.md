@@ -641,7 +641,7 @@ The full read, write and revocation model is [CONSISTENCY.md](./CONSISTENCY.md).
 
 - Followers MAY serve read traffic with bounded staleness (R2).
 - A node MUST stop serving reads when it is not in contact with a current leader within `cluster.read_lag_threshold_ms` (default: 1250 ms). It MUST return an error (`503` `HEARTH_CLUSTER_UNAVAILABLE`), for credential checks served from in-memory caches too (CONSISTENCY.md R2, V2).
-- Write operations MUST use the Raft leader's timestamp for consistency across nodes. (Not yet implemented — CONSISTENCY.md G8.)
+- Every node MUST store the same time for a record: the time of the node that handled the request (CONSISTENCY.md C3).
 - A write that depends on a row it read (a read-modify-write, a uniqueness check) MUST NOT be a read followed by a plain write. It MUST use `StorageEngine::write_batch_if` (or `enqueue_write_batch_if`) and name each row that it depends on as a `Precondition`: `unchanged` with the value read, or `absent`. All puts and deletes apply in one step, or none do and the call answers `false`; the caller then reads again and decides again. On a single node the check and the write are one step against every other writer. In a cluster they are one Raft command (`WriteBatchIf`), decided in the state machine's apply. A per-node lock MAY stay to keep same-node writers from retrying against each other.
   - A `Precondition` MUST NOT name a row that is written with `put_node_local`: that row differs between nodes, so each node would decide the entry differently.
   - After an error the outcome of a write is unknown, and the first attempt may have been applied. A caller that repeats it and gets `false` MUST look at the row before it reports a conflict: the row can hold its own write.
@@ -654,7 +654,7 @@ The full read, write and revocation model is [CONSISTENCY.md](./CONSISTENCY.md).
 
 - NTP is a deployment prerequisite for cluster mode. Deployment documentation MUST state this requirement.
 - On startup in cluster mode, a node SHOULD compare its clock with the Raft leader's clock and log a warning if skew exceeds 1 second.
-- All mutation timestamps MUST use the leader's clock, not the local node's clock. (Not yet implemented — [CONSISTENCY.md](./CONSISTENCY.md) G8. Safety does not depend on clocks: C1.)
+- The node that handles a request MUST take the times in the record from its own clock. The `leader_timestamp` of a Raft entry MUST NOT be written into a record; only the clock-offset warning reads it ([CONSISTENCY.md](./CONSISTENCY.md) C3, C4). Safety does not depend on clocks (C1).
 
 ### 16.5 Membership Changes
 
