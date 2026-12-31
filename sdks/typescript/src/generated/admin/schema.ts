@@ -1061,7 +1061,8 @@ export interface paths {
         /**
          * Emails the user a single-use link to choose a password: the welcome
          *     email with a set-password link when the user has no password, the reset
-         *     email when the user has one. It counts against the user's reset limit.
+         *     email when the user has one. In a realm without passwords the link signs
+         *     the user in once. It counts against the user's reset limit.
          */
         post: operations["IdentityAdminService_SendPasswordEmail"];
         delete?: never;
@@ -2004,7 +2005,8 @@ export interface components {
         /**
          * @description Which password email Hearth sent.
          *
-         *      - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+         *      - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+         *     in a realm without passwords, with a link that signs in once.
          *      - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
          * @default PASSWORD_EMAIL_KIND_UNSPECIFIED
          * @enum {string}
@@ -2479,6 +2481,10 @@ export interface operations {
                 end_time?: number;
                 /** @description Default 50, at most 200. */
                 limit?: number;
+                /** @description The ID of an agent. Finds the events that name this agent as the actor, as the changed record, or anywhere in a delegation chain. */
+                agent_id?: string;
+                /** @description The exact name of a tool. */
+                tool?: string;
             };
             header?: never;
             path?: never;
@@ -4936,6 +4942,15 @@ export interface operations {
                     "application/json": components["schemas"]["rpcStatus"];
                 };
             };
+            /** @description The token does not hold `hearth.admin`, or belongs to another realm */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
         };
     };
     IdentityAdminService_SuspendRealm: {
@@ -5734,8 +5749,8 @@ export interface operations {
     adminExportUsers: {
         parameters: {
             query?: {
-                /** @description `ndjson` for one user per line; JSON without it */
-                format?: "ndjson";
+                /** @description `ndjson` for one user per line. Any other value is refused */
+                format?: "json" | "ndjson";
                 /** @description Exact email match */
                 email?: string;
                 /** @description Part of the display name */
@@ -5771,6 +5786,24 @@ export interface operations {
             };
             /** @description The token is missing or not valid */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description The token does not hold `hearth.export` */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["rpcStatus"];
+                };
+            };
+            /** @description More exports in the last hour than `security.backup.export_rate_limit` allows */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -6362,7 +6395,7 @@ export interface operations {
                 realm_id?: string;
                 /** @description optional; empty means realm-only */
                 org_id?: string;
-                /** @description optional; empty means no narrowing */
+                /** @description optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope` */
                 scope?: string;
             };
             header?: never;

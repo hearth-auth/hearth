@@ -19,7 +19,7 @@ hearth.yaml removes "legacy" slug
 
 Re-adding the same slug later **restores** the realm exactly as it was. The slug is the permanent identity of a realm — Hearth will never create a second realm with the same slug while an archived one exists.
 
-To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI. The command needs a token for the system realm: create it in the console under **API Tokens** ([System-realm tokens](./clustering.md#system-realm-tokens)).
+To delete an archived realm's data for good, run the command where it reaches the server, or click "Delete permanently" in the Admin UI. The command needs a token for the system realm: make one in the admin console under **API Tokens**, `/ui/admin/api-tokens` ([System-realm tokens](./clustering.md#system-realm-tokens)).
 
 ```bash
 read -rs HEARTH_ADMIN_TOKEN && export HEARTH_ADMIN_TOKEN   # a system-realm token from the console
@@ -295,7 +295,7 @@ If a realm is archived while it still has users, Hearth:
 3. Displays a recovery banner in the Admin UI on the realm's detail page.
 
 From the Admin UI an operator can:
-- Get the `hearth realm move-users` command that moves the users to another realm.
+- Get the whole `hearth realm move-users` or `hearth realm delete` command for this server on the Migrations page. The page refuses a destination realm that does not exist or is not active.
 - Click "Delete permanently" to hard-delete the orphaned realm and all its data.
 
 ---

@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
+use crate::identity::federation::is_placeholder_address;
 use crate::identity::{IdentityError, IdentityFacade, Session};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
@@ -33,6 +34,7 @@ const LAST_REALM_TTL_SECS: u64 = 31_536_000;
 
 const MFA_PENDING_TTL_SECS: u64 = 300;
 const MFA_PENDING_MAX_TTL_SECS: u64 = 3_600;
+const MFA_PENDING_COOKIE_SECS: u64 = 86_400;
 
 #[derive(Clone)]
 pub struct CookieSecret(Arc<[u8; 32]>);
@@ -148,6 +150,7 @@ pub(super) fn mfa_pending_cookie(
     now: Timestamp,
 ) -> String {
     let expires = u64::try_from(now.as_secs()).unwrap_or_default() + ttl_secs;
+    let kept_secs = MFA_PENDING_COOKIE_SECS;
     let return_to_b64 = pending
         .return_to
         .as_deref()
@@ -174,7 +177,7 @@ pub(super) fn mfa_pending_cookie(
 
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
-        "{MFA_PENDING_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age={ttl_secs}{secure_attr}"
+        "{MFA_PENDING_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age={kept_secs}{secure_attr}"
     )
 }
 
@@ -372,9 +375,16 @@ pub fn cookie_value_from_headers<'a>(
     values.next().is_none().then_some(value)
 }
 
+#[derive(Clone)]
+pub(super) struct NewSession {
+    pub(super) realm: RealmId,
+    pub(super) session: SessionId,
+}
+
 pub struct IssuedCookies {
     pub session_cookie: String,
     pub csrf_cookie: String,
+    new_session: NewSession,
 }
 
 impl IssuedCookies {
@@ -386,6 +396,7 @@ impl IssuedCookies {
         ] {
             super::handlers::append_cookie(response, cookie);
         }
+        response.extensions_mut().insert(self.new_session.clone());
     }
 }
 
@@ -421,6 +432,10 @@ pub fn issue_auth_cookies(
             "{SESSION_COOKIE}={session_value}; HttpOnly; Path=/ui; SameSite=Lax{secure_attr}"
         ),
         csrf_cookie: format!("{CSRF_COOKIE}={csrf_value}; Path=/ui; SameSite=Lax{secure_attr}"),
+        new_session: NewSession {
+            realm: realm_id.clone(),
+            session: session_id.clone(),
+        },
     }
 }
 
@@ -509,6 +524,22 @@ pub fn login_url_for_realm(realm_name: Option<&str>) -> String {
     }
 }
 
+pub(super) async fn login_page_of(state: &WebState, realm_id: &RealmId) -> String {
+    login_url_for_realm(Some(&last_realm_value(&state.identity, realm_id).await))
+}
+
+pub(super) async fn login_page_from(state: &WebState, headers: &axum::http::HeaderMap) -> String {
+    let signing_in = cookie_value_from_headers(headers, MFA_PENDING_COOKIE).and_then(|raw| {
+        parse_mfa_pending_cookie(&state.cookie_secret, raw, Timestamp::from_micros(0))
+    });
+    match signing_in {
+        Some(pending) => login_page_of(state, &pending.realm_id).await,
+        None => login_url_for_realm(
+            cookie_value_from_headers(headers, LAST_REALM_COOKIE).filter(|name| !name.is_empty()),
+        ),
+    }
+}
+
 fn cookie_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
     cookie_value_from_headers(&parts.headers, name)
 }
@@ -538,12 +569,24 @@ pub struct UiSession {
 
 impl UiSession {
     #[must_use]
+    pub fn own_email(&self) -> Option<String> {
+        (!is_placeholder_address(&self.user_email)).then(|| self.user_email.clone())
+    }
+
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.own_email()
+            .unwrap_or_else(|| self.user_display_name.clone())
+    }
+
+    #[must_use]
     pub fn signed_in(&self) -> crate::identity::SignedIn {
-        crate::identity::SignedIn {
-            at: self.authenticated_at,
-            proof: self.mfa_proof,
-            sign_in: self.sign_in,
-        }
+        crate::identity::SignedIn::through(
+            self.authenticated_at,
+            self.sign_in.auth_time(),
+            self.mfa_proof,
+            self.sign_in,
+        )
     }
 
     pub(crate) fn as_admin(&self) -> crate::audit::AuditContext {
@@ -985,7 +1028,7 @@ pub fn sanitize_return_to(value: &str) -> Option<String> {
     if !trimmed.starts_with("/ui/") && trimmed != "/ui" {
         return None;
     }
-    if trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.contains(char::is_control) {
         return None;
     }
     Some(trimmed.to_string())
@@ -1183,6 +1226,8 @@ mod tests {
         assert!(sanitize_return_to("/admin/api").is_none());
         assert!(sanitize_return_to("javascript:alert(1)").is_none());
         assert!(sanitize_return_to("/ui/\r\nSet-Cookie: evil").is_none());
+        assert!(sanitize_return_to("/ui/\u{1}x").is_none());
+        assert!(sanitize_return_to("/ui/\u{7f}x").is_none());
     }
 
     #[test]
@@ -1349,7 +1394,16 @@ mod tests {
             ))
         };
         let end = Timestamp::from_micros(1_900_000_000_000_000);
-        for provider in [None, from(None), from(Some(end))] {
+        let timed = |provider: Option<crate::identity::ProviderSignIn>| {
+            provider.map(|provider| provider.authenticated(Some(Timestamp::from_micros(7))))
+        };
+        for provider in [
+            None,
+            from(None),
+            from(Some(end)),
+            timed(from(None)),
+            timed(from(Some(end))),
+        ] {
             let first = FirstFactor::Federated(provider);
             let now = SystemClock.now();
             let full = issue_mfa_pending_cookie_after(

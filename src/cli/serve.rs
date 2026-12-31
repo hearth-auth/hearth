@@ -339,6 +339,9 @@ fn log_startup_notices(config: &hearth::config::Config) {
             warn!("{warning}");
         }
     }
+    for warning in hearth::config::registration_warnings(config) {
+        warn!("{warning}");
+    }
     if let Some(warning) = config
         .cluster
         .as_ref()

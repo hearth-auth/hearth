@@ -9,7 +9,7 @@ const COMMON_PLACEHOLDERS: &[&str] = &[
 pub fn allowed_placeholders(kind: &str) -> Option<Vec<&'static str>> {
     let extra: &[&str] = match kind {
         "verification" => &["{{verification_url}}"],
-        "password_reset" => &["{{reset_url}}"],
+        "password_reset" => &["{{reset_url}}", "{{expires_in}}"],
         "welcome" => &["{{user_email}}", "{{set_password_url}}"],
         "invitation" => &["{{accept_url}}", "{{org_name}}", "{{inviter_email}}"],
         _ => return None,

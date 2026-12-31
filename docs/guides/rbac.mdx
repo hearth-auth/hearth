@@ -253,6 +253,8 @@ Response:
 }
 ```
 
+With `?scope=openid%20docs` the answer holds what a token for these scopes carries when a first-party application asks for it. A scope that the token endpoint would refuse gets `400` with `invalid_scope`. The page **Permission Check** in the admin console follows the same rule.
+
 ### Sign-in (with scope narrowing)
 
 A first-party app gets a token with only the permissions of a declared scope bundle when it asks for the bundle at the start of the sign-in:

@@ -160,3 +160,43 @@ async fn the_mailed_link_names_the_realm_also_when_the_request_had_its_id() {
     .expect("a mail arrives");
     assert!(mail.contains("/ui/realms/shop/magic-link?token="), "{mail}");
 }
+
+#[tokio::test]
+async fn the_mail_names_the_lifetime_of_the_link() {
+    for (ttl, words) in [
+        (Some(30), "expires in 30 seconds and"),
+        (None, "expires in 15 minutes and"),
+        (Some(7_200), "expires in 2 hours and"),
+    ] {
+        let h = TestHarness::in_process().await.expect("harness");
+        let config = RealmConfig {
+            registration_policy: Some(RegistrationPolicy::Open),
+            magic_link_ttl_micros: ttl.map(|seconds: i64| seconds * 1_000_000),
+            ..RealmConfig::default()
+        };
+        realm(&h, "shop", config);
+        let (sent, mut arrives) = tokio::sync::mpsc::unbounded_channel();
+        let service = EmailService::new(
+            Arc::new(Forward(sent)),
+            "Hearth".to_string(),
+            None,
+            EmailBranding::default(),
+            String::new(),
+            None,
+        );
+        let service = Arc::new(service.expect("email service"));
+        ask_with_mail(&h, "shop", Some(service)).await;
+        let mail = tokio::time::timeout(std::time::Duration::from_secs(10), arrives.recv());
+        let mail = mail.await.expect("in time").expect("a mail");
+        assert!(mail.contains(words), "{mail}");
+    }
+}
+
+struct Forward(tokio::sync::mpsc::UnboundedSender<String>);
+
+impl EmailSender for Forward {
+    fn send(&self, message: &EmailMessage) -> Result<(), EmailError> {
+        self.0.send(message.text_body.clone()).expect("test waits");
+        Ok(())
+    }
+}

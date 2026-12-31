@@ -89,4 +89,12 @@ test.describe('Login flow', () => {
     // Successful login — authenticated admin shell is visible.
     await expect(page.locator('nav[aria-label="Admin"]')).toBeVisible();
   });
+
+  test('a dead sign-in link → its page mails a new one', async ({ page }) => {
+    await page.goto(`${BASE_URL}/ui/realms/ui-federation/magic-link`);
+    await expect(page.getByText('This sign-in link has expired')).toBeVisible();
+    await page.fill('input[name="email"]', 'nobody@nowhere.example');
+    await page.getByRole('button', { name: 'Email me a sign-in link' }).click();
+    await expect(page.getByText('a link is on its way')).toBeVisible();
+  });
 });

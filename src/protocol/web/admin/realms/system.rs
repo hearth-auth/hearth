@@ -16,47 +16,56 @@ pub async fn admin_test_email(
         return resp;
     }
 
-    let back = |message: &str, kind: &str| {
-        let secure = state.is_secure_request(&headers);
-        super::templates::redirect_with_flash("/ui/admin/settings", message, kind, secure)
+    let (kind, message) = match send_test_mail(&state, &session, &form.email).await {
+        Ok(message) => ("success", message),
+        Err((heading, message)) => ("error", format!("{heading}. {message}")),
     };
-    let email = form.email.trim();
-    if email.is_empty() {
-        return back("Enter an address for the test email.", "error");
-    }
+    let secure = state.is_secure_request(&headers);
+    super::templates::redirect_with_flash("/ui/admin/settings", &message, kind, secure)
+}
 
-    match &state.email {
-        Some(email_service) => {
-            let realm_branding = state
-                .identity
-                .get_realm(&session.realm_id)
-                .await
-                .ok()
-                .flatten()
-                .and_then(|t| t.config().email_branding.clone());
-            match email_service.send_test_email(email, realm_branding.as_ref()) {
-                Ok(()) => {
-                    tracing::info!(to = %crate::identity::email::mask_email_address(email), "admin test email sent");
-                    back("Test email sent.", "success")
-                }
-                Err(e) => {
-                    tracing::warn!(
-                        error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                        to = %crate::identity::email::mask_email_address(email),
-                        "admin test email failed"
-                    );
-                    back(
-                        "The test email could not be sent. The server log says why.",
-                        "error",
-                    )
-                }
-            }
-        }
-        None => back(
-            "No email transport is configured, so nothing was sent.",
-            "error",
-        ),
+pub(in crate::protocol::web::admin) async fn send_test_mail(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    recipient: &str,
+) -> Result<String, (&'static str, String)> {
+    let to = recipient.trim();
+    if to.is_empty() {
+        return Err((
+            "The address is missing",
+            "Enter an address for the test email.".to_string(),
+        ));
     }
+    let Some(email_service) = &state.email else {
+        return Err((
+            "No email transport is configured",
+            "Nothing was sent. Set `email.transport` in hearth.yaml.".to_string(),
+        ));
+    };
+    let realm = state.identity.get_realm(&session.realm_id).await;
+    let branding = realm
+        .ok()
+        .flatten()
+        .and_then(|realm| realm.config().email_branding.clone());
+    let sent = email_service
+        .send_test_email_off_thread(to.to_string(), branding)
+        .await;
+    let masked = crate::identity::email::mask_email_address(to);
+    if let Err(e) = sent {
+        let reason = crate::protocol::redact::sanitize_log_text(&e.to_string()).clone();
+        tracing::warn!(error = %reason, to = %masked, "admin test email failed");
+        return Err(("Delivery failed", reason));
+    }
+    if state.email_is_log_transport {
+        return Err((
+            "Nothing was delivered",
+            "With `transport: log` Hearth only writes a line to the server log. Look there for \
+             \"email.send\", and set another `email.transport` to deliver mail."
+                .to_string(),
+        ));
+    }
+    tracing::info!(to = %masked, "admin test email sent");
+    Ok(format!("Test email sent to {to}. Check the inbox."))
 }
 
 #[derive(Template)]

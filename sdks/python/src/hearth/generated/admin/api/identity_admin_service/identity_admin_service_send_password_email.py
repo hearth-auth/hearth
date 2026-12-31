@@ -63,7 +63,8 @@ def sync_detailed(
 ) -> Response[RpcStatus | V1SendPasswordEmailResponse]:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
-    email when the user has one. It counts against the user's reset limit.
+    email when the user has one. In a realm without passwords the link signs
+    the user in once. It counts against the user's reset limit.
 
     Args:
         id (str):
@@ -94,7 +95,8 @@ def sync(
 ) -> RpcStatus | V1SendPasswordEmailResponse | None:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
-    email when the user has one. It counts against the user's reset limit.
+    email when the user has one. In a realm without passwords the link signs
+    the user in once. It counts against the user's reset limit.
 
     Args:
         id (str):
@@ -120,7 +122,8 @@ async def asyncio_detailed(
 ) -> Response[RpcStatus | V1SendPasswordEmailResponse]:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
-    email when the user has one. It counts against the user's reset limit.
+    email when the user has one. In a realm without passwords the link signs
+    the user in once. It counts against the user's reset limit.
 
     Args:
         id (str):
@@ -149,7 +152,8 @@ async def asyncio(
 ) -> RpcStatus | V1SendPasswordEmailResponse | None:
     """Emails the user a single-use link to choose a password: the welcome
     email with a set-password link when the user has no password, the reset
-    email when the user has one. It counts against the user's reset limit.
+    email when the user has one. In a realm without passwords the link signs
+    the user in once. It counts against the user's reset limit.
 
     Args:
         id (str):

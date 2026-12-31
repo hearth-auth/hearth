@@ -27,48 +27,6 @@ struct ConsentRow {
 }
 
 #[derive(Template)]
-#[template(path = "ui/account/consents.html")]
-struct ConsentsIndexTemplate {
-    consents: Vec<ConsentRow>,
-    chrome: bool,
-    active: &'static str,
-    user_email: Option<String>,
-    is_admin: bool,
-    flash: Option<Flash>,
-    csrf: Option<String>,
-    narrow: bool,
-    product_name: String,
-    logo_url: String,
-    realm_theme_url: Option<String>,
-    inline_theme_css: Option<String>,
-}
-
-impl ConsentsIndexTemplate {
-    fn new(
-        session: &UiSession,
-        consents: Vec<ConsentRow>,
-        is_admin: bool,
-        product_name: String,
-        logo_url: String,
-    ) -> Self {
-        Self {
-            consents,
-            chrome: true,
-            active: "account",
-            user_email: Some(session.user_email.clone()),
-            is_admin,
-            flash: None,
-            csrf: session.csrf.clone(),
-            narrow: true,
-            product_name,
-            logo_url,
-            realm_theme_url: None,
-            inline_theme_css: None,
-        }
-    }
-}
-
-#[derive(Template)]
 #[template(path = "ui/account/applications.html")]
 struct AccountApplicationsTemplate {
     consents: Vec<ConsentRow>,
@@ -94,11 +52,12 @@ pub async fn account_applications(
         Err(e) => return handlers_common::lookup_failed(&e),
     };
     let admin = super::handlers::is_admin(state.as_ref(), &session);
-    render(&AccountApplicationsTemplate {
+    let logos: Vec<_> = rows.iter().map(|row| row.client_logo_url.clone()).collect();
+    let mut resp = render(&AccountApplicationsTemplate {
         consents: rows,
         chrome: true,
         active: "account",
-        user_email: Some(session.user_email.clone()),
+        user_email: session.own_email(),
         is_admin: admin,
         flash: None,
         csrf: session.csrf.clone(),
@@ -107,24 +66,15 @@ pub async fn account_applications(
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-    })
+    });
+    for logo in &logos {
+        super::security::allow_image(&mut resp, logo.as_deref());
+    }
+    resp
 }
 
-pub async fn consents_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let rows = match load_consents(&state, &session).await {
-        Ok(rows) => rows,
-        Err(e) => return handlers_common::lookup_failed(&e),
-    };
-    let admin = super::handlers::is_admin(state.as_ref(), &session);
-    let mut tmpl = ConsentsIndexTemplate::new(
-        &session,
-        rows,
-        admin,
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    tmpl.realm_theme_url = state.realm_theme_url();
-    render(&tmpl)
+pub async fn consents_index() -> Redirect {
+    Redirect::permanent("/ui/account/applications")
 }
 
 #[derive(Debug, Deserialize)]

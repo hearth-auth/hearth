@@ -108,7 +108,6 @@ test.describe('User portal crawler smoke', () => {
     // User-facing pages that do not require admin privileges.
     // The crawler finds the other account pages from these.
     const entryPoints: string[] = [
-      `${BASE_URL}/ui/account/consents`,
       `${BASE_URL}/ui/account/approvals`,
       `${BASE_URL}/ui/account/applications`,
       `${BASE_URL}/ui/device`,

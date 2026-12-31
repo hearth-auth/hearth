@@ -364,3 +364,37 @@ async fn blank_display_name_and_blank_first_last_rejected() {
         "all-blank names must be rejected, got: {result:?}"
     );
 }
+
+#[tokio::test]
+async fn an_address_registers_ten_times_in_any_hour() {
+    const MINUTE: i64 = 60 * 1_000_000;
+    let clock = std::sync::Arc::new(hearth::core::FakeClock::new(
+        hearth::core::Timestamp::from_micros(1_700_000_000_000_000),
+    ));
+    let shared = std::sync::Arc::clone(&clock) as std::sync::Arc<dyn hearth::core::Clock>;
+    let harness = common::TestHarness::in_process_with_clock(shared)
+        .await
+        .expect("harness");
+    let realm = create_realm_with_policy(&harness, Some(RegistrationPolicy::Open));
+    let register = |n: usize| {
+        let request = default_request(&format!("person-{n}@example.com"));
+        harness.identity().register_user(&realm, &request)
+    };
+
+    for n in 0..12 {
+        register(n).expect("one registration every 50 minutes is far below the limit");
+        clock.advance(50 * MINUTE);
+    }
+    clock.advance(60 * MINUTE);
+    for n in 20..30 {
+        register(n).expect("ten in one hour");
+        clock.advance(MINUTE);
+    }
+    let refused = register(30);
+    assert!(
+        matches!(refused, Err(IdentityError::RateLimited)),
+        "{refused:?}"
+    );
+    clock.advance(50 * MINUTE);
+    register(31).expect("the first of the ten is an hour old");
+}

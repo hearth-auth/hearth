@@ -43,7 +43,9 @@ realms:
   `WARN` that names the realm.
 - `onboarding.base_url` (or `oidc.issuer`) is used to construct the clickable link in emails.
 - Users who previously had passwords can no longer log in with them once `allowed_auth_methods`
-  excludes `password`.
+  excludes `password`. Password links that were mailed before stop working too.
+- The sign-in page asks only for the email address and mails the link. After the link is opened,
+  the person continues in the application that sent them.
 
 ---
 
@@ -69,8 +71,12 @@ realms:
   realm, sign-in through a provider included (add `federation` to keep it); Hearth will reject password and magic-link login attempts with `401`.
 - To require user verification or a resident key, set `webauthn_user_verification` and
   `webauthn_resident_key` under `realms.<name>.auth` (or under `auth` for all realms).
-- Passkey enrollment requires the user to complete at least one prior authentication; provision
-  accounts via the admin API or an invitation flow.
+- A new person proves their email address and then sets up a passkey, before the first session
+  starts. An invitation does this, and so does the **Set-password email** of the console
+  (`POST /admin/users/{id}/password-email`): in this realm the mail opens the passkey set-up and
+  asks for no password. Both need a working `email` transport.
+- A person who loses their only passkey cannot get back in by email alone: "Forgot password?" is
+  not offered. An administrator removes the lost passkey and sends the set-up mail again.
 
 ---
 
@@ -106,8 +112,8 @@ realms:
         mode: open
 ```
 
-- Users are presented with both options on the login page; the UI highlights passkeys when the
-  browser supports them.
+- The sign-in page offers both: a form that mails a sign-in link, and a passkey button when the
+  browser supports passkeys.
 - `password` is omitted from `allowed_auth_methods`, so password auth is disabled.
 - Ensure `email` is configured — magic link delivery fails silently with the `log` transport.
 

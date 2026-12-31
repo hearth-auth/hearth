@@ -7,7 +7,7 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
     protected $accept;
     /**
      * @param array{
-     *    "format"?: string, //`ndjson` for one user per line; JSON without it
+     *    "format"?: string, //`ndjson` for one user per line. Any other value is refused
      *    "email"?: string, //Exact email match
      *    "username"?: string, //Part of the display name
      *    "status"?: string,
@@ -45,7 +45,7 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         $optionsResolver = parent::getQueryOptionsResolver();
         $optionsResolver->setDefined(['format', 'email', 'username', 'status', 'attr']);
         $optionsResolver->setRequired([]);
-        $optionsResolver->setDefaults([]);
+        $optionsResolver->setDefaults(['format' => 'json']);
         $optionsResolver->addAllowedTypes('format', ['string']);
         $optionsResolver->addAllowedTypes('email', ['string']);
         $optionsResolver->addAllowedTypes('username', ['string']);
@@ -57,6 +57,8 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersTooManyRequestsException
      * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminUserExport
@@ -70,6 +72,12 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
         }
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (429 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersTooManyRequestsException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);

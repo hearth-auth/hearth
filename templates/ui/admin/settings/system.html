@@ -346,6 +346,20 @@
             {% when None %}
           {% endmatch %}
         </dl>
+        <form method="post" action="/ui/admin/test-email" class="mt-6">
+          {% if let Some(token) = csrf %}
+          <input type="hidden" name="csrf" value="{{ token }}">
+          {% endif %}
+          <label for="test-email-to" class="block text-sm font-medium text-ht-content-secondary">Send a test email to</label>
+          <div class="mt-1 flex items-center gap-3">
+            <input type="email" id="test-email-to" name="email" required maxlength="254"
+                   value="{{ user_email.as_deref().unwrap_or_default() }}" class="input">
+            <button type="submit"
+                    class="inline-flex shrink-0 items-center rounded border border-divider bg-ht-surface-raised px-4 py-2 text-sm font-medium text-ht-content-primary transition-colors hover-bg-divider focus:outline-none focus:shadow-focus">
+              Send test email
+            </button>
+          </div>
+        </form>
       </div>
     </div>
 

@@ -388,6 +388,9 @@ for {
 ```go
 err := client.RequestMagicLink(ctx, "user@example.com")
 // err is nil whether or not the email is registered (enumeration resistance)
+
+// The sign-in ends in your application instead of on the account page:
+err = client.RequestMagicLinkTo(ctx, "user@example.com", authorizationURL)
 ```
 
 HTTP 429 is surfaced as `*hearth.APIError` with `StatusCode == 429`.

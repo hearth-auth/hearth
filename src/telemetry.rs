@@ -124,6 +124,7 @@ const WIRE_DUMP_CAPS: &[&str] = &[
     "hyper=warn",
     "hyper_util=warn",
     "rustls=warn",
+    "axum::rejection=off",
 ];
 
 const NOISY_DEFAULTS: &str = "globset=warn,tower=warn";

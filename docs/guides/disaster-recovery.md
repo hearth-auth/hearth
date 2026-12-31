@@ -766,11 +766,12 @@ tokens fail. Never use a window after a compromise.
 
    `X-Realm-ID` is **mandatory** on every `/admin` route — without it the
    server answers `400 {"error":"missing X-Realm-ID header"}`, not `401`.
-   `$ADMIN_TOKEN` is an access token of an administrator of that realm (it
-   carries `hearth.realm.admin`). An operator uses a
-   [system-realm token](./clustering.md#system-realm-tokens) instead, with
-   `X-Realm-ID: 00000000-0000-0000-0000-000000000000`; it can rotate the key
-   of every realm. `X-Realm-ID` always names the realm that issued the token.
+   `$ADMIN_TOKEN` must carry `hearth.admin`, because a rotation without a
+   grace period signs out everyone in the realm, administrators included.
+   It must belong to the realm named in the path or to the system realm. An
+   operator uses a [system-realm token](./clustering.md#system-realm-tokens),
+   with `X-Realm-ID: 00000000-0000-0000-0000-000000000000`. `X-Realm-ID`
+   always names the realm that issued the token. Any other token gets `403`.
 
    The response reports `"grace_period_secs":0` — the retired key is
    revoked. This is the correct call for an incident.

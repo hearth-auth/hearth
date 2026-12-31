@@ -322,7 +322,7 @@ pub struct NewMember {
     pub display_name: String,
     pub first_name: String,
     pub last_name: String,
-    pub password: CleartextPassword,
+    pub password: Option<CleartextPassword>,
 }
 
 #[derive(Clone, Debug)]

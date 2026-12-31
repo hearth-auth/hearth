@@ -376,7 +376,7 @@ Without a realm in the path, the OAuth endpoints need the header `X-Realm-ID` wi
 
 The six `/webauthn/*` routes answer under the realm's address too, for example `/realms/{realm_name}/webauthn/register/begin`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
 
-`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins. With the optional `return_to`, the sign-in ends in your application: send the authorization URL that you would open in the browser (`https://<host>/realms/{realm}/authorize?...`), and the browser continues there after the person opens the link. Keep `state` and PKCE, and check `state` on the way back: the link can be opened in a different browser than the one that asked for it. Any other address is refused with `400`.
 
 An app redeems the token of the link at `/token` with
 `grant_type=urn:hearth:grant-type:magic-link` and `token`. It sends its `client_id`, and its secret
@@ -394,7 +394,7 @@ signed request object (JAR) and in a pushed request (PAR).
 
 | Parameter | What Hearth does |
 |---|---|
-| `login_hint` | Passes it on in the address of the sign-in page. The page does not fill in the e-mail field with it yet |
+| `login_hint` | Fills in the e-mail field of the sign-in page. The person can change it |
 | `prompt=login`, `prompt=select_account` | Shows the sign-in page to a signed-in user too, where they can also pick another account |
 | `prompt=consent` | Shows the consent page every time. A first-party app gets it too, but its decision is not stored |
 | `prompt=none` | Shows no page. The app gets a code, or `login_required`, `consent_required` or `interaction_required` |
@@ -986,6 +986,8 @@ verification. Retry; this is not a credential failure.
 
 Pass `challenge`, `rp_id`, `user_id`, and `attestation` to the browser's
 `navigator.credentials.create()` call as `PublicKeyCredentialCreationOptions`.
+`attestation` is `"direct"` when the realm sets `webauthn_attestation.allow_none: false`, and
+`"none"` otherwise.
 
 ---
 

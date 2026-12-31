@@ -583,12 +583,15 @@ func (e IdentityAdminServiceListUsersParamsStatus) Valid() bool {
 
 // Defines values for AdminExportUsersParamsFormat.
 const (
+	Json   AdminExportUsersParamsFormat = "json"
 	Ndjson AdminExportUsersParamsFormat = "ndjson"
 )
 
 // Valid indicates whether the value is a known member of the AdminExportUsersParamsFormat enum.
 func (e AdminExportUsersParamsFormat) Valid() bool {
 	switch e {
+	case Json:
+		return true
 	case Ndjson:
 		return true
 	default:
@@ -1421,7 +1424,9 @@ type V1OAuthClientPage struct {
 
 // V1PasswordEmailKind Which password email Hearth sent.
 //
-//   - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+//   - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+//
+// in a realm without passwords, with a link that signs in once.
 //   - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
 type V1PasswordEmailKind string
 
@@ -1535,7 +1540,8 @@ type V1ResolveEffectivePermissionsResponse struct {
 type V1SendPasswordEmailResponse struct {
 	// Kind Which password email Hearth sent.
 	//
-	//  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+	//  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+	// in a realm without passwords, with a link that signs in once.
 	//  - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
 	Kind *V1PasswordEmailKind `json:"kind,omitempty"`
 }
@@ -1669,6 +1675,12 @@ type AdminListAuditEventsParams struct {
 
 	// Limit Default 50, at most 200.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// AgentId The ID of an agent. Finds the events that name this agent as the actor, as the changed record, or anywhere in a delegation chain.
+	AgentId *string `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+
+	// Tool The exact name of a tool.
+	Tool *string `form:"tool,omitempty" json:"tool,omitempty"`
 }
 
 // AdminBackupCreateParams defines parameters for AdminBackupCreate.
@@ -1834,7 +1846,7 @@ type IdentityAdminServiceListUsersParamsStatus string
 
 // AdminExportUsersParams defines parameters for AdminExportUsers.
 type AdminExportUsersParams struct {
-	// Format `ndjson` for one user per line; JSON without it
+	// Format `ndjson` for one user per line. Any other value is refused
 	Format *AdminExportUsersParamsFormat `form:"format,omitempty" json:"format,omitempty"`
 
 	// Email Exact email match
@@ -1892,7 +1904,7 @@ type RbacAdminServiceResolveEffectivePermissionsParams struct {
 	// OrgId optional; empty means realm-only
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 
-	// Scope optional; empty means no narrowing
+	// Scope optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`
 	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
 }
 
@@ -2734,7 +2746,8 @@ type ClientInterface interface {
 
 	// IdentityAdminServiceSendPasswordEmail Emails the user a single-use link to choose a password: the welcome
 	// email with a set-password link when the user has no password, the reset
-	// email when the user has one. It counts against the user's reset limit.
+	// email when the user has one. In a realm without passwords the link signs
+	// the user in once. It counts against the user's reset limit.
 	//
 	// Corresponds with POST /admin/users/{id}/password-email (the `IdentityAdminServiceSendPasswordEmail` operationId).
 	IdentityAdminServiceSendPasswordEmail(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -4516,7 +4529,8 @@ func (c *Client) IdentityAdminServiceUpdateUser(ctx context.Context, id string, 
 
 // IdentityAdminServiceSendPasswordEmail Emails the user a single-use link to choose a password: the welcome
 // email with a set-password link when the user has no password, the reset
-// email when the user has one. It counts against the user's reset limit.
+// email when the user has one. In a realm without passwords the link signs
+// the user in once. It counts against the user's reset limit.
 //
 // Corresponds with POST /admin/users/{id}/password-email (the `IdentityAdminServiceSendPasswordEmail` operationId).
 func (c *Client) IdentityAdminServiceSendPasswordEmail(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -5208,6 +5222,30 @@ func NewAdminListAuditEventsRequest(server string, params *AdminListAuditEventsP
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.AgentId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "agent_id", *params.AgentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Tool != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tool", *params.Tool, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -10040,7 +10078,8 @@ type ClientWithResponsesInterface interface {
 
 	// IdentityAdminServiceSendPasswordEmailWithResponse Emails the user a single-use link to choose a password: the welcome
 	// email with a set-password link when the user has no password, the reset
-	// email when the user has one. It counts against the user's reset limit.
+	// email when the user has one. In a realm without passwords the link signs
+	// the user in once. It counts against the user's reset limit.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -13518,6 +13557,8 @@ type AdminRotateRealmSigningKeyResponse struct {
 	JSON400 *RpcStatus
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -13536,6 +13577,11 @@ func (r AdminRotateRealmSigningKeyResponse) GetJSON400() *RpcStatus {
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
 func (r AdminRotateRealmSigningKeyResponse) GetJSON401() *RpcStatus {
 	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminRotateRealmSigningKeyResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetBody returns the raw response body bytes
@@ -14526,6 +14572,10 @@ type AdminExportUsersResponse struct {
 	JSON400 *RpcStatus
 	// JSON401 the response for an HTTP 401 `application/json` response
 	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -14541,6 +14591,16 @@ func (r AdminExportUsersResponse) GetJSON400() *RpcStatus {
 // GetJSON401 returns the response for an HTTP 401 `application/json` response
 func (r AdminExportUsersResponse) GetJSON401() *RpcStatus {
 	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminExportUsersResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r AdminExportUsersResponse) GetJSON429() *RpcStatus {
+	return r.JSON429
 }
 
 // GetBody returns the raw response body bytes
@@ -17035,7 +17095,8 @@ func (c *ClientWithResponses) IdentityAdminServiceUpdateUserWithResponse(ctx con
 
 // IdentityAdminServiceSendPasswordEmailWithResponse Emails the user a single-use link to choose a password: the welcome
 // email with a set-password link when the user has no password, the reset
-// email when the user has one. It counts against the user's reset limit.
+// email when the user has one. In a realm without passwords the link signs
+// the user in once. It counts against the user's reset limit.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -19848,6 +19909,13 @@ func ParseAdminRotateRealmSigningKeyResponse(rsp *http.Response) (*AdminRotateRe
 		}
 		response.JSON401 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	}
 
 	return response, nil
@@ -20606,6 +20674,20 @@ func ParseAdminExportUsersResponse(rsp *http.Response) (*AdminExportUsersRespons
 			return nil, err
 		}
 		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
 
 	case rsp.StatusCode == 200:
 		// Content-type (application/x-ndjson) unsupported

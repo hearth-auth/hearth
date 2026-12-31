@@ -172,7 +172,7 @@ realms:
 - `scim.bearer_token` enables the SCIM 2.0 provisioning endpoint at
   `/realms/<realm-name>/scim/v2`. Tokens are hashed with SHA-256 before storage; the
   plaintext value is never persisted.
-- `realms.<name>.web.product_name` scopes the UI title and email subjects to that realm's
+- `realms.<name>.web.product_name` scopes the UI title, email subjects and the name in authenticator apps to that realm's
   branding without affecting the global `branding.product_name`.
 - `auth.token.access_token_ttl` / `auth.token.refresh_token_ttl` under a realm override the
   global `token.*` TTLs for that realm only.

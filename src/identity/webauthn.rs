@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::core::{RealmId, UserId};
 use crate::identity::error::IdentityError;
 
+mod attestation_certificate;
 mod registration_checks;
 mod sealed_challenge;
 
@@ -145,6 +146,17 @@ pub struct PrfInputs {}
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct LargeBlobInputs {
     pub support: &'static str,
+}
+
+#[must_use]
+pub fn attestation_to_ask_for(
+    policy: Option<&crate::identity::WebAuthnAttestationPolicy>,
+) -> &'static str {
+    if policy.is_some_and(|p| !p.allow_none) {
+        "direct"
+    } else {
+        "none"
+    }
 }
 
 impl RegistrationExtensionInputs {
@@ -414,8 +426,19 @@ struct AttestationObject {
 #[derive(Debug)]
 enum AttestationStatement {
     None,
-    PackedSelf { alg: i64, sig: Vec<u8> },
-    PackedFull,
+    PackedSelf {
+        alg: i64,
+        sig: Vec<u8>,
+    },
+    PackedFull {
+        alg: i64,
+        sig: Vec<u8>,
+        chain: Vec<Vec<u8>>,
+    },
+    FidoU2f {
+        sig: Vec<u8>,
+        chain: Vec<Vec<u8>>,
+    },
     Unsupported(String),
 }
 
@@ -460,6 +483,13 @@ fn parse_attestation_object(raw: &[u8]) -> Result<AttestationObject, IdentityErr
     let att_stmt = match fmt.as_str() {
         "none" => AttestationStatement::None,
         "packed" => parse_packed_att_stmt(att_stmt_value.as_ref())?,
+        "fido-u2f" => {
+            let SignedStatement { sig, x5c, .. } = parse_signed_statement(att_stmt_value.as_ref())?;
+            AttestationStatement::FidoU2f {
+                sig,
+                chain: x5c.unwrap_or_default(),
+            }
+        }
         other => AttestationStatement::Unsupported(other.to_string()),
     };
 
@@ -469,18 +499,24 @@ fn parse_attestation_object(raw: &[u8]) -> Result<AttestationObject, IdentityErr
     })
 }
 
-fn parse_packed_att_stmt(
+struct SignedStatement {
+    alg: Option<i64>,
+    sig: Vec<u8>,
+    x5c: Option<Vec<Vec<u8>>>,
+}
+
+fn parse_signed_statement(
     value: Option<&ciborium::Value>,
-) -> Result<AttestationStatement, IdentityError> {
+) -> Result<SignedStatement, IdentityError> {
     let map = value
         .and_then(|v| v.as_map())
         .ok_or_else(|| IdentityError::InvalidInput {
-            reason: "missing or invalid attStmt in packed attestation".to_string(),
+            reason: "missing or invalid attStmt in the attestation".to_string(),
         })?;
 
     let mut alg = None;
     let mut sig = None;
-    let mut has_x5c = false;
+    let mut x5c = None;
 
     for (k, v) in map {
         let key = k.as_text().unwrap_or("");
@@ -492,25 +528,30 @@ fn parse_packed_att_stmt(
                 sig = v.as_bytes().cloned();
             }
             "x5c" => {
-                has_x5c = true;
+                let chain = v.as_array().into_iter().flatten();
+                x5c = Some(chain.filter_map(|c| c.as_bytes().cloned()).collect());
             }
             _ => {}
         }
     }
 
-    if has_x5c {
-        return Ok(AttestationStatement::PackedFull);
-    }
+    let sig = sig.ok_or_else(|| IdentityError::InvalidInput {
+        reason: "missing 'sig' in attStmt".to_string(),
+    })?;
+    Ok(SignedStatement { alg, sig, x5c })
+}
 
+fn parse_packed_att_stmt(
+    value: Option<&ciborium::Value>,
+) -> Result<AttestationStatement, IdentityError> {
+    let SignedStatement { alg, sig, x5c } = parse_signed_statement(value)?;
     let alg = alg.ok_or_else(|| IdentityError::InvalidInput {
         reason: "missing 'alg' in packed attStmt".to_string(),
     })?;
-
-    let sig = sig.ok_or_else(|| IdentityError::InvalidInput {
-        reason: "missing 'sig' in packed attStmt".to_string(),
-    })?;
-
-    Ok(AttestationStatement::PackedSelf { alg, sig })
+    Ok(match x5c {
+        Some(chain) => AttestationStatement::PackedFull { alg, sig, chain },
+        None => AttestationStatement::PackedSelf { alg, sig },
+    })
 }
 
 fn extract_cose_key_params(cose_bytes: &[u8]) -> Result<(i64, i64, i64), IdentityError> {
@@ -708,12 +749,12 @@ pub(crate) fn complete_registration(
                 reason: "no attested credential data in authenticator data".to_string(),
             })?;
 
-    let (alg, _raw_key) = extract_public_key_bytes(&cred_data.cose_public_key)?;
+    let (alg, raw_key) = extract_public_key_bytes(&cred_data.cose_public_key)?;
 
     registration_checks::check_attestation_statement(
         &att_obj,
         &cred_data,
-        alg,
+        (alg, &raw_key),
         client_data_json,
         policy,
     )?;

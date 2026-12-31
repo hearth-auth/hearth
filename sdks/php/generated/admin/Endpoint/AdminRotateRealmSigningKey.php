@@ -47,6 +47,7 @@ class AdminRotateRealmSigningKey extends \Hearth\Generated\Admin\Runtime\Client\
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRealmsIdRotateSigningKeyPostResponse200
@@ -60,6 +61,9 @@ class AdminRotateRealmSigningKey extends \Hearth\Generated\Admin\Runtime\Client\
         }
         if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
         if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             throw new \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);

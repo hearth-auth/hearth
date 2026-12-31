@@ -21,6 +21,8 @@ def _get_kwargs(
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -34,6 +36,10 @@ def _get_kwargs(
     params["end_time"] = end_time
 
     params["limit"] = limit
+
+    params["agent_id"] = agent_id
+
+    params["tool"] = tool
 
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
@@ -89,6 +95,8 @@ def sync_detailed(
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
 ) -> Response[AdminAuditEventList | RpcStatus]:
     """List audit events
 
@@ -100,6 +108,8 @@ def sync_detailed(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -115,6 +125,8 @@ def sync_detailed(
         start_time=start_time,
         end_time=end_time,
         limit=limit,
+        agent_id=agent_id,
+        tool=tool,
     )
 
     response = client.get_httpx_client().request(
@@ -132,6 +144,8 @@ def sync(
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
 ) -> AdminAuditEventList | RpcStatus | None:
     """List audit events
 
@@ -143,6 +157,8 @@ def sync(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -159,6 +175,8 @@ def sync(
         start_time=start_time,
         end_time=end_time,
         limit=limit,
+        agent_id=agent_id,
+        tool=tool,
     ).parsed
 
 
@@ -170,6 +188,8 @@ async def asyncio_detailed(
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
 ) -> Response[AdminAuditEventList | RpcStatus]:
     """List audit events
 
@@ -181,6 +201,8 @@ async def asyncio_detailed(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -196,6 +218,8 @@ async def asyncio_detailed(
         start_time=start_time,
         end_time=end_time,
         limit=limit,
+        agent_id=agent_id,
+        tool=tool,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -211,6 +235,8 @@ async def asyncio(
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
 ) -> AdminAuditEventList | RpcStatus | None:
     """List audit events
 
@@ -222,6 +248,8 @@ async def asyncio(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
@@ -239,5 +267,7 @@ async def asyncio(
             start_time=start_time,
             end_time=end_time,
             limit=limit,
+            agent_id=agent_id,
+            tool=tool,
         )
     ).parsed

@@ -76,12 +76,17 @@ pub fn reconcile_realms(
 ) -> Result<ReconcileReport, IdentityError> {
     let mut report = ReconcileReport::default();
 
+    let prompt = config.auth.passkey_prompt();
+    engine.apply_passkey_prompt(&crate::identity::keys::system_realm_id(), prompt)?;
+
     match &config.realms {
         None => {
             let page = engine.list_realms(&crate::core::PageRequest::new(0, 1))?;
             if page.items.is_empty() {
                 let realm_config = default_realm_config(&config.auth, config);
                 store_declared_realm(engine, rbac, "default", realm_config, &mut report)?;
+            } else if let Some(realm) = engine.get_realm_by_name("default")? {
+                engine.apply_passkey_prompt(realm.id(), prompt)?;
             }
         }
         Some(yaml_realms) => {

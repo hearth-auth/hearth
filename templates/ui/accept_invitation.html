@@ -60,6 +60,7 @@
                  class="mt-1 input">
         </div>
       </div>
+      {% if asks_password %}
       <div>
         <label for="password" class="block text-sm font-medium text-ht-content-secondary">Password</label>
         <input type="password" id="password" name="password" required autocomplete="new-password" minlength="12"
@@ -70,6 +71,7 @@
         <input type="password" id="password_confirm" name="password_confirm" required autocomplete="new-password" minlength="12"
                class="mt-1 input">
       </div>
+      {% endif %}
       {% else %}
       <p class="mb-6 break-words text-center text-sm text-ht-content-muted">You are signed in as {{ invited_email }}.</p>
       {% endif %}

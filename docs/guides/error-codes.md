@@ -59,7 +59,7 @@ For an internal server error, `error_code` is `null` — internal detail is neve
 | `HEARTH_WEBAUTHN_REGISTRATION_FAILED` | WebAuthn registration ceremony failed. |
 | `HEARTH_WEBAUTHN_AUTHENTICATION_FAILED` | WebAuthn authentication ceremony failed. |
 | `HEARTH_WEBAUTHN_CREDENTIAL_NOT_FOUND` | Referenced WebAuthn credential does not exist. |
-| `HEARTH_INVALID_ATTESTATION` | Attestation provided during registration is invalid or unsupported. |
+| `HEARTH_INVALID_ATTESTATION` | Attestation provided during registration is invalid, or its format is not `none`, `packed` or `fido-u2f`. |
 | `HEARTH_ATTESTATION_POLICY_VIOLATION` | The realm's attestation policy does not permit this authenticator. |
 | `HEARTH_INVALID_ASSERTION` | Assertion provided during authentication is invalid. |
 
@@ -241,6 +241,7 @@ whose target state already holds is not refused: it answers success.
 | `HEARTH_FEDERATION_TOKEN_VERIFICATION_FAILED` | Upstream ID token failed signature or claims verification. |
 | `HEARTH_FEDERATION_EMAIL_NOT_VERIFIED` | Upstream IdP returned `email_verified: false`. |
 | `HEARTH_FEDERATION_LINK_CONFIRMATION_REQUIRED` | Federation login requires the user to confirm linking an existing account. |
+| `HEARTH_FEDERATION_SIGN_IN_NOT_FRESH` | The app asked for a new sign-in, and the provider did not confirm one. |
 | `HEARTH_FEDERATION_NOT_LINKED` | User has no linked external identity for this connector. |
 | `HEARTH_FEDERATION_ALREADY_LINKED` | External identity is already linked (to this or another user). |
 

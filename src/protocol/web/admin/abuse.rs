@@ -1,14 +1,14 @@
 use super::*;
-use crate::audit::{AuditAction, AuditQuery};
+use crate::audit::{AuditAction, AuditEngine, AuditError, AuditEvent, AuditQuery};
 use crate::core::Timestamp;
 use std::collections::HashMap;
+use tokio_stream::StreamExt as _;
 
-pub struct SecurityCounters {
-    pub login_failures: usize,
-    pub accounts_locked: usize,
-    pub rate_limit_hits: usize,
-    pub compromised_rejections: usize,
-    pub abuse_detections: usize,
+pub struct SecurityCounter {
+    pub label: &'static str,
+    pub count: usize,
+    pub capped: bool,
+    pub alert_class: &'static str,
 }
 
 pub struct FailingIpRow {
@@ -29,7 +29,9 @@ pub struct SecurityEventRow {
 #[template(path = "ui/admin/abuse/show.html")]
 struct AbuseDashboardTemplate {
     realm_name: String,
-    counters: SecurityCounters,
+    counters: Vec<SecurityCounter>,
+    addresses_capped: bool,
+    count_limit: usize,
     top_ips: Vec<FailingIpRow>,
     recent_events: Vec<SecurityEventRow>,
     window_hours: i64,
@@ -47,16 +49,100 @@ struct AbuseDashboardTemplate {
 }
 
 const WINDOW_HOURS: i64 = 24;
-const MAX_EVENTS: usize = 200;
+const MAX_COUNTED: usize = 100_000;
+const RECENT_EVENTS: usize = 50;
 const TOP_IPS_LIMIT: usize = 10;
 
-const SECURITY_ACTIONS: &[AuditAction] = &[
-    AuditAction::LoginFailed,
-    AuditAction::LoginLocked,
-    AuditAction::IpLoginLimitExceeded,
-    AuditAction::PasswordCompromisedRejected,
-    AuditAction::AbuseDetected,
+const SECURITY_ACTIONS: [(AuditAction, &str, &str); 5] = [
+    (AuditAction::LoginFailed, "Login failures", ""),
+    (
+        AuditAction::LoginLocked,
+        "Accounts locked",
+        "text-danger-fg",
+    ),
+    (
+        AuditAction::IpLoginLimitExceeded,
+        "Rate limit hits",
+        "text-warning-fg",
+    ),
+    (
+        AuditAction::PasswordCompromisedRejected,
+        "Compromised pwds",
+        "text-warning-fg",
+    ),
+    (
+        AuditAction::AbuseDetected,
+        "Abuse detections",
+        "text-danger-fg",
+    ),
 ];
+
+#[derive(Default)]
+struct SecurityEvents {
+    counters: Vec<SecurityCounter>,
+    by_address: HashMap<String, usize>,
+    newest: Vec<AuditEvent>,
+    unread: bool,
+}
+
+impl SecurityEvents {
+    async fn since(
+        audit: &Arc<dyn AuditEngine>,
+        realm_id: &RealmId,
+        start: Timestamp,
+        max_counted: usize,
+    ) -> Self {
+        let mut found = Self::default();
+        for (action, label, alert_class) in SECURITY_ACTIONS {
+            let query = AuditQuery {
+                start_time: Some(start),
+                action: Some(action),
+                ..AuditQuery::for_realm(realm_id.clone())
+            };
+            let mut counter = SecurityCounter {
+                label,
+                count: 0,
+                capped: false,
+                alert_class,
+            };
+            if let Err(e) = found.add(audit, query, &mut counter, max_counted).await {
+                tracing::warn!(error = %e, "the security events of a realm cannot be read");
+                found.unread = true;
+            }
+            found.counters.push(counter);
+        }
+        found.newest.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
+        found.newest.truncate(RECENT_EVENTS);
+        found
+    }
+
+    async fn add(
+        &mut self,
+        audit: &Arc<dyn AuditEngine>,
+        mut query: AuditQuery,
+        counter: &mut SecurityCounter,
+        max_counted: usize,
+    ) -> Result<(), AuditError> {
+        query.limit = Some(RECENT_EVENTS);
+        self.newest
+            .extend(crate::audit::recent(audit, query.clone()).await?);
+        query.limit = Some(max_counted + 1);
+        let mut pages = crate::audit::off_thread::export(audit, query);
+        while let Some(page) = pages.next().await {
+            for event in page? {
+                if counter.count == max_counted {
+                    counter.capped = true;
+                    break;
+                }
+                counter.count += 1;
+                if let Some(ip) = extract_ip(event.metadata.as_ref()) {
+                    *self.by_address.entry(ip).or_insert(0) += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
 
 pub async fn admin_abuse_dashboard(
     State(state): State<Arc<WebState>>,
@@ -66,65 +152,22 @@ pub async fn admin_abuse_dashboard(
 ) -> Response {
     let realm_name = target.0.name().to_string();
     let realm_id = target.id().clone();
-    let audit = Arc::clone(&state.audit);
-
     let window_start = state
         .clock
         .now()
         .sub_micros(WINDOW_HOURS * 3_600 * 1_000_000);
+    let found = SecurityEvents::since(&state.audit, &realm_id, window_start, MAX_COUNTED).await;
 
-    let mut all_events: Vec<crate::audit::AuditEvent> = Vec::new();
-    for action in SECURITY_ACTIONS {
-        let q = AuditQuery {
-            realm_id: realm_id.clone(),
-            start_time: Some(window_start),
-            end_time: None,
-            actor: None,
-            action: Some(action.clone()),
-            limit: Some(MAX_EVENTS),
-            agent_id: None,
-            tool: None,
-        };
-        if let Ok(events) = crate::audit::off_thread::query(&audit, q).await {
-            all_events.extend(events);
-        }
-    }
-
-    let mut counters = SecurityCounters {
-        login_failures: 0,
-        accounts_locked: 0,
-        rate_limit_hits: 0,
-        compromised_rejections: 0,
-        abuse_detections: 0,
-    };
-    let mut ip_counts: HashMap<String, usize> = HashMap::new();
-
-    for event in &all_events {
-        match event.action {
-            AuditAction::LoginFailed => counters.login_failures += 1,
-            AuditAction::LoginLocked => counters.accounts_locked += 1,
-            AuditAction::IpLoginLimitExceeded => counters.rate_limit_hits += 1,
-            AuditAction::PasswordCompromisedRejected => counters.compromised_rejections += 1,
-            AuditAction::AbuseDetected => counters.abuse_detections += 1,
-            _ => {}
-        }
-        if let Some(ip) = extract_ip(event.metadata.as_ref()) {
-            *ip_counts.entry(ip).or_insert(0) += 1;
-        }
-    }
-
-    let mut top_ips: Vec<FailingIpRow> = ip_counts
+    let mut top_ips: Vec<FailingIpRow> = found
+        .by_address
         .into_iter()
         .map(|(ip, count)| FailingIpRow { ip, count })
         .collect();
-    top_ips.sort_by_key(|r| std::cmp::Reverse(r.count));
+    top_ips.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.ip.cmp(&b.ip)));
     top_ips.truncate(TOP_IPS_LIMIT);
 
-    let mut sorted_events = all_events;
-    sorted_events.sort_by_key(|e| std::cmp::Reverse(e.timestamp));
-    sorted_events.truncate(50);
-
-    let recent_events: Vec<SecurityEventRow> = sorted_events
+    let recent_events: Vec<SecurityEventRow> = found
+        .newest
         .into_iter()
         .map(|e| {
             let ip = extract_ip(e.metadata.as_ref());
@@ -141,7 +184,9 @@ pub async fn admin_abuse_dashboard(
 
     render(&AbuseDashboardTemplate {
         realm_name,
-        counters,
+        addresses_capped: found.counters.iter().any(|c| c.capped),
+        count_limit: MAX_COUNTED,
+        counters: found.counters,
         top_ips,
         recent_events,
         window_hours: WINDOW_HOURS,
@@ -149,7 +194,11 @@ pub async fn admin_abuse_dashboard(
         active: "abuse",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash: None,
+        flash: found.unread.then(|| {
+            Flash::error(
+                "The audit log could not be read. The numbers on this page are not complete.",
+            )
+        }),
         csrf: session.csrf.clone(),
         narrow: false,
         product_name: state.product_name_for(target.id()),
@@ -207,4 +256,43 @@ fn jdn_to_ymd(jdn: i64) -> (i64, i64, i64) {
     let month = (h / 153 + 2) % 12 + 1;
     let year = e / 1461 - 4716 + (14 - month) / 12;
     (year, month, day)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::audit::{AuditMetadata, CreateAuditEvent, EmbeddedAuditEngine};
+    use crate::storage::{EmbeddedStorageEngine, StorageConfig};
+
+    #[tokio::test]
+    async fn the_count_ends_at_its_limit_and_says_so() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let storage = EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()));
+        let clock = Arc::new(crate::core::SystemClock);
+        let audit = EmbeddedAuditEngine::new(Arc::new(storage.expect("storage")), clock);
+        let audit: Arc<dyn AuditEngine> = Arc::new(audit);
+        let realm = RealmId::generate();
+        for (action, times) in [(AuditAction::LoginFailed, 4), (AuditAction::LoginLocked, 3)] {
+            for n in 0..times {
+                let event = CreateAuditEvent {
+                    realm_id: realm.clone(),
+                    actor: n.to_string(),
+                    action: action.clone(),
+                    resource_type: "user".to_string(),
+                    resource_id: "u".to_string(),
+                    metadata: Some(AuditMetadata::of(&serde_json::json!({ "ip": "192.0.2.1" }))),
+                };
+                crate::protocol::audit_log::record(audit.as_ref(), &event);
+            }
+        }
+        let found = SecurityEvents::since(&audit, &realm, Timestamp::from_micros(0), 3).await;
+        assert!(!found.unread);
+        let counted: Vec<_> = found.counters.iter().map(|c| (c.count, c.capped)).collect();
+        assert_eq!(
+            counted,
+            [(3, true), (3, false), (0, false), (0, false), (0, false)]
+        );
+        assert_eq!(found.by_address["192.0.2.1"], 6);
+        assert_eq!(found.newest.len(), 7);
+    }
 }

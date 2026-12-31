@@ -103,7 +103,7 @@ email:
     accent_color: "#E85D04"
     support_email: "support@example.com"
     custom_footer_text: "© 2026 Acme Corp. All rights reserved."
-  templates_dir: "./templates/email"
+  templates_dir: "/etc/hearth/mail"
 
 oidc:
   issuer: "https://auth.example.com"
@@ -175,6 +175,7 @@ security:
       lockout_seconds: 300
     admin_per_minute: 100                   # 0 disables — load rigs only
     token_per_minute: 200                   # per (realm, client); 0 disables
+    registration_per_hour: 10               # per source address; 0 disables
 
   request_shaper:
     ip_rps: 100
@@ -247,6 +248,9 @@ auth:
   # Global WebAuthn defaults; every realm inherits these unless it overrides
   # them under `realms.<name>.auth.webauthn_*`.
   webauthn_required: false                  # true = every user must hold a passkey
+  passkey_prompt: "interval"                # every_login | interval | off: offer a passkey after
+                                            # a sign-in without one
+  passkey_prompt_interval_days: 30          # with interval: days without the offer after "Not now"
   webauthn_resident_key: "preferred"        # required | preferred | discouraged
   webauthn_user_verification: "required"    # "required" is what makes a passkey a
                                             # genuine second factor (audit B10)
@@ -303,6 +307,8 @@ realms:
       allowed_auth_methods: [password, magic_link, passkey, federation]
       # Per-realm WebAuthn policy; overrides the global `auth.webauthn_*`.
       webauthn_required: false              # B2C realm: passkeys offered, not forced
+      passkey_prompt: "every_login"
+      passkey_prompt_interval_days: 7       # used only with passkey_prompt: interval
       webauthn_resident_key: "preferred"    # required | preferred | discouraged
       webauthn_user_verification: "required"
       registration:

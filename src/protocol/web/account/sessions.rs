@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use askama::Template;
@@ -7,7 +8,7 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::core::{SessionId, Timestamp};
-use crate::identity::IdentityError;
+use crate::identity::{IdentityError, Session};
 
 use super::super::auth::{clearing_cookies, verify_csrf_form_field, UiSession};
 use super::super::handlers::append_cookie;
@@ -18,6 +19,7 @@ use super::super::WebState;
 struct AccountSessionRow {
     id: String,
     device_label: String,
+    is_app: bool,
     ip_address: String,
     created_at: String,
     created_at_iso: String,
@@ -57,7 +59,7 @@ impl AccountSessionsTemplate {
             sessions,
             chrome: true,
             active: "account",
-            user_email: Some(session.user_email.clone()),
+            user_email: session.own_email(),
             is_admin,
             flash: None,
             csrf: session.csrf.clone(),
@@ -133,7 +135,8 @@ pub async fn revoke_session(
 
     if is_current {
         let secure = state.is_secure_request(&headers);
-        let mut response = Redirect::to("/ui/login").into_response();
+        let login_page = super::super::auth::login_page_of(&state, &session.realm_id).await;
+        let mut response = Redirect::to(&login_page).into_response();
         for cookie in clearing_cookies(secure) {
             append_cookie(&mut response, &cookie);
         }
@@ -185,7 +188,15 @@ fn audit_self_session_revoke(state: &Arc<WebState>, session: &UiSession, target:
 }
 
 async fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<AccountSessionRow> {
-    let mut out = Vec::new();
+    let app_names = state
+        .identity
+        .names_of_opened_apps(&session.realm_id, &session.user_id)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "names_of_opened_apps failed");
+            HashMap::new()
+        });
+    let mut found = Vec::new();
     let batch = crate::core::MAX_PAGE_LIMIT;
     let mut offset = 0u64;
     loop {
@@ -205,33 +216,51 @@ async fn load_session_rows(state: &Arc<WebState>, session: &UiSession) -> Vec<Ac
             }
         };
         let n = page.items.len() as u64;
-        for s in page.items {
-            if s.is_revoked() {
-                continue;
-            }
-            out.push(AccountSessionRow {
-                id: s.id().as_uuid().to_string(),
-                device_label: s
-                    .device_label()
-                    .map_or_else(|| "Unknown device".to_string(), str::to_string),
-                ip_address: s
-                    .ip_address()
-                    .map_or_else(|| "—".to_string(), str::to_string),
-                created_at: format_ts(s.created_at()),
-                created_at_iso: super::format_ts_iso(s.created_at()),
-                last_active: format_ts(s.last_refreshed_at()),
-                last_active_iso: super::format_ts_iso(s.last_refreshed_at()),
-                expires_at: format_ts(s.expires_at()),
-                expires_at_iso: super::format_ts_iso(s.expires_at()),
-                is_current: s.id() == &session.session_id,
-            });
-        }
+        found.extend(page.items.into_iter().filter(|s| !s.is_revoked()));
         if n == 0 || offset + n >= page.total {
             break;
         }
         offset += n;
     }
-    out
+    apps_below_their_browser(&mut found);
+    found
+        .iter()
+        .map(|s| AccountSessionRow {
+            id: s.id().as_uuid().to_string(),
+            device_label: if s.is_app() {
+                app_names
+                    .get(s.id())
+                    .map_or("An application", String::as_str)
+            } else {
+                s.device_label().unwrap_or("Unknown device")
+            }
+            .to_string(),
+            is_app: s.is_app(),
+            ip_address: s
+                .ip_address()
+                .map_or_else(|| "—".to_string(), str::to_string),
+            created_at: format_ts(s.created_at()),
+            created_at_iso: super::format_ts_iso(s.created_at()),
+            last_active: format_ts(s.last_refreshed_at()),
+            last_active_iso: super::format_ts_iso(s.last_refreshed_at()),
+            expires_at: format_ts(s.expires_at()),
+            expires_at_iso: super::format_ts_iso(s.expires_at()),
+            is_current: s.id() == &session.session_id,
+        })
+        .collect()
+}
+
+fn apps_below_their_browser(sessions: &mut [Session]) {
+    let places: HashMap<SessionId, usize> = sessions
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.is_app())
+        .map(|(place, s)| (s.id().clone(), place))
+        .collect();
+    sessions.sort_by_key(|s| {
+        let place = places.get(if s.is_app() { s.browser() } else { s.id() });
+        (place.copied().unwrap_or(usize::MAX), s.is_app())
+    });
 }
 
 fn format_ts(ts: Timestamp) -> String {

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::federation::apple::AppleConnector;
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
+use crate::identity::federation::fresh::FreshSignIn;
 use crate::identity::federation::github::GithubConnector;
 use crate::identity::federation::http::FederationHttpTransport;
 use crate::identity::federation::oidc::{verify_iss_param, GenericOidcConnector};
@@ -57,6 +58,7 @@ impl FederationService {
         realm_id: &RealmId,
         idp_name: &str,
         return_to: &str,
+        fresh: Option<FreshSignIn>,
         now: Timestamp,
     ) -> Result<(AuthorizeUrl, String), IdentityError> {
         let cfg = self
@@ -73,6 +75,7 @@ impl FederationService {
             return_to: return_to.to_string(),
             expires_at: Timestamp::from_micros(now.as_micros() + FED_STATE_TTL_MICROS),
             apple_user_json: None,
+            fresh,
         };
         let state_token = bag.state_token.clone();
         self.engine.put_federation_state(&bag)?;
@@ -117,6 +120,13 @@ impl FederationService {
             provider: "transport".to_string(),
             reason: "connector task panicked".to_string(),
         })??;
+
+        if bag
+            .fresh
+            .is_some_and(|fresh| !fresh.met_by(identity.authenticated_at, cfg.leeway_seconds, now))
+        {
+            return Err(IdentityError::FederationSignInNotFresh);
+        }
 
         let outcome = self.resolve_identity(realm_id, identity, link_mode, &bag.return_to, now)?;
         Ok((bag, outcome))

@@ -9,6 +9,7 @@ pub(crate) mod keys;
 pub mod off_thread;
 mod owed;
 mod pending;
+mod recent;
 pub(crate) mod record;
 mod types;
 
@@ -21,6 +22,7 @@ pub use error::AuditError;
 pub use import::AuditImportOutcome;
 pub use owed::{run_owed_audit_payer, OwedPayment, Recorded};
 pub use pending::AuditPendingWrite;
+pub use recent::recent;
 pub(crate) use types::retention_cutoff;
 pub use types::{
     AuditAction, AuditEvent, AuditFailurePolicy, AuditQuery, AuditRetentionConfig, CreateAuditEvent,

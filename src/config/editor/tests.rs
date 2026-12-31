@@ -102,6 +102,8 @@ fn every_key_of_the_full_example_that_sounds_secret_is_hidden_or_known_to_be_pub
         "idp_certificate_pem",
         "key",
         "include_in_access_token",
+        "passkey_prompt",
+        "passkey_prompt_interval_days",
         "passkey_requires_mfa",
         "password",
         "password_memory_cost",
