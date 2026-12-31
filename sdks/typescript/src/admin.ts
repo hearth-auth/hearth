@@ -1,7 +1,8 @@
 import createClient, { type Client } from "openapi-fetch";
-import { DEFAULT_HTTP_TIMEOUT_MS, HearthError } from "./client.js";
+import { DEFAULT_HTTP_TIMEOUT_MS, fetchOrExplain, HearthError } from "./client.js";
 import { ConfigurationError } from "./errors.js";
 import { isUuid } from "./hearth-client.js";
+import { readTextCapped } from "./read-capped.js";
 import { requireSecureUrl } from "./secure-url.js";
 import type { components, paths } from "./generated/admin/schema.js";
 import type {
@@ -15,10 +16,16 @@ import type {
 
 type Schemas = components["schemas"];
 
+/** 16 MiB: a page of a list can be large. */
+const MAX_ADMIN_ANSWER_BYTES = 16 << 20;
+
 /** An organization, as `GET /admin/organizations/{id}` returns it. */
 export type Organization = Schemas["AdminOrganization"];
-/** Body of `POST /admin/organizations`. */
-export type CreateOrganizationParams = Schemas["AdminCreateOrganizationRequest"];
+/** Body of `POST /admin/organizations`. `mfa_required` defaults to `false`. */
+export type CreateOrganizationParams = Omit<
+  Schemas["AdminCreateOrganizationRequest"],
+  "mfa_required"
+> & { mfa_required?: boolean };
 /** Body of `PATCH /admin/organizations/{id}`; absent fields are unchanged. */
 export type UpdateOrganizationParams = Schemas["AdminUpdateOrganizationRequest"];
 
@@ -358,7 +365,12 @@ export class AdminClient {
 
   /** POST /admin/organizations — create an organization. */
   async createOrganization(params: CreateOrganizationParams): Promise<Organization> {
-    return unwrap(this.api.POST("/admin/organizations", { body: params }));
+    return unwrap(
+      this.api.POST("/admin/organizations", {
+        // The generated type wants every field that has a default.
+        body: params as Schemas["AdminCreateOrganizationRequest"],
+      }),
+    );
   }
 
   /** GET /admin/organizations/:id — get an organization by ID. */
@@ -468,15 +480,13 @@ async function unwrap<T>(
 /**
  * openapi-fetch calls `fetch(request)`. Forward to the global `fetch` as
  * `(url, init)`, read at call time, so the SDK keeps one transport shape and a
- * stubbed global `fetch` sees every admin call.
+ * stubbed global `fetch` sees every admin call. The body is read here, because
+ * openapi-fetch reads one of any size.
  */
 async function forwardToGlobalFetch(request: Request, httpTimeout: number): Promise<Response> {
   const body = request.body === null ? undefined : await request.text();
-  return globalThis.fetch(request.url, {
-    method: request.method,
-    headers: request.headers,
-    body,
-    redirect: "error",
-    signal: AbortSignal.timeout(httpTimeout),
-  });
+  const init = { method: request.method, headers: request.headers, body };
+  const resp = await fetchOrExplain(request.url, init, httpTimeout);
+  const text = await readTextCapped(resp, MAX_ADMIN_ANSWER_BYTES);
+  return new Response(text || null, resp);
 }

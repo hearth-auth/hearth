@@ -56,7 +56,7 @@ A client assertion SHALL carry `iss` = `sub` = the client, an `aud` that is the 
 - **THEN** the assertion is refused
 
 ### Requirement: Issued fields name the client by its issued client_id
-Every field Hearth issues that names a client SHALL carry the same issued `client_id`: an ID token's `aud` and `azp` (OIDC Core §2), an access token's `client_id` claim (RFC 9068 §2.2), the introspection response's `client_id` (RFC 7662 §2.2), a back-channel logout token's `aud`, an exchanged token's `act.sub` (RFC 8693 §4.1), and the pre-token webhook payload's `client_id`. Hearth SHALL parse these back only in that form: in the first-party gate, the non-interactive `/authorize` client match, and revocation and introspection ownership. The one exception SHALL be the `sub` of a sessionless client token (`client_credentials`, JWT-bearer), which stays in Hearth's subject namespace (`client_<uuid>`, beside `user_<uuid>`), so a client subject is never read as a user.
+Every field Hearth issues that names a client SHALL carry the same issued `client_id`: an ID token's `aud` and `azp` (OIDC Core §2), an access token's `client_id` claim (RFC 9068 §2.2), the introspection response's `client_id` (RFC 7662 §2.2), a back-channel logout token's `aud`, and an exchanged token's `act.sub` (RFC 8693 §4.1). Hearth SHALL parse these back only in that form: in the first-party gate, the non-interactive `/authorize` client match, and revocation and introspection ownership. The one exception SHALL be the `sub` of a sessionless client token (`client_credentials`, JWT-bearer), which stays in Hearth's subject namespace (`client_<uuid>`; a user's `sub` is the bare UUID), so a client subject is never read as a user.
 
 #### Scenario: The ID token names the client
 - **WHEN** a client completes an authorization code flow
@@ -196,4 +196,54 @@ On the device authorization request (RFC 8628 §3.1) and the device access token
 #### Scenario: A private_key_jwt client polls for the device token
 - **WHEN** a `private_key_jwt` client polls the token endpoint with the `device_code` grant and a valid assertion
 - **THEN** the client is authenticated
+
+### Requirement: Dynamic registration follows RFC 7591 at both addresses
+`POST /register` and `POST /realms/{name}/register` SHALL give the same answer to the same body. A body without `token_endpoint_auth_method` and without `jwks` SHALL register a `client_secret_basic` client and return its secret once. Metadata that Hearth does not know SHALL be ignored (RFC 7591 §2).
+
+#### Scenario: A body with a name and a redirect URI
+- **WHEN** a client registers at either address with only `client_name` and `redirect_uris`
+- **THEN** the answer is `201` with `token_endpoint_auth_method: "client_secret_basic"` and a `client_secret`
+
+#### Scenario: A public client
+- **WHEN** a client registers with `token_endpoint_auth_method: "none"`
+- **THEN** the answer has no `client_secret`
+
+#### Scenario: Unknown metadata
+- **WHEN** a body also carries `client_uri` or `contacts`
+- **THEN** the registration succeeds
+
+### Requirement: Dynamic registration refuses metadata it cannot honour
+A registration that asks for a response type other than `code`, a grant type outside `grant_types_supported`, an empty `grant_types` or a member of the wrong JSON type SHALL be refused with `400 invalid_client_metadata`.
+
+#### Scenario: The implicit grant
+- **WHEN** a client registers with `grant_types: ["implicit"]` at either address
+- **THEN** the answer is `400` with `error: "invalid_client_metadata"`
+
+### Requirement: Machine grants need an administrator
+Dynamic registration SHALL refuse the grant types `client_credentials`, `urn:ietf:params:oauth:grant-type:jwt-bearer` and `urn:ietf:params:oauth:grant-type:token-exchange` with `400 invalid_client_metadata`, in the `open` and the `authenticated` mode. An administrator registers such a client through the admin API, the console or `hearth.yaml`.
+
+#### Scenario: A registration asks for client credentials
+- **WHEN** a client registers with `grant_types: ["client_credentials"]`, with or without an initial access token
+- **THEN** the answer is `400` with `error: "invalid_client_metadata"`
+
+### Requirement: Registration refuses a setting that an administrator makes
+Dynamic registration SHALL refuse a body with `require_pkce`, `trust_level`, `require_consent`, `access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required` or `cors_origins` with `400 invalid_client_metadata`, so that no client believes that it made the setting.
+
+#### Scenario: A client tries to switch PKCE off
+- **WHEN** a client registers with `require_pkce: false`
+- **THEN** the answer is `400` with `error: "invalid_client_metadata"`
+
+### Requirement: A metadata-document client is named by its address
+For a client from a Client ID Metadata Document, the client identifier in authorization, pushed and token requests, and in every token Hearth issues, SHALL be the address of the document. Consent lists and the admin API name the client by its stored identifier. The document SHALL NOT make Hearth fetch a client key set.
+
+#### Scenario: The ID token names the address
+- **WHEN** such a client redeems a code
+- **THEN** the ID token's `aud` and `azp` and the access token's `client_id` are the address of the document
+
+### Requirement: One signed assertion works once
+The server SHALL accept the `jti` of a signed assertion once in a realm, whether the assertion authenticates a client or is presented as a `jwt-bearer` grant.
+
+#### Scenario: An assertion is presented in the other role
+- **WHEN** an assertion that authenticated a client is presented as a `jwt-bearer` grant, or the reverse
+- **THEN** the server refuses it as already used
 
