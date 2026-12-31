@@ -1028,6 +1028,15 @@ fn a_suspension_is_announced_again_after_its_last_session_has_ended() {
 
 #[test]
 fn a_page_of_users_is_complete_when_two_nodes_served_the_pages() {
+    second_page_from_another_node(false);
+}
+
+#[test]
+fn a_page_of_users_is_complete_after_a_snapshot_brought_the_users() {
+    second_page_from_another_node(true);
+}
+
+fn second_page_from_another_node(by_snapshot: bool) {
     let dir = tempfile::tempdir().expect("tempdir");
     let shared = open_storage(&dir);
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
@@ -1040,8 +1049,10 @@ fn a_page_of_users_is_complete_when_two_nodes_served_the_pages() {
             ..Default::default()
         };
         node.create_user(&realm, &user).expect("create user");
-        let row = keys::encode_user_email(&user.email);
-        other.on_replicated_put(&realm, &row, b"");
+        if !by_snapshot {
+            let row = keys::encode_user_email(&user.email);
+            other.on_replicated_put(&realm, &row, b"");
+        }
     };
     let page = |engine: &EmbeddedIdentityEngine, position| -> Vec<UserId> {
         let page = engine.list_users_at_position(&realm, position, 5);
@@ -1054,6 +1065,10 @@ fn a_page_of_users_is_complete_when_two_nodes_served_the_pages() {
     (0..8).for_each(create);
     page(&other, 0);
     (8..40).for_each(create);
+    if by_snapshot {
+        let installed = other.on_replicated_reset(shared.as_ref());
+        installed.expect("the caches follow the snapshot");
+    }
 
     let everybody = node
         .list_users_at_position(&realm, 0, 100)
