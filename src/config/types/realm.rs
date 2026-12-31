@@ -247,6 +247,8 @@ pub struct AttributeDefinitionYaml {
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
+    pub ask_user: bool,
+    #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
     pub enum_values: Vec<String>,

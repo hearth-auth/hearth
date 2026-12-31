@@ -162,3 +162,28 @@ fn an_audit_retention_of_more_than_a_hundred_years_is_refused() {
         assert_eq!(check(days), vec![reason]);
     }
 }
+
+#[test]
+fn ask_user_needs_a_required_user_attribute() {
+    let refused = |attribute: &str| -> Vec<String> {
+        let yaml = format!("realms:\n  acme:\n    attribute_definitions:\n{attribute}");
+        let config = Config::from_yaml_str_unchecked(&yaml).expect("parse");
+        let issues = config.validate_all().into_iter();
+        issues
+            .map(|i| i.field)
+            .filter(|field| field.contains("ask_user"))
+            .collect()
+    };
+    assert_eq!(
+        refused("      users: [{ key: phone, required: true, ask_user: true }]\n"),
+        Vec::<String>::new()
+    );
+    assert_eq!(
+        refused("      users: [{ key: phone, ask_user: true }]\n"),
+        ["realms.acme.attribute_definitions.users.phone.ask_user"]
+    );
+    assert_eq!(
+        refused("      organizations: [{ key: crm, required: true, ask_user: true }]\n"),
+        ["realms.acme.attribute_definitions.organizations.crm.ask_user"]
+    );
+}

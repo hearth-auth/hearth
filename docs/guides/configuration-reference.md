@@ -1417,7 +1417,7 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 |-------|------|---------|-------------|
 | `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
 | `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. The effective `mfa_methods`, when set, must include `totp` or `webauthn`. |
-| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
+| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. Do not list `COMPLETE_PROFILE`: Hearth adds it to a new user who lacks a value with [`ask_user`](#ask-the-user-for-a-value). |
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
@@ -1996,7 +1996,8 @@ Each list entry declares one attribute:
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
 | `type` | string | `"string"` | Data type hint for validation and UI rendering: `"string"`, `"number"`, `"boolean"`, or `"enum"`. |
-| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. |
+| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. For a value that the user can supply, see `ask_user`. |
+| `ask_user` | bool | `false` | Users only, and only with `required: true`. When a new user lacks the value, Hearth creates the account and asks the user for the value at the first sign-in. See [Ask the user for a value](#ask-the-user-for-a-value). |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
 | `enum_values` | list of strings | `[]` | Allowed values when `type: enum`. Ignored for other types. |
 
@@ -2021,6 +2022,30 @@ realms:
           enum_values: [free, pro, enterprise]
           required: true
 ```
+
+#### Ask the user for a value
+
+A person who signs up, accepts an invitation or comes from an identity provider cannot supply a `required` attribute, so Hearth creates no account. Set `ask_user: true` on the attributes that such a person may fill in:
+
+```yaml
+realms:
+  shop:
+    attribute_definitions:
+      users:
+        - key: phone
+          label: "Phone number"
+          description: "We call it when a delivery is late."
+          required: true
+          ask_user: true
+```
+
+Hearth then creates the account with the required action `COMPLETE_PROFILE`. At the first sign-in, the page `/required-action/COMPLETE_PROFILE` asks for each missing value and then continues to the application. See [Required actions](required-actions.md).
+
+- Set `ask_user` only on values that a user may choose freely. Hearth does not check that a phone number belongs to the user. An application that trusts the attribute, for example as a token claim, trusts what the user typed.
+- A required attribute without `ask_user` still stops the sign-up. The page never shows it, and a user cannot set it.
+- The action is added when an account is created, whichever way: sign-up, invitation, provider, mail link, SCIM, CSV, import or the admin API. Existing users are not asked. To ask one, assign `COMPLETE_PROFILE` to the user.
+- Until the user has filled in the page, the user gets no tokens. An application without a browser sign-in gets `required_actions_pending`.
+- In a cluster, set `ask_user` after every node runs a version that knows it. An older version cannot read a user who has the action. Before you go back to an older version, clear `COMPLETE_PROFILE` from the users who still have it.
 
 ---
 

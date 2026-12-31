@@ -24,12 +24,43 @@ pub(super) fn validate_realm_auth_configs_all(
                 }
             }
         }
+        validate_asked_attributes(name, cfg, issues);
         let Some(auth) = &cfg.auth else { continue };
         validate_realm_auth_methods(name, auth, issues);
         if let Some(token) = &auth.token {
             validate_realm_token_ttls(name, token, issues);
         }
         validate_realm_registration(name, auth, issues);
+    }
+}
+
+fn validate_asked_attributes(name: &str, cfg: &RealmYamlConfig, issues: &mut Vec<ValidationIssue>) {
+    let Some(definitions) = &cfg.attribute_definitions else {
+        return;
+    };
+    for (kind, attributes, reason) in [
+        (
+            "users",
+            &definitions.users,
+            "Hearth asks a user only for a required value: set 'required: true' as well",
+        ),
+        (
+            "organizations",
+            &definitions.organizations,
+            "Hearth asks only users for a value: remove 'ask_user' here",
+        ),
+    ] {
+        for def in attributes {
+            if def.ask_user && (kind == "organizations" || !def.required) {
+                issues.push(ValidationIssue {
+                    field: format!(
+                        "realms.{name}.attribute_definitions.{kind}.{}.ask_user",
+                        def.key
+                    ),
+                    reason: reason.to_string(),
+                });
+            }
+        }
     }
 }
 

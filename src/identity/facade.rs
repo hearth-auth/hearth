@@ -190,6 +190,11 @@ identity_facade! {
             request: &UpdateUserRequest,
             audit_ctx: &AuditContext,
         ) -> Result<User, IdentityError>;
+        fn complete_profile(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            answers: &std::collections::BTreeMap<String, String>,
+        ) -> Result<User, IdentityError>;
         fn delete_user_attributed(
             realm_id: &RealmId,
             user_id: &UserId,

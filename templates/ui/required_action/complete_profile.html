@@ -1,0 +1,60 @@
+{% extends "ui/_layout.html" %}
+{% block title %}{{ product_name }} · Complete your profile{% endblock %}
+{% block body %}
+<div class="mx-auto max-w-lg">
+  <div class="rounded-lg bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle">
+    <div class="mb-6">
+      <p class="font-mono text-[11px] uppercase tracking-[0.14em] text-ht-content-muted">Required action</p>
+      <h1 class="font-display text-xl font-medium text-ht-content-primary">Complete your profile</h1>
+      <p class="mt-1 text-sm text-ht-content-muted">
+        Your account needs these details before you continue.
+      </p>
+    </div>
+
+    {% match error %}
+      {% when Some with (msg) %}
+        <div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm text-danger-fg" role="alert">
+          <p class="font-medium">{{ msg }}</p>
+        </div>
+      {% when None %}
+    {% endmatch %}
+
+    <form method="post" action="/required-action/COMPLETE_PROFILE" class="space-y-5" data-testid="complete-profile-form">
+      {% match csrf %}
+        {% when Some with (token) %}
+          <input type="hidden" name="_csrf" value="{{ token }}">
+        {% when None %}
+      {% endmatch %}
+      {% for (def, value) in fields %}
+      <div>
+        <label for="attr-{{ loop.index }}" class="block text-sm font-medium text-ht-content-secondary mb-1">{{ def.display_label() }}</label>
+        {% if let Some(desc) = def.description_str() %}
+          <p id="attr-{{ loop.index }}-hint" class="mt-0.5 text-xs text-ht-content-muted">{{ desc }}</p>
+        {% endif %}
+        {% if def.is_boolean() %}
+          <select id="attr-{{ loop.index }}" name="attr.{{ def.key }}" required class="mt-1 input"{% if def.description_str().is_some() %} aria-describedby="attr-{{ loop.index }}-hint"{% endif %}>
+            <option value=""></option>
+            <option value="true"{% if value == "true" %} selected{% endif %}>Yes</option>
+            <option value="false"{% if value == "false" %} selected{% endif %}>No</option>
+          </select>
+        {% else if def.is_enum() %}
+          <select id="attr-{{ loop.index }}" name="attr.{{ def.key }}" required class="mt-1 input"{% if def.description_str().is_some() %} aria-describedby="attr-{{ loop.index }}-hint"{% endif %}>
+            <option value=""></option>
+            {% for option in def.enum_values %}
+            <option value="{{ option }}"{% if value == option.as_str() %} selected{% endif %}>{{ option }}</option>
+            {% endfor %}
+          </select>
+        {% else %}
+          <input id="attr-{{ loop.index }}" name="attr.{{ def.key }}" value="{{ value }}" required class="mt-1 input"
+            {% if def.is_number() %}type="number" step="any"{% else %}type="text" maxlength="1024"{% endif %}{% if def.description_str().is_some() %} aria-describedby="attr-{{ loop.index }}-hint"{% endif %} />
+        {% endif %}
+      </div>
+      {% endfor %}
+      <button type="submit"
+        class="btn-ember w-full rounded-md px-4 py-2.5 text-sm font-medium">
+        Continue
+      </button>
+    </form>
+  </div>
+</div>
+{% endblock %}

@@ -186,7 +186,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, `COMPLETE_PROFILE`.
 
 ---
 
@@ -358,7 +358,7 @@ Adds or removes required actions on a specific user. The body uses a diff model 
 }
 ```
 
-Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, and `ENROLL_EMAIL_OTP`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
+Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, and `COMPLETE_PROFILE`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
 
 **Response (200 OK):** The updated user object (same shape as `GET /admin/users/{id}`).
 
@@ -524,7 +524,7 @@ When no `attribute_definitions` are configured for the realm, any well-formed ke
 When `attribute_definitions.users` or `attribute_definitions.organizations` is declared in the realm YAML, the identity engine enforces additional rules:
 
 - **Unknown keys rejected** — any key not listed in `attribute_definitions` returns `400 Invalid attribute`.
-- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`.
+- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`. A user attribute that also has `ask_user: true` may be missing: the user is created with the required action `COMPLETE_PROFILE` and fills in the value at the first sign-in.
 - **Enum values validated** — `type: enum` attributes reject values not in `enum_values`.
 - **Update semantics** — on update, omitting a required key leaves the existing value unchanged (required enforcement only applies at create time).
 

@@ -570,7 +570,8 @@ oidc:
 #     # Declare the allowed attribute keys for user and organization records
 #     # in this realm. When defined, the identity engine enforces:
 #     #   • Only keys listed here are accepted (unknown keys → 400)
-#     #   • Keys with required: true must be present on record creation
+#     #   • Keys with required: true must be present on record creation,
+#     #     or with ask_user: true the user is asked at the first sign-in
 #     #   • Enum keys reject values not in enum_values (→ 400)
 #     #
 #     # When attribute_definitions is omitted, free-form key-value pairs
@@ -594,6 +595,12 @@ oidc:
 #           type: string
 #           required: true           # must be present when creating a user
 #           description: "HR system employee identifier"
+#
+#         - key: phone               # the user fills it in at the first sign-in
+#           label: Phone number
+#           type: string
+#           required: true
+#           ask_user: true           # only with required: true, and only for users
 #
 #         - key: office_count        # rendered as <input type="number"> in the UI
 #           label: Office Count

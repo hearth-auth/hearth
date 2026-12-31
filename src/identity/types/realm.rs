@@ -1,6 +1,6 @@
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub use crate::core::CidrPolicy;
@@ -73,6 +73,8 @@ pub struct AttributeDefinition {
     pub type_: AttributeType,
     #[serde(default)]
     pub required: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_user: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -114,6 +116,17 @@ pub struct AttributeDefinitions {
     pub users: Vec<AttributeDefinition>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub organizations: Vec<AttributeDefinition>,
+}
+
+impl AttributeDefinitions {
+    pub fn to_ask<'a>(
+        &'a self,
+        held: &'a BTreeMap<String, String>,
+    ) -> impl Iterator<Item = &'a AttributeDefinition> + 'a {
+        self.users
+            .iter()
+            .filter(|def| def.required && def.ask_user && !held.contains_key(&def.key))
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -547,6 +560,7 @@ mod tests {
             label: None,
             type_,
             required: false,
+            ask_user: false,
             description: None,
             enum_values: Vec::new(),
         }

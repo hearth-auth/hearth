@@ -537,6 +537,7 @@ impl RealmYamlConfig {
                             AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
                         },
                         required: d.required,
+                        ask_user: d.ask_user,
                         description: d.description.clone(),
                         enum_values: d.enum_values.clone(),
                     })
@@ -554,6 +555,7 @@ impl RealmYamlConfig {
                             AttributeTypeYaml::Enum => crate::identity::AttributeType::Enum,
                         },
                         required: d.required,
+                        ask_user: d.ask_user,
                         description: d.description.clone(),
                         enum_values: d.enum_values.clone(),
                     })
