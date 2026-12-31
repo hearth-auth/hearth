@@ -11,8 +11,8 @@ use super::types::{
     RealmYamlConfig, RegistrationModeYaml, SecurityYaml, ServerConfig, StorageSection,
     TokenYamlConfig, ValidationIssue,
 };
-use crate::backup::hide_backup_tokens;
 use crate::cluster::ClusterConfig;
+use crate::core::hide_backup_tokens;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 use crate::identity::email::transport::{EmailConfig, EmailTransport};
 use crate::identity::mfa_can_be_met;

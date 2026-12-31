@@ -6,7 +6,7 @@ use serde_norway::Value;
 use super::env;
 use super::error::ConfigError;
 use super::types::{Config, ValidationIssue};
-use crate::backup::hide_backup_tokens;
+use crate::core::hide_backup_tokens;
 
 pub const HIDDEN_SECRET: &str = "<hidden-secret>";
 

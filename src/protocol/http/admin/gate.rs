@@ -9,7 +9,7 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::backup::BACKUP_TOKEN_PREFIX;
+use crate::core::BACKUP_TOKEN_PREFIX;
 use crate::core::{RealmId, UserId};
 use crate::identity::keys::{is_system_realm, system_realm_id};
 use crate::identity::IdentityFacade;

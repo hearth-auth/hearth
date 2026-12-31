@@ -7,9 +7,9 @@ use subtle::ConstantTimeEq as _;
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::core::{random_secret_hex, LockUnpoisoned as _, UserId, SECRET_BYTES};
-
-pub const BACKUP_TOKEN_PREFIX: &str = "hearth_backup_";
+use crate::core::{
+    random_secret_hex, LockUnpoisoned as _, UserId, BACKUP_TOKEN_PREFIX, SECRET_BYTES,
+};
 
 #[derive(Default)]
 pub struct BackupTokens(Mutex<BTreeMap<String, [u8; 32]>>);
@@ -66,21 +66,6 @@ pub fn new_backup_token() -> (Zeroizing<String>, String) {
     (token, hash)
 }
 
-#[must_use]
-pub fn hide_backup_tokens(text: &str) -> String {
-    let mut parts = text.split(BACKUP_TOKEN_PREFIX);
-    let mut out = parts.next().unwrap_or_default().to_string();
-    for part in parts {
-        let rest = part.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
-        out.push_str(BACKUP_TOKEN_PREFIX);
-        if rest.len() < part.len() {
-            out.push_str("***");
-        }
-        out.push_str(rest);
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -117,15 +102,6 @@ mod tests {
         tokens.replace(hashes(&[("weekly", &weekly_hash)]));
         assert_eq!(tokens.holder(&nightly), None);
         assert_eq!(tokens.holder(&weekly), Some(second));
-    }
-
-    #[test]
-    fn a_text_loses_every_token_and_nothing_else() {
-        let (token, hash) = new_backup_token();
-        let (token, prefix) = (token.as_str(), BACKUP_TOKEN_PREFIX);
-        let text = format!("{token}: \"{token}\", {prefix} {hash}");
-        let hidden = format!("{prefix}***: \"{prefix}***\", {prefix} {hash}");
-        assert_eq!(hide_backup_tokens(&text), hidden);
     }
 
     #[test]

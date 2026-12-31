@@ -35,8 +35,6 @@ pub use signature::{
 pub use stream::{
     decrypt_member, encrypt_member, DecryptReader, EncryptWriter, CHUNK_LEN as MEMBER_CHUNK_LEN,
 };
-pub use token::{
-    hide_backup_tokens, new_backup_token, BackupTokenHolder, BackupTokens, BACKUP_TOKEN_PREFIX,
-};
+pub use token::{new_backup_token, BackupTokenHolder, BackupTokens};
 pub use types::{BackupManifest, DekWrappingParams, RealmManifest, RecordCounts, MANIFEST_VERSION};
 pub use unexported::{UnexportedFamily, UNEXPORTED_FAMILIES};

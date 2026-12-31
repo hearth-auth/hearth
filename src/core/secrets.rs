@@ -6,6 +6,8 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 
 pub const SECRET_BYTES: usize = 16;
 
+pub const BACKUP_TOKEN_PREFIX: &str = "hearth_backup_";
+
 #[must_use]
 pub fn random_secret_bytes() -> [u8; SECRET_BYTES] {
     let mut buf = [0u8; SECRET_BYTES];
@@ -86,6 +88,21 @@ impl<'de> serde::Deserialize<'de> for FormSecret {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         String::deserialize(deserializer).map(Self)
     }
+}
+
+#[must_use]
+pub fn hide_backup_tokens(text: &str) -> String {
+    let mut parts = text.split(BACKUP_TOKEN_PREFIX);
+    let mut out = parts.next().unwrap_or_default().to_string();
+    for part in parts {
+        let rest = part.trim_start_matches(|c: char| c.is_ascii_alphanumeric());
+        out.push_str(BACKUP_TOKEN_PREFIX);
+        if rest.len() < part.len() {
+            out.push_str("***");
+        }
+        out.push_str(rest);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -224,5 +241,17 @@ mod tests {
         assert_eq!(s.len(), 11);
         zeroize::Zeroize::zeroize(&mut s);
         assert!(s.is_empty(), "zeroize must leave no content behind");
+    }
+
+    #[test]
+    fn a_text_loses_every_token_and_nothing_else() {
+        let (token, hash) = (
+            format!("{BACKUP_TOKEN_PREFIX}{}", random_secret_hex()),
+            "ab".repeat(32),
+        );
+        let (token, prefix) = (token.as_str(), BACKUP_TOKEN_PREFIX);
+        let text = format!("{token}: \"{token}\", {prefix} {hash}");
+        let hidden = format!("{prefix}***: \"{prefix}***\", {prefix} {hash}");
+        assert_eq!(hide_backup_tokens(&text), hidden);
     }
 }

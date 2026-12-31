@@ -5,8 +5,8 @@ use serde_norway::Value;
 use sha2::{Digest, Sha256};
 
 use super::{env, Config, ConfigError};
-use crate::backup::hide_backup_tokens;
 use crate::cluster::NodeSettings;
+use crate::core::hide_backup_tokens;
 use crate::identity::PepperKey;
 
 #[derive(Default)]

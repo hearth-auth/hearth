@@ -439,7 +439,7 @@ impl BackupSecurityYaml {
         if name.is_empty() || name.len() > 64 || !name.bytes().all(word) {
             return Err("the name takes 1 to 64 letters, digits, '.', '_' and '-'");
         }
-        if name.starts_with(crate::backup::BACKUP_TOKEN_PREFIX) {
+        if name.starts_with(crate::core::BACKUP_TOKEN_PREFIX) {
             return Err("the name must not be the token itself; choose a name for it");
         }
         hex::decode(sha256)
