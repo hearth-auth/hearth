@@ -199,7 +199,7 @@ Embedded storage engine tuning. These control WAL, memtable, and hot tier behavi
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `data_dir` | string | `"./data"` | Directory for WAL files, SSTs, and metadata. Created if it does not exist. In `--dev` mode the effective data directory follows a three-level precedence rule — see [`--dev` mode and `HEARTH_DEV_DATA_DIR`](#--dev-mode-and-hearth_dev_data_dir) below. |
-| `wal_max_size_bytes` | integer | `268435456` (256 MiB) | WAL file rotation threshold. A rotation first flushes the memtable to an SST, and writes wait for that flush. So that this flush is small, the memtable is also flushed, without stopping writes, when the WAL reaches 1/32 of this size before the threshold (8 MiB before it at the default). |
+| `wal_max_size_bytes` | integer | `268435456` (256 MiB) | WAL file rotation threshold. The memtable is flushed and the WAL is shortened, without stopping writes, when the WAL reaches 3/4 of this size (192 MiB at the default). Only if the WAL fills up before that work ends does a write wait for a flush. |
 | `memtable_flush_bytes` | integer | `67108864` (64 MiB) | Memtable size threshold before flushing to an SST file. |
 | `hot_tier_capacity` | integer | auto | When set, uses this exact number of hot tier entries. When omitted, auto-sizes from the available memory, or from the memory limit of the container when that is smaller (or from `hot_tier_max_memory` if set). |
 | `hot_tier_max_memory` | integer | none | Maximum bytes to allocate for the hot tier. Overrides system memory detection during auto-sizing. Ignored when `hot_tier_capacity` is explicitly set. |
