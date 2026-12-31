@@ -3,7 +3,9 @@ use serde::Deserialize;
 use crate::identity::migration::credentials::KeycloakCredential;
 use crate::identity::migration::keycloak::KeycloakUser;
 use crate::identity::totp::StoredMfaState;
-use crate::identity::{ImportedApplication, RealmConfig, RequiredAction};
+use crate::identity::{
+    ClientTrustLevel, ImportedApplication, OAuthClient, RealmConfig, RequiredAction,
+};
 
 pub(super) fn imported_realm_config() -> RealmConfig {
     RealmConfig {
@@ -22,9 +24,31 @@ pub(super) fn realm_mfa_note(realm: &str) -> String {
 pub(super) fn third_party_note(client_names: &[String]) -> Option<String> {
     (!client_names.is_empty()).then(|| {
         format!(
-            "imported as third party applications: {}; their tokens carry only the permissions of \
-             the scopes they request; change the trust level of your own applications to first party",
+            "imported as third party applications: {}; their tokens carry no roles and no \
+             permissions, whatever scopes they request; change the trust level of your own applications to first party",
             client_names.join(", ")
+        )
+    })
+}
+
+pub(super) fn service_note(clients: &[OAuthClient]) -> Option<String> {
+    let services: Vec<&str> = clients
+        .iter()
+        .filter(|client| {
+            client.trust_level() == ClientTrustLevel::ThirdParty
+                && client
+                    .grant_types()
+                    .iter()
+                    .any(|grant| grant == "client_credentials")
+        })
+        .map(OAuthClient::client_name)
+        .collect();
+    (!services.is_empty()).then(|| {
+        format!(
+            "these applications ask for tokens in their own name (client credentials): {}; Hearth \
+             answers invalid_scope to a request without a scope: add a scope to the token request \
+             of each one, for example scope=openid, or change its trust level to first party",
+            services.join(", ")
         )
     })
 }

@@ -8,7 +8,8 @@ use crate::identity::migration::auth0_credentials::parse_auth0_credential;
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, Entries};
 use crate::identity::migration::restrictions::{
-    client_settings_note, first_party_note, pkce_note, realm_mfa_note, third_party_note,
+    client_settings_note, first_party_note, pkce_note, realm_mfa_note, service_note,
+    third_party_note,
 };
 use crate::identity::migration::target::{
     finish_realm, renamed_role_notes, role_names, start_realm,
@@ -194,6 +195,7 @@ impl Auth0Importer {
         }
 
         let (mut first_party, mut third_party) = (Vec::new(), Vec::new());
+        let mut clients = Vec::new();
         for (idx, ac) in bundle.clients.iter().enumerate() {
             match self.import_single_client(&realm_id, ac) {
                 Ok(client) => {
@@ -212,6 +214,7 @@ impl Auth0Importer {
                         source_client_id: ac.client_id.clone(),
                         client_id: client.client_id().clone(),
                     });
+                    clients.push(client);
                 }
                 Err(e) => {
                     report.fail(format!(
@@ -224,6 +227,7 @@ impl Auth0Importer {
 
         report.warnings.extend(third_party_note(&third_party));
         report.warnings.extend(first_party_note(&first_party));
+        report.warnings.extend(service_note(&clients));
         report.warnings.extend(pkce_note(&report.applications));
 
         for (idx, ao) in bundle.organizations.iter().enumerate() {
