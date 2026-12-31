@@ -12,7 +12,7 @@ is a code map for readers who want to see what each route does.
 | `src/server.ts` | Express app. Four routes (`/`, `/login/:app`, `/callback`, `/revoke`) + boot. |
 | `src/views.ts` | Tiny HTML string templates — no framework. |
 | `package.json` | Dependencies: `express`, `cookie-parser`, `dotenv`, `uuid`. |
-| `tsconfig.json` | Node 18+ ESM + strict. |
+| `tsconfig.json` | Node 22+ ESM + strict. |
 
 ## How the routes map to the OAuth flow
 

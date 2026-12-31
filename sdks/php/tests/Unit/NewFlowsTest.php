@@ -345,6 +345,21 @@ final class NewFlowsTest extends TestCase
         );
     }
 
+    public function testRequestMagicLinkSendsThePageWhereTheSignInEnds(): void
+    {
+        $mock    = new CapturingMockClient([new Response(202, [], '{}')]);
+        $factory = new HttpFactory();
+        $client  = new HearthClient('https://auth.example.com/realms/test', httpClient: $mock, requestFactory: $factory, streamFactory: $factory);
+        $page    = 'https://auth.example.com/realms/test/authorize?client_id=shop';
+
+        $client->requestMagicLink('user@example.com', $page);
+
+        self::assertSame(
+            ['email' => 'user@example.com', 'return_to' => $page],
+            json_decode((string) $mock->requests[0]->getBody(), true),
+        );
+    }
+
     public function testRequestMagicLinkThrowsRateLimitExceptionOn429(): void
     {
         $client = $this->makeClient([

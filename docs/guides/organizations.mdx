@@ -300,6 +300,6 @@ Attributes are included in every organization response:
 
 ### Schema enforcement
 
-When `attribute_definitions.organizations` is declared in the realm YAML, only listed keys are accepted (unknown keys → 400), required keys must be present on create, and enum-typed attributes validate their value against `enum_values`.
+When `attribute_definitions.organizations` is declared in the realm YAML, only listed keys are accepted (unknown keys → 400), required keys must be present on create and in each new map, and enum-typed attributes validate their value against `enum_values`.
 
 See the [Admin API guide](admin-api.md#custom-attributes) for the full schema reference and configuration example.

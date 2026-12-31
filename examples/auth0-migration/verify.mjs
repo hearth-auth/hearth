@@ -7,7 +7,7 @@
 //
 // Exit 0 on success; non-zero on any failure.
 //
-// Zero external dependencies — uses only Node built-in fetch (Node 18+).
+// Zero external dependencies — uses only Node built-in fetch (Node 22+).
 //
 // Note on the login step: Hearth does not implement the ROPC
 // (`grant_type=password`) grant — it was removed in HEA-1862 and is offered at

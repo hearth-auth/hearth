@@ -187,7 +187,7 @@ A confidential client with no credentials or a wrong one, a `private_key_jwt` cl
 - **THEN** the response is `503` `kdf_overloaded` with `Retry-After`
 
 ### Requirement: Device-grant endpoints authenticate confidential clients like the code grant
-On the device authorization request (RFC 8628 §3.1) and the device access token request (RFC 8628 §3.4), a confidential client SHALL be authenticated with the same rule the `authorization_code` grant applies. HTTP Basic SHALL take precedence; a body `client_secret` is the `client_secret_post` fallback. A missing or wrong secret SHALL return `401 invalid_client`. Public clients carry no secret and SHALL be unaffected. A `private_key_jwt` client SHALL present `client_assertion_type` and `client_assertion` on both endpoints, in a form or a JSON body, verified as at the token endpoint.
+On the device authorization request (RFC 8628 §3.1) and the device access token request (RFC 8628 §3.4), a confidential client SHALL be authenticated with the same rule the `authorization_code` grant applies. HTTP Basic SHALL take precedence; a body `client_secret` is the `client_secret_post` fallback. A missing or wrong secret SHALL return `401 invalid_client`. A public client sends no secret. A `private_key_jwt` client SHALL present `client_assertion_type` and `client_assertion` on both endpoints, in a form or a JSON body, verified as at the token endpoint.
 
 #### Scenario: A confidential client requests a device code without its secret
 - **WHEN** a confidential client posts to `/realms/{realm}/device_authorization` without a secret
@@ -246,4 +246,15 @@ The server SHALL accept the `jti` of a signed assertion once in a realm, whether
 #### Scenario: An assertion is presented in the other role
 - **WHEN** an assertion that authenticated a client is presented as a `jwt-bearer` grant, or the reverse
 - **THEN** the server refuses it as already used
+
+### Requirement: A public client that presents a secret is refused
+Every endpoint that authenticates a client (`/token`, `/revoke`, `/introspect`, `/device_authorization`, `/as/par` and their realm twins) SHALL answer `401 {"error":"invalid_client"}` to a public client that names itself and presents a non-empty `client_secret`, in HTTP Basic or in the body. An empty secret counts as none.
+
+#### Scenario: A public client sends a secret with a refresh
+- **WHEN** a public client posts `grant_type=refresh_token` with its `client_id` and a `client_secret`
+- **THEN** the response is `401 invalid_client`
+
+#### Scenario: A public client sends an empty secret
+- **WHEN** a public client sends HTTP Basic with its `client_id` and an empty password
+- **THEN** the request is handled as one without a secret
 

@@ -321,7 +321,8 @@ of users in the realm. Pages are in user-id order. `count` is at most 200.
 
 Page in sequence (`startIndex=1`, then `1 + count`, and so on). Hearth remembers where each page
 ended, so the next page in sequence starts there: it reads only its own users, and a user deleted
-from an earlier page does not make the client skip a user. Another `startIndex` (a jump) also
+from an earlier page does not make the client skip a user. In a cluster this holds when one node
+answers all pages: a user can be skipped when another user is deleted while different nodes answer. Another `startIndex` (a jump) also
 works, but it reads the user keys up to that position.
 
 `/Groups` pages in the same way, and lists every group of the realm. A `startIndex` below 1 is read as 1, and a

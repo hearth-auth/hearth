@@ -26,8 +26,8 @@ None. Passkey enrolment from the account page and the REST API keeps its current
 
 ## Impact
 
-- **Code:** the post-sign-in pipeline in `src/protocol/web/` (a prompt step after required actions and before the authorization code or the `return_to` redirect); a new prompt template under `templates/ui/`; the passkey registration handlers (accept the enrolment ticket); realm configuration in `src/identity/types/realm.rs` and its admin API and console fields; a per-account "Not now" timestamp for the `interval` policy.
+- **Code:** the post-sign-in pipeline in `src/protocol/web/` (a prompt step after required actions and before the authorization code or the `return_to` redirect); a new prompt template under `templates/ui/`; the passkey registration handlers (accept the enrolment ticket); realm configuration in `src/identity/types/realm.rs` and `src/config/`, and the console's settings page; a per-account "Not now" timestamp for the `interval` policy.
 - **UI:** one new page that must follow `docs/dev/THEME.md`; `make ui-test-smoke` and `make ui-test-accessibility` cover it.
-- **API:** two new realm fields on the admin API (`passkey_prompt`, `passkey_prompt_interval_days`) and in `hearth.yaml` realm configuration.
+- **Configuration:** `passkey_prompt` and `passkey_prompt_interval_days` in `hearth.yaml`, for the server and for each realm.
 - **Metrics:** `hearth_passkey_prompt_total{outcome}`.
 - **Docs:** `CHANGELOG.md` (Added), the configuration reference, and the passkey guide.

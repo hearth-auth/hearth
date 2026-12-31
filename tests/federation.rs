@@ -115,6 +115,7 @@ async fn state_bag_is_single_use() {
         return_to: "/ui/account".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
+        fresh: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
     let taken = h
@@ -146,6 +147,7 @@ async fn state_bag_expiry_is_enforced() {
         return_to: "/".to_string(),
         expires_at: Timestamp::from_micros(0),
         apple_user_json: None,
+        fresh: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
     let err = h
@@ -413,6 +415,7 @@ async fn confirm_link_ticket_is_single_use() {
             idp_id: idp.clone(),
             issuer: ISSUER.to_string(),
             session_until: None,
+            authenticated_at: None,
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -550,6 +553,7 @@ fn unverified_or_missing_email_identity_is_not_linkable_by_email() {
         idp_id: IdpId::generate(),
         issuer: ISSUER.to_string(),
         session_until: None,
+        authenticated_at: None,
         external_sub: "sub-1".to_string(),
         email: "alice@example.com".to_string(),
         email_verified: true,
@@ -720,6 +724,7 @@ async fn an_answer_of_the_former_issuer_does_not_sign_in_the_same_number_at_the_
             last_name: String::new(),
             picture_url: None,
             session_until: None,
+            authenticated_at: None,
         };
         let mode = hearth::identity::federation::LinkMode::Confirm;
         let now = hearth::core::Timestamp::from_micros(1);

@@ -133,14 +133,9 @@ fn apply_config_diff(
         }
     };
 
-    let baseline = prev_snapshot.clone().unwrap_or_else(|| {
-        let mut nothing_yet = Config::default();
-        nothing_yet
-            .storage
-            .data_dir
-            .clone_from(&config.storage.data_dir);
-        hearth::config::ConfigSnapshot::from_config(&nothing_yet, node.clock.now())
-    });
+    let baseline = prev_snapshot
+        .clone()
+        .unwrap_or_else(|| hearth::config::ConfigSnapshot::before_first_start(config));
     let config_diffs = hearth::config::compute_diff(&baseline, config);
     if !config_diffs.is_empty() {
         info!(
@@ -232,8 +227,8 @@ fn warn_about_system_sourced_policies(engines: &Engines<'_>) {
             allowed_capabilities = ?legacy.allowed_capabilities,
             "cross-realm trust policy names the system realm as its source in a \
              tenant realm. It gates what the platform operator may do inside that \
-             realm and predates the guard that would now refuse to write it. \
-             Review it, and if it was not intended delete it with DELETE \
+             realm. Review it. If it was not intended, an administrator of that realm deletes it, \
+             or an operator with a token from `hearth admin token`: DELETE \
              /admin/realms/<realm_id>/cross-realm-policies/<policy_id>."
         );
     }

@@ -53,9 +53,6 @@ impl ClockGuard {
     }
 
     pub fn may_delete_by_age(&self) -> bool {
-        if !self.storage.accepts_writes() {
-            return true;
-        }
         let mut seen = self.seen.lock_unpoisoned();
         let (now, tick) = (self.clock.now(), Instant::now());
         let known = match seen.last {
@@ -134,6 +131,9 @@ impl ClockGuard {
     }
 
     fn store(&self, time: Timestamp, paused: Duration) -> bool {
+        if !self.storage.accepts_writes() {
+            return false;
+        }
         let _ending = crate::storage::ending_access();
         let paused = i64::try_from(paused.as_micros()).unwrap_or(i64::MAX);
         let row = [time.as_micros().to_le_bytes(), paused.to_le_bytes()].concat();

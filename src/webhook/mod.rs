@@ -15,8 +15,9 @@ pub(crate) use keys::{delivery_time_micros, dlv_scan_prefix};
 pub use notifying_audit::NotifyingAuditEngine;
 pub use outbound_policy::OutboundPolicy;
 pub use types::{
-    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDelivery, UpdateWebhookRequest,
-    WebhookDelivery, WebhookQuery, WebhookSubscription, MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
+    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, PendingDeliveries, PendingDelivery,
+    UpdateWebhookRequest, WebhookDelivery, WebhookQuery, WebhookSubscription,
+    MAX_DELIVERY_ATTEMPTS, MIN_SECRET_LEN,
 };
 
 use crate::core::ImportOutcome;
@@ -56,13 +57,20 @@ pub trait WebhookEngine: Send + Sync {
 
     fn drop_pending(&self, pending: &PendingDelivery) -> Result<(), WebhookError>;
 
-    fn list_pending(&self) -> Result<Vec<PendingDelivery>, WebhookError>;
+    fn list_pending(&self) -> Result<PendingDeliveries, WebhookError>;
+
+    fn claim_pending(
+        &self,
+        seen: &PendingDelivery,
+        claimed: &PendingDelivery,
+    ) -> Result<bool, WebhookError>;
 
     fn record_attempt(
         &self,
         delivery: &WebhookDelivery,
-        pending: &PendingDelivery,
-    ) -> Result<(), WebhookError>;
+        stored: Option<&PendingDelivery>,
+        next: &PendingDelivery,
+    ) -> Result<bool, WebhookError>;
 
     fn list_deliveries(&self, query: &DeliveryQuery) -> Result<Vec<WebhookDelivery>, WebhookError>;
 }

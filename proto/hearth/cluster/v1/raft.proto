@@ -56,6 +56,21 @@ service RaftService {
   // leader trusts the caller the forwarding peer names, as it trusts a
   // forwarded write.
   rpc ForwardMembershipChange(ForwardMembershipChangeRequest) returns (ForwardMembershipChangeResponse);
+
+  // A voter that no longer hears a leader asks the others whether they do,
+  // before it starts an election. It starts one only when a majority of the
+  // voters, itself included, has no leader: a node that was cut off or paused
+  // cannot make a healthy cluster elect again when it returns.
+  // Node-to-node only: it has no google.api.http binding and no REST route.
+  // It passes the same peer identity checks as Vote.
+  rpc GetLeaderContact(GetLeaderContactRequest) returns (GetLeaderContactResponse);
+
+  // A leader that steps down asks a voter that holds its whole log to start
+  // an election now, so that the cluster does not wait for a silent leader to
+  // time out. Only the leader the voter knows may ask; a voter that knows no
+  // leader takes the request from any member.
+  // Node-to-node only: it has no google.api.http binding and no REST route.
+  rpc TakeLeadership(TakeLeadershipRequest) returns (TakeLeadershipResponse);
 }
 
 // AppendEntries RPC request.
@@ -79,6 +94,23 @@ message AppendEntriesRequest {
   // The leader's clock when it sent this request. The follower sends the
   // newest one from the present leader back with every call it forwards.
   FollowerStamp leader_stamp = 4;
+  // A piece of the next log entry, when that entry is too large for one
+  // request within the heartbeat interval. The payload then holds no entry.
+  EntryPiece entry_piece = 5;
+}
+
+// Bytes of one CBOR-encoded log entry. The follower keeps them until it holds
+// the whole entry, and appends the entry with the request that completes it.
+message EntryPiece {
+  // The ID of the log entry: its term, the leader of that term and its index.
+  uint64 term = 1;
+  uint64 node_id = 2;
+  uint64 index = 3;
+  // Size of the whole encoded entry.
+  uint64 entry_bytes = 4;
+  // Where in the encoded entry the data starts.
+  uint64 offset = 5;
+  bytes data = 6;
 }
 
 // AppendEntries RPC response.
@@ -88,6 +120,10 @@ message AppendEntriesResponse {
   // The follower's clock when it answered, for the leader to echo in its
   // next AppendEntries.
   FollowerStamp follower_stamp = 2;
+  // How many bytes of the entry in entry_piece the follower holds, from its
+  // start. The leader sends the next piece from there. Unset when the request
+  // had no piece, and by a build that does not take pieces.
+  optional uint64 entry_bytes_held = 3;
 }
 
 // A reading of a node's monotonic clock: a follower's in an AppendEntries
@@ -180,6 +216,26 @@ message ForwardMembershipChangeRequest {
 message ForwardMembershipChangeResponse {
   bytes payload = 1;
 }
+
+// GetLeaderContact RPC request. Empty: the asking node is named by the peer
+// identity metadata.
+message GetLeaderContactRequest {}
+
+// GetLeaderContact RPC response.
+message GetLeaderContactResponse {
+  // Whether the node leads with the acknowledgement of a quorum, or has heard
+  // from such a leader within the leader lease. False on a leader that is
+  // stepping down, and once the node has voted for a new leader.
+  bool has_leader = 1;
+}
+
+// TakeLeadership RPC request. Empty: the leader is named by the peer identity
+// metadata.
+message TakeLeadershipRequest {}
+
+// TakeLeadership RPC response. Empty: the node has started its election. The
+// leader sees the outcome in its own Raft state.
+message TakeLeadershipResponse {}
 
 // GetNodeInfo RPC request. Empty: the node it asks is named by the target
 // node ID in the peer identity metadata.

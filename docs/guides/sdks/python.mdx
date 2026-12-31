@@ -37,6 +37,9 @@ curl -X POST http://127.0.0.1:8420/admin/bootstrap
 # → { "realm_id": "…", "access_token": "…" }
 ```
 
+Without the repository and a Rust toolchain, start the published program as in
+[Getting Started](../getting-started.mdx#1-run-hearth).
+
 ## Auth code flow with PKCE
 
 Use `begin_login` / `complete_login` to handle the OAuth callback in two calls. The core SDK calls are identical across frameworks — the tabs show how to declare the routes in each.
@@ -526,6 +529,9 @@ while True:
 client.request_magic_link("user@example.com")
 # Returns None whether or not the email is registered (enumeration resistance)
 # Raises HearthError on HTTP 429
+
+# The sign-in ends in your application instead of on the account page:
+client.request_magic_link("user@example.com", return_to=authorization_url)
 ```
 
 ## Admin client
@@ -541,6 +547,8 @@ with AdminClient("https://hearth.example.com", admin_token, realm_id) as admin:
     roles = admin.list_member_roles(org.id, user_id)  # list[str]
     admin.remove_member_role(org.id, user_id, "billing-admin")
 ```
+
+For `admin_token`, see [Get an admin token for a realm](../api-reference.md#get-an-admin-token-for-a-realm).
 
 Give a user a role, for the whole realm or (with `org_id`) in one organization:
 

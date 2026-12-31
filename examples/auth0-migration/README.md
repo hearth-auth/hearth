@@ -31,7 +31,7 @@ cd examples/auth0-migration
 ./run.sh
 ```
 
-Prerequisites: `cargo`, `node` ≥ 18, `curl`, `jq`, and `openssl` (used to generate a
+Prerequisites: `cargo`, `node` ≥ 22, `curl`, `jq`, and `openssl` (used to generate a
 throwaway `HEARTH_MASTER_KEY` when none is exported — `hearth migrate` refuses to open a data
 directory without one).
 

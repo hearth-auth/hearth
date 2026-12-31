@@ -8,13 +8,15 @@ from ...client import AuthenticatedClient, Client
 from ...types import Response, UNSET
 from ... import errors
 
-from ...models.admin_bulk_users_body import AdminBulkUsersBody
+from ...models.admin_bulk_users_answer import AdminBulkUsersAnswer
+from ...models.admin_bulk_users_request import AdminBulkUsersRequest
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
 def _get_kwargs(
     *,
-    body: AdminBulkUsersBody,
+    body: AdminBulkUsersRequest,
 ) -> dict[str, Any]:
     headers: dict[str, Any] = {}
 
@@ -33,9 +35,31 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> AdminBulkUsersAnswer | RpcStatus | None:
     if response.status_code == 200:
-        return None
+        response_200 = AdminBulkUsersAnswer.from_dict(response.json())
+
+        return response_200
+
+    if response.status_code == 400:
+        response_400 = RpcStatus.from_dict(response.json())
+
+        return response_400
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
+    if response.status_code == 403:
+        response_403 = RpcStatus.from_dict(response.json())
+
+        return response_403
+
+    if response.status_code == 409:
+        response_409 = RpcStatus.from_dict(response.json())
+
+        return response_409
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -45,7 +69,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[AdminBulkUsersAnswer | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -56,20 +80,23 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
-    body: AdminBulkUsersBody,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminBulkUsersRequest,
+) -> Response[AdminBulkUsersAnswer | RpcStatus]:
     """Bulk create or disable users
 
+     An entry that fails gets an error in `results`, and the other entries continue. `create` reads
+    `users`, `disable` reads `user_ids`.
+
     Args:
-        body (AdminBulkUsersBody):
+        body (AdminBulkUsersRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[AdminBulkUsersAnswer | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -83,22 +110,52 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     *,
-    client: AuthenticatedClient | Client,
-    body: AdminBulkUsersBody,
-) -> Response[Any]:
+    client: AuthenticatedClient,
+    body: AdminBulkUsersRequest,
+) -> AdminBulkUsersAnswer | RpcStatus | None:
     """Bulk create or disable users
 
+     An entry that fails gets an error in `results`, and the other entries continue. `create` reads
+    `users`, `disable` reads `user_ids`.
+
     Args:
-        body (AdminBulkUsersBody):
+        body (AdminBulkUsersRequest):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        AdminBulkUsersAnswer | RpcStatus
+    """
+
+    return sync_detailed(
+        client=client,
+        body=body,
+    ).parsed
+
+
+async def asyncio_detailed(
+    *,
+    client: AuthenticatedClient,
+    body: AdminBulkUsersRequest,
+) -> Response[AdminBulkUsersAnswer | RpcStatus]:
+    """Bulk create or disable users
+
+     An entry that fails gets an error in `results`, and the other entries continue. `create` reads
+    `users`, `disable` reads `user_ids`.
+
+    Args:
+        body (AdminBulkUsersRequest):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[AdminBulkUsersAnswer | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -108,3 +165,32 @@ async def asyncio_detailed(
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    *,
+    client: AuthenticatedClient,
+    body: AdminBulkUsersRequest,
+) -> AdminBulkUsersAnswer | RpcStatus | None:
+    """Bulk create or disable users
+
+     An entry that fails gets an error in `results`, and the other entries continue. `create` reads
+    `users`, `disable` reads `user_ids`.
+
+    Args:
+        body (AdminBulkUsersRequest):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        AdminBulkUsersAnswer | RpcStatus
+    """
+
+    return (
+        await asyncio_detailed(
+            client=client,
+            body=body,
+        )
+    ).parsed

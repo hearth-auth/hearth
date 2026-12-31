@@ -610,6 +610,7 @@ async fn a_person_who_is_new_from_a_company_account_is_asked() {
         idp_id: company_account(&rig, &key),
         return_to: Some("/ui/account".to_string()),
         created_at: now,
+        fresh: None,
     });
     started.expect("sign-in started");
     let mut browser = Browser::new(rig.app.clone());

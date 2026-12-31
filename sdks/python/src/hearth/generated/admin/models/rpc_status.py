@@ -11,9 +11,6 @@ from ..types import UNSET, Unset
 from ..types import UNSET, Unset
 from typing import cast
 
-if TYPE_CHECKING:
-    from ..models.protobuf_any import ProtobufAny
-
 
 T = TypeVar("T", bound="RpcStatus")
 
@@ -22,64 +19,79 @@ T = TypeVar("T", bound="RpcStatus")
 class RpcStatus:
     """
     Attributes:
-        code (int | Unset):
+        error (str): An OAuth error code, or a sentence, by route
+        error_description (str | Unset):
+        error_code (str | Unset): A stable code for a program (docs/guides/error-codes.md)
         message (str | Unset):
-        details (list[ProtobufAny] | Unset):
+        limiter (str | Unset): With 429, the limit that was reached
+        actions (list[str] | Unset): With `required_action`, what the user must do first
     """
 
-    code: int | Unset = UNSET
+    error: str
+    error_description: str | Unset = UNSET
+    error_code: str | Unset = UNSET
     message: str | Unset = UNSET
-    details: list[ProtobufAny] | Unset = UNSET
+    limiter: str | Unset = UNSET
+    actions: list[str] | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
-        from ..models.protobuf_any import ProtobufAny  # noqa: PLC0415
+        error = self.error
 
-        code = self.code
+        error_description = self.error_description
+
+        error_code = self.error_code
 
         message = self.message
 
-        details: list[dict[str, Any]] | Unset = UNSET
-        if not isinstance(self.details, Unset):
-            details = []
-            for details_item_data in self.details:
-                details_item = details_item_data.to_dict()
-                details.append(details_item)
+        limiter = self.limiter
+
+        actions: list[str] | Unset = UNSET
+        if not isinstance(self.actions, Unset):
+            actions = self.actions
 
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
-        field_dict.update({})
-        if code is not UNSET:
-            field_dict["code"] = code
+        field_dict.update(
+            {
+                "error": error,
+            }
+        )
+        if error_description is not UNSET:
+            field_dict["error_description"] = error_description
+        if error_code is not UNSET:
+            field_dict["error_code"] = error_code
         if message is not UNSET:
             field_dict["message"] = message
-        if details is not UNSET:
-            field_dict["details"] = details
+        if limiter is not UNSET:
+            field_dict["limiter"] = limiter
+        if actions is not UNSET:
+            field_dict["actions"] = actions
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
-        from ..models.protobuf_any import ProtobufAny  # noqa: PLC0415
-
         d = dict(src_dict)
-        code = d.pop("code", UNSET)
+        error = d.pop("error")
+
+        error_description = d.pop("error_description", UNSET)
+
+        error_code = d.pop("error_code", UNSET)
 
         message = d.pop("message", UNSET)
 
-        _details = d.pop("details", UNSET)
-        details: list[ProtobufAny] | Unset = UNSET
-        if _details is not UNSET:
-            details = []
-            for details_item_data in _details:
-                details_item = ProtobufAny.from_dict(details_item_data)
+        limiter = d.pop("limiter", UNSET)
 
-                details.append(details_item)
+        actions = cast(list[str], d.pop("actions", UNSET))
 
         rpc_status = cls(
-            code=code,
+            error=error,
+            error_description=error_description,
+            error_code=error_code,
             message=message,
-            details=details,
+            limiter=limiter,
+            actions=actions,
         )
 
         rpc_status.additional_properties = d

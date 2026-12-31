@@ -28,6 +28,7 @@ fn factors(offered: &str, enrolled: &str) -> SecondFactors {
         email_otp_enrolled: has("email_otp"),
         offered: OfferedMethods::from_list((offered != "any").then_some(list.as_slice())),
         passkey_required: false,
+        passkey_is_the_way_in: false,
     }
 }
 
@@ -141,6 +142,36 @@ fn a_realm_that_requires_passkeys_asks_for_one_with_a_pin() {
     }
 }
 
+#[test]
+fn mail_opens_a_passkey_realm_only_to_set_up_a_passkey() {
+    let with = |enrolled: &str| SecondFactors {
+        passkey_is_the_way_in: true,
+        ..factors("totp", enrolled)
+    };
+    for mfa_required in [false, true] {
+        let step = |enrolled: &str, first: (SignInMethod, MfaProof)| {
+            with(enrolled).next_step(first.0, first.1, mfa_required)
+        };
+        assert_eq!(step("", LINK), SET_UP_KEY);
+        assert_eq!(step("totp", LINK), ASK_TOTP);
+        assert_eq!(step("totp", (Inbox, Proved)), SET_UP_KEY);
+        assert_eq!(step("webauthn", LINK), ASK_KEY);
+        assert_eq!(step("webauthn", KEY_AND_PIN), Done);
+    }
+    assert_eq!(with("").next_step(Federated, NO_PROOF, false), Done);
+
+    let old_app = SecondFactors {
+        passkey_is_the_way_in: true,
+        ..factors("email_otp", "totp email_otp")
+    };
+    assert_eq!(old_app.next_step(Inbox, NO_PROOF, false), ASK_OLD_TOTP);
+    assert_eq!(old_app.next_step(Inbox, Proved, false), SET_UP_KEY);
+    assert_eq!(
+        old_app.replacement_for_withdrawn_totp(false),
+        Some(FactorEnrolment::Passkey)
+    );
+}
+
 fn proof_after(factor: SecondFactor) -> Option<MfaProof> {
     match factor {
         SecondFactor::Totp => Some(Proved),
@@ -151,7 +182,7 @@ fn proof_after(factor: SecondFactor) -> Option<MfaProof> {
 }
 
 fn all_factors() -> impl Iterator<Item = SecondFactors> {
-    (0u8..128).map(|bits| {
+    (0u8..=255).map(|bits| {
         let bit = |n: u8| bits & (1 << n) != 0;
         SecondFactors {
             totp_enrolled: bit(0),
@@ -163,6 +194,7 @@ fn all_factors() -> impl Iterator<Item = SecondFactors> {
                 email_otp: bit(5),
             },
             passkey_required: bit(6),
+            passkey_is_the_way_in: bit(7),
         }
     })
 }
@@ -311,12 +343,18 @@ fn a_sign_in_is_refused_only_where_no_offered_method_meets_the_requirement() {
     for factors in all_factors() {
         for mfa_required in [false, true] {
             let offered = factors.offered;
-            let can_be_met = if factors.passkey_required {
+            let can_be_met = if factors.passkey() {
+                true
+            } else if factors.passkey_required {
                 offered.passkey
             } else if mfa_required {
                 offered.totp || offered.passkey
             } else {
-                offered.totp || offered.passkey || offered.email_otp || !factors.totp_enrolled
+                offered.totp
+                    || offered.passkey
+                    || offered.email_otp
+                    || !factors.totp_enrolled
+                    || (factors.passkey_is_the_way_in && !factors.passkey_enrolled)
             };
             let meets = !factors.passkey_required && factors.totp()
                 || factors.passkey()
@@ -348,4 +386,27 @@ fn a_sign_in_is_refused_only_where_no_offered_method_meets_the_requirement() {
             }
         }
     }
+}
+
+#[test]
+fn a_person_chooses_between_an_app_and_a_passkey_only_where_both_count() {
+    let choice = |offered, enrolled| factors(offered, enrolled).passkey_instead_of_code(Password);
+    assert!(choice("any", "totp webauthn"));
+    assert!(!choice("any", "totp"));
+    assert!(!choice("any", "webauthn"));
+    assert!(!choice("totp", "totp webauthn"));
+    assert!(!choice("webauthn", "totp webauthn"));
+    assert!(!factors("any", "totp webauthn").passkey_instead_of_code(Passkey));
+    let only_a_passkey_counts = SecondFactors {
+        passkey_required: true,
+        ..factors("any", "totp webauthn")
+    };
+    assert!(!only_a_passkey_counts.passkey_instead_of_code(Password));
+
+    let set_up = |offered, enrolled| factors(offered, enrolled).passkey_instead_of_new_app();
+    assert!(set_up("any", ""));
+    assert!(set_up("totp webauthn", ""));
+    assert!(!set_up("totp", ""));
+    assert!(!set_up("webauthn", ""), "a passkey is the only way there");
+    assert!(!set_up("any", "webauthn"));
 }

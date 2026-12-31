@@ -1,7 +1,7 @@
 use crate::cluster::rpc;
 use serde::{Deserialize, Serialize};
 
-use crate::core::RealmId;
+use crate::core::{RealmId, REPEAT_MARK_KEY_PREFIX};
 use crate::storage::{Precondition, RowWrite};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -191,7 +191,9 @@ impl RaftCommand {
             | Self::Batch { .. }
             | Self::PutIfAbsent { .. }
             | Self::IncrementU64 { .. } => true,
-            Self::WriteBatch { puts, .. } | Self::WriteBatchIf { puts, .. } => !puts.is_empty(),
+            Self::WriteBatch { puts, .. } | Self::WriteBatchIf { puts, .. } => puts
+                .iter()
+                .any(|(key, _)| !key.starts_with(REPEAT_MARK_KEY_PREFIX)),
             Self::Delete { .. } | Self::RetireNode { .. } => false,
         }
     }

@@ -167,7 +167,9 @@ fn build_rig_with(config: Option<hearth::config::Config>) -> Rig {
         None,
         Arc::clone(&clock),
     )
-    .with_dev_mode(true);
+    .with_dev_mode(true)
+    .with_agent_identity(true)
+    .with_agent_approval(true);
     if let Some(config) = config {
         state = state.with_config(Arc::new(config));
     }

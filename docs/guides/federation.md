@@ -37,7 +37,8 @@ To change federation configuration:
 ### Login URL structure
 
 When Hearth is configured with one or more providers, the login page renders a button for each
-provider. Buttons are labeled with the provider key (overridable via `display_name`). The URL
+provider: "Sign in with" and the `display_name` of the provider. Without a `display_name` it is
+`Google`, `Apple` or `GitHub` for these types, and the provider key for `oidc` and `saml`. The URL
 that initiates federation is:
 
 | Realm type | URL |
@@ -48,7 +49,8 @@ that initiates federation is:
 These addresses work for every provider type, SAML included. The buttons also appear on the
 registration page when anyone may register. After the sign-in, the user returns to the app they
 came from. If they cancel at the provider, or the sign-in fails, they return to the realm's login
-page, which says what happened.
+page, which says what happened and still knows the app. A SAML address answers a caller that does
+not accept `text/html` with a JSON error instead.
 
 After the upstream IdP completes authentication it redirects back to the Hearth callback:
 
@@ -56,8 +58,8 @@ After the upstream IdP completes authentication it redirects back to the Hearth 
 |---|
 | `https://auth.example.com/ui/realms/<realm>/federation/callback/<name>` |
 
-Substitute `auth.example.com` with your `onboarding.base_url` (falling back to the
-server's own bind address when that is unset), `<realm>` with the realm the
+Substitute `auth.example.com` with your `onboarding.base_url` (without it, Hearth uses
+`oidc.issuer`), `<realm>` with the realm the
 connector is declared under, and `<name>` with its provider key.
 
 > **The callback URI is always realm-scoped**, including on single-realm
@@ -70,6 +72,17 @@ connector is declared under, and `<name>` with its provider key.
 > arrives at the address of another provider is refused, so one provider cannot pass on a code
 > that was issued by another. If you registered the address without the provider key, register
 > the new one when you upgrade, or federated logins fail with `redirect_uri_mismatch`.
+
+### What Hearth must be able to reach
+
+With every type except `saml`, Hearth itself calls the provider: `token_endpoint`, `jwks_uri` and
+`userinfo_endpoint`, and for GitHub its API. These addresses must be `https`. Without a setting, they
+must also be public addresses with a certificate from a public certificate authority. For a provider
+in your own network, see [A provider inside your own network](#a-provider-inside-your-own-network).
+SAML is not affected, because there only the browser talks to the provider.
+
+Hearth reads no roles and no groups from a provider. A new account has no roles; an administrator
+assigns them, or [SCIM](scim-provisioning.md) puts the user into groups.
 
 ---
 
@@ -103,16 +116,16 @@ realms:
           client_secret: "${GOOGLE_CLIENT_SECRET}"
 ```
 
-The provider key (`google`) becomes the `?idp=` value in login URLs and the button label on
-the login page. Override the label with `display_name: "Sign in with Google"`.
+The provider key (`google`) becomes the `?idp=` value in login URLs. The button on the login page
+says "Sign in with Google"; `display_name` replaces the word `Google`.
 
 ### Step 3 — Restart or SIGHUP
 
 ```bash
 kill -HUP $(pidof hearth)
 # Verify the provider loaded:
-curl -s https://auth.example.com/ui/federation/begin?idp=google
-# Expect: redirect to accounts.google.com
+curl -si "https://auth.example.com/ui/federation/begin?idp=google" | grep -i location
+# Expect: an address at accounts.google.com
 ```
 
 ---
@@ -123,7 +136,7 @@ curl -s https://auth.example.com/ui/federation/begin?idp=google
 
 > **Protocol note:** GitHub implements OAuth 2.0 but not OIDC. It has no ID token. Hearth
 > handles this automatically — the `type: github` preset calls GitHub's `/user` and
-> `/user/emails` endpoints instead of a token introspection endpoint.
+> `/user/emails` endpoints instead of reading an ID token.
 
 ### Step 1 — Create the GitHub OAuth app
 
@@ -159,8 +172,8 @@ kill -HUP $(pidof hearth)
 > guaranteed to be verified. Hearth enforces this at the federation layer: the `/user.email`
 > field is only accepted as the federated email when it also appears as a verified entry in
 > the user's `/user/emails` list. Unverified addresses are discarded, not marked verified.
-> Do not use `link_existing_accounts: auto` with a GitHub-only realm; use `confirm`
-> (the default) or `disabled`.
+> Still keep `link_existing_accounts: confirm` (the default) or `disabled`: with `auto`, a
+> taken-over GitHub account opens the Hearth account with the same address.
 
 ---
 
@@ -171,6 +184,10 @@ is not tested yet. A `type: oidc` provider with the endpoints of your own tenant
 it is not tested with Entra ID either:
 
 ```yaml
+realms:
+  default:
+    federation:
+      providers:
         azure:
           type: oidc
           allow_new_users: true    # staff get an account at their first sign-in
@@ -266,6 +283,10 @@ Collect: **Client ID**, **Client secret**, and the four well-known URLs (issuer,
 endpoint, token endpoint, JWKS URI). Most OIDC providers publish these at
 `<issuer>/.well-known/openid-configuration`.
 
+The IdP must sign the ID token with **RS256**: Hearth refuses every other algorithm. If the IdP is
+another Hearth, set `id_token_signed_response_alg: RS256` on the application there. The ID token must
+also carry the claims that Hearth reads (`email`, `email_verified`, `name`).
+
 ### Step 2 — Add to hearth.yaml
 
 ```yaml
@@ -287,12 +308,11 @@ realms:
           jwks_uri:               "https://your-domain.okta.com/oauth2/v1/keys"
           client_id:     "${OKTA_CLIENT_ID}"
           client_secret: "${OKTA_CLIENT_SECRET}"
-          # Optional: add extra scopes your app needs.
+          # Optional: these three are the default.
           scopes:
             - openid
             - email
             - profile
-            - groups
 ```
 
 For **PingFederate**, substitute Ping's base URL for `your-domain.okta.com` above.
@@ -349,6 +369,7 @@ The user sees a general message. The server log has a line with the details, and
 | `nonce` | The ID token belongs to another sign-in. |
 | `parse` | Hearth cannot read the ID token, or a claim such as `sub` is missing. |
 | `browser` | The sign-in did not begin in this browser. |
+| `not_fresh` | The app asked for a new sign-in, and the provider did not confirm one. |
 | `rejected` | The sign-in was already used, took longer than its time limit, or was refused for another cause that the log line names. |
 
 ---
@@ -504,8 +525,8 @@ signed in there, so this usually ends without a question, on the account page.
 - The `RelayState` of the tile is ignored.
 - Exactly one connector of the realm with `portal_sign_in: true` may have that `entity_id`.
 - If the IdP answers with another portal message in place of an answer to Hearth's request,
-  Hearth refuses it with `400`, so that the browser does not go round in circles. The user can
-  try again after one minute.
+  Hearth refuses it, so that the browser does not go round in circles. The user returns to the
+  login page and can try again after one minute.
 
 ### How long a SAML session lasts
 
@@ -520,17 +541,21 @@ everywhere.
 
 ### When a SAML sign-in fails
 
-The audit log has a `saml_login_failed` event with a `reason`, and the server log has a line with
-the details:
+The user returns to the realm's login page, which says that the sign-in did not finish. It does not
+say why: the audit log has a `saml_login_failed` event with a `reason`, and the server log has a line
+with the details:
 
 | `reason` | Meaning |
 |---|---|
-| `provider_refused` | The IdP answered that it does not sign the user in. The log line has its status, such as `Requester, InvalidNameIDPolicy`. Look at the application's settings at the IdP. |
+| `status` | The IdP answered that it does not sign the user in. Look at the application's settings and the log at the IdP. |
 | `parse` | Hearth cannot read the answer. The log line says why: for example, the assertion is encrypted. Turn encryption off at the IdP; TLS protects the answer. |
 | `signature` | The signature is missing or does not fit `idp_certificate_pem`. |
 | `algorithm` | The signature uses an algorithm that Hearth refuses, such as SHA-1. |
 | `issuer`, `audience`, `destination` | `entity_id`, the audience or the ACS URL differs between Hearth and the IdP. |
 | `expired` | The answer is too old, or the clocks differ by more than a minute. |
+| `not_fresh` | The app asked for a new sign-in, and the assertion's `AuthnInstant` is too old or missing. The IdP ignores `ForceAuthn`. |
+
+[Auditing](auditing.md) lists the other reasons.
 
 ### When the provider's certificate expires
 
@@ -550,10 +575,8 @@ Regardless of configuration, Hearth enforces the following SAML protections:
   rejected unconditionally — an unbounded assertion is replayable indefinitely.
 - **One source per user field:** an attribute may occur more than once in an assertion, as
   Keycloak's role list does, but not one that `attribute_map` maps to a user field.
-- **Audience and destination validated against `onboarding.base_url`:** when
-  `onboarding.base_url` is configured, Hearth validates the assertion audience and
-  destination against that trusted origin rather than the request `Host` header. Set
-  `onboarding.base_url` in production to prevent host-header spoofing on ACS validation.
+- **Audience and destination validated against a configured address:** Hearth compares them with
+  `onboarding.base_url` or, without it, `oidc.issuer`, never with the `Host` header of the request.
 
 See [Security Hardening Guide — SAML 2.0](./security-hardening.md#saml-20) for an
 operator-focused summary of all SAML enforcement behaviors.
@@ -583,10 +606,16 @@ realms:
         okta:
           type: oidc
           allow_new_users: true    # staff get an account at their first sign-in
-          # …
+          issuer:                 "https://your-domain.okta.com"
+          authorization_endpoint: "https://your-domain.okta.com/oauth2/v1/authorize"
+          token_endpoint:         "https://your-domain.okta.com/oauth2/v1/token"
+          jwks_uri:               "https://your-domain.okta.com/oauth2/v1/keys"
+          client_id:     "${OKTA_CLIENT_ID}"
+          client_secret: "${OKTA_CLIENT_SECRET}"
         google:
           type: google             # existing users only, while registration is closed
-          # …
+          client_id:     "${GOOGLE_CLIENT_ID}"
+          client_secret: "${GOOGLE_CLIENT_SECRET}"
 ```
 
 A user whose account is already linked to the provider signs in either way.
@@ -598,6 +627,41 @@ The page of a refused sign-in does not say whether an account exists. The reason
 that would change it, are in the server's log (`federation: first sign-in refused`). A frequent
 one: the person has an account, but the provider did not say that the address is verified, so
 Hearth cannot offer to connect the two.
+
+### Users without an email address
+
+A provider may send no address for a user. Or `link_existing_accounts` is `disabled`, and the address
+already belongs to another account. Hearth then makes the account with an address of its own,
+`<uuid>@fed.<connector-id>.local`. Nobody receives mail there.
+
+**For app developers:** the ID token and `/userinfo` of such a user hold no `email`, no
+`email_verified` and no claim that you map to the address. Do not need `email`: identify a user by
+`sub`. The user can add a real address on the account page, and later tokens then hold it.
+
+---
+
+## When an app asks for a new sign-in
+
+An app asks for one with `prompt=login` or `max_age` ([OpenID Connect
+Core](https://openid.net/specs/openid-connect-core-1_0.html#AuthRequest)). Hearth asks for one
+itself when the account page sends a user with an old session to sign in again, for example before a
+change of a passkey. A user who picks a provider is then asked there too, and Hearth checks the
+answer. When Hearth itself asks, it accepts an answer that does not say the time.
+
+| Provider | What Hearth sends | What Hearth checks |
+|---|---|---|
+| OIDC | `max_age`, and `prompt=login` when only a new sign-in will do | `auth_time` in the ID token |
+| Google | `prompt=select_account` and a request for `auth_time`; Google has no `prompt=login` | `auth_time` in the ID token |
+| Apple | nothing; Apple has no such parameter | `auth_time` in the ID token |
+| SAML | `ForceAuthn="true"` | `AuthnInstant` in the assertion |
+| GitHub | nothing | GitHub never says when the user signed in, so Hearth refuses GitHub when an app asks for a new sign-in |
+
+If the time is older than the app allows, or the provider sends none, the user returns to the login
+page, which says so, and can sign in another way. The provider's clock may differ by
+`leeway_seconds` (60 by default).
+
+`auth_time` in Hearth's ID token is the time of the sign-in at the provider. If the provider does not
+say it, the ID token has no `auth_time`.
 
 ---
 
@@ -662,14 +726,14 @@ any address from pre-creating — and keeping a way into — an account on someo
 > attaches the upstream identity to whatever local account already holds that email address,
 > with no local re-authentication. The security of every local account in the realm therefore
 > rests entirely on the upstream IdP verifying email addresses. If any connector can assert an
-> address it has not verified — GitHub does **not** verify its public profile email, and a
+> address it has not verified — a
 > generic `type: oidc` IdP can be configured to send `email_verified: true` for anything — an
 > attacker registers upstream with a victim's address and signs straight into the victim's
 > existing Hearth account, inheriting its roles, groups and permissions without ever knowing
 > the victim's password. A compromised upstream account gives the same access. The setting is
 > realm-wide, so a single low-trust connector weakens every account in the realm. Only use
 > `auto` when: (1) the upstream IdP verifies email addresses, and (2) your realm federates to
-> exactly one IdP. Google verifies email; GitHub does **not** by default.
+> exactly one IdP. Google and GitHub verify email addresses.
 
 > **Keycloak equivalent:** Keycloak's **First Broker Login** authentication flow with the
 > "Detect Existing Account" and "Confirm Link Existing Account" steps maps to Hearth's
@@ -703,6 +767,11 @@ links do not come back if you change the value back, so check it before you rest
 - An account that was made without a usable address is not found again. The user starts with a new
   account.
 
+**Passkeys stay when a provider goes.** Removing a provider ends the sessions that began through it.
+Passkeys that users created during such a session keep working. If the provider was broken into,
+check the accounts that used it, and revoke each passkey that its user does not recognize on the
+user's page in the admin console.
+
 **Audit log.** The events for a sign-in through a provider, a new account and a new link name the
 Hearth user as the actor. The new-account and link events, and the completed SAML sign-in, hold the
 user ID at the provider in the details, as `external_sub`.
@@ -718,13 +787,21 @@ By default Hearth reads the standard OIDC claims (`email`, `name`, `sub`) from t
 token. Some IdPs use non-standard claim names. Use `claim_mappings` to remap them.
 
 ```yaml
-providers:
-  okta:
-    type: oidc
-    # issuer, endpoints and client as above
-    claim_mappings:
-      email: "email_address"  # map Hearth's "email" to the "email_address" claim
-      name:  "display_name"   # optional: map Hearth's "name" to "display_name"
+realms:
+  default:
+    federation:
+      providers:
+        okta:
+          type: oidc
+          issuer:                 "https://your-domain.okta.com"
+          authorization_endpoint: "https://your-domain.okta.com/oauth2/v1/authorize"
+          token_endpoint:         "https://your-domain.okta.com/oauth2/v1/token"
+          jwks_uri:               "https://your-domain.okta.com/oauth2/v1/keys"
+          client_id:     "${OKTA_CLIENT_ID}"
+          client_secret: "${OKTA_CLIENT_SECRET}"
+          claim_mappings:
+            email: "email_address"  # map Hearth's "email" to the "email_address" claim
+            name:  "display_name"   # optional: map Hearth's "name" to "display_name"
 ```
 
 The key is the **Hearth field name**: `email`, `email_verified`, `name`, `given_name`,
@@ -772,7 +849,7 @@ Common remappings:
 | **First Broker Login → "Detect Existing Account"** | `link_existing_accounts: confirm` | Keycloak's default; Hearth's default |
 | **First Broker Login → no detection** | `link_existing_accounts: disabled` | JIT-provision only |
 | **Trust Email** (First Broker Login) | `link_existing_accounts: auto` | Auto-link on verified email match — **account-takeover risk**, see [Account-linking policy](#account-linking-policy) |
-| **Identity Provider Mapper: Hardcoded Role** | No equivalent | Hearth gives no role at the first sign-in. Give roles to the user, or to a group, afterwards |
+| **Identity Provider Mapper: Hardcoded Role** | Not supported | A new user has no roles. Assign them in the console or with `POST /admin/users/{id}/roles`, or put the user into a group |
 | **Identity Provider Mapper: Attribute Importer** | `claim_mappings` (OIDC) or `attribute_map` (SAML) | |
 | **SAML → Mapper: User Attribute** | `attribute_map: { <hearth-field>: "<saml-uri>" }` | |
 | **SAML → NameID format** | Configured at the IdP; Hearth reads `NameID` automatically | |
@@ -801,9 +878,9 @@ Common remappings:
 | **Require identifier re-login before linking** | `link_existing_accounts: confirm` (default) | |
 | **SAML → IdP URL** | `sso_url` | |
 | **SAML → IdP Signing Certificate** | `idp_certificate_pem` | Paste PEM inline or use `${ENV_VAR}` |
-| **SAML → User ID Attribute** | `attribute_map: { email: "<uri>" }` | |
+| **SAML → User ID Attribute** | `attribute_map: { external_sub: "<uri>" }` | Without it, Hearth takes the `NameID` |
 | **AD/LDAP connector** | Not supported (removed in 3.0.0) | Provision directory users over SCIM, import them, or federate to an OIDC/SAML IdP in front of the directory |
-| **Connections → Passwordless** | Built-in to Hearth (magic link) | Configure under `realms.<name>.onboarding` |
+| **Connections → Passwordless** | Built-in to Hearth (magic link) | Allow it with `magic_link` in `realms.<name>.auth.allowed_auth_methods` |
 
 ---
 
@@ -816,10 +893,11 @@ need to be specified unless you want to override a default.
 | Field | Type | Presets | Description |
 |---|---|---|---|
 | `type` | string | — | **Required.** One of: `google`, `apple`, `github`, `oidc`, `saml` |
-| `display_name` | string | optional | Button label shown on the login page |
+| `display_name` | string | preset-inferred | Name on the login button, after "Sign in with". For `oidc` and `saml` it defaults to the provider key |
 | `allow_new_users` | bool | — | Whether somebody without an account here gets one at their first sign-in, whatever `auth.registration` says (default: false). See [Who may join through a provider](#who-may-join-through-a-provider) |
 | `client_id` | string | required | OAuth client ID registered at the upstream IdP |
-| `client_secret` | string | required | OAuth client secret (use env var: `"${MY_SECRET}"`) |
+| `client_secret` | string | required, except for `apple` | OAuth client secret (use env var: `"${MY_SECRET}"`) |
+| `apple_team_id`, `apple_key_id`, `apple_private_key_pem` | string | — | **`type: apple` only, required.** See [Setting up Apple Sign In](#setting-up-apple-sign-in) |
 | `issuer` | string | preset-inferred | OIDC issuer URL. Required for `type: oidc`. |
 | `authorization_endpoint` | string | preset-inferred | Required for `type: oidc` |
 | `token_endpoint` | string | preset-inferred | Required for `type: oidc` |
@@ -827,6 +905,7 @@ need to be specified unless you want to override a default.
 | `userinfo_endpoint` | string | preset-inferred | Optional even for `type: oidc`. Asked for details that the ID token leaves out |
 | `scopes` | list of strings | preset-inferred | Defaults to `[openid, email, profile]` for OIDC types |
 | `claim_mappings` | map | — | `oidc` and `google` only. Renames upstream claims to Hearth field names |
+| `leeway_seconds` | integer | — | Clock difference that Hearth allows when it checks an ID token (default: 60, at most 300). Not used for SAML |
 | `entity_id` | string | — | **SAML only.** IdP entity ID |
 | `sso_url` | string | — | **SAML only.** IdP SSO URL (HTTP-Redirect binding) |
 | `slo_url` | string | — | **SAML only.** Not used: signing out of Hearth does not sign the user out of the IdP |

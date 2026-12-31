@@ -31,16 +31,19 @@ use super::types::{ORGANIZATION_ROLES_MEMBER, USER_PERMISSIONS_MEMBER};
 use super::{unwrap_dek, ArchiveReader, BackupError, DecryptReader};
 pub use check::CheckedArchive;
 use check::{CheckedAudit, CheckedRealm};
+pub use conflicts::{Conflict, Conflicts};
 use realm_restore::{archive_fingerprint, Target};
 use record_names::RecordName;
 use taken_names::TakenNames;
 
 mod check;
+mod conflicts;
 mod members;
 mod realm_restore;
 mod record_names;
 mod running;
 mod taken_names;
+mod users;
 mod warnings;
 
 pub(crate) const RECOGNIZED_MEMBERS: &[&str] = &[
@@ -132,6 +135,7 @@ pub struct ImportOptions {
     pub allow_missing_signing_key: bool,
     pub accept_broken_audit_chain: bool,
     pub allowed_realm: Option<RealmId>,
+    pub obey_operator_limits: bool,
     pub replace_live_system_signing_key: bool,
 }
 
@@ -141,13 +145,6 @@ pub struct EntityCounts {
     pub skipped: u64,
     pub overwritten: u64,
     pub errored: u64,
-}
-
-#[derive(Clone, Debug)]
-pub struct Conflict {
-    pub entity_type: String,
-    pub identifier: String,
-    pub reason: String,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -179,9 +176,10 @@ pub struct ImportReport {
     pub retiring_signing_keys: EntityCounts,
     pub id_token_signing_key: EntityCounts,
     pub retiring_id_token_signing_keys: EntityCounts,
+    pub saml_signing_key: EntityCounts,
     pub audit_events: EntityCounts,
     pub audit_chain_verified: bool,
-    pub conflicts: Vec<Conflict>,
+    pub conflicts: Conflicts,
     pub returned: Option<Vec<ReturnedRecord>>,
     pub outcome: RealmOutcome,
 }
@@ -225,7 +223,7 @@ impl ImportReport {
         })
     }
 
-    pub fn families(&self) -> [(&'static str, &EntityCounts); 27] {
+    pub fn families(&self) -> [(&'static str, &EntityCounts); 28] {
         [
             ("realms", &self.realms),
             ("users", &self.users),
@@ -256,6 +254,7 @@ impl ImportReport {
                 "retiring_id_token_signing_keys",
                 &self.retiring_id_token_signing_keys,
             ),
+            ("saml_signing_key", &self.saml_signing_key),
             ("audit_events", &self.audit_events),
         ]
     }
@@ -680,8 +679,8 @@ impl BackupImporter {
         let id_token_rsa_pkcs8 = members.id_token_key.as_ref();
         for shortfall in &archived.shortfalls {
             warn!(slug = realm_slug, member = %shortfall.identifier, "{}", shortfall.reason);
+            report.conflicts.push(shortfall.clone());
         }
-        report.conflicts.clone_from(&archived.shortfalls);
         let target = self.target_of(archived, &checked.fingerprint, opts)?;
 
         if realm.id().as_uuid().is_nil() {
@@ -707,7 +706,7 @@ impl BackupImporter {
             report.already_restored(target_name);
             return Ok(report);
         }
-        report.returned = (target == Target::Live && !opts.dry_run).then(Vec::new);
+        report.returned = (target == Target::Live).then(Vec::new);
         let filling_in = ImportOptions {
             mode: RestoreMode::Skip,
             ..opts.clone()
@@ -739,6 +738,7 @@ impl BackupImporter {
                     status => status,
                 },
                 suspended_before_archive: realm.suspended_before_archive(),
+                created_at: Some(realm.created_at()),
             },
             taken: TakenNames::default(),
             refused_factors: HashSet::new(),
@@ -821,124 +821,12 @@ impl BackupImporter {
         }
     }
 
-    fn import_user_batch(
-        &self,
-        requests: &[ImportUserRequest],
-        realm_id: &RealmId,
-        opts: &ImportOptions,
-        operator_factors: &[MfaFactorExport],
-        report: &mut ImportReport,
-    ) -> Result<(), BackupError> {
-        if opts.dry_run {
-            report.users.created += requests.len() as u64;
-            return Ok(());
-        }
-        if realm_id.as_uuid().is_nil() {
-            for req in requests {
-                let result = self.identity.import_admin_user(req);
-                self.settle_user_import(req, result, realm_id, opts, operator_factors, report)?;
-            }
-            return Ok(());
-        }
-        if requests.is_empty() {
-            return Ok(());
-        }
-        let results = self.identity.restore_users(realm_id, requests);
-        if results.len() != requests.len() {
-            return Err(BackupError::Engine(format!(
-                "the identity engine returned {} results for {} imported users",
-                results.len(),
-                requests.len()
-            )));
-        }
-        for (req, result) in requests.iter().zip(results) {
-            self.settle_user_import(req, result, realm_id, opts, operator_factors, report)?;
-        }
-        Ok(())
-    }
-
-    fn settle_user_import(
-        &self,
-        req: &ImportUserRequest,
-        result: Result<User, IdentityError>,
-        realm_id: &RealmId,
-        opts: &ImportOptions,
-        operator_factors: &[MfaFactorExport],
-        report: &mut ImportReport,
-    ) -> Result<(), BackupError> {
-        match result {
-            Ok(_) => {
-                report.users.created += 1;
-                if let Some(returned) = &mut report.returned {
-                    returned.push(ReturnedRecord {
-                        entity_type: "user",
-                        identifier: req.email.clone(),
-                    });
-                }
-            }
-            Err(IdentityError::DuplicateEmail) => match opts.mode {
-                RestoreMode::Skip | RestoreMode::Merge => {
-                    report.users.skipped += 1;
-                    report.conflicts.push(Conflict {
-                        entity_type: "user".to_string(),
-                        identifier: req.email.clone(),
-                        reason: "email already exists".to_string(),
-                    });
-                }
-                RestoreMode::Overwrite => {
-                    match self.identity.get_user_by_email(realm_id, &req.email) {
-                        Ok(Some(existing)) => {
-                            let removed = self.identity.delete_user(realm_id, existing.id());
-                            IdentityError::unless_done(removed)
-                                .map_err(|e| identity_to_backup_err(&e))?;
-                            self.import_factors_of(req, operator_factors)?;
-                            self.identity
-                                .import_admin_user(req)
-                                .map_err(|e| identity_to_backup_err(&e))?;
-                            report.users.overwritten += 1;
-                        }
-                        Ok(None) => {
-                            warn!(email = %crate::identity::email::mask_email_address(&req.email), "overwrite: user not found by email after DuplicateEmail");
-                            report.users.errored += 1;
-                            report.not_restored("user", &req.email, "the address is taken");
-                        }
-                        Err(e) => {
-                            warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "overwrite: could not look up existing user");
-                            report.users.errored += 1;
-                            report.not_restored("user", &req.email, e);
-                        }
-                    }
-                }
-            },
-            Err(e) => {
-                warn!(email = %crate::identity::email::mask_email_address(&req.email), err = %e, "import_user failed");
-                report.users.errored += 1;
-                report.not_restored("user", &req.email, e);
-            }
-        }
-        Ok(())
-    }
-
-    fn import_factors_of(
-        &self,
-        user: &ImportUserRequest,
-        operator_factors: &[MfaFactorExport],
-    ) -> Result<(), BackupError> {
-        for factor in operator_factors {
-            if Some(factor.user_id()) == user.id.as_ref() {
-                self.identity
-                    .import_mfa_factor(&RealmId::new(uuid::Uuid::nil()), factor, true)
-                    .map_err(|e| identity_to_backup_err(&e))?;
-            }
-        }
-        Ok(())
-    }
-
     fn import_client_line(
         &self,
         client: BackupClient,
         realm_id: &RealmId,
         opts: &ImportOptions,
+        only_counts: bool,
         report: &mut ImportReport,
     ) {
         let client_id_str = client.client_id.clone();
@@ -967,23 +855,26 @@ impl BackupImporter {
             return;
         }
 
-        if opts.dry_run {
-            report.clients.created += 1;
-            return;
-        }
-
-        match self.identity.import_client(realm_id, &req) {
-            Ok(_) => report.clients.created += 1,
+        let imported = if only_counts {
+            Ok(())
+        } else if opts.dry_run {
+            self.preview_client(realm_id, &req)
+        } else {
+            self.identity.import_client(realm_id, &req).map(|_| ())
+        };
+        match imported {
+            Ok(()) => report.clients.created += 1,
             Err(IdentityError::InvalidInput { reason }) if reason.contains("already exists") => {
                 match opts.mode {
                     RestoreMode::Skip | RestoreMode::Merge => {
                         report.clients.skipped += 1;
-                        report.conflicts.push(Conflict {
+                        report.conflicts.push_kept(Conflict {
                             entity_type: "client".to_string(),
                             identifier: client_id_str,
                             reason,
                         });
                     }
+                    RestoreMode::Overwrite if opts.dry_run => report.clients.overwritten += 1,
                     RestoreMode::Overwrite => {
                         self.overwrite_client(realm_id, &req, client_id_str, report);
                     }
@@ -998,6 +889,22 @@ impl BackupImporter {
                     reason: format!("client not restored: {e}"),
                 });
             }
+        }
+    }
+
+    fn preview_client(
+        &self,
+        realm_id: &RealmId,
+        req: &ImportClientRequest,
+    ) -> Result<(), IdentityError> {
+        let Some(id) = &req.id else {
+            return Ok(());
+        };
+        match self.identity.get_client(realm_id, id)? {
+            None => Ok(()),
+            Some(_) => Err(IdentityError::InvalidInput {
+                reason: "a client with this id already exists".to_string(),
+            }),
         }
     }
 
@@ -1067,7 +974,7 @@ const RESTORE_RECORD_BATCH: usize = 512;
 fn restore_records<T, F>(
     member: &mut dyn BufRead,
     path: &str,
-    opts: &ImportOptions,
+    only_counts: bool,
     progress: &mut RestoreProgress,
     (report, family): (&mut ImportReport, Family),
     mut import_batch: F,
@@ -1091,7 +998,7 @@ where
                 return Err(e);
             }
         };
-        if opts.dry_run {
+        if only_counts {
             family(report).created += 1;
             progress.add(1);
             continue;
@@ -1177,10 +1084,12 @@ fn import_record_batch<T: RecordName>(
     Ok(())
 }
 
-fn each<T>(
-    import_one: impl Fn(&T) -> Result<ImportOutcome, BackupError>,
-) -> impl FnMut(&[T]) -> BatchResults {
-    move |batch| batch.iter().map(&import_one).collect()
+fn preview(stored: bool, overwrite: bool) -> ImportOutcome {
+    match (stored, overwrite) {
+        (false, _) => ImportOutcome::Created,
+        (true, false) => ImportOutcome::Skipped,
+        (true, true) => ImportOutcome::Overwritten,
+    }
 }
 
 fn engine_results<E: std::fmt::Display>(results: Vec<Result<ImportOutcome, E>>) -> BatchResults {

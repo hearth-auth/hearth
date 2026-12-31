@@ -12,6 +12,7 @@ use crate::identity::{CreateRealmRequest, EmbeddedIdentityEngine, IdentityConfig
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine};
 
 const NOT_ON_FACADE: &[&str] = &[
+    "apply_passkey_prompt",
     "check_room_for_user",
     "create_agent",
     "create_declared_user",
@@ -27,11 +28,13 @@ const NOT_ON_FACADE: &[&str] = &[
     "export_revocations",
     "export_totp_factor",
     "import_records",
+    "preview_records",
     "read_snapshot",
     "read_view",
+    "remove_client_for_import",
     "remove_moved_user",
     "remove_unfinished_copy",
-    "remove_client_for_import",
+    "request_magic_link",
     "start_webauthn_registration",
     "sweep_approval_requests",
     "sweep_expired_kinds",
@@ -158,7 +161,7 @@ fn audited_engine() -> (
 
 #[test]
 fn the_facade_lists_every_engine_method_once() {
-    let listed: Vec<&str> = FACADE_METHODS.to_vec();
+    let listed = [FACADE_METHODS, super::agents::FACADE_METHODS].concat();
     let unique: BTreeSet<String> = listed.iter().map(|name| (*name).to_owned()).collect();
     assert_eq!(unique.len(), listed.len(), "a method is listed twice");
     let mut expected = trait_methods();

@@ -21,6 +21,7 @@ pub struct RateLimitConfig {
     pub lockout_duration_micros: i64,
     pub ip_max_attempts: u32,
     pub ip_window_micros: i64,
+    pub registrations_per_hour: u32,
 }
 
 impl Default for RateLimitConfig {
@@ -30,6 +31,7 @@ impl Default for RateLimitConfig {
             lockout_duration_micros: 5 * 60 * 1_000_000,
             ip_max_attempts: 10,
             ip_window_micros: 60 * 1_000_000,
+            registrations_per_hour: 10,
         }
     }
 }
@@ -65,6 +67,7 @@ pub struct IdentityConfig {
     pub leave_clear_records: bool,
     pub max_act_chain_depth: u8,
     pub agents_enabled: bool,
+    pub agent_requests_per_minute: u64,
     pub backchannel_logout: crate::identity::backchannel_logout::BackchannelLogoutDispatcher,
 }
 
@@ -87,6 +90,7 @@ impl Default for IdentityConfig {
             leave_clear_records: false,
             max_act_chain_depth: 3,
             agents_enabled: true,
+            agent_requests_per_minute: 1_000,
             backchannel_logout:
                 crate::identity::backchannel_logout::BackchannelLogoutDispatcher::default(),
         }

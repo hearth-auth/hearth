@@ -152,6 +152,7 @@ fn sign_in_of_the_owner(idp: &IdpId, verified: bool) -> ExternalIdentity {
         last_name: String::new(),
         picture_url: None,
         session_until: None,
+        authenticated_at: None,
     }
 }
 

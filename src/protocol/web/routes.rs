@@ -9,8 +9,8 @@ use super::static_assets::serve_static;
 use super::{
     account, account_approvals, account_consents, account_linked, admin, confirm_link,
     consent_delegations, continue_page, federation, handlers, link_token, network_gate,
-    oauth_consent, required_action, saml, second_factor, security, serve_branded_404,
-    serve_favicon, WebState,
+    oauth_consent, passkey_prompt, required_action, saml, second_factor, security,
+    serve_branded_404, serve_favicon, state, WebState,
 };
 
 type WebRouter = Router<Arc<WebState>>;
@@ -21,6 +21,9 @@ pub fn router(state: WebState) -> Router {
 
     let tls_enabled = shared.tls_enabled;
     let hsts_on_forwarded_proto = shared.trust_forwarded_proto;
+    let logo_url = shared.logo_url.clone();
+    let realm_of_the_page =
+        axum::middleware::from_fn_with_state(Arc::clone(&shared), state::with_realm_of_the_page);
     let web = Router::new()
         .route(
             "/ui/",
@@ -39,18 +42,24 @@ pub fn router(state: WebState) -> Router {
     } else {
         web
     };
+    let web = web.route_layer(axum::middleware::from_fn_with_state(
+        Arc::clone(&shared),
+        passkey_prompt::offer_after_sign_in,
+    ));
     web.fallback(serve_branded_404)
         .with_state(shared)
         .layer(axum::middleware::from_fn(
             crate::protocol::http::retry_after_on_503,
         ))
-        .layer(security::SecurityHeadersLayer::new(
-            security::SecurityConfig {
+        .layer(realm_of_the_page)
+        .layer(
+            security::SecurityHeadersLayer::new(security::SecurityConfig {
                 hsts_enabled: tls_enabled,
                 hsts_on_forwarded_proto,
                 coop_coep_enabled: true,
-            },
-        ))
+            })
+            .with_image(&logo_url),
+        )
 }
 
 fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
@@ -62,6 +71,7 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = provider_sign_in_routes(routes, shared);
     let routes = behind_network_gate(routes, shared);
     let routes = setup_and_home_routes(routes, shared);
+    let routes = passkey_prompt_routes(routes);
     let routes = account_security_routes(routes);
     let routes = account_grant_routes(routes);
     let routes = oauth_routes(routes);
@@ -72,7 +82,17 @@ fn ui_routes(shared: &Arc<WebState>) -> WebRouter {
     let routes = admin_group_and_lookup_routes(routes);
     let routes = admin_application_session_and_audit_routes(routes);
     let routes = admin_settings_routes(routes);
-    let routes = admin_bulk_webhook_and_approval_routes(routes);
+    let routes = admin_bulk_and_webhook_routes(routes);
+    let routes = if shared.agent_identity_enabled {
+        admin_agent_routes(routes)
+    } else {
+        routes
+    };
+    let routes = if shared.agent_approval_enabled {
+        approval_routes(routes)
+    } else {
+        routes
+    };
     routes
         .route("/static/{*file}", axum::routing::get(serve_static))
         .with_state(Arc::clone(shared))
@@ -93,6 +113,10 @@ fn sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
             axum::routing::get(handlers::login_form)
                 .post(handlers::login_submit)
                 .route_layer(cont.clone()),
+        )
+        .route(
+            "/login/magic-link",
+            axum::routing::post(handlers::magic_link_request),
         )
         .route(
             "/login/passkey-begin",
@@ -191,6 +215,10 @@ fn realm_scoped_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
                 .route_layer(cont.clone()),
         )
         .route(
+            "/realms/{realm}/login/magic-link",
+            axum::routing::post(handlers::magic_link_request_scoped),
+        )
+        .route(
             "/realms/{realm}/login/passkey-begin",
             axum::routing::get(handlers::passkey_login_begin_scoped),
         )
@@ -246,6 +274,16 @@ fn realm_scoped_sign_in_routes(routes: WebRouter, shared: &Arc<WebState>) -> Web
                 .post(handlers::accept_invitation_submit_scoped)
                 .route_layer(link.clone()),
         )
+}
+
+fn passkey_prompt_routes(routes: WebRouter) -> WebRouter {
+    let cont = axum::middleware::from_fn(continue_page::end_form_navigation);
+    routes.route(
+        "/passkey-prompt",
+        axum::routing::get(passkey_prompt::page)
+            .post(passkey_prompt::submit)
+            .route_layer(cont),
+    )
 }
 
 fn behind_network_gate(routes: WebRouter, shared: &Arc<WebState>) -> WebRouter {
@@ -422,28 +460,16 @@ fn account_grant_routes(routes: WebRouter) -> WebRouter {
             axum::routing::post(account_consents::revoke_consent),
         )
         .route(
-            "/account/approvals",
-            axum::routing::get(account_approvals::approvals_index),
-        )
-        .route(
-            "/account/approvals/{request_id}",
-            axum::routing::get(account_approvals::approval_detail),
-        )
-        .route(
-            "/account/approvals/{request_id}/approve",
-            axum::routing::post(account_approvals::approve),
-        )
-        .route(
-            "/account/approvals/{request_id}/deny",
-            axum::routing::post(account_approvals::deny),
-        )
-        .route(
             "/consent/delegations",
             axum::routing::get(consent_delegations::delegations_index),
         )
         .route(
             "/consent/delegations/{delegation_id}/revoke",
             axum::routing::post(consent_delegations::revoke_delegation),
+        )
+        .route(
+            "/consent/delegations/actors/{client_id}/revoke",
+            axum::routing::post(consent_delegations::revoke_actor),
         )
         .route(
             "/account/linked-accounts",
@@ -973,7 +999,7 @@ fn admin_settings_routes(routes: WebRouter) -> WebRouter {
         )
 }
 
-fn admin_bulk_webhook_and_approval_routes(routes: WebRouter) -> WebRouter {
+fn admin_bulk_and_webhook_routes(routes: WebRouter) -> WebRouter {
     routes
         .route(
             "/admin/realms/{realm}/users/bulk-action",
@@ -1020,6 +1046,63 @@ fn admin_bulk_webhook_and_approval_routes(routes: WebRouter) -> WebRouter {
         .route(
             "/admin/realms/{realm}/webhooks/{id}/test",
             axum::routing::post(admin::admin_webhook_test),
+        )
+}
+
+fn admin_agent_routes(routes: WebRouter) -> WebRouter {
+    use axum::routing::{get, post};
+    routes
+        .route(
+            "/admin/realms/{realm}/agents",
+            get(admin::admin_agents_list),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/new",
+            get(admin::admin_agent_new_form).post(admin::admin_agent_new_submit),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/{id}",
+            get(admin::admin_agent_detail),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/{id}/suspend",
+            post(admin::admin_agent_suspend),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/{id}/reactivate",
+            post(admin::admin_agent_reactivate),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/{id}/revoke",
+            post(admin::admin_agent_revoke),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/{id}/secret",
+            post(admin::admin_agent_new_secret),
+        )
+        .route(
+            "/admin/realms/{realm}/agents/{id}/delete",
+            post(admin::admin_agent_delete),
+        )
+}
+
+fn approval_routes(routes: WebRouter) -> WebRouter {
+    routes
+        .route(
+            "/account/approvals",
+            axum::routing::get(account_approvals::approvals_index),
+        )
+        .route(
+            "/account/approvals/{request_id}",
+            axum::routing::get(account_approvals::approval_detail),
+        )
+        .route(
+            "/account/approvals/{request_id}/approve",
+            axum::routing::post(account_approvals::approve),
+        )
+        .route(
+            "/account/approvals/{request_id}/deny",
+            axum::routing::post(account_approvals::deny),
         )
         .route(
             "/admin/realms/{realm}/approvals",

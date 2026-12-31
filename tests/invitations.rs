@@ -431,7 +431,7 @@ async fn a_second_invitation_after_an_unfinished_registration_leaves_the_account
 }
 
 #[tokio::test]
-async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
+async fn deleting_a_user_removes_the_invitations_to_their_address() {
     let rig = Rig::new(RegistrationPolicy::InviteOnly).await;
     let identity = rig.h.identity();
     let invitee = rig.active_user(INVITEE);
@@ -454,17 +454,13 @@ async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
         "{withdrawn:?}"
     );
     let page = identity.list_invitations(&rig.realm, &rig.org, None, 10);
-    let mut listed: Vec<(String, InvitationStatus)> = page
+    let listed: Vec<(String, InvitationStatus)> = page
         .expect("list the invitations")
         .items
         .iter()
         .map(|invitation| (invitation.email().to_string(), invitation.status()))
         .collect();
-    listed.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-    let expected = [
-        ("friend@example.com".to_string(), InvitationStatus::Pending),
-        (INVITEE.to_string(), InvitationStatus::Revoked),
-    ];
+    let expected = [("friend@example.com".to_string(), InvitationStatus::Pending)];
     assert_eq!(listed, expected);
     identity
         .invitation_details(&rig.realm, &sent)
@@ -472,6 +468,73 @@ async fn deleting_a_user_withdraws_the_invitations_to_their_address() {
     identity
         .create_invitation(&rig.realm, &request(INVITEE))
         .expect("the address can be invited again");
+}
+
+#[tokio::test]
+async fn a_person_who_is_invited_again_after_the_account_was_deleted_joins() {
+    let mut rig = Rig::new(RegistrationPolicy::InviteOnly).await;
+    let deleted = rig.active_user(INVITEE);
+    let inviter = rig.active_user("second-inviter@example.com");
+    let identity = rig.h.identity_arc();
+    let delete = identity.delete_user(&rig.realm, &deleted);
+    delete.expect("delete the user");
+    let request = CreateInvitationRequest {
+        org_id: rig.org.clone(),
+        email: INVITEE.to_string(),
+        role: OrganizationRole::Member,
+        invited_by: inviter,
+    };
+    let created = identity.create_invitation(&rig.realm, &request);
+    rig.token = created.expect("invitation").1;
+
+    let mut browser = rig.browser(None);
+    let html = rig.open(&mut browser).await;
+    let joined = Rig::submit(&mut browser, &html, &account(PASSWORD)).await;
+    assert!(joined.contains("joined Harbour"), "{joined}");
+    let user = rig.invitee().expect("a new account");
+    assert_ne!(user.id(), &deleted, "nothing of the old account comes back");
+    assert!(rig.is_member());
+    assert!(rig.password_works(PASSWORD));
+}
+
+#[tokio::test]
+async fn an_invitation_to_an_address_that_somebody_left_does_not_give_it_away() {
+    let rig = Rig::new(RegistrationPolicy::InviteOnly).await;
+    let owner = rig.active_user(INVITEE);
+    let identity = rig.h.identity();
+    let moved = UpdateUserRequest {
+        email: Some("moved@example.com".to_string()),
+        ..Default::default()
+    };
+    let moved = identity.update_user(&rig.realm, &owner, &moved);
+    moved.expect("the owner changes the address");
+
+    let joined = identity.accept_invitation(&rig.realm, &rig.token, &new_member());
+    assert!(
+        matches!(joined, Err(IdentityError::EmailReserved)),
+        "{joined:?}"
+    );
+    assert!(rig.invitee().is_none());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_signed_in_user_joins_while_the_server_admits_no_new_account() {
+    let gate = hearth::identity::UserCreateGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: std::time::Duration::from_millis(20),
+        retry_after: std::time::Duration::from_secs(1),
+    };
+    assert!(hearth::identity::init_user_create_gate(gate));
+    let rig = Rig::new(RegistrationPolicy::Disabled).await;
+    let user = rig.active_user(INVITEE);
+    let place = hearth::identity::user_create_gate().try_admit();
+    let _held = place.expect("the only place");
+
+    let mut browser = rig.browser(Some(&user));
+    let html = rig.open(&mut browser).await;
+    let joined = Rig::submit(&mut browser, &html, &[]).await;
+    assert!(joined.contains("joined Harbour"), "{joined}");
+    assert!(rig.is_member());
 }
 
 #[tokio::test]
@@ -515,16 +578,17 @@ async fn a_required_attribute_is_named_as_the_reason_and_tells_nothing_about_an_
     for email in ["known@example.com", "nobody@example.com"] {
         let mut browser = rig.browser(None);
         let form = body_text(browser.get(register).await).await;
-        let mut fields = hidden_fields(&form, register);
-        let typed = account(PASSWORD).into_iter().chain([("email", email)]);
-        fields.extend(typed.map(|(name, value)| (name.to_string(), value.to_string())));
-        let hidden = fields.clone();
+        assert!(form.contains(REASON), "{form}");
+        assert!(!form.contains("<form"), "{form}");
+        let csrf = browser.cookie("hearth_ui_csrf").expect("csrf cookie");
+        let typed = account(PASSWORD).into_iter();
+        let typed = typed.chain([("email", email), ("_csrf", csrf.as_str())]);
+        let fields: Vec<_> = typed
+            .map(|(name, value)| (name.to_string(), value.to_string()))
+            .collect();
         let resp = browser.post_form(register, &fields).await;
         assert_eq!(resp.status(), axum::http::StatusCode::BAD_REQUEST);
-        let mut page = body_text(resp).await.replace(email, "");
-        for (_, value) in hidden.iter().filter(|(name, _)| name == "_csrf") {
-            page = page.replace(value, "");
-        }
+        let page = body_text(resp).await.replace(csrf.as_str(), "");
         assert!(page.contains(REASON), "{page}");
         answers.push(page);
     }

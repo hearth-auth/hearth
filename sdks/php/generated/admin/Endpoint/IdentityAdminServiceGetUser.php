@@ -32,6 +32,7 @@ class IdentityAdminServiceGetUser extends \Hearth\Generated\Admin\Runtime\Client
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\IdentityAdminServiceGetUserUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1User|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -42,12 +43,15 @@ class IdentityAdminServiceGetUser extends \Hearth\Generated\Admin\Runtime\Client
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\V1User', 'json');
         }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\IdentityAdminServiceGetUserUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

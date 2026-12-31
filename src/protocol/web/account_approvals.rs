@@ -9,7 +9,7 @@ use serde::Deserialize;
 use crate::identity::{ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, IdentityError};
 
 use super::account_consents::CsrfOnlyForm;
-use super::approval_view::{detail, visible, ApprovalDetail};
+use super::approval_view::{caller_name, detail, visible, ApprovalDetail};
 use super::auth::{verify_csrf_form_field, UiSession};
 use super::handlers_common;
 use super::templates::{render, Flash};
@@ -73,6 +73,29 @@ fn refusal(error: &IdentityError) -> Response {
     handlers_common::server_error()
 }
 
+pub(super) async fn waiting(state: &WebState, session: &UiSession) -> Option<String> {
+    let page = state
+        .identity
+        .list_approval_requests(
+            &session.realm_id,
+            Some(&session.user_id),
+            Some(ApprovalRequestStatus::Pending),
+            None,
+            PAGE,
+        )
+        .await
+        .inspect_err(|error| tracing::warn!(%error, "cannot count the waiting approvals"))
+        .ok()?;
+    match page.items.len() {
+        0 => None,
+        1 => Some("1 request is waiting for you.".into()),
+        n if page.next_cursor.is_some() => {
+            Some(format!("More than {n} requests are waiting for you."))
+        }
+        n => Some(format!("{n} requests are waiting for you.")),
+    }
+}
+
 pub async fn approvals_index(
     State(state): State<Arc<WebState>>,
     session: UiSession,
@@ -114,7 +137,7 @@ pub async fn approvals_index(
         next_cursor: page.next_cursor,
         chrome: true,
         active: "account",
-        user_email: Some(session.user_email.clone()),
+        user_email: session.own_email(),
         is_admin: super::handlers::is_admin(state.as_ref(), &session),
         flash,
         csrf: session.csrf.clone(),
@@ -140,19 +163,15 @@ pub async fn approval_detail(
         Ok(_) => return refusal(&IdentityError::ApprovalRequestNotFound),
         Err(e) => return refusal(&e),
     };
-    let agent = match state
-        .identity
-        .get_agent(&session.realm_id, &request.agent_id)
-        .await
-    {
-        Ok(agent) => agent,
+    let agent_name = match caller_name(&state.identity, &session.realm_id, &request).await {
+        Ok(name) => name,
         Err(e) => return refusal(&e),
     };
     render(&ApprovalTemplate {
-        req: detail(&request, agent.as_ref(), state.clock.now()),
+        req: detail(&request, agent_name, state.clock.now()),
         chrome: true,
         active: "account",
-        user_email: Some(session.user_email.clone()),
+        user_email: session.own_email(),
         is_admin: super::handlers::is_admin(state.as_ref(), &session),
         flash: None,
         csrf: session.csrf.clone(),
@@ -206,6 +225,7 @@ fn after_decision(decided: Result<ApprovalRequest, IdentityError>, done: &str) -
             | IdentityError::ApprovalRequestExpired
             | IdentityError::AgentNotFound
             | IdentityError::AgentRevoked
+            | IdentityError::InvalidInput { .. }
             | IdentityError::AgentOwnerInactive,
         ) => "closed",
         Err(e) => return refusal(&e),

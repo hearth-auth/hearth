@@ -12,8 +12,8 @@ A **required action** is a user-level gate on authentication and token issuance.
 
 | Flow | Enforcement |
 |---|---|
-| OIDC authorization code (`GET /ui/oauth/authorize`) | Intercepted via browser redirect to the interstitial page |
-| Hearth Admin UI browser login (`/ui/login`) | Not enforced — this is a current limitation of the browser login form |
+| OIDC authorization code (`GET /realms/{realm}/authorize`) | Intercepted via browser redirect to the interstitial page |
+| Sign-in page of Hearth (`/ui/login`, `/ui/realms/{realm}/login`) | Intercepted in the same way |
 
 Required actions are stored on the user record in the `required_actions` array and cleared individually when each action is completed. All pending actions must be cleared before a full access token is issued.
 
@@ -25,9 +25,9 @@ Five action types are supported. Values are SCREAMING_SNAKE_CASE strings in the 
 
 | Wire value | When to use | Auto-injected? |
 |---|---|---|
-| `VERIFY_EMAIL` | User must click a verification link sent to their registered email address. | No — assign explicitly. |
-| `UPDATE_PASSWORD` | User must set a new password, or the first one if the user has none. Use after an admin-initiated credential reset or a forced rotation policy. | Yes, at a sign-in with a password older than the realm's `password_policy.max_age_days`. Otherwise assign explicitly. |
-| `ENROLL_MFA` | User must enroll a second factor: TOTP, or a passkey when the realm sets `webauthn_required` or does not offer TOTP. | Yes — injected when the realm, an organization of the user, the client or a role in `mfa_required_roles` requires MFA and the user has no passkey or TOTP. A user who signs in with a password and email OTP in such a realm also gets it: email OTP does not satisfy MFA. Also injected when the realm sets `webauthn_required` and the user has no passkey (see [Passkey enrolment during login](#passkey-enrolment-during-login)). |
+| `VERIFY_EMAIL` | User must click a verification link sent to their registered email address. The link also works in another browser or on another device: it verifies the address there, and the sign-in continues in the first browser when the user reloads the page. | No — assign explicitly. |
+| `UPDATE_PASSWORD` | User must set a new password, or the first one if the user has none. The current password is refused as the new one. Use after an admin-initiated credential reset or a forced rotation policy. | Yes, at a sign-in with a password older than the realm's `password_policy.max_age_days`. Otherwise assign explicitly. |
+| `ENROLL_MFA` | User must enroll a second factor: TOTP, or a passkey. The person chooses when the realm offers both; with `webauthn_required`, or where TOTP is not offered, it is a passkey. | Yes — injected when the realm, an organization of the user, the client or a role in `mfa_required_roles` requires MFA and the user has no passkey or TOTP. A user who signs in with a password and email OTP in such a realm also gets it: email OTP does not satisfy MFA. Also injected when the realm sets `webauthn_required` and the user has no passkey (see [Passkey enrolment during login](#passkey-enrolment-during-login)), and after a sign-in from an invitation or a set-up mail in a realm that allows only passkeys. |
 | `ENROLL_EMAIL_OTP` | User must enable email one-time codes as a second factor. | Yes — injected when the realm's `mfa_methods` includes `email_otp` and the user has not enabled it. A sign-in by magic link does not get it: a code sent to the same mailbox adds nothing. |
 | `COMPLETE_PROFILE` | User must fill in the required attributes that they lack and that the realm marks with `ask_user`. | Yes, when an account is created without such a value. An existing user gets it only when you assign it. See [Ask the user for a value](configuration-reference.md#ask-the-user-for-a-value). |
 
@@ -54,6 +54,10 @@ The `VERIFY_EMAIL` page sends its mail when it is opened, at most once an hour. 
 ## Assign required actions to a user
 
 `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions`
+
+`<admin-token>` is an access token of an administrator of the realm. With a
+[system-realm token](./clustering.md#system-realm-tokens), send
+`X-Realm-ID: 00000000-0000-0000-0000-000000000000` instead of the realm's ID.
 
 The body takes an `add` list and a `remove` list. Only the listed actions are modified — omitted actions are unchanged. Duplicates in `add` are silently ignored.
 
@@ -83,9 +87,9 @@ curl -X PATCH https://auth.example.com/admin/realms/<realm-id>/users/<user-id>/r
 
 | Status | Body | Cause |
 |---|---|---|
-| `400` | `{"error": "invalid input"}` | Unknown or misspelled action string |
+| `400` | `{"error": "unknown action type: <action>"}` | Unknown or misspelled action string |
 | `401` | — | Missing or invalid admin token |
-| `404` | `{"error": "not found"}` | User or realm UUID not found |
+| `404` | `{"error": "not found", "error_code": "HEARTH_NOT_FOUND"}` | User or realm UUID not found |
 
 Every assignment and removal emits an audit event (`RequiredActionAssigned` / `RequiredActionRemoved`) tagged with the admin user ID.
 
@@ -112,7 +116,7 @@ The change affects only users created **after** it — existing users are not mo
 
 When a user with pending required actions visits the authorization endpoint:
 
-1. `GET /ui/oauth/authorize?client_id=...&response_type=code&...`
+1. `GET /realms/{realm}/authorize?client_id=...&response_type=code&...`
 2. Hearth intercepts and issues a `302` redirect to `/required-action/{first_action}` (lowest priority number first).
 3. A short-lived required-action cookie (`hearth_ra_session`) is set. This cookie carries the pending actions list and the original OAuth state, so the flow can resume after all actions are completed.
 4. The user completes each action via the interstitial page. After each completion, Hearth redirects to the next pending action.
@@ -152,6 +156,8 @@ In a realm with `webauthn_required: true`, a user who has no passkey is not lock
 - On success the action is recorded as completed and the login continues. A browser login's session records the passkey as the second factor proved (`ProvedWebAuthn`), which is what `webauthn_required` demands.
 - The realm must offer passkeys: if its `mfa_methods` list is set and does not include `webauthn`, the page answers `409` explaining that passkeys must be enabled.
 
+In every other realm a passkey is an offer, not a required action. After the last required action, a user without a passkey sees a page with "Create a passkey" and "Not now". See [Passkey prompt after a sign-in](configuration-reference.md#passkey-prompt-after-a-sign-in).
+
 
 ---
 
@@ -164,7 +170,7 @@ Call `GET /admin/users/{id}`. There is no separate read endpoint for required ac
   "id": "<uuid>",
   "email": "alice@example.com",
   "display_name": "Alice Example",
-  "status": "active",
+  "status": "USER_STATUS_ACTIVE",
   "required_actions": ["VERIFY_EMAIL", "UPDATE_PASSWORD"]
 }
 ```
@@ -183,7 +189,7 @@ Operators migrating from Keycloak will find this feature conceptually identical.
 | `UPDATE_PASSWORD` | `UPDATE_PASSWORD` | `UPDATE_PASSWORD` |
 | `VERIFY_EMAIL` | `VERIFY_EMAIL` | `VERIFY_EMAIL` |
 | MFA enrollment | `CONFIGURE_TOTP` | `ENROLL_MFA` (covers TOTP and WebAuthn) |
-| **Admin assignment API** | `PUT /admin/realms/{realm}/users/{id}` — `requiredActions` field replaces the full list | `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions` — diff model with explicit `add`/`remove` |
+| **Admin assignment API** | `PUT` on the user resource — `requiredActions` field replaces the full list | `PATCH /admin/realms/{realm_id}/users/{user_id}/required-actions` — diff model with explicit `add`/`remove` |
 | **Realm defaults** | Admin UI → Authentication → Required Actions tab | `auth.default_required_actions` of the realm in `hearth.yaml` |
 
 > **Diff model vs. replace model:** Keycloak's `requiredActions` replaces the entire list in one PUT. Hearth uses an explicit `add`/`remove` diff to prevent race conditions when concurrent admin operations modify the same user. Migration scripts that set `requiredActions` directly should be converted to send only the delta against the current state.

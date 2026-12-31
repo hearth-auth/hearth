@@ -30,12 +30,6 @@ impl WizardStepParams {
     }
 }
 
-fn unknown_realm() -> Response {
-    handlers_common::not_found(
-        "Realm not found. Declare it in hearth.yaml and reload Hearth first.",
-    )
-}
-
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/wizard.html")]
 struct WizardTemplate {
@@ -109,8 +103,8 @@ pub async fn admin_onboarding_app_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
-    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
-        return unknown_realm();
+    if let Err(refusal) = realm_open_to_operators(&state, &session, &params.realm).await {
+        return refusal;
     }
     render(&StepAppTemplate {
         product_name: state.product_name.clone(),
@@ -257,8 +251,9 @@ pub async fn admin_onboarding_app_post(
         );
     }
 
-    let Some(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
-        return handlers_common::not_found("Realm not found");
+    let realm_id = match realm_open_to_operators(&state, &session, &realm_name).await {
+        Ok(realm_id) => realm_id,
+        Err(refusal) => return refusal,
     };
 
     let req = wizard_register_client_request(&form, &app_name, &redirect_uri);
@@ -324,8 +319,8 @@ pub async fn admin_onboarding_invite_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
-    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
-        return unknown_realm();
+    if let Err(refusal) = realm_open_to_operators(&state, &session, &params.realm).await {
+        return refusal;
     }
     render(&StepInviteTemplate {
         product_name: state.product_name.clone(),
@@ -480,8 +475,9 @@ pub async fn admin_onboarding_invite_post(
         );
     }
 
-    let Some(realm_id) = resolve_realm_by_name(&state, &realm_name).await else {
-        return handlers_common::not_found("Realm not found");
+    let realm_id = match realm_open_to_operators(&state, &session, &realm_name).await {
+        Ok(realm_id) => realm_id,
+        Err(refusal) => return refusal,
     };
 
     let user = match state
@@ -512,13 +508,13 @@ pub async fn admin_onboarding_invite_post(
     }
 
     let delivery = super::users::deliver_password_email(&state, &session, &realm_id, user.id());
-    let undelivered = delivery.await.err();
-    step.invited = email;
-    let next = step.link_to("email");
-    match undelivered {
-        None => Redirect::to(&next).into_response(),
-        Some(reason) => super::templates::redirect_with_flash(
-            &next,
+    match delivery.await {
+        Ok(_) => {
+            step.invited = email;
+            Redirect::to(&step.link_to("email")).into_response()
+        }
+        Err(reason) => super::templates::redirect_with_flash(
+            &step.link_to("email"),
             &format!("The account was made, but it got no invitation. {reason}"),
             "error",
             state.is_secure_request(&headers),
@@ -552,8 +548,8 @@ pub async fn admin_onboarding_email_get(
     headers: axum::http::HeaderMap,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
-    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
-        return unknown_realm();
+    if let Err(refusal) = realm_open_to_operators(&state, &session, &params.realm).await {
+        return refusal;
     }
     let transport = email_transport_name(&state);
     let admin_email = if params.invited.is_empty() {
@@ -592,7 +588,7 @@ pub struct EmailTestForm {
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/_email_test_result.html")]
 struct EmailTestResultTemplate {
-    success: bool,
+    heading: Option<&'static str>,
     message: String,
 }
 
@@ -605,40 +601,12 @@ pub async fn admin_onboarding_email_test_post(
         return resp;
     }
 
-    let recipient = form.recipient.trim().to_string();
-    if recipient.is_empty() {
-        return render(&EmailTestResultTemplate {
-            success: false,
-            message: "Recipient email is required.".to_string(),
-        });
-    }
-
-    let (success, message) = match &state.email {
-        None => (
-            false,
-            "Email service is not configured. Add an email transport to hearth.yaml.".to_string(),
-        ),
-        Some(email_service) => {
-            let to = recipient.clone();
-            let base_url = state.public_base_url();
-            let url = format!(
-                "{}/ui/setup?token=test-email-check",
-                base_url.trim_end_matches('/')
-            );
-            match email_service
-                .send_setup_notification_off_thread(to, url)
-                .await
-            {
-                Ok(()) => (
-                    true,
-                    format!("Test email sent to {recipient}. Check your inbox."),
-                ),
-                Err(e) => (false, format!("Delivery failed: {e}")),
-            }
-        }
-    };
-
-    render(&EmailTestResultTemplate { success, message })
+    let (heading, message) =
+        match super::realms::send_test_mail(&state, &session, &form.recipient).await {
+            Ok(message) => (None, message),
+            Err((heading, message)) => (Some(heading), message),
+        };
+    render(&EmailTestResultTemplate { heading, message })
 }
 
 #[derive(Template)]
@@ -669,8 +637,9 @@ pub async fn admin_onboarding_complete_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
-    let Some(realm_id) = resolve_realm_by_name(&state, &params.realm).await else {
-        return unknown_realm();
+    let realm_id = match realm_open_to_operators(&state, &session, &params.realm).await {
+        Ok(realm_id) => realm_id,
+        Err(refusal) => return refusal,
     };
     let discovery = match state.identity.realm_oidc_discovery(&realm_id).await {
         Ok(discovery) => discovery,
@@ -717,11 +686,6 @@ pub async fn admin_onboarding_complete_get(
         discovery,
         invited_email,
     })
-}
-
-async fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> {
-    let realm = state.identity.get_realm_by_name(realm_name).await.ok()??;
-    Some(realm.id().clone())
 }
 
 fn email_transport_name(state: &WebState) -> String {

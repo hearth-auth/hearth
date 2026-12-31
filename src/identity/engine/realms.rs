@@ -11,8 +11,8 @@ use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::SigningKey;
 use crate::identity::types::{
-    CreateRealmRequest, Realm, RealmRestoreStart, RealmStatus, RestoreRunId, SessionLimits,
-    UpdateRealmRequest,
+    CreateRealmRequest, PasskeyPrompt, Realm, RealmRestoreStart, RealmStatus, RestoreRunId,
+    SessionLimits, UpdateRealmRequest,
 };
 
 use super::access_cut::Made;
@@ -39,6 +39,15 @@ impl EmbeddedIdentityEngine {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn forget_deleted_realm(&self, realm_id: &RealmId) {
+        self.realm_signing_keys.remove(realm_id);
+        self.realm_retiring_keys.remove(realm_id);
+        self.realm_id_token_rsa_keys.remove(realm_id);
+        self.realm_id_token_rsa_retiring_keys.remove(realm_id);
+        self.purge_realm_caches(realm_id);
+        self.audit.forget_realm(realm_id);
     }
 
     pub(super) fn purge_realm_caches(&self, realm_id: &RealmId) {
@@ -281,6 +290,7 @@ impl EmbeddedIdentityEngine {
             Some(RealmStatus::Suspended | RealmStatus::Archived | RealmStatus::DeletingInProgress)
         ) {
             updated = updated.and(self.bulk_revoke_sessions(realm_id));
+            self.bump_control_epoch();
         }
 
         updated.finish()
@@ -439,6 +449,25 @@ impl RealmEngine for EmbeddedIdentityEngine {
         Ok(true)
     }
 
+    fn apply_passkey_prompt(
+        &self,
+        realm_id: &RealmId,
+        prompt: PasskeyPrompt,
+    ) -> Result<(), IdentityError> {
+        let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
+        let now = self.clock.now();
+        self.modify_realm(realm_id, |realm| {
+            if realm.config().passkey_prompt != Some(prompt) {
+                let mut config = realm.config().clone();
+                config.passkey_prompt = Some(prompt);
+                realm.set_config(config);
+                realm.set_updated_at(now);
+            }
+            Ok(())
+        })?;
+        Ok(())
+    }
+
     fn set_realm_suspended(
         &self,
         realm_id: &RealmId,
@@ -538,16 +567,9 @@ impl RealmEngine for EmbeddedIdentityEngine {
             slug_cooldown_secs,
         )?;
 
-        {
-            let id = realm_id.clone();
-            self.realm_signing_keys.remove(&id);
-            self.realm_retiring_keys.remove(&id);
-            self.realm_id_token_rsa_keys.remove(&id);
-            self.realm_id_token_rsa_retiring_keys.remove(&id);
-            self.publish_control(Some(control::ControlOp::ForgetRealmStatus(id)));
-        }
-        self.purge_realm_caches(realm_id);
-        self.audit.forget_realm(realm_id);
+        let forget_status = control::ControlOp::ForgetRealmStatus(realm_id.clone());
+        self.publish_control(Some(forget_status));
+        self.forget_deleted_realm(realm_id);
         if let Some(realm) = &existing_realm {
             Self::remove_realm_record(self.storage.as_ref(), realm)?;
         }
@@ -743,7 +765,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             request.name.clone(),
             RealmStatus::Active,
             config,
-            now,
+            restore.and_then(|start| start.created_at).unwrap_or(now),
             now,
         );
         if let Some(start) = restore {

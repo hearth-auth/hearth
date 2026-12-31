@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::cluster::types::RaftCommand;
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageError};
+mod disk_syncs;
 mod owed_rows;
 
 fn make_realm() -> RealmId {

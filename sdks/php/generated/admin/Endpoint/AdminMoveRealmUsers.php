@@ -41,6 +41,7 @@ class AdminMoveRealmUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
      * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostResponse200
      */
@@ -51,18 +52,21 @@ class AdminMoveRealmUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEnd
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminRealmsIdMoveUsersPostResponse200', 'json');
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminMoveRealmUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

@@ -8,9 +8,11 @@ use serde::Deserialize;
 
 use crate::audit::CreateAuditEvent;
 
-use super::super::{check_export_rate_limit, emit_export_watermark, AppState};
+use super::super::{
+    check_export_rate_limit, emit_export_watermark, identity_error_to_response, AppState,
+};
 use super::common::authorize_export_realms;
-use super::gate::{Admin, AdminOrBackupToken, BackupRestorer};
+use super::gate::{token_made_on_the_server, Admin, AdminOrBackupToken, BackupRestorer};
 use super::webhooks::require_webhook_engine;
 
 #[derive(Debug, Deserialize)]
@@ -63,7 +65,7 @@ pub(super) async fn admin_backup_create(
 
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
-        &state,
+        state.audit.as_ref(),
         &caller.realm_id,
         &caller.actor,
         "backup",
@@ -199,10 +201,13 @@ pub(super) async fn admin_backup_restore(
             .into_response();
     }
 
-    let allowed_realm = if auth.realm_id.as_uuid().is_nil() {
-        None
+    let (allowed_realm, obey_operator_limits) = if auth.realm_id.as_uuid().is_nil() {
+        match token_made_on_the_server(&state, &auth) {
+            Ok(on_the_server) => (None, !on_the_server),
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        }
     } else {
-        Some(auth.realm_id.clone())
+        (Some(auth.realm_id.clone()), false)
     };
 
     let result = state
@@ -218,6 +223,7 @@ pub(super) async fn admin_backup_restore(
             verify_key: verify_key_bytes,
             allow_unsigned,
             allowed_realm,
+            obey_operator_limits,
             requested_by: crate::audit::AuditContext {
                 actor: crate::audit::Actor::User(auth.user_id.clone()),
                 metadata: None,
@@ -327,6 +333,13 @@ fn restore_response(result: RestoreResult, dry_run: bool) -> axum::response::Res
     }
 }
 
+#[derive(serde::Serialize)]
+struct NotListed<'a> {
+    realm: &'a str,
+    entity_type: &'a str,
+    count: u64,
+}
+
 fn restore_report(
     reports: &std::collections::HashMap<String, crate::backup::ImportReport>,
     dry_run: bool,
@@ -336,6 +349,7 @@ fn restore_report(
     let mut counts = serde_json::Map::new();
     let mut returned: Vec<serde_json::Value> = Vec::new();
     let mut errors: Vec<serde_json::Value> = Vec::new();
+    let mut errors_not_listed = Vec::new();
 
     for (slug, report) in reports {
         not_restored += report.errored();
@@ -365,6 +379,13 @@ fn restore_report(
                 "reason": conflict.reason,
             }));
         }
+        for (entity_type, count) in report.conflicts.not_listed() {
+            errors_not_listed.push(NotListed {
+                realm: slug,
+                entity_type,
+                count,
+            });
+        }
     }
 
     serde_json::json!({
@@ -373,6 +394,7 @@ fn restore_report(
         "counts": counts,
         "returned": returned,
         "errors": errors,
+        "errors_not_listed": errors_not_listed,
         "dry_run": dry_run,
     })
 }

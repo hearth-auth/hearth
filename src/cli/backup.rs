@@ -518,6 +518,7 @@ pub(crate) fn run_backup_restore(
         allow_missing_signing_key,
         accept_broken_audit_chain,
         allowed_realm: None,
+        obey_operator_limits: false,
         replace_live_system_signing_key: replace_system_signing_key,
     };
 
@@ -598,9 +599,8 @@ fn announce_dry_run(holds_no_realm: bool) {
     tracing::info!("(dry-run: no data will be written)");
     if !holds_no_realm {
         tracing::warn!(
-            "dry run: the counts are those of the archive. Records that the data directory \
-             already holds were not compared; the real run keeps them and counts them as \
-             skipped"
+            "dry run: the counts compare the archive with this data directory, except the audit \
+             events: they are counted, and the real run skips those the realm already holds"
         );
     }
 }
@@ -922,37 +922,10 @@ pub(crate) fn run_backup_inspect(
 fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std::io::Result<()> {
     use std::io::Write as _;
 
-    let buckets: [(&str, &hearth::backup::EntityCounts); 25] = [
-        ("realms", &report.realms),
-        ("users", &report.users),
-        ("mfa", &report.mfa_factors),
-        ("clients", &report.clients),
-        ("roles", &report.roles),
-        ("permissions", &report.permissions),
-        ("groups", &report.groups),
-        ("group members", &report.group_memberships),
-        ("assignments", &report.assignments),
-        ("user grants", &report.user_permissions),
-        ("org roles", &report.organization_roles),
-        ("scopes", &report.scopes),
-        ("orgs", &report.organizations),
-        ("org members", &report.organization_memberships),
-        ("consents", &report.consents),
-        ("agents", &report.agents),
-        ("idps", &report.identity_providers),
-        ("federation links", &report.federation_links),
-        ("webhooks", &report.webhook_subscriptions),
-        ("old webhooks", &report.webhooks),
-        ("scim mappings", &report.scim_mappings),
-        ("invitations", &report.invitations),
-        ("revocations", &report.revocations),
-        ("retiring keys", &report.retiring_signing_keys),
-        ("audit", &report.audit_events),
-    ];
     tracing::info!("Realm '{slug}':");
-    for (name, counts) in buckets {
+    for (name, counts) in report.families() {
         tracing::info!(
-            "  {name:<12} — created: {}, skipped: {}, overwritten: {}, errored: {}",
+            "  {name:<30} — created: {}, skipped: {}, overwritten: {}, errored: {}",
             counts.created,
             counts.skipped,
             counts.overwritten,
@@ -961,7 +934,7 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std
     }
     tracing::info!(
         returned = report.returned.as_ref().map_or(0, Vec::len),
-        conflicts = report.conflicts.len(),
+        conflicts = report.conflicts.total(),
         "Realm '{slug}': the lists are in the output of the command"
     );
     let mut stdout = std::io::stdout().lock();
@@ -980,7 +953,7 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std
         writeln!(
             stdout,
             "Realm '{slug}': conflicts ({}):",
-            report.conflicts.len()
+            report.conflicts.total()
         )?;
         for c in &report.conflicts {
             writeln!(
@@ -988,6 +961,9 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std
                 "  [{}] {:?} — {}",
                 c.entity_type, c.identifier, c.reason
             )?;
+        }
+        for (entity_type, more) in report.conflicts.not_listed() {
+            writeln!(stdout, "  [{entity_type}] and {more} more, not listed")?;
         }
     }
     Ok(())

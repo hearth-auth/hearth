@@ -1,7 +1,7 @@
-use crate::core::RwLockUnpoisoned;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 
 use super::{etag_for, etag_for_bytes, secret_reveal, CookieSecret, APP_CSS_FALLBACK};
 use crate::audit::{Actor, AuditEngine};
@@ -9,6 +9,7 @@ use crate::config::{Config, EnvVarWarning};
 use crate::core::RealmId;
 use crate::identity::onboarding::OnboardingService;
 use crate::identity::{EmailService, IdentityFacade, SessionContext};
+use crate::protocol::admin_auth::ExportRateLimiter;
 use crate::protocol::audit_log::signing_in;
 use crate::rbac::RbacEngine;
 
@@ -23,7 +24,6 @@ pub struct WebState {
     pub onboarding: Arc<OnboardingService>,
     pub email: Option<Arc<EmailService>>,
     pub cookie_secret: CookieSecret,
-    pub current_realm: Arc<RwLock<Option<RealmId>>>,
     pub config_warnings: Vec<EnvVarWarning>,
     pub orphaned_realms: Vec<crate::config::reconcile::OrphanRecord>,
     pub email_is_log_transport: bool,
@@ -49,10 +49,13 @@ pub struct WebState {
     pub trust_forwarded_proto: bool,
     pub captcha_provider: Arc<dyn crate::abuse::challenge::CaptchaProvider>,
     pub dev_mode: bool,
+    pub agent_identity_enabled: bool,
+    pub agent_approval_enabled: bool,
     pub abuse_guards: Arc<crate::abuse::runtime::AbuseGuards>,
     pub device_approval_guard: Arc<crate::abuse::device_approval::DeviceApprovalGuard>,
     pub secret_reveals: Arc<secret_reveal::SecretReveals>,
     pub webhook: Option<Arc<dyn crate::webhook::WebhookEngine>>,
+    pub export_rate_limiter: Arc<ExportRateLimiter>,
 }
 
 #[derive(Clone)]
@@ -128,7 +131,6 @@ impl WebState {
             onboarding,
             email,
             cookie_secret,
-            current_realm: Arc::new(RwLock::new(None)),
             config_warnings: Vec::new(),
             orphaned_realms: Vec::new(),
             email_is_log_transport: false,
@@ -154,13 +156,22 @@ impl WebState {
             trust_forwarded_proto: false,
             captcha_provider: Arc::new(crate::abuse::challenge::NoopCaptchaProvider),
             dev_mode: false,
+            agent_identity_enabled: false,
+            agent_approval_enabled: false,
             abuse_guards: Arc::new(crate::abuse::runtime::AbuseGuards::disabled()),
             device_approval_guard: Arc::new(
                 crate::abuse::device_approval::DeviceApprovalGuard::new(),
             ),
             secret_reveals: Arc::new(secret_reveal::SecretReveals::default()),
             webhook: None,
+            export_rate_limiter: Arc::new(ExportRateLimiter::new()),
         }
+    }
+
+    #[must_use]
+    pub fn with_export_rate_limiter(mut self, limiter: Arc<ExportRateLimiter>) -> Self {
+        self.export_rate_limiter = limiter;
+        self
     }
 
     #[must_use]
@@ -169,6 +180,18 @@ impl WebState {
         guard: Arc<crate::abuse::device_approval::DeviceApprovalGuard>,
     ) -> Self {
         self.device_approval_guard = guard;
+        self
+    }
+
+    #[must_use]
+    pub fn with_agent_identity(mut self, enabled: bool) -> Self {
+        self.agent_identity_enabled = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_agent_approval(mut self, enabled: bool) -> Self {
+        self.agent_approval_enabled = enabled;
         self
     }
 
@@ -362,10 +385,7 @@ impl WebState {
             return true;
         }
         if self.trust_forwarded_proto {
-            return headers
-                .get("x-forwarded-proto")
-                .and_then(|v| v.to_str().ok())
-                .is_some_and(|v| v.eq_ignore_ascii_case("https"));
+            return super::security::forwarded_proto_is_https(headers);
         }
         false
     }
@@ -415,16 +435,33 @@ impl WebState {
     }
 
     pub fn set_current_realm(&self, realm_id: RealmId) {
-        *self.current_realm.write_unpoisoned() = Some(realm_id);
+        let _ = REALM_OF_THE_PAGE.try_with(|current| current.replace(Some(realm_id)));
     }
 
     #[must_use]
     pub fn current_realm(&self) -> Option<RealmId> {
-        self.current_realm.read_unpoisoned().clone()
+        REALM_OF_THE_PAGE
+            .try_with(|current| current.borrow().clone())
+            .ok()
+            .flatten()
     }
 
     #[must_use]
     pub fn realm_theme_url(&self) -> Option<String> {
         self.realm_theme_url_for(&self.current_realm()?)
     }
+}
+
+tokio::task_local! {
+    static REALM_OF_THE_PAGE: RefCell<Option<RealmId>>;
+}
+
+pub(super) async fn with_realm_of_the_page(
+    axum::extract::State(state): axum::extract::State<Arc<WebState>>,
+    request: axum::extract::Request,
+    next: axum::middleware::Next,
+) -> axum::response::Response {
+    let signed_in = super::auth::session_in_cookie(request.headers(), &state.cookie_secret);
+    let realm = RefCell::new(signed_in.map(|(_, realm_id)| realm_id));
+    REALM_OF_THE_PAGE.scope(realm, next.run(request)).await
 }

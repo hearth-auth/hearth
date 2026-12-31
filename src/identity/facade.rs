@@ -5,36 +5,36 @@ use super::migration::MigrationHistoryRecord;
 use super::prelude::*;
 use super::RealmConfig;
 use super::{
-    email, federation, oidc, ra_token, types, AgentExport, AgentId, AuditContext,
-    AuthenticationOptions, AuthorizationRequest, AuthorizationResponse, AuthorizationScopes,
-    BulkResult, CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse,
-    ClientExtensionResults, ClientId, CodeChallengeMethod, CompleteAuthenticationParams,
-    ConsentExport, ConsentGrant, ConsentKey, ConsentListEntry, ConsentPreview, ConsentRecord,
-    CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest,
-    CreateUserRequest, CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec,
-    DeviceAuthorizationRequest, DeviceAuthorizationResponse, FederationLinkExport, IdentityError,
-    ImportClientRequest, ImportOutcome, ImportUserRequest, IntrospectionResponse,
-    InvitationAcceptor, InvitationDetails, InvitationId, JarClaims, JwksDocument, JwtBearerRequest,
-    MagicLinkResponse, MfaFactorExport, MfaProof, OAuthClient, OidcDiscoveryDocument,
-    OidcTokenResponse, OperatorToken, OperatorTokenIssuer, Organization, OrganizationId,
-    OrganizationInvitation, OrganizationMembership, OrganizationRole, Page, PageRequest,
-    PagedResult, PasswordEmail, PasswordEmailKind, PendingAuthorizationRequest,
-    PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
-    RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
-    RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session,
-    SessionContext, SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
+    email, federation, oidc, ra_token, types, AgentExport, AuditContext, AuthenticationOptions,
+    AuthorizationRequest, AuthorizationResponse, AuthorizationScopes, BulkResult,
+    CleartextPassword, ClientCredentialsRequest, ClientCredentialsResponse, ClientExtensionResults,
+    ClientId, CodeChallengeMethod, CompleteAuthenticationParams, ConsentExport, ConsentGrant,
+    ConsentKey, ConsentListEntry, ConsentPreview, ConsentRecord, CreateInvitationRequest,
+    CreateOrganizationRequest, CreateRealmRequest, CreateScimUserRequest, CreateUserRequest,
+    CreateWebhookRequest, DemoSeedOutcome, DemoSeedSpec, DeviceAuthorizationRequest,
+    DeviceAuthorizationResponse, FederationLinkExport, IdentityError, ImportClientRequest,
+    ImportOutcome, ImportUserRequest, IntrospectionResponse, InvitationAcceptor, InvitationDetails,
+    InvitationId, JarClaims, JwksDocument, JwtBearerRequest, MagicLinkResponse, MfaFactorExport,
+    MfaProof, OAuthClient, OidcDiscoveryDocument, OidcTokenResponse, OperatorToken,
+    OperatorTokenIssuer, Organization, OrganizationId, OrganizationInvitation,
+    OrganizationMembership, OrganizationRole, Page, PageRequest, PagedResult, PasswordEmail,
+    PasswordEmailKind, PendingAuthorizationRequest, PushedAuthorizationRequest,
+    PushedAuthorizationResponse, Realm, RealmId, RealmStatus, RefreshBindContext,
+    RegisterClientRequest, RegisterUserRequest, RegisterUserResponse, RegistrationOptions,
+    RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport, RevocationExport,
+    ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session, SessionContext,
+    SessionId, SignInMethod, SignedIn, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
     User, UserId, UserInfoResponse, UserStatus, VerificationOrigin, WebAuthnAuthResult,
     WebAuthnCredentialInfo, Webhook, WebhookId,
 };
-use crate::rbac::tool_permissions::ToolAccessDecision;
 use crate::storage::Precondition;
 
 #[macro_use]
 mod calls;
+mod agents;
 mod carried;
 mod construct;
 mod off_thread;
@@ -215,14 +215,8 @@ identity_facade! {
             user_id: &UserId,
             password: CleartextPassword,
         ) -> Result<bool, IdentityError>;
-        fn password_has_expired(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<bool, IdentityError>;
-        fn has_password_credential(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<bool, IdentityError>;
+        fn password_has_expired(realm: &RealmId, user: &UserId) -> Result<bool, IdentityError>;
+        fn has_password_credential(realm: &RealmId, user: &UserId) -> Result<bool, IdentityError>;
         fn check_ip_login_rate_limit(realm_id: &RealmId, ip: &str) -> Result<(), IdentityError>;
         fn change_password(
             realm_id: &RealmId,
@@ -253,6 +247,10 @@ identity_facade! {
             realm_id: &RealmId,
             session_id: &SessionId,
         ) -> Result<(), IdentityError>;
+        fn session_to_end(
+            realm_id: &RealmId,
+            session_id: &SessionId,
+        ) -> Result<Option<Session>, IdentityError>;
         fn revoke_session(realm_id: &RealmId, session_id: &SessionId) -> Result<(), IdentityError>;
         fn refresh_session(
             realm_id: &RealmId,
@@ -267,6 +265,10 @@ identity_facade! {
             user_id: &UserId,
             page: &PageRequest,
         ) -> Result<PagedResult<Session>, IdentityError>;
+        fn names_of_opened_apps(
+            realm_id: &RealmId,
+            user_id: &UserId,
+        ) -> Result<std::collections::HashMap<SessionId, String>, IdentityError>;
         fn count_live_sessions() -> Result<u64, IdentityError>;
         fn list_sessions_by_realm(
             realm_id: &RealmId,
@@ -436,7 +438,7 @@ identity_facade! {
             realm_id: &RealmId,
             claims: &TokenClaims,
             tool: &str,
-        ) -> Result<ToolAccessDecision, IdentityError>;
+        ) -> Result<crate::rbac::tool_permissions::ToolAccessDecision, IdentityError>;
         fn live_token_authority(
             realm_id: &RealmId,
             claims: &TokenClaims,
@@ -462,10 +464,7 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
-        fn start_totp_replacement(
-            realm_id: &RealmId,
-            user_id: &UserId,
-        ) -> Result<(), IdentityError>;
+        fn start_totp_replacement(realm: &RealmId, user: &UserId) -> Result<(), IdentityError>;
         fn pending_totp_replacement(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -581,6 +580,12 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Vec<WebAuthnCredentialInfo>, IdentityError>;
+        fn passkey_prompt_due(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            signed_in: SignedIn,
+        ) -> Result<bool, IdentityError>;
+        fn dismiss_passkey_prompt(realm: &RealmId, user: &UserId) -> Result<(), IdentityError>;
         fn revoke_webauthn_credential(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -597,9 +602,10 @@ identity_facade! {
             credential_id: &[u8],
             name: &str,
         ) -> Result<(), IdentityError>;
-        fn request_magic_link(
+        fn request_magic_link_to(
             realm_id: &RealmId,
             email: &str,
+            return_to: Option<&str>,
         ) -> Result<MagicLinkResponse, IdentityError>;
         fn magic_link_user(
             realm_id: &RealmId,
@@ -960,6 +966,10 @@ identity_facade! {
             realm_id: &RealmId,
             ticket: &str,
         ) -> Result<federation::ConfirmLinkTicket, IdentityError>;
+        fn get_federation_state(
+            realm_id: &RealmId,
+            state_token: &str,
+        ) -> Result<federation::StateBag, IdentityError>;
         fn get_confirm_link_ticket(
             realm_id: &RealmId,
             ticket: &str,
@@ -1123,67 +1133,6 @@ identity_facade! {
             req: &UpdateWebhookRequest,
         ) -> Result<Webhook, IdentityError>;
         fn delete_webhook(realm_id: &RealmId, webhook_id: &WebhookId) -> Result<(), IdentityError>;
-        fn create_agent_with_login(
-            realm_id: &RealmId,
-            request: &types::CreateAgentRequest,
-            login: &types::AgentLoginRequest,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<types::CreatedAgent, IdentityError>;
-        fn get_agent(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-        ) -> Result<Option<types::Agent>, IdentityError>;
-        fn agents_not_served(
-            realm_id: &RealmId,
-            agents: &[types::Agent],
-        ) -> Result<Vec<Option<types::AgentNotServed>>, IdentityError>;
-        fn update_agent(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            request: &types::UpdateAgentRequest,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<types::Agent, IdentityError>;
-        fn delete_agent(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<(), IdentityError>;
-        fn list_agents(
-            realm_id: &RealmId,
-            query: &types::ListAgentsQuery,
-            cursor: Option<&str>,
-            limit: usize,
-        ) -> Result<types::Page<types::Agent>, IdentityError>;
-        fn suspend_agent(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<types::Agent, IdentityError>;
-        fn reactivate_agent(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<types::Agent, IdentityError>;
-        fn revoke_agent(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            caller: Option<&crate::core::UserId>,
-        ) -> Result<types::Agent, IdentityError>;
-        fn serve_token_agent(
-            realm_id: &RealmId,
-            claims: &TokenClaims,
-        ) -> Result<(), IdentityError>;
-        fn update_agent_login(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            request: &types::UpdateAgentLoginRequest,
-            caller: Option<&UserId>,
-        ) -> Result<oidc::OAuthClient, IdentityError>;
-        fn issue_agent_secret(
-            realm_id: &RealmId,
-            agent_id: &AgentId,
-            caller: Option<&UserId>,
-        ) -> Result<(oidc::OAuthClient, oidc::GeneratedClientSecret), IdentityError>;
         fn sweep_expired(
             realm_id: &RealmId,
         ) -> Result<crate::identity::cleanup::CleanupStats, IdentityError>;
@@ -1237,7 +1186,8 @@ identity_facade! {
         fn import_realm_saml_key(
             realm_id: &RealmId,
             plaintext_json: &[u8],
-        ) -> Result<(), IdentityError>;
+            overwrite: bool,
+        ) -> Result<ImportOutcome, IdentityError>;
         fn import_scim_mapping(
             realm_id: &RealmId,
             mapping: &ScimMappingExport,
@@ -1347,89 +1297,11 @@ identity_facade! {
             delegation_id: &str,
             user_sub: &str,
         ) -> Result<(), IdentityError>;
-        fn create_approval_request(
+        fn revoke_delegations_of_actor(
             realm_id: &RealmId,
-            claims: &crate::identity::tokens::TokenClaims,
-            request: &types::CreateApprovalRequestInput,
-        ) -> Result<types::ApprovalRequest, IdentityError>;
-        fn get_approval_request(
-            realm_id: &RealmId,
-            request_id: &str,
-        ) -> Result<types::ApprovalRequest, IdentityError>;
-        fn get_approval_request_of_agent(
-            realm_id: &RealmId,
-            agent_id: &crate::core::AgentId,
-            request_id: &str,
-        ) -> Result<(types::ApprovalRequest, Option<types::CapabilityTokenInfo>), IdentityError>;
-        fn approve_approval_request(
-            realm_id: &RealmId,
-            request_id: &str,
-            decider: &types::ApprovalDecider,
-            capability_ttl_secs: Option<i64>,
-        ) -> Result<types::ApprovalRequest, IdentityError>;
-        fn deny_approval_request(
-            realm_id: &RealmId,
-            request_id: &str,
-            decider: &types::ApprovalDecider,
-            reason: Option<String>,
-        ) -> Result<types::ApprovalRequest, IdentityError>;
-        fn list_approval_requests(
-            realm_id: &RealmId,
-            user_id: Option<&crate::core::UserId>,
-            status_filter: Option<types::ApprovalRequestStatus>,
-            cursor: Option<&str>,
-            limit: usize,
-        ) -> Result<types::Page<types::ApprovalRequest>, IdentityError>;
-        fn authorize_approved_call(
-            realm_id: &RealmId,
-            claims: &crate::identity::tokens::TokenClaims,
-            capability_token: &str,
-            call: &types::ToolCall,
-        ) -> Result<crate::core::AgentId, IdentityError>;
-        fn issue_aat(
-            realm_id: &RealmId,
-            request: &types::IssueAatRequest,
-        ) -> Result<types::AatResponse, IdentityError>;
-        fn derive_aat(
-            realm_id: &RealmId,
-            request: &types::DeriveAatRequest,
-        ) -> Result<types::AatResponse, IdentityError>;
-        fn validate_aat(
-            realm_id: &RealmId,
-            aat: &str,
-            expected_aud: Option<&str>,
-        ) -> Result<types::AatClaims, IdentityError>;
-        fn revoke_aat(realm_id: &RealmId, jti: &str) -> Result<(), IdentityError>;
-        fn issue_transaction_token(
-            realm_id: &RealmId,
-            request: &types::CreateTransactionTokenRequest,
-        ) -> Result<types::TransactionTokenResponse, IdentityError>;
-        fn consume_transaction_token(
-            realm_id: &RealmId,
-            token: &str,
-        ) -> Result<types::TransactionTokenClaims, IdentityError>;
-        fn block_dpop_jkt(realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError>;
-        fn unblock_dpop_jkt(realm_id: &RealmId, jkt: &str) -> Result<(), IdentityError>;
-        fn create_cross_realm_policy(
-            realm_id: &RealmId,
-            request: &types::CreateCrossRealmPolicyRequest,
-        ) -> Result<types::CrossRealmTrustPolicy, IdentityError>;
-        fn get_cross_realm_policy(
-            realm_id: &RealmId,
-            policy_id: &str,
-        ) -> Result<Option<types::CrossRealmTrustPolicy>, IdentityError>;
-        fn list_cross_realm_policies(
-            realm_id: &RealmId,
-        ) -> Result<Vec<types::CrossRealmTrustPolicy>, IdentityError>;
-        fn delete_cross_realm_policy(
-            realm_id: &RealmId,
-            policy_id: &str,
+            user_id: &UserId,
+            actor: &ClientId,
         ) -> Result<(), IdentityError>;
-        fn check_cross_realm_policy(
-            target_realm: &RealmId,
-            source_realm: &RealmId,
-            capability: &str,
-        ) -> Result<bool, IdentityError>;
         fn move_realm_users(
             source: &RealmId,
             destination: &RealmId,
@@ -1473,6 +1345,7 @@ identity_facade! {
         ) -> Result<ra_token::RaClaims, ra_token::RaTokenError>;
     }
     effect_only {
+        fn verification_mail_not_sent(realm_id: &RealmId, email: &str);
         fn dummy_verify_password(password: CleartextPassword);
         fn dummy_verify_password_for_realm(realm_id: &RealmId, password: CleartextPassword);
         fn record_ip_login_attempt(realm_id: &RealmId, ip: &str);

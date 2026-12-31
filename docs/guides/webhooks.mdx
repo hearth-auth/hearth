@@ -19,10 +19,10 @@ Hearth delivers real-time audit events to HTTP endpoints you control. Each event
 
 All webhook admin endpoints require:
 
-- `Authorization: Bearer <token>` — a valid JWT with the `hearth.admin` permission.
+- `Authorization: Bearer <token>` — a valid access token with the `hearth.realm.admin` or `hearth.admin` permission. See [Get an admin token for a realm](api-reference.md#get-an-admin-token-for-a-realm).
 - `X-Realm-ID: <realm-id>` — the realm whose webhooks you are managing.
 
-Bootstrap the admin token with `POST /admin/bootstrap` (dev-only: `serve --dev` on a binary built with the opt-in `dev-endpoints` cargo feature) or issue one via the OIDC token endpoint. Rate limit: 100 requests/minute per admin user.
+Rate limit: 100 requests/minute per admin user (`security.rate_limiting.admin_per_minute`).
 
 ---
 
@@ -61,7 +61,7 @@ Content-Type: application/json
 
 | Field | Constraint |
 |---|---|
-| `url` | Must be a valid HTTPS or HTTP URL. |
+| `url` | Must be an `https://` URL. An `http://` URL, or a host that has a loopback, private or link-local address or no address at all, is refused with `422`. The certificate must come from a public CA: Hearth does not trust a private CA here, so each delivery to such a receiver fails. |
 | `secret` | Minimum 16 bytes. Stored in plaintext; treat as a credential. |
 | `enabled` | Defaults to `true` if omitted. |
 | `event_filters` | Array of event type strings, as `user_created` or as `UserCreated`. Answers show the second form. Empty array (or omitted) subscribes to all events except the six that are written for each token (see [Event types](#event-types)). |
@@ -72,6 +72,8 @@ Content-Type: application/json
 
 Pass any subset of these strings in `event_filters`. An empty array delivers every event type except `token_issued`, `token_refreshed`, `aat_issued`, `transaction_token_issued`, `cross_realm_token_issued` and `agent_delegation`. Hearth writes one of those for each token, so name them if you want them.
 
+Hearth accepts these names in a filter, but writes no such event today: `authz_code_issued`, `client_consent_granted`, `consent_revoked`, `cross_realm_token_issued`, `tuple_written`, `tuple_deleted`, `agent_credential_created`, `agent_credential_revoked`, `spiffe_id_mapped` and `spiffe_auth_success`.
+
 | Category | Event types |
 |---|---|
 | Users | `user_created` · `user_updated` · `user_deleted` · `email_change_initiated` · `email_change_confirmed` · `required_action_assigned` · `required_action_removed` · `required_action_completed` · `required_action_auto_cleared` |
@@ -79,9 +81,9 @@ Pass any subset of these strings in `event_filters`. An empty array delivers eve
 | Sessions | `session_created` · `session_revoked` · `sessions_revoked` · `session_evicted` · `session_limit_enforced` · `oidc_silent_auth_probed` |
 | Tokens | `token_issued` · `token_refreshed` · `aat_issued` · `transaction_token_issued` · `cross_realm_token_issued` · `agent_delegation` |
 | Realms | `realm_created` · `realm_updated` · `realm_deleted` |
-| OAuth clients | `client_registered` · `client_updated` · `client_deleted` · `authz_code_issued` · `authz_code_exchanged` · `client_consent_granted` · `client_consent_revoked` · `consent_required_on_refresh` |
-| Consent | `consent_granted` · `consent_denied` · `consent_revoked` |
-| RBAC | `role_assigned` · `role_revoked` · `user_permission_granted` · `user_permission_revoked` · `orphaned_reference_skipped` · `tuple_written` · `tuple_deleted` |
+| OAuth clients | `client_registered` · `client_updated` · `client_deleted` · `authz_code_exchanged` · `client_consent_revoked` · `consent_required_on_refresh` |
+| Consent | `consent_granted` · `consent_denied` |
+| RBAC | `role_assigned` · `role_revoked` · `user_permission_granted` · `user_permission_revoked` · `orphaned_reference_skipped` |
 | Groups | `group_created` · `group_updated` · `group_deleted` · `group_member_added` · `group_member_removed` · `group_member_role_changed` |
 | Organizations | `org_created` · `org_updated` · `org_deleted` · `invitation_created` · `invitation_accepted` · `invitation_revoked` · `mfa_requirement_changed` |
 | Federation | `federation_login_started` · `federation_login_completed` · `federation_account_linked` · `federation_account_unlinked` · `federation_jit_provisioned` |
@@ -89,7 +91,7 @@ Pass any subset of these strings in `event_filters`. An empty array delivers eve
 | SCIM | `scim_user_created` · `scim_user_updated` · `scim_user_deleted` · `scim_group_created` · `scim_group_updated` · `scim_group_deleted` |
 | Admin | `bulk_users_created` · `bulk_users_disabled` · `backup_created` · `backup_restored` · `audit_log_pruned` · `realm_export_watermarked` · `cleanup` · `role_created` · `role_updated` · `role_deleted` · `webhook_created` · `webhook_updated` · `webhook_deleted` · `config_updated` · `password_email_requested` |
 | Security | `login_failed` · `login_locked` · `ip_login_limit_exceeded` · `abuse_detected` |
-| Agents | `agent_created` · `agent_updated` · `agent_suspended` · `agent_reactivated` · `agent_revoked` · `agent_deleted` · `agent_credential_created` · `agent_credential_revoked` · `agent_token_revoked` · `agent_tool_invocation` · `aat_revoked` · `approval_requested` · `approval_granted` · `approval_denied` · `spiffe_id_mapped` · `spiffe_auth_success` |
+| Agents | `agent_created` · `agent_updated` · `agent_suspended` · `agent_reactivated` · `agent_revoked` · `agent_deleted` · `agent_token_revoked` · `agent_tool_invocation` · `aat_revoked` · `approval_requested` · `approval_granted` · `approval_denied` |
 | Resource servers and trust | `protected_resource_registered` · `protected_resource_updated` · `protected_resource_deleted` · `cross_realm_trust_created` · `cross_realm_trust_revoked` |
 | Cluster | `cluster_member_added` · `cluster_member_promoted` · `cluster_member_removed` · `cluster_member_replaced` |
 
@@ -133,8 +135,8 @@ Hearth sends a `POST` request to your endpoint with a JSON body containing the a
 |---|---|
 | `Content-Type` | `application/json` |
 | `X-Hearth-Signature-256` | `sha256=<hex>` — HMAC-SHA256 of the body using your subscription secret. |
-| `X-Hearth-Timestamp` | When Hearth sent this attempt, in seconds since the Unix epoch. |
-| `X-Hearth-Signature` | `t=<seconds>,v1=<hex>`: HMAC-SHA256 of `<seconds>.<body>` using your subscription secret. Check it, and refuse an old time, to refuse a recorded request that somebody sends again. |
+| `X-Hearth-Signature` | `t=<seconds>,v1=<hex>` — HMAC-SHA256 of the time and the body. See [Refuse old messages](#refuse-old-messages). |
+| `X-Hearth-Timestamp` | When this attempt was sent, in seconds since the Unix epoch. The same value as `t`. |
 | `X-Hearth-Event` | The event type in the form of the table above, such as `user_created`. |
 | `X-Hearth-Delivery` | Unique delivery attempt ID. |
 
@@ -383,6 +385,35 @@ class WebhookController {
 
 ---
 
+## Refuse old messages
+
+`X-Hearth-Signature-256` covers only the body, so a copy of a delivery passes that check at any later
+time. `X-Hearth-Signature` also covers the time of sending. Check it in place of the other header:
+
+1. Split the header `t=<seconds>,v1=<hex>`.
+2. Compute `HMAC-SHA256(secret, "<seconds>." + request_body_bytes)` and compare it with `v1` in constant time.
+3. Refuse the message when `<seconds>` is more than 300 seconds away from your own clock.
+
+```python
+import time
+
+def verify_with_time(secret: str, body: bytes, header: str) -> bool:
+    try:
+        parts = dict(part.split("=", 1) for part in header.split(","))
+        sent_at = int(parts["t"])
+        signature = parts["v1"]
+    except (KeyError, ValueError):
+        return False
+    signed = f"{sent_at}.".encode() + body
+    expected = hmac.new(secret.encode(), signed, hashlib.sha256).hexdigest()
+    genuine = hmac.compare_digest(expected.encode(), signature.encode())
+    return genuine and abs(time.time() - sent_at) <= 300
+```
+
+Each attempt has its own time and signature. Within the 300 seconds, use the event `id` to recognise a repeat.
+
+---
+
 ## Retry behaviour
 
 Hearth retries failed deliveries up to **5 attempts** total with exponential backoff:
@@ -398,6 +429,8 @@ Hearth retries failed deliveries up to **5 attempts** total with exponential bac
 A delivery is considered successful when your endpoint returns a **2xx** status code. Any other response (including network errors) is treated as a failure. After 5 failed attempts the delivery is marked `failed` and no further retries occur.
 
 Hearth stores a delivery until it succeeds or its last attempt fails, so a restart does not lose it: attempts that are due go out when the server is back. A receiver can get the same event twice, for example when Hearth stops right after a delivery. Use the event `id` to recognise a repeat. Each attempt uses the webhook's current URL and secret. A pending delivery is dropped if its webhook is deleted or disabled, or its realm removed, before the next attempt.
+
+In a [cluster](./clustering.md), one node sends each delivery: the node that recorded the event. When that node is gone, the leader takes over its deliveries three to four minutes after they were due. The same happens when that node is cut off for so long; a delivery that it had just sent can then arrive twice. An event waits up to five minutes for a cluster that cannot take writes. A single server also stores a delivery before it sends it, and tries for up to five minutes when it cannot.
 
 **Your endpoint must respond within the HTTP client timeout.** Return `200 OK` immediately and process the event asynchronously to avoid timeouts causing spurious retries.
 
@@ -495,5 +528,5 @@ Hearth keeps a delivery record for 30 days. Deleting the webhook deletes its rec
 - Use a secret with at least 32 random bytes (minimum enforced: 16).
 - Rotate the secret by updating the subscription with a new `secret` value.
 - Always verify the signature before acting on an event.
-- Use HTTPS endpoints in production; HTTP endpoints are accepted but deliver events in plaintext.
+- Hearth sends events over HTTPS only, to public addresses only. See [Webhook Egress Security](security-hardening.md#webhook-egress-security).
 - Disable a subscription (`"enabled": false`) rather than deleting it when you need to pause delivery without losing the configuration.

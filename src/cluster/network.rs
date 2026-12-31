@@ -10,7 +10,7 @@ use openraft::{
     error::{
         InstallSnapshotError, NetworkError as OraftNetworkError, RPCError, RaftError, Unreachable,
     },
-    network::{RPCOption, RaftNetwork, RaftNetworkFactory},
+    network::{Backoff, RPCOption, RaftNetwork, RaftNetworkFactory},
     raft::{
         AppendEntriesRequest, AppendEntriesResponse, InstallSnapshotRequest,
         InstallSnapshotResponse, VoteRequest, VoteResponse,
@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use tonic::transport::{Channel, ClientTlsConfig, Identity};
 use tracing::{debug, warn};
 
+use crate::cluster::entry_pieces::{EntryPiece, OutgoingEntry};
 use crate::cluster::error::TransportError;
 use crate::cluster::log_store::ClusterIdentity;
 use crate::cluster::node_info::NodeInfo;
@@ -31,8 +32,9 @@ use crate::cluster::removal::Removal;
 use crate::cluster::rpc::{
     raft_service_client::RaftServiceClient, AppendEntriesRequest as GrpcAer,
     ForwardAuditedWriteRequest as GrpcFaw, ForwardMembershipChangeRequest as GrpcFmc,
-    ForwardWriteRequest as GrpcFwr, GetNodeInfoRequest as GrpcGni,
-    InstallSnapshotRequest as GrpcIsr, VoteRequest as GrpcVr,
+    ForwardWriteRequest as GrpcFwr, GetLeaderContactRequest as GrpcGlc,
+    GetNodeInfoRequest as GrpcGni, InstallSnapshotRequest as GrpcIsr,
+    TakeLeadershipRequest as GrpcTl, VoteRequest as GrpcVr,
 };
 use crate::cluster::types::{FollowerStamp, ForwardDeadline, HearthNode, HearthRaftConfig};
 use crate::cluster::wire::{self, APPEND_BATCH_BYTES, BATCH_STEP_BYTES, MAX_PEER_MESSAGE_BYTES};
@@ -40,6 +42,8 @@ use crate::cluster::wire::{self, APPEND_BATCH_BYTES, BATCH_STEP_BYTES, MAX_PEER_
 const PEER_PING_INTERVAL: Duration = Duration::from_secs(5);
 
 const PEER_SILENCE_LIMIT: Duration = Duration::from_secs(10);
+
+const UNREACHABLE_PAUSE: Duration = Duration::from_millis(500);
 
 const SNAPSHOT_CHUNK_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -59,6 +63,7 @@ pub struct PeerFaults {
 struct FaultState {
     isolated: HashSet<u64>,
     delays: HashMap<u64, Duration>,
+    bytes_per_ms: HashMap<u64, u64>,
     lost_forward_replies: HashSet<u64>,
     forwards_sent: HashMap<u64, u64>,
     dropped: HashMap<u64, u64>,
@@ -100,6 +105,7 @@ impl PeerFaults {
         self.with_state(|s| {
             s.isolated.clear();
             s.delays.clear();
+            s.bytes_per_ms.clear();
             s.lost_forward_replies.clear();
             s.cuts.clear();
         });
@@ -206,6 +212,22 @@ impl PeerFaults {
         self.with_state(|s| {
             s.delays.insert(peer, delay);
         });
+    }
+
+    pub fn slow_link(&self, peer: u64, bytes_per_ms: u64) {
+        self.with_state(|s| {
+            s.bytes_per_ms.insert(peer, bytes_per_ms);
+        });
+    }
+
+    async fn carry(&self, peer: u64, bytes: usize) {
+        let pace = {
+            let s = self.state.lock_unpoisoned();
+            s.bytes_per_ms.get(&peer).copied()
+        };
+        if let Some(on_the_way) = pace.and_then(|pace| (bytes as u64).checked_div(pace)) {
+            tokio::time::sleep(Duration::from_millis(on_the_way)).await;
+        }
     }
 
     #[must_use]
@@ -473,6 +495,8 @@ impl RaftNetworkFactory<HearthRaftConfig> for HearthNetworkFactory {
             refusals: RefusalReporter::new(self.removal.clone()),
             echo: None,
             batch_bytes: APPEND_BATCH_BYTES,
+            outgoing: None,
+            takes_pieces: true,
         }
     }
 }
@@ -490,9 +514,50 @@ pub struct HearthPeerNetwork {
     refusals: RefusalReporter,
     echo: Option<FollowerStamp>,
     batch_bytes: usize,
+    outgoing: Option<OutgoingEntry>,
+    takes_pieces: bool,
 }
 
 impl HearthPeerNetwork {
+    fn next_piece(
+        &mut self,
+        rpc: &mut AppendEntriesRequest<HearthRaftConfig>,
+    ) -> Result<Option<EntryPiece>, TransportError> {
+        let Some(first) = rpc.entries.first().filter(|_| self.takes_pieces) else {
+            return Ok(None);
+        };
+        let outgoing = match self.outgoing.take() {
+            Some(outgoing) if outgoing.entry == first.log_id => outgoing,
+            _ if wire::encoded_len(first).map_err(TransportError::Serialize)?
+                <= self.batch_bytes =>
+            {
+                return Ok(None);
+            }
+            _ => OutgoingEntry::new(first).map_err(TransportError::Serialize)?,
+        };
+        rpc.entries.clear();
+        let piece = outgoing.next_piece(self.batch_bytes);
+        self.outgoing = Some(outgoing);
+        Ok(Some(piece))
+    }
+
+    fn after_a_piece(
+        &mut self,
+        resp: AppendEntriesResponse<u64>,
+        held: Option<u64>,
+        before: Option<openraft::LogId<u64>>,
+    ) -> AppendEntriesResponse<u64> {
+        if resp != AppendEntriesResponse::Success {
+            return resp;
+        }
+        self.takes_pieces = held.is_some();
+        let arrived = self
+            .outgoing
+            .take_if(|outgoing| held.is_none_or(|held| outgoing.peer_holds(held)))
+            .filter(|_| held.is_some());
+        AppendEntriesResponse::PartialSuccess(arrived.map(|o| o.entry).or(before))
+    }
+
     async fn get_or_connect(&self) -> Result<Channel, TransportError> {
         let cached = self.channel.lock_unpoisoned().clone();
 
@@ -546,20 +611,30 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
         mut rpc: AppendEntriesRequest<HearthRaftConfig>,
         _option: RPCOption,
     ) -> Result<AppendEntriesResponse<u64>, RPCError<u64, HearthNode, RaftError<u64>>> {
-        self.gate().await.map_err(|e| net_err(&e))?;
+        self.gate().await.map_err(|e| unreachable(&e))?;
         let vote = rpc.vote;
         let withheld = self
             .faults
             .as_ref()
             .is_some_and(|faults| faults.withhold(self.target, &mut rpc.entries));
+        let before = rpc.prev_log_id;
+        let piece = self.next_piece(&mut rpc).map_err(|e| unreachable(&e))?;
+        let sent_piece = piece.is_some();
         let sent_through =
-            match fit_append_batch(&mut rpc, self.batch_bytes).map_err(|e| net_err(&e))? {
+            match fit_append_batch(&mut rpc, self.batch_bytes).map_err(|e| unreachable(&e))? {
                 None if withheld => rpc.entries.last().map(|e| e.log_id),
                 fitted => fitted,
             };
-        let payload = encode_bounded(&rpc).map_err(|e| net_err(&e))?;
-        let (carries_entries, size) = (!rpc.entries.is_empty(), payload.len());
-        let ch = self.get_or_connect().await.map_err(|e| net_err(&e))?;
+        let payload = encode_bounded(&rpc).map_err(|e| unreachable(&e))?;
+        let carries_entries = sent_piece || !rpc.entries.is_empty();
+        let size = payload.len() + piece.as_ref().map_or(0, |p| p.data.len());
+        let ch = match self.get_or_connect().await {
+            Ok(ch) => ch,
+            Err(e) => {
+                self.batch_bytes = BATCH_STEP_BYTES;
+                return Err(unreachable(&e));
+            }
+        };
         let mut client = RaftServiceClient::new(ch)
             .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
             .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
@@ -576,34 +651,49 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
                 leader_quorum_ack_age_ms,
                 follower_stamp_echo: self.echo.map(Into::into),
                 leader_stamp,
+                entry_piece: piece.map(Into::into),
             },
         );
         let sent = Instant::now();
         let batch_bytes = self.batch_bytes;
         if carries_entries {
-            self.batch_bytes = batch_after_a_lost_send(batch_bytes, size);
+            self.batch_bytes = if sent_piece {
+                BATCH_STEP_BYTES
+            } else {
+                batch_after_a_lost_send(batch_bytes, size)
+            };
+        }
+        if let Some(faults) = &self.faults {
+            faults.carry(self.target, size).await;
         }
         let resp = client
             .append_entries(request)
             .await
             .map_err(|e| {
                 self.invalidate_channel();
+                self.takes_pieces = true;
                 self.report_older_build(&e);
                 self.refusals.report(self.target, &self.addr, &e);
-                net_err(&TransportError::Rpc(e))
+                unreachable(&TransportError::Rpc(e))
             })?
             .into_inner();
 
-        if carries_entries {
+        if sent_piece && sent.elapsed() > PIECE_IS_QUICK {
+            self.batch_bytes = batch_bytes;
+        } else if carries_entries {
             self.batch_bytes = (batch_bytes + BATCH_STEP_BYTES).min(APPEND_BATCH_BYTES);
         }
         if let Some(stamp) = resp.follower_stamp {
             self.echo = Some(stamp.into());
         }
-        let resp: AppendEntriesResponse<u64> =
-            wire::decode(&resp.payload).map_err(|e| net_err(&TransportError::Deserialize(e)))?;
+        let held = resp.entry_bytes_held;
+        let resp: AppendEntriesResponse<u64> = wire::decode(&resp.payload)
+            .map_err(|e| unreachable(&TransportError::Deserialize(e)))?;
         if acknowledges(&resp) {
             self.acks.record(self.target, vote, sent);
+        }
+        if sent_piece {
+            return Ok(self.after_a_piece(resp, held, before));
         }
         Ok(match (resp, sent_through) {
             (AppendEntriesResponse::Success, Some(last)) => {
@@ -614,6 +704,15 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             }
             (other, _) => other,
         })
+    }
+
+    fn backoff(&self) -> Backoff {
+        let first = [50, 100, 200].map(Duration::from_millis);
+        Backoff::new(
+            first
+                .into_iter()
+                .chain(std::iter::repeat(UNREACHABLE_PAUSE)),
+        )
     }
 
     async fn install_snapshot(
@@ -677,6 +776,9 @@ impl RaftNetwork<HearthRaftConfig> for HearthPeerNetwork {
             .map_err(|e| net_err(&TransportError::Deserialize(e)))
     }
 }
+
+const PIECE_IS_QUICK: Duration =
+    Duration::from_millis(crate::cluster::ClusterConfig::RAFT_HEARTBEAT_INTERVAL_MS / 3);
 
 fn batch_after_a_lost_send(limit: usize, sent: usize) -> usize {
     (limit.min(sent) / 2).max(BATCH_STEP_BYTES)
@@ -890,9 +992,7 @@ impl std::fmt::Display for NodeInfoFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Refused(refusal) => write!(f, "the node refused the call: {refusal}"),
-            Self::Unsupported => {
-                f.write_str("the node does not serve GetNodeInfo (an older build)")
-            }
+            Self::Unsupported => f.write_str("the node does not serve this call (an older build)"),
             Self::NoAnswer(why) => write!(f, "no answer: {why}"),
         }
     }
@@ -912,19 +1012,8 @@ impl NodeInfoClient {
         addr: &str,
         timeout: Duration,
     ) -> Result<NodeInfo, NodeInfoFailure> {
-        let call = async {
-            if let Some(faults) = self.faults.as_ref() {
-                faults
-                    .gate(target)
-                    .await
-                    .map_err(|e| NodeInfoFailure::NoAnswer(e.to_string()))?;
-            }
-            let channel = connect_mtls(&self.creds, target, addr)
-                .await
-                .map_err(|e| NodeInfoFailure::NoAnswer(e.to_string()))?;
-            let mut client = RaftServiceClient::new(channel)
-                .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
-                .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES);
+        in_time(timeout, async {
+            let mut client = self.connect(target, addr).await?;
             let request = self.local.request(target, GrpcGni {});
             match client.get_node_info(request).await {
                 Ok(resp) => {
@@ -932,14 +1021,59 @@ impl NodeInfoClient {
                 }
                 Err(status) => Err(self.failure(target, &status)),
             }
-        };
-        tokio::time::timeout(timeout, call)
+        })
+        .await
+    }
+
+    pub(crate) async fn has_leader(
+        &self,
+        target: u64,
+        addr: &str,
+        timeout: Duration,
+    ) -> Result<bool, NodeInfoFailure> {
+        in_time(timeout, async {
+            let mut client = self.connect(target, addr).await?;
+            let request = self.local.request(target, GrpcGlc {});
+            let answer = client.get_leader_contact(request).await;
+            answer
+                .map(|answer| answer.into_inner().has_leader)
+                .map_err(|status| self.failure(target, &status))
+        })
+        .await
+    }
+
+    pub(crate) async fn take_leadership(
+        &self,
+        target: u64,
+        addr: &str,
+        timeout: Duration,
+    ) -> Result<(), NodeInfoFailure> {
+        in_time(timeout, async {
+            let mut client = self.connect(target, addr).await?;
+            let request = self.local.request(target, GrpcTl {});
+            let answer = client.take_leadership(request).await;
+            answer
+                .map(drop)
+                .map_err(|status| self.failure(target, &status))
+        })
+        .await
+    }
+
+    async fn connect(
+        &self,
+        target: u64,
+        addr: &str,
+    ) -> Result<RaftServiceClient<Channel>, NodeInfoFailure> {
+        let no_answer = |e: TransportError| NodeInfoFailure::NoAnswer(e.to_string());
+        if let Some(faults) = self.faults.as_ref() {
+            faults.gate(target).await.map_err(no_answer)?;
+        }
+        let channel = connect_mtls(&self.creds, target, addr)
             .await
-            .unwrap_or_else(|_| {
-                Err(NodeInfoFailure::NoAnswer(
-                    TransportError::Timeout(timeout).to_string(),
-                ))
-            })
+            .map_err(no_answer)?;
+        Ok(RaftServiceClient::new(channel)
+            .max_decoding_message_size(MAX_PEER_MESSAGE_BYTES)
+            .max_encoding_message_size(MAX_PEER_MESSAGE_BYTES))
     }
 
     fn failure(&self, target: u64, status: &tonic::Status) -> NodeInfoFailure {
@@ -956,6 +1090,19 @@ impl NodeInfoClient {
         }
         NodeInfoFailure::Refused(refusal)
     }
+}
+
+async fn in_time<T>(
+    timeout: Duration,
+    call: impl Future<Output = Result<T, NodeInfoFailure>>,
+) -> Result<T, NodeInfoFailure> {
+    tokio::time::timeout(timeout, call)
+        .await
+        .unwrap_or_else(|_| {
+            Err(NodeInfoFailure::NoAnswer(
+                TransportError::Timeout(timeout).to_string(),
+            ))
+        })
 }
 
 async fn connect_mtls(
@@ -1022,7 +1169,7 @@ fn net_err_ise(
     e: &TransportError,
 ) -> RPCError<u64, HearthNode, RaftError<u64, InstallSnapshotError>> {
     let io = io::Error::new(io::ErrorKind::BrokenPipe, e.to_string());
-    RPCError::Network(OraftNetworkError::new(&io))
+    RPCError::Unreachable(Unreachable::new(&io))
 }
 
 #[cfg(test)]

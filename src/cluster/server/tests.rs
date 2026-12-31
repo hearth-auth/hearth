@@ -21,6 +21,7 @@ struct FakeDispatch {
     persisted_when_served: Mutex<Vec<Option<ClusterId>>>,
     standing_looked_up: Mutex<Vec<Instant>>,
     arrivals: Mutex<Vec<Instant>>,
+    asked_to_lead: Mutex<Vec<u64>>,
     echoes: Mutex<Vec<Option<FollowerStamp>>>,
     expected_after: Mutex<Vec<usize>>,
     hold: Option<AdoptionHold>,
@@ -48,6 +49,7 @@ impl FakeDispatch {
             persisted_when_served: Mutex::new(Vec::new()),
             standing_looked_up: Mutex::new(Vec::new()),
             arrivals: Mutex::new(Vec::new()),
+            asked_to_lead: Mutex::new(Vec::new()),
             echoes: Mutex::new(Vec::new()),
             expected_after: Mutex::new(Vec::new()),
             hold,
@@ -69,6 +71,7 @@ impl FakeDispatch {
             payload: self.serve()?,
             accepted: payload != REJECTED,
             follower_stamp: None,
+            entry_bytes_held: None,
         })
     }
 }
@@ -132,6 +135,7 @@ impl IncomingRpcDispatch for FakeDispatch {
         echo: Option<FollowerStamp>,
         _: Option<FollowerStamp>,
         arrived: Instant,
+        _: Option<EntryPiece>,
     ) -> Result<LeaderRpcAnswer, String> {
         self.arrivals.lock().unwrap().push(arrived);
         self.echoes.lock().unwrap().push(echo);
@@ -160,6 +164,15 @@ impl IncomingRpcDispatch for FakeDispatch {
         _: Option<ForwardDeadline>,
     ) -> Result<Vec<u8>, String> {
         self.serve()
+    }
+
+    fn has_leader(&self) -> bool {
+        true
+    }
+
+    async fn take_leadership(&self, leader: u64) -> Result<(), String> {
+        self.asked_to_lead.lock().unwrap().push(leader);
+        Ok(())
     }
 
     async fn node_info(&self) -> Result<NodeInfo, String> {
@@ -207,6 +220,7 @@ fn aer() -> AppendEntriesRequest {
         leader_quorum_ack_age_ms: Some(1),
         follower_stamp_echo: None,
         leader_stamp: None,
+        entry_piece: None,
     }
 }
 
@@ -314,7 +328,13 @@ async fn every_rpc_kind_is_checked() {
             ForwardMembershipChangeRequest::default(),
         )
         .await;
+    let contact = handler.serve_get_leader_contact(&md, Some(&certs), GetLeaderContactRequest {});
+    let leadership = handler
+        .serve_take_leadership(&md, Some(&certs), TakeLeadershipRequest {})
+        .await;
     for status in [
+        contact.err(),
+        leadership.err(),
         vote.err(),
         snapshot.err(),
         forward.err(),
@@ -449,6 +469,29 @@ async fn a_non_member_is_served_its_raft_rpcs_and_refused_its_other_calls() {
         "a retired node is refused every RPC: {got:?}"
     );
     assert_eq!(dispatch.served.load(Ordering::SeqCst), 3);
+}
+
+#[tokio::test]
+async fn a_retired_node_gets_no_answer_and_only_a_member_may_hand_over() {
+    let ca = TestCa::new();
+    let dispatch = FakeDispatch::new(ClusterIdentity::in_memory(Some(A)), false);
+    let handler = RaftRpcHandler::new(2, Arc::clone(&dispatch));
+    let refusal = |status: &Status| PeerRefusal::from_status(status);
+    for (source, contact_refused, handover_refused) in [
+        (1, None, None),
+        (7, None, Some(PeerRefusal::NotAMember)),
+        (3, Some(PeerRefusal::Removed), Some(PeerRefusal::Removed)),
+    ] {
+        let (md, certs) = (metadata(Some(A), source, 2), cert_of(&ca, source));
+        let contact =
+            handler.serve_get_leader_contact(&md, Some(&certs), GetLeaderContactRequest {});
+        assert_eq!(contact.err().as_ref().and_then(refusal), contact_refused);
+        let handover = handler
+            .serve_take_leadership(&md, Some(&certs), TakeLeadershipRequest {})
+            .await;
+        assert_eq!(handover.err().as_ref().and_then(refusal), handover_refused);
+    }
+    assert_eq!(*dispatch.asked_to_lead.lock().unwrap(), [1]);
 }
 
 #[tokio::test]
@@ -894,7 +937,7 @@ fn handler_is_clone() {
 async fn noop_dispatch_returns_error() {
     let d = NoopDispatch;
     let result = d
-        .append_entries(b"{}", None, None, None, Instant::now())
+        .append_entries(b"{}", None, None, None, Instant::now(), None)
         .await;
     assert!(result.is_err());
 }

@@ -20,6 +20,7 @@ mod admin;
 mod advanced;
 mod agents;
 mod approval;
+mod approval_mail;
 mod auth;
 pub(crate) mod conn_guard;
 mod health;

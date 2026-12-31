@@ -4,24 +4,23 @@ use std::sync::Arc;
 
 use axum::extract::{FromRequestParts, RawPathParams};
 use axum::http::request::Parts;
-use axum::http::StatusCode;
+use axum::http::{Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::BACKUP_TOKEN_PREFIX;
-use crate::core::{RealmId, UserId};
+use crate::core::{RealmId, UserId, BACKUP_TOKEN_PREFIX};
 use crate::identity::keys::{is_system_realm, system_realm_id};
-use crate::identity::IdentityFacade;
+use crate::identity::{IdentityError, IdentityFacade};
 use crate::protocol::admin_auth::{
     check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
-    check_user_admin_ceiling, RoleChange, UserCeilingError,
+    check_user_admin_ceiling, operator_limit, OperatorLimit, RoleChange, UserCeilingError,
 };
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
 
 use super::super::{
     ceiling_refusal, check_export_capability, extract_access_token, extract_admin_auth,
-    extract_realm_id, rbac_error_to_response, require_admin_permission,
+    extract_realm_id, identity_error_to_response, rbac_error_to_response, require_admin_permission,
     require_any_admin_permission, require_cluster_operator, AdminAuth, AppState,
 };
 use super::common::{
@@ -41,6 +40,15 @@ pub(crate) struct RealmAdmin;
 impl AdminPermission for RealmAdmin {
     fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
         require_admin_permission(auth, "hearth.realm.admin")
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct FullAdmin;
+
+impl AdminPermission for FullAdmin {
+    fn check(auth: &AdminAuth) -> Result<(), PermissionRefusal> {
+        require_admin_permission(auth, "hearth.admin")
     }
 }
 
@@ -176,15 +184,57 @@ impl RealmRule for RecoveryRealm {
         auth: &AdminAuth,
     ) -> Result<RealmId, Response> {
         let requested = realm_in_path(parts, state).await?;
-        if auth.realm_id == requested || is_system_realm(&auth.realm_id) {
+        if auth.realm_id == requested {
             return Ok(requested);
         }
-        Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({"error": "forbidden"})),
-        )
-            .into_response())
+        if !is_system_realm(&auth.realm_id) {
+            return Err((
+                StatusCode::FORBIDDEN,
+                Json(serde_json::json!({"error": "forbidden"})),
+            )
+                .into_response());
+        }
+        if parts.method != Method::GET {
+            require_server_token_where_limited(state, auth, &requested).await?;
+        }
+        Ok(requested)
     }
+}
+
+pub(super) fn token_made_on_the_server(
+    state: &AppState,
+    auth: &AdminAuth,
+) -> Result<bool, IdentityError> {
+    let Some(id) = &auth.session_id else {
+        return Ok(false);
+    };
+    let session = state.identity.get_session(&auth.realm_id, id)?;
+    Ok(session.is_some_and(|s| s.is_of_a_token_made_on_the_server()))
+}
+
+async fn require_server_token_where_limited(
+    state: &AppState,
+    auth: &AdminAuth,
+    realm: &RealmId,
+) -> Result<(), Response> {
+    let refused = |e| identity_error_to_response(&e).into_response();
+    let limit = operator_limit(&state.identity, realm).await;
+    if limit.map_err(refused)? == OperatorLimit::NoPolicy {
+        return Ok(());
+    }
+    if token_made_on_the_server(state, auth).map_err(refused)? {
+        return Ok(());
+    }
+    Err((
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({
+            "error": "realm_limits_operators",
+            "message": "this realm limits server operators: only its own administrators, or a \
+                        token made on the server with `hearth admin token`, may change its \
+                        trust policies"
+        })),
+    )
+        .into_response())
 }
 
 async fn realm_in_path(parts: &mut Parts, state: &AppState) -> Result<RealmId, Response> {

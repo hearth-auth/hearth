@@ -1,20 +1,22 @@
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
 use std::process::Command;
 
-const GUIDES: &[&str] = &[
+use hearth_test_support::docs::{self, Page};
+
+const RUNBOOKS: &[&str] = &[
     "docs/guides/upgrading.md",
     "docs/guides/disaster-recovery.md",
     "docs/guides/clustering.md",
 ];
 
-const KNOWN_BROKEN: &[(&str, &str, &str)] = &[];
+const KNOWN_BROKEN: &[(&str, &str)] = &[(
+    "hearth serve --allow-reflection-in-prod",
+    "the configuration reference says that the flag is gone",
+)];
 
 fn hearth_bin() -> PathBuf {
     std::path::PathBuf::from(env!("CARGO_BIN_EXE_hearth"))
-}
-
-fn repo_root() -> &'static Path {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
 }
 
 #[derive(Debug)]
@@ -26,103 +28,94 @@ struct Invocation {
     long_flags: Vec<String>,
 }
 
-fn normalize(raw: &str) -> String {
-    let mut s = raw.trim();
-    for prefix in ["$ ", "sudo "] {
-        s = s.strip_prefix(prefix).unwrap_or(s);
+fn parse_invocation(guide: &str, line: usize, raw: &str) -> Option<Invocation> {
+    let command = raw.split(" #").next()?.trim();
+    let mut words = command
+        .trim_start_matches("$ ")
+        .split_whitespace()
+        .skip_while(|w| *w == "sudo" || w.contains('=') && !w.starts_with('-'))
+        .peekable();
+    if words.next_if_eq(&"-u").is_some() {
+        words.next();
     }
-    let s = match s.find(" #") {
-        Some(idx) => &s[..idx],
-        None => s,
-    };
-    s.trim().to_string()
-}
-
-fn parse_invocation(guide: &str, line_no: usize, raw: &str) -> Option<Invocation> {
-    if raw.trim_start().starts_with('#') {
+    let mut program = words.next()?;
+    if matches!(program, "docker" | "podman") && words.next_if_eq(&"run").is_some() {
+        program = words.find(|w| w.contains("/hearth-auth/hearth"))?;
+        program = program.split([':', '@']).next()?;
+    }
+    if program != "hearth" && !program.ends_with("/hearth") {
         return None;
     }
-    let text = normalize(raw);
-    let mut tokens = text.split_whitespace();
-    let first = tokens.next()?;
-    if first != "hearth" && !first.ends_with("/hearth") {
-        return None;
-    }
-
-    let rest: Vec<&str> = tokens.collect();
-    let path: Vec<String> = rest
-        .iter()
-        .take_while(|t| !t.starts_with('-'))
-        .map(|t| (*t).to_string())
+    let words: Vec<&str> = words
+        .map(|w| w.trim_matches(['[', ']', '"', '\'']))
+        .filter(|w| !w.is_empty())
+        .take_while(|w| !w.starts_with('>') && !w.starts_with("2>") && *w != "&")
         .collect();
-    let long_flags: Vec<String> = rest
+    let path = words
         .iter()
-        .filter(|t| t.starts_with("--") && t.len() > 2)
-        .map(|t| t.split('=').next().unwrap_or(t).to_string())
+        .take_while(|w| {
+            w.chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+                && !w.starts_with('-')
+        })
+        .map(ToString::to_string)
         .collect();
-
+    let long_flags = words
+        .iter()
+        .filter(|w| w.starts_with("--") && w.len() > 2)
+        .map(|w| w.split('=').next().unwrap_or(w).to_string())
+        .collect();
     Some(Invocation {
         guide: guide.to_string(),
-        line: line_no,
-        text,
+        line,
+        text: command.to_string(),
         path,
         long_flags,
     })
 }
 
-fn extract_invocations(guide: &str) -> Vec<Invocation> {
-    let full = repo_root().join(guide);
-    let body = std::fs::read_to_string(&full)
-        .unwrap_or_else(|e| panic!("guide {} must be readable: {e}", full.display()));
-
+fn extract_invocations(page: &Page) -> Vec<Invocation> {
     let mut found = Vec::new();
-    let mut in_fence = false;
-    let mut pending: Option<(usize, String)> = None;
-
-    for (idx, line) in body.lines().enumerate() {
-        let line_no = idx + 1;
-
-        if line.trim_start().starts_with("```") {
-            in_fence = !in_fence;
-            pending = None;
+    let mut read = |line: usize, text: &str| {
+        let parts = text.split(" && ").flat_map(|t| t.split(" | "));
+        found.extend(parts.filter_map(|part| parse_invocation(&page.name, line, part)));
+    };
+    for block in docs::blocks(page) {
+        if !matches!(
+            block.language.as_str(),
+            "bash" | "sh" | "shell" | "console" | "zsh" | ""
+        ) {
             continue;
         }
-
-        if in_fence {
-            let trimmed = line.trim_end();
-            let (fragment, continues) = match trimmed.strip_suffix('\\') {
-                Some(head) => (head.trim_end(), true),
-                None => (trimmed, false),
-            };
-
-            let (start_line, mut acc) = pending.take().unwrap_or((line_no, String::new()));
-            if acc.is_empty() {
-                acc.push_str(fragment.trim());
-            } else {
-                acc.push(' ');
-                acc.push_str(fragment.trim());
+        let mut command = String::new();
+        let mut start = block.line;
+        for (offset, line) in block.body.lines().enumerate() {
+            if command.is_empty() {
+                start = block.line + offset;
             }
-
-            if continues {
-                pending = Some((start_line, acc));
-            } else if let Some(inv) = parse_invocation(guide, start_line, &acc) {
-                found.push(inv);
+            command.push_str(line.trim().trim_end_matches('\\'));
+            command.push(' ');
+            if !line.trim_end().ends_with('\\') {
+                read(start, &std::mem::take(&mut command));
             }
-            continue;
-        }
-
-        let mut rest = line;
-        while let Some(open) = rest.find('`') {
-            let after = &rest[open + 1..];
-            let Some(close) = after.find('`') else { break };
-            if let Some(inv) = parse_invocation(guide, line_no, &after[..close]) {
-                found.push(inv);
-            }
-            rest = &after[close + 1..];
         }
     }
-
+    for (number, line) in page.text.lines().enumerate() {
+        for code in line.split('`').skip(1).step_by(2) {
+            read(number + 1, code);
+        }
+    }
     found
+}
+
+fn every_invocation() -> Vec<Invocation> {
+    docs::pages().iter().flat_map(extract_invocations).collect()
+}
+
+fn runbooks() -> impl Iterator<Item = Page> {
+    docs::pages()
+        .into_iter()
+        .filter(|page| RUNBOOKS.contains(&page.name.as_str()))
 }
 
 fn help_for(path: &[String]) -> (bool, String) {
@@ -136,9 +129,14 @@ fn help_for(path: &[String]) -> (bool, String) {
     (output.status.success(), text)
 }
 
-fn check(inv: &Invocation) -> Result<(), String> {
-    let (ok, help) = help_for(&inv.path);
-    if !ok {
+fn check(
+    inv: &Invocation,
+    helps: &mut BTreeMap<Vec<String>, (bool, String)>,
+) -> Result<(), String> {
+    let (ok, help) = helps
+        .entry(inv.path.clone())
+        .or_insert_with(|| help_for(&inv.path));
+    if !*ok {
         return Err(format!(
             "subcommand path `{}` is not accepted by the CLI",
             inv.path.join(" ")
@@ -156,64 +154,57 @@ fn check(inv: &Invocation) -> Result<(), String> {
 }
 
 #[test]
-fn extractor_finds_invocations_in_every_guide() {
-    for guide in GUIDES {
-        let found = extract_invocations(guide);
-        assert!(
-            found.len() >= 3,
-            "expected at least 3 `hearth` invocations in {guide}, found {} — the \
-             extractor is probably broken, which would make the guard vacuous",
-            found.len()
-        );
+fn extractor_finds_invocations_in_every_runbook() {
+    assert_eq!(runbooks().count(), RUNBOOKS.len());
+    for page in runbooks() {
+        let found = extract_invocations(&page).len();
+        assert!(found >= 3, "only {found} commands found in {}", page.name);
     }
+    let in_a_container = parse_invocation(
+        "page.md",
+        1,
+        "docker run --rm x.io/hearth-auth/hearth:v1 serve --dev",
+    )
+    .expect("a command");
+    assert_eq!(in_a_container.path, ["serve"]);
+    assert_eq!(in_a_container.long_flags, ["--dev"]);
 }
 
 #[test]
 fn documented_cli_invocations_are_accepted_by_the_real_cli() {
-    let mut failures = Vec::new();
-
-    for guide in GUIDES {
-        for inv in extract_invocations(guide) {
-            if KNOWN_BROKEN.iter().any(|(text, _, _)| *text == inv.text) {
-                continue;
-            }
-            if let Err(reason) = check(&inv) {
-                failures.push(format!(
-                    "{}:{}: `{}` — {reason}",
-                    inv.guide, inv.line, inv.text
-                ));
-            }
-        }
-    }
-
+    let mut helps = BTreeMap::new();
+    let documented = every_invocation();
+    assert!(documented.len() >= 200, "only {} found", documented.len());
+    let failures: Vec<String> = documented
+        .iter()
+        .filter(|inv| !KNOWN_BROKEN.iter().any(|(text, _)| *text == inv.text))
+        .filter_map(|inv| {
+            let reason = check(inv, &mut helps).err()?;
+            Some(format!(
+                "{}:{}: `{}`: {reason}",
+                inv.guide, inv.line, inv.text
+            ))
+        })
+        .collect();
     assert!(
         failures.is_empty(),
-        "documented CLI invocations rejected by the real parser \
-         (fix the guide, or quarantine in KNOWN_BROKEN with an owning issue):\n  {}",
+        "the guides name commands that the program refuses:\n  {}",
         failures.join("\n  ")
     );
 }
 
 #[test]
 fn known_broken_invocations_are_still_broken_and_still_documented() {
-    let documented: Vec<Invocation> = GUIDES.iter().flat_map(|g| extract_invocations(g)).collect();
-
-    for (text, why, issue) in KNOWN_BROKEN {
+    let mut helps = BTreeMap::new();
+    let documented = every_invocation();
+    for (text, why) in KNOWN_BROKEN {
         let inv = documented
             .iter()
-            .find(|i| i.text == *text)
-            .unwrap_or_else(|| {
-                panic!(
-                    "KNOWN_BROKEN entry `{text}` ({issue}) no longer appears in any guide — \
-                 the doc was fixed; delete this entry from KNOWN_BROKEN"
-                )
-            });
-
+            .find(|inv| inv.text == *text)
+            .unwrap_or_else(|| panic!("no guide names `{text}` any more: delete the entry"));
         assert!(
-            check(inv).is_err(),
-            "KNOWN_BROKEN entry `{text}` ({issue}) is now accepted by the CLI — \
-             the command was implemented; delete this entry from KNOWN_BROKEN. \
-             Recorded reason was: {why}"
+            check(inv, &mut helps).is_err(),
+            "`{text}` is accepted now, delete the entry ({why})"
         );
     }
 }
@@ -236,8 +227,8 @@ fn runbook_backups_that_can_be_restored_are_created_signed() {
     let mut unsigned = Vec::new();
     let mut checked = 0usize;
 
-    for guide in GUIDES {
-        for inv in extract_invocations(guide) {
+    for page in runbooks() {
+        for inv in extract_invocations(&page) {
             if inv.path != ["backup", "create"] || inv.long_flags.is_empty() {
                 continue;
             }

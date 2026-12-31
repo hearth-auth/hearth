@@ -2,7 +2,7 @@
 
 > **Re-derived from repo state on 2026-10-02 (OpenSpec `scope-trim-trusted-core`, task 13.3),
 > checked against [`3e382f87`](https://github.com/hearth-auth/hearth/commit/3e382f87).
-> The Client SDKs section and the first Roadmap row were updated on 2026-11-09.
+> The Client SDKs section and the Roadmap were updated on 2026-12-31.
 > Update this file when new surfaces ship.**
 >
 > This document is a reference, not a roadmap. It lists only what exists in the repository.
@@ -32,13 +32,12 @@
 | LDAP / Active Directory federation | ❌ Removed in 3.0.0 | Never wired to config or login. Use SCIM, OIDC/SAML federation or the importers (OpenSpec `scope-trim-trusted-core`) |
 | Abuse extras (IP reputation, signal providers / bot signals, email reputation, login tarpit) | ❌ Removed in 3.0.0 | Their config keys now stop startup (OpenSpec `scope-trim-trusted-core`) |
 
-> **Cluster-mode caveat.** The Raft implementation ships and replicates, but "shipped" here
-> means the code exists and is exercised by the `cluster-chaos` CI job — it is not a statement
-> that multi-node operation has been audited end to end. Four security-relevant controls were
-> found stranded on followers and fixed by a replicated control epoch
-> ([`reports/follower-bypass-enumeration-2026-09-21.md`](https://github.com/hearth-auth/hearth/blob/4d9dda1f5b514891e90dadeffb03d1a026af4e51/reports/follower-bypass-enumeration-2026-09-21.md));
-> a systematic enumeration against a live three-node cluster has **not** been done. Treat
-> single-node as the audited deployment shape.
+> **Cluster mode is experimental.** A cluster starts only with `cluster.experimental_opt_in: true`,
+> and the supported deployment is one node. What a cluster promises is in
+> [CONSISTENCY.md](dev/CONSISTENCY.md): no item is open there. A
+> [Jepsen suite](https://github.com/hearth-auth/hearth/tree/main/jepsen) runs every night against
+> five nodes with network splits and killed nodes. A cluster is not yet part of an
+> external penetration test.
 
 ---
 
@@ -53,7 +52,7 @@
 | OAuth 2.0 Token Introspection (RFC 7662) | ✅ Shipped | `src/protocol/http/oauth.rs` |
 | OAuth 2.0 Token Revocation (RFC 7009) | ✅ Shipped | `src/protocol/http/oauth.rs` |
 | Refresh token rotation | ✅ Shipped | Theft detection via family tracking (`src/identity/engine/oauth.rs`) |
-| Dynamic Client Registration (RFC 7591) | ✅ Shipped | `POST /register` (`src/protocol/http/oauth.rs`). RFC 7592 management is roadmap |
+| Dynamic Client Registration (RFC 7591) | ✅ Shipped | `POST /register` (`src/protocol/http/oauth.rs`). RFC 7592 client management is not supported |
 | DPoP sender-constrained tokens (RFC 9449) | ✅ Shipped | `src/identity/dpop.rs` |
 | DPoP-bound clients (`dpop_bound_access_tokens`, RFC 9449 §5.2) | ✅ Shipped | The client must send a DPoP proof on every token request (`src/identity/engine/oauth.rs`) |
 | ROPC password grant (`grant_type=password`) | ❌ Removed in 3.0.0 | Clients that list `password` are refused (OpenSpec `scope-trim-trusted-core`) |
@@ -72,7 +71,7 @@
 | RS256 ID tokens | ✅ Shipped | `id_token_signed_response_alg` per client (`RS256`/`EdDSA`; DCR defaults to RS256); per-realm RSA-3072 key, rotated with the realm key, published in the realm JWKS (`src/identity/engine/id_token_keys.rs`). Access tokens stay EdDSA-only |
 | FAPI 2.0 Security Profile | ❌ Removed in 3.0.0 | Use `dpop_bound_access_tokens` for sender-constrained clients (OpenSpec `scope-trim-trusted-core`) |
 | RFC 8693 token exchange / RFC 8707 resource indicators | ✅ Shipped | `src/identity/engine/oauth.rs`; see [openspec/specs/agent-identity/spec.md](../openspec/specs/agent-identity/spec.md) |
-| SAML 2.0 — SP (inbound federation, strict profile) | ✅ Shipped | `src/identity/federation/saml/sp.rs`; spec [openspec/specs/saml-sp-profile/spec.md](../openspec/specs/saml-sp-profile/spec.md) |
+| SAML 2.0 — SP (inbound federation, strict profile) | ✅ Shipped | `src/identity/federation/saml/sp.rs`. Encrypted assertions and the Artifact and SOAP bindings are not supported; spec [openspec/specs/saml-sp-profile/spec.md](../openspec/specs/saml-sp-profile/spec.md) |
 | SAML 2.0 — IdP (Hearth asserts to third-party SPs) | ❌ Removed in 3.0.0 | `realms.<name>.saml_service_providers` now stops startup (OpenSpec `scope-trim-trusted-core`) |
 | SCIM 2.0 provisioning (Users, Groups, ServiceProviderConfig) | ✅ Shipped | `src/protocol/scim/` |
 | Agent identity — Agent Card, DPoP, delegation, AATs, approvals | ✅ Shipped | `src/protocol/http/agents.rs`, `src/identity/engine/{aat,approval,txn,cross_realm}.rs` |
@@ -135,12 +134,8 @@ All transports live in `src/identity/email/`.
 
 ## Roadmap (not yet implemented)
 
-Each row was checked at `3e382f87`: the named symbol or route does not exist in `src/`.
-Features removed in 3.0.0 are not roadmap items.
+One item is open. Features removed in 3.0.0 are not roadmap items.
 
-| Feature | Evidence it is absent | Design doc |
+| Item | State | Design doc |
 |---------|----------------------|------------|
 | Confidence gates before the production-readiness claim. **Hearth is not yet production-ready.** Done: OpenID Foundation Config OP and Basic OP pass (`reports/oidf-conformance-2026-11-14.md`; Dynamic OP is not a goal, #784), the entry-point invariant registry (`tests/entry_point_invariants.rs`), the nightly `cargo-mutants` run (`.github/workflows/mutants-nightly.yml`) and its budget (`ci/mutants-budget.toml`). Open: the external pentest | In progress | OpenSpec [`trusted-core-confidence`](../openspec/changes/trusted-core-confidence/proposal.md) |
-| RFC 7592 Dynamic Client Registration **management** (`GET`/`PUT`/`DELETE /register/{client_id}`) | No `/register/{client_id}` route is registered; registration (`POST /register`, RFC 7591) ships | [openspec/specs/oidc-provider/spec.md](../openspec/specs/oidc-provider/spec.md) §1 |
-| SAML encrypted assertions / encrypted NameIDs (`EncryptedAssertion`, `EncryptedID`) | No decryption path; neither name appears in `src/` | [openspec/specs/saml-sp-profile/spec.md](../openspec/specs/saml-sp-profile/spec.md) §7 |
-| SAML HTTP-Artifact and SOAP/PAOS (ECP) bindings | No artifact-resolution or SOAP endpoint; the strings `artifact`, `PAOS` and `SOAP` appear nowhere under `src/identity/federation/saml/` | [openspec/specs/saml-sp-profile/spec.md](../openspec/specs/saml-sp-profile/spec.md) §2 |

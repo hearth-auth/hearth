@@ -493,6 +493,16 @@ impl EmbeddedIdentityEngine {
             doomed.push(keys::encode_delegation_grant(&id));
             doomed.push(index.key);
         }
+        let revoked_actors = keys::revoked_actor_user_prefix(&user_id.to_string());
+        let markers = self
+            .storage
+            .scan(
+                realm_id,
+                &revoked_actors,
+                &keys::prefix_end(&revoked_actors),
+            )
+            .map_err(Self::storage_err)?;
+        doomed.extend(markers.into_iter().map(|row| row.key));
         if doomed.is_empty() {
             return Ok(false);
         }
@@ -882,7 +892,11 @@ impl UserEngine for EmbeddedIdentityEngine {
             password: Some(declared.password),
             no_required_actions: declared.email_verified,
             before_write: Some(before_write),
-            ..NewUser::with_status(UserStatus::Active)
+            ..NewUser::with_status(if declared.email_verified {
+                UserStatus::Active
+            } else {
+                UserStatus::PendingVerification
+            })
         };
         let created = self.create_user_record(realm_id, user, &new, None)?;
         self.record_audit(

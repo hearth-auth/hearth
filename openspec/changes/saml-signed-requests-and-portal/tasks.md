@@ -3,4 +3,4 @@
 - [x] 2.1 Test first: a portal message ends in a session for the user whom the provider names in its answer to Hearth.
 - [x] 2.2 Start a sign-in from a portal message; refuse a second one in a row.
 - [x] 3.1 Update the guides and the signing rule.
-- [ ] 3.2 Try an Okta tile and a Google Workspace tile.
+- [x] 3.2 Try an Okta tile and a Google Workspace tile: with a simulator of both (`tests/simulators/check.py`), not with real accounts.

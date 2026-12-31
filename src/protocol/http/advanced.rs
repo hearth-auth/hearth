@@ -1,17 +1,20 @@
 use std::sync::Arc;
 
-use axum::extract::{Path, State};
+use axum::extract::{FromRequestParts, Path, State};
+use axum::http::request::Parts;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
 
-use crate::core::RealmId;
+use crate::audit::{Actor, AuditContext};
+use crate::core::{ClientId, RealmId, TokenSubject};
 use crate::identity::{
-    CreateCrossRealmPolicyRequest, CreateTransactionTokenRequest, DeriveAatRequest, IdentityError,
-    IssueAatRequest,
+    AgentAatRequest, AgentTransactionRequest, CreateCrossRealmPolicyRequest, DeriveAatRequest,
+    IdentityError, IdentityFacade, TokenClaims,
 };
 
-use super::admin::gate::{Admin, AgentsAdmin};
+use super::admin::gate::{Admin, AgentsAdmin, RealmAdmin};
+use super::auth::{extract_access_token, extract_realm_id, refusal_with_reason, AdminAuth};
 use super::{identity_error_response, identity_error_to_response, AppState};
 
 pub(super) fn routes() -> axum::Router<Arc<AppState>> {
@@ -36,51 +39,205 @@ pub(super) fn routes() -> axum::Router<Arc<AppState>> {
         )
 }
 
+enum Requester {
+    Administrator(AdminAuth),
+    Machine {
+        token: Arc<TokenClaims>,
+        for_hearth: bool,
+    },
+}
+
+struct Caller {
+    realm_id: RealmId,
+    requester: Requester,
+}
+
+impl FromRequestParts<Arc<AppState>> for Caller {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Response> {
+        let realm_id = extract_realm_id(&parts.headers).map_err(IntoResponse::into_response)?;
+        let raw = extract_access_token(&parts.headers).map_err(IntoResponse::into_response)?;
+        let validated = state
+            .identity
+            .validate_resource_token(&realm_id, &raw)
+            .await
+            .ok()
+            .filter(|token| token.token_type == "access" && is_of_a_machine(token));
+        let requester = if let Some(token) = validated {
+            let for_hearth = state.identity.validate_token(&realm_id, &raw).is_ok();
+            Requester::Machine { token, for_hearth }
+        } else {
+            let admin = Admin::<AgentsAdmin>::from_request_parts(parts, state).await?;
+            Requester::Administrator(admin.auth)
+        };
+        Ok(Self {
+            realm_id,
+            requester,
+        })
+    }
+}
+
+fn is_of_a_machine(token: &TokenClaims) -> bool {
+    token.act.is_some()
+        || matches!(
+            TokenSubject::parse(&token.sub),
+            Some(TokenSubject::Client(_))
+        )
+}
+
+impl Requester {
+    fn identity(&self, state: &AppState) -> IdentityFacade {
+        let token = match self {
+            Self::Administrator(auth) => return auth.identity(state),
+            Self::Machine { token, .. } => token,
+        };
+        let acting = token.act.as_ref().map_or(&token.sub, |act| &act.sub);
+        let actor = match TokenSubject::parse(acting) {
+            Some(TokenSubject::Client(id)) => Actor::Client(id),
+            Some(TokenSubject::Agent(id)) => Actor::Client(ClientId::new(*id.as_uuid())),
+            Some(TokenSubject::User(id)) => Actor::Client(ClientId::new(*id.as_uuid())),
+            None => Actor::Anonymous,
+        };
+        state.identity.acting_as(AuditContext {
+            actor,
+            metadata: None,
+        })
+    }
+
+    fn own_token(&self) -> Result<Option<&Arc<TokenClaims>>, Response> {
+        let Self::Machine { token, for_hearth } = self else {
+            return Ok(None);
+        };
+        if token.act.is_some() || !for_hearth {
+            return Err(forbidden(
+                "use the agent's or the service's own token, issued for Hearth",
+            ));
+        }
+        Ok(Some(token))
+    }
+
+    async fn with_own_token(
+        &self,
+        state: &AppState,
+        realm_id: &RealmId,
+    ) -> Result<Option<Arc<TokenClaims>>, Response> {
+        let Some(token) = self.own_token()? else {
+            return Ok(None);
+        };
+        state
+            .identity
+            .serve_token_agent(realm_id, token)
+            .await
+            .map_err(|e| refused(&e))?;
+        Ok(Some(Arc::clone(token)))
+    }
+}
+
+fn refused(e: &IdentityError) -> Response {
+    match e {
+        IdentityError::InvalidInput { .. } => refusal_with_reason(e).into_response(),
+        _ => identity_error_response(e),
+    }
+}
+
+fn forbidden(description: &str) -> Response {
+    (
+        StatusCode::FORBIDDEN,
+        Json(serde_json::json!({"error": "forbidden", "error_description": description})),
+    )
+        .into_response()
+}
+
+fn missing_field(name: &str) -> Response {
+    (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        Json(serde_json::json!({"error": format!("missing '{name}' field")})),
+    )
+        .into_response()
+}
+
 async fn issue_aat(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Caller {
+        realm_id,
+        requester,
+    }: Caller,
     State(state): State<Arc<AppState>>,
-    Json(body): Json<IssueAatRequest>,
-) -> impl IntoResponse {
-    let identity = auth.identity(&state);
-    match identity.issue_aat(&realm_id, &body).await {
+    Json(body): Json<AgentAatRequest>,
+) -> Response {
+    let identity = requester.identity(&state);
+    let issued = match &requester {
+        Requester::Machine { token, .. } => identity.issue_agent_aat(&realm_id, token, &body).await,
+        Requester::Administrator(_) => {
+            let Some(agent_id) = body.agent_id.clone() else {
+                return missing_field("agent_id");
+            };
+            let request = body.for_agent(agent_id);
+            identity.issue_aat(&realm_id, &request).await
+        }
+    };
+    match issued {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
-        Err(e) => identity_error_response(&e),
+        Err(e) => refused(&e),
     }
 }
 
 async fn derive_aat(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Caller {
+        realm_id,
+        requester,
+    }: Caller,
     State(state): State<Arc<AppState>>,
     Json(body): Json<DeriveAatRequest>,
-) -> impl IntoResponse {
-    let identity = auth.identity(&state);
-    match identity.derive_aat(&realm_id, &body).await {
+) -> Response {
+    let identity = requester.identity(&state);
+    let derived = match requester.with_own_token(&state, &realm_id).await {
+        Err(refusal) => return refusal,
+        Ok(Some(token)) => {
+            identity
+                .derive_aat_for_agent(&realm_id, &token, &body)
+                .await
+        }
+        Ok(None) => identity.derive_aat(&realm_id, &body).await,
+    };
+    match derived {
         Ok(resp) => Json(resp).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refused(&e),
     }
 }
 
 async fn validate_aat(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Caller {
+        realm_id,
+        requester,
+    }: Caller,
     State(state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
+) -> Response {
+    let own = match requester.own_token() {
+        Ok(own) => own,
+        Err(refusal) => return refusal,
+    };
     let Some(aat) = body.get("aat").and_then(|v| v.as_str()).map(str::to_string) else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": "missing 'aat' field"})),
-        )
-            .into_response();
+        return missing_field("aat");
     };
     let expected_aud = body
         .get("expected_aud")
         .and_then(|v| v.as_str())
         .map(str::to_string);
-    let identity = state.identity.clone();
-    match identity
-        .validate_aat(&realm_id, &aat, expected_aud.as_deref())
-        .await
-    {
+    let (identity, aud) = (state.identity.clone(), expected_aud.as_deref());
+    let checked = match own {
+        Some(token) => {
+            identity
+                .validate_aat_with_token(&realm_id, token, &aat, aud)
+                .await
+        }
+        None => identity.validate_aat(&realm_id, &aat, aud).await,
+    };
+    match checked {
         Ok(claims) => Json(claims).into_response(),
         Err(IdentityError::AatChainBroken { .. } | IdentityError::AatExpired) => (
             StatusCode::UNAUTHORIZED,
@@ -97,99 +254,129 @@ async fn validate_aat(
             Json(serde_json::json!({"error": "aat_audience_mismatch"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refused(&e),
     }
 }
 
 async fn revoke_aat(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Caller {
+        realm_id,
+        requester,
+    }: Caller,
     State(state): State<Arc<AppState>>,
     Path(jti): Path<String>,
-) -> impl IntoResponse {
-    let identity = auth.identity(&state);
-    match identity.revoke_aat(&realm_id, &jti).await {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+) -> Response {
+    let identity = requester.identity(&state);
+    let revoked = match requester.with_own_token(&state, &realm_id).await {
+        Err(refusal) => return refusal,
+        Ok(Some(token)) => identity.revoke_own_aat(&realm_id, &token, &jti).await,
+        Ok(None) => identity.revoke_aat(&realm_id, &jti).await.map(|()| true),
+    };
+    match revoked {
+        Ok(true) => StatusCode::NO_CONTENT.into_response(),
+        Ok(false) => (
+            StatusCode::NOT_FOUND,
+            Json(serde_json::json!({"error": "not found"})),
+        )
+            .into_response(),
+        Err(e) => refused(&e),
     }
 }
 
 async fn issue_transaction_token(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Caller {
+        realm_id,
+        requester,
+    }: Caller,
     State(state): State<Arc<AppState>>,
-    Json(body): Json<CreateTransactionTokenRequest>,
-) -> impl IntoResponse {
-    let identity = state.identity.clone();
-    match identity.issue_transaction_token(&realm_id, &body).await {
+    Json(body): Json<AgentTransactionRequest>,
+) -> Response {
+    let identity = requester.identity(&state);
+    let issued = match &requester {
+        Requester::Machine {
+            for_hearth: false, ..
+        } => return forbidden("a transaction token needs a token issued for Hearth"),
+        Requester::Machine { token, .. } => {
+            identity
+                .issue_agent_transaction_token(&realm_id, token, &body)
+                .await
+        }
+        Requester::Administrator(_) => {
+            let Some(agent_id) = body.requesting_agent_id.clone() else {
+                return missing_field("requesting_agent_id");
+            };
+            let request = body.from_agent(agent_id);
+            identity.issue_transaction_token(&realm_id, &request).await
+        }
+    };
+    match issued {
         Ok(resp) => (StatusCode::CREATED, Json(resp)).into_response(),
         Err(IdentityError::TransactionTokenReplayed) => (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error": "transaction_token_replayed"})),
         )
             .into_response(),
-        Err(e) => identity_error_response(&e),
+        Err(e) => refused(&e),
     }
 }
 
 async fn consume_transaction_token(
-    Admin { realm_id, .. }: Admin<AgentsAdmin>,
+    Caller {
+        realm_id,
+        requester,
+    }: Caller,
     State(state): State<Arc<AppState>>,
     Json(body): Json<serde_json::Value>,
-) -> impl IntoResponse {
-    let Some(token) = body
+) -> Response {
+    let Some(transaction) = body
         .get("token")
         .and_then(|v| v.as_str())
         .map(str::to_string)
     else {
-        return (
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Json(serde_json::json!({"error": "missing 'token' field"})),
-        )
-            .into_response();
+        return missing_field("token");
     };
-    let identity = state.identity.clone();
-    match identity.consume_transaction_token(&realm_id, &token).await {
+    let identity = requester.identity(&state);
+    let consumed = match &requester {
+        Requester::Machine {
+            token,
+            for_hearth: true,
+        } if token.act.is_none() => {
+            identity
+                .consume_own_transaction_token(&realm_id, token, &transaction)
+                .await
+        }
+        Requester::Machine { .. } => {
+            return forbidden("the target agent consumes a transaction token with its own token")
+        }
+        Requester::Administrator(_) => {
+            identity
+                .consume_transaction_token(&realm_id, &transaction)
+                .await
+        }
+    };
+    match consumed {
         Ok(claims) => Json(claims).into_response(),
         Err(IdentityError::TransactionTokenReplayed) => (
             StatusCode::CONFLICT,
             Json(serde_json::json!({"error": "transaction_token_replayed"})),
         )
             .into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(IdentityError::AatAudienceMismatch) => {
+            forbidden("this transaction token is for another agent")
+        }
+        Err(e) => refused(&e),
     }
-}
-
-pub(super) fn reject_tenant_authored_system_source(
-    actor_realm: &RealmId,
-    source_realm: &RealmId,
-) -> Result<(), Response> {
-    use crate::identity::keys::is_system_realm;
-
-    if is_system_realm(source_realm) && !is_system_realm(actor_realm) {
-        return Err((
-            StatusCode::FORBIDDEN,
-            Json(serde_json::json!({
-                "error": "system_realm_source_forbidden",
-                "message": "only a system-realm actor may author a cross-realm trust \
-                            policy that names the reserved system realm as its source"
-            })),
-        )
-            .into_response());
-    }
-    Ok(())
 }
 
 async fn create_cross_realm_policy(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
     Json(body): Json<CreateCrossRealmPolicyRequest>,
 ) -> impl IntoResponse {
-    if let Err(e) = reject_tenant_authored_system_source(&realm_id, &body.source_realm_id) {
-        return e;
-    }
     let identity = auth.identity(&state);
     match identity.create_cross_realm_policy(&realm_id, &body).await {
         Ok(policy) => (StatusCode::CREATED, Json(policy)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => refusal_with_reason(&e).into_response(),
     }
 }
 
@@ -218,7 +405,7 @@ async fn get_cross_realm_policy(
 }
 
 async fn delete_cross_realm_policy(
-    Admin { auth, realm_id, .. }: Admin<AgentsAdmin>,
+    Admin { auth, realm_id, .. }: Admin<RealmAdmin>,
     State(state): State<Arc<AppState>>,
     Path(id): Path<String>,
 ) -> impl IntoResponse {

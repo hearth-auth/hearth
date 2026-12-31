@@ -45,6 +45,7 @@ class RbacAdminServiceListUserConsents extends \Hearth\Generated\Admin\Runtime\C
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\RbacAdminServiceListUserConsentsUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\V1ListUserConsentsResponse|\Hearth\Generated\Admin\Model\RpcStatus
      */
@@ -55,12 +56,15 @@ class RbacAdminServiceListUserConsents extends \Hearth\Generated\Admin\Runtime\C
         if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\V1ListUserConsentsResponse', 'json');
         }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\RbacAdminServiceListUserConsentsUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
         if (stripos(strtolower($contentType), 'application/json') !== false) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json');
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

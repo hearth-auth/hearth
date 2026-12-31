@@ -10,11 +10,19 @@ from ..types import UNSET, Unset
 
 from ..models.v1_access_token_authorization import V1AccessTokenAuthorization
 from ..models.v1_client_trust_level import V1ClientTrustLevel
+from ..models.v1_register_client_request_response_types_item import (
+    V1RegisterClientRequestResponseTypesItem,
+)
 from ..models.v1_register_client_request_token_endpoint_auth_method import (
     V1RegisterClientRequestTokenEndpointAuthMethod,
 )
 from ..types import UNSET, Unset
 from typing import cast
+
+if TYPE_CHECKING:
+    from ..models.v1_register_client_request_jwks_type_0 import (
+        V1RegisterClientRequestJwksType0,
+    )
 
 
 T = TypeVar("T", bound="V1RegisterClientRequest")
@@ -27,8 +35,7 @@ class V1RegisterClientRequest:
     Attributes:
         client_name (str | Unset):
         redirect_uris (list[str] | Unset):
-        client_secret (str | Unset): Not accepted on the admin create paths (REST and gRPC refuse it): Hearth
-            generates client secrets. Request one with token_endpoint_auth_method.
+        client_secret (str | Unset): Refused. The server makes the secret and returns it once
         grant_types (list[str] | Unset):
         access_token_authorization (V1AccessTokenAuthorization | Unset): Controls how access-token authorization data is
             exposed to resource servers.
@@ -59,6 +66,11 @@ class V1RegisterClientRequest:
             response's client_secret. Only a hash is stored. "private_key_jwt"
             requires jwks. Omitted or "none" registers a public client (or a
             private_key_jwt client when jwks is given).
+        response_types (list[V1RegisterClientRequestResponseTypesItem] | Unset):
+        jwks (None | Unset | V1RegisterClientRequestJwksType0): The public keys (JSON Web Key Set) for `private_key_jwt`
+        jwks_uri (str | Unset): Recorded, but not fetched. `private_key_jwt` needs `jwks`
+        dpop_bound_access_tokens (bool | Unset):
+        require_pkce (bool | Unset):
     """
 
     client_name: str | Unset = UNSET
@@ -71,9 +83,18 @@ class V1RegisterClientRequest:
     token_endpoint_auth_method: (
         V1RegisterClientRequestTokenEndpointAuthMethod | Unset
     ) = UNSET
+    response_types: list[V1RegisterClientRequestResponseTypesItem] | Unset = UNSET
+    jwks: None | Unset | V1RegisterClientRequestJwksType0 = UNSET
+    jwks_uri: str | Unset = UNSET
+    dpop_bound_access_tokens: bool | Unset = UNSET
+    require_pkce: bool | Unset = UNSET
     additional_properties: dict[str, Any] = _attrs_field(init=False, factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        from ..models.v1_register_client_request_jwks_type_0 import (
+            V1RegisterClientRequestJwksType0,
+        )  # noqa: PLC0415
+
         client_name = self.client_name
 
         redirect_uris: list[str] | Unset = UNSET
@@ -100,6 +121,27 @@ class V1RegisterClientRequest:
         if not isinstance(self.token_endpoint_auth_method, Unset):
             token_endpoint_auth_method = self.token_endpoint_auth_method.value
 
+        response_types: list[str] | Unset = UNSET
+        if not isinstance(self.response_types, Unset):
+            response_types = []
+            for response_types_item_data in self.response_types:
+                response_types_item = response_types_item_data.value
+                response_types.append(response_types_item)
+
+        jwks: dict[str, Any] | None | Unset
+        if isinstance(self.jwks, Unset):
+            jwks = UNSET
+        elif isinstance(self.jwks, V1RegisterClientRequestJwksType0):
+            jwks = self.jwks.to_dict()
+        else:
+            jwks = self.jwks
+
+        jwks_uri = self.jwks_uri
+
+        dpop_bound_access_tokens = self.dpop_bound_access_tokens
+
+        require_pkce = self.require_pkce
+
         field_dict: dict[str, Any] = {}
         field_dict.update(self.additional_properties)
         field_dict.update({})
@@ -119,11 +161,25 @@ class V1RegisterClientRequest:
             field_dict["id_token_signed_response_alg"] = id_token_signed_response_alg
         if token_endpoint_auth_method is not UNSET:
             field_dict["token_endpoint_auth_method"] = token_endpoint_auth_method
+        if response_types is not UNSET:
+            field_dict["response_types"] = response_types
+        if jwks is not UNSET:
+            field_dict["jwks"] = jwks
+        if jwks_uri is not UNSET:
+            field_dict["jwks_uri"] = jwks_uri
+        if dpop_bound_access_tokens is not UNSET:
+            field_dict["dpop_bound_access_tokens"] = dpop_bound_access_tokens
+        if require_pkce is not UNSET:
+            field_dict["require_pkce"] = require_pkce
 
         return field_dict
 
     @classmethod
     def from_dict(cls: type[T], src_dict: Mapping[str, Any]) -> T:
+        from ..models.v1_register_client_request_jwks_type_0 import (
+            V1RegisterClientRequestJwksType0,
+        )  # noqa: PLC0415
+
         d = dict(src_dict)
         client_name = d.pop("client_name", UNSET)
 
@@ -162,6 +218,42 @@ class V1RegisterClientRequest:
                 _token_endpoint_auth_method
             )
 
+        _response_types = d.pop("response_types", UNSET)
+        response_types: list[V1RegisterClientRequestResponseTypesItem] | Unset = UNSET
+        if _response_types is not UNSET:
+            response_types = []
+            for response_types_item_data in _response_types:
+                response_types_item = V1RegisterClientRequestResponseTypesItem(
+                    response_types_item_data
+                )
+
+                response_types.append(response_types_item)
+
+        def _parse_jwks(
+            data: object,
+        ) -> None | Unset | V1RegisterClientRequestJwksType0:
+            if data is None:
+                return data
+            if isinstance(data, Unset):
+                return data
+            try:
+                if not isinstance(data, dict):
+                    raise TypeError()
+                jwks_type_0 = V1RegisterClientRequestJwksType0.from_dict(data)
+
+                return jwks_type_0
+            except (TypeError, ValueError, AttributeError, KeyError):
+                pass
+            return cast(None | Unset | V1RegisterClientRequestJwksType0, data)
+
+        jwks = _parse_jwks(d.pop("jwks", UNSET))
+
+        jwks_uri = d.pop("jwks_uri", UNSET)
+
+        dpop_bound_access_tokens = d.pop("dpop_bound_access_tokens", UNSET)
+
+        require_pkce = d.pop("require_pkce", UNSET)
+
         v1_register_client_request = cls(
             client_name=client_name,
             redirect_uris=redirect_uris,
@@ -171,6 +263,11 @@ class V1RegisterClientRequest:
             trust_level=trust_level,
             id_token_signed_response_alg=id_token_signed_response_alg,
             token_endpoint_auth_method=token_endpoint_auth_method,
+            response_types=response_types,
+            jwks=jwks,
+            jwks_uri=jwks_uri,
+            dpop_bound_access_tokens=dpop_bound_access_tokens,
+            require_pkce=require_pkce,
         )
 
         v1_register_client_request.additional_properties = d

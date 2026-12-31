@@ -1,4 +1,5 @@
 use std::path::Path;
+use std::time::Duration;
 
 use crate::abuse::sanitize::sanitize_svg;
 
@@ -65,8 +66,8 @@ impl SignInChange {
 
 #[derive(Clone, Copy)]
 enum LinkKind {
-    MagicLink,
-    PasswordReset,
+    MagicLink(Duration),
+    PasswordReset(Duration),
     Verification,
     ProviderLink,
     AddressNotAccepted,
@@ -77,8 +78,8 @@ enum LinkKind {
 impl LinkKind {
     fn flow(self) -> EmailFlow {
         match self {
-            Self::MagicLink => EmailFlow::MagicLink,
-            Self::PasswordReset => EmailFlow::PasswordReset,
+            Self::MagicLink(_) => EmailFlow::MagicLink,
+            Self::PasswordReset(_) => EmailFlow::PasswordReset,
             Self::Verification | Self::AddressNotAccepted => EmailFlow::Verification,
             Self::ProviderLink => EmailFlow::ProviderLink,
             Self::AccountExists => EmailFlow::AccountExists,
@@ -98,11 +99,7 @@ impl EmailService {
     ) -> Result<Self, EmailError> {
         let custom_templates = templates_dir
             .map(templates::load_custom_templates)
-            .transpose()
-            .unwrap_or_else(|e| {
-                tracing::warn!(error = %e, "failed to load custom email templates, using compiled defaults");
-                None
-            });
+            .transpose()?;
 
         Ok(Self {
             sender,
@@ -151,13 +148,13 @@ impl EmailService {
         self.sender.send(&msg)
     }
 
-    pub async fn send_setup_notification_off_thread(
+    pub async fn send_test_email_off_thread(
         self: &std::sync::Arc<Self>,
         to: String,
-        url: String,
+        realm_branding: Option<EmailBranding>,
     ) -> Result<(), EmailError> {
         let service = std::sync::Arc::clone(self);
-        tokio::task::spawn_blocking(move || service.send_setup_notification(&to, &url))
+        tokio::task::spawn_blocking(move || service.send_test_email(&to, realm_branding.as_ref()))
             .await
             .unwrap_or_else(|e| {
                 Err(EmailError::Transport {
@@ -169,25 +166,32 @@ impl EmailService {
     pub fn send_magic_link_off_request_path(
         self: &std::sync::Arc<Self>,
         check: OutboundCheck,
-        email: LinkEmail,
+        make_link: impl FnOnce() -> Option<LinkEmail> + Send + 'static,
+        valid_for: Duration,
     ) {
-        self.deliver_off_request_path(LinkKind::MagicLink, check, email);
+        self.off_request_path(move |service| {
+            if let Some(email) = make_link() {
+                service.deliver_link(LinkKind::MagicLink(valid_for), &check, &email);
+            }
+        });
     }
 
     pub fn send_password_reset_off_request_path(
         self: &std::sync::Arc<Self>,
         check: OutboundCheck,
         email: LinkEmail,
+        valid_for: Duration,
     ) {
-        self.deliver_off_request_path(LinkKind::PasswordReset, check, email);
+        self.deliver_off_request_path(LinkKind::PasswordReset(valid_for), check, email, || {});
     }
 
     pub fn send_verification_off_request_path(
         self: &std::sync::Arc<Self>,
         check: OutboundCheck,
         email: LinkEmail,
+        on_failure: impl FnOnce() + Send + 'static,
     ) {
-        self.deliver_off_request_path(LinkKind::Verification, check, email);
+        self.deliver_off_request_path(LinkKind::Verification, check, email, on_failure);
     }
 
     pub fn send_provider_link_off_request_path(
@@ -195,7 +199,7 @@ impl EmailService {
         check: OutboundCheck,
         email: LinkEmail,
     ) {
-        self.deliver_off_request_path(LinkKind::ProviderLink, check, email);
+        self.deliver_off_request_path(LinkKind::ProviderLink, check, email, || {});
     }
 
     pub fn send_email_change_off_request_path(
@@ -203,7 +207,7 @@ impl EmailService {
         check: OutboundCheck,
         email: LinkEmail,
     ) {
-        self.deliver_off_request_path(LinkKind::EmailChange, check, email);
+        self.deliver_off_request_path(LinkKind::EmailChange, check, email, || {});
     }
 
     fn send_email_change_email(
@@ -211,7 +215,6 @@ impl EmailService {
         to: &str,
         url: &str,
         realm_branding: Option<&EmailBranding>,
-        _stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_email_change(url, &branding)?;
@@ -224,15 +227,13 @@ impl EmailService {
         check: OutboundCheck,
         email: LinkEmail,
     ) {
-        self.deliver_off_request_path(LinkKind::AddressNotAccepted, check, email);
+        self.deliver_off_request_path(LinkKind::AddressNotAccepted, check, email, || {});
     }
 
     fn send_address_not_accepted_email(
         &self,
         to: &str,
-        _url: &str,
         realm_branding: Option<&EmailBranding>,
-        _stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_address_not_accepted(&branding)?;
@@ -245,7 +246,7 @@ impl EmailService {
         check: OutboundCheck,
         email: LinkEmail,
     ) {
-        self.deliver_off_request_path(LinkKind::AccountExists, check, email);
+        self.deliver_off_request_path(LinkKind::AccountExists, check, email, || {});
     }
 
     fn send_account_exists_email(
@@ -253,7 +254,6 @@ impl EmailService {
         to: &str,
         url: &str,
         realm_branding: Option<&EmailBranding>,
-        _stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_account_exists(url, &branding)?;
@@ -266,7 +266,6 @@ impl EmailService {
         to: &str,
         url: &str,
         realm_branding: Option<&EmailBranding>,
-        _stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
         let mut msg = templates::render_provider_link(url, &branding)?;
@@ -279,9 +278,18 @@ impl EmailService {
         kind: LinkKind,
         check: OutboundCheck,
         email: LinkEmail,
+        on_failure: impl FnOnce() + Send + 'static,
     ) {
+        self.off_request_path(move |service| {
+            if !service.deliver_link(kind, &check, &email) {
+                on_failure();
+            }
+        });
+    }
+
+    fn off_request_path(self: &std::sync::Arc<Self>, work: impl FnOnce(&Self) + Send + 'static) {
         let service = std::sync::Arc::clone(self);
-        let job = move || service.deliver_link(kind, &check, &email);
+        let job = move || work(&service);
         match tokio::runtime::Handle::try_current() {
             Ok(handle) => {
                 handle.spawn_blocking(job);
@@ -290,7 +298,7 @@ impl EmailService {
         }
     }
 
-    fn deliver_link(&self, kind: LinkKind, check: &OutboundCheck, email: &LinkEmail) {
+    fn deliver_link(&self, kind: LinkKind, check: &OutboundCheck, email: &LinkEmail) -> bool {
         if !super::outbound::admit(
             &check.guards,
             check.audit.as_ref(),
@@ -298,46 +306,45 @@ impl EmailService {
             &email.recipient,
             kind.flow(),
         ) {
-            return;
+            return false;
         }
-        let send = match kind {
-            LinkKind::MagicLink => Self::send_magic_link_email,
-            LinkKind::PasswordReset => Self::send_password_reset_email,
-            LinkKind::Verification => Self::send_verification_email,
-            LinkKind::ProviderLink => Self::send_provider_link_email,
-            LinkKind::AddressNotAccepted => Self::send_address_not_accepted_email,
-            LinkKind::AccountExists => Self::send_account_exists_email,
-            LinkKind::EmailChange => Self::send_email_change_email,
+        let (to, url) = (email.recipient.as_str(), email.url.as_str());
+        let (branding, stored) = (email.branding.as_ref(), email.stored.as_ref());
+        let (sent, failed) = match kind {
+            LinkKind::MagicLink(valid_for) => (
+                self.send_magic_link_email(to, url, valid_for, branding, stored),
+                "magic_link: delivery failed",
+            ),
+            LinkKind::PasswordReset(valid_for) => (
+                self.send_password_reset_email(to, url, valid_for, branding, stored),
+                "forgot_password: failed to send email",
+            ),
+            LinkKind::Verification => (
+                self.send_verification_email(to, url, branding, stored),
+                "verification email: send failed",
+            ),
+            LinkKind::AddressNotAccepted => (
+                self.send_address_not_accepted_email(to, branding),
+                "verification email: send failed",
+            ),
+            LinkKind::ProviderLink => (
+                self.send_provider_link_email(to, url, branding),
+                "provider link email: send failed",
+            ),
+            LinkKind::AccountExists => (
+                self.send_account_exists_email(to, url, branding),
+                "account exists email: send failed",
+            ),
+            LinkKind::EmailChange => (
+                self.send_email_change_email(to, url, branding),
+                "email change link: send failed",
+            ),
         };
-        if let Err(e) = send(
-            self,
-            &email.recipient,
-            &email.url,
-            email.branding.as_ref(),
-            email.stored.as_ref(),
-        ) {
+        if let Err(e) = &sent {
             let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
-            match kind {
-                LinkKind::MagicLink => {
-                    tracing::warn!(error = %error, "magic_link: delivery failed");
-                }
-                LinkKind::PasswordReset => {
-                    tracing::warn!(error = %error, "forgot_password: failed to send email");
-                }
-                LinkKind::Verification | LinkKind::AddressNotAccepted => {
-                    tracing::warn!(error = %error, "verification email: send failed");
-                }
-                LinkKind::ProviderLink => {
-                    tracing::warn!(error = %error, "provider link email: send failed");
-                }
-                LinkKind::AccountExists => {
-                    tracing::warn!(error = %error, "account exists email: send failed");
-                }
-                LinkKind::EmailChange => {
-                    tracing::warn!(error = %error, "email change link: send failed");
-                }
-            }
+            tracing::warn!(error = %error, "{failed}");
         }
+        sent.is_ok()
     }
 
     pub fn send_setup_notification(&self, to: &str, url: &str) -> Result<(), EmailError> {
@@ -360,7 +367,7 @@ impl EmailService {
         reject_crlf("code", code)?;
         let branding = self.resolve_branding(realm_branding);
         let product = branding.product_name.as_str();
-        let expires_in = expiry_text(expiry_secs);
+        let expires_in = duration_in_words(Duration::from_secs(expiry_secs));
         let subject = format!("Your {product} verification code");
         let text_body = format!(
             "Your {product} verification code is: {code}\n\nThis code expires in {expires_in}. Do not share it with anyone.\n"
@@ -399,6 +406,24 @@ impl EmailService {
         });
     }
 
+    pub fn send_approval_waiting_off_request_path(
+        self: &std::sync::Arc<Self>,
+        to: String,
+        approvals_url: String,
+        realm_branding: Option<EmailBranding>,
+    ) {
+        let service = std::sync::Arc::clone(self);
+        tokio::task::spawn_blocking(move || {
+            let branding = service.resolve_branding(realm_branding.as_ref());
+            let sent = templates::render_approval_waiting(&approvals_url, &branding)
+                .and_then(|msg| service.sender.send(&EmailMessage { to, ..msg }));
+            if let Err(e) = sent {
+                let error = crate::telemetry::log_text::sanitize_log_text(&e.to_string());
+                tracing::warn!(error = %error, "approval notice: delivery failed");
+            }
+        });
+    }
+
     fn send_sign_in_changed(
         &self,
         to: &str,
@@ -421,12 +446,15 @@ impl EmailService {
         &self,
         to: &str,
         url: &str,
+        valid_for: Duration,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
+        let expires_in = duration_in_words(valid_for);
         let vars = [
             ("magic_link_url", url),
+            ("expires_in", expires_in.as_str()),
             ("product_name", branding.product_name.as_str()),
             (
                 "support_email",
@@ -443,12 +471,24 @@ impl EmailService {
                 body,
                 &vars,
                 "magic_link",
-                || templates::render_magic_link(url, &branding, self.custom_templates.as_ref()),
-                || templates::render_magic_link(url, &branding, None),
+                || {
+                    templates::render_magic_link(
+                        url,
+                        &expires_in,
+                        &branding,
+                        self.custom_templates.as_ref(),
+                    )
+                },
+                || templates::render_magic_link(url, &expires_in, &branding, None),
             )?
         } else {
-            templates::render_magic_link(url, &branding, self.custom_templates.as_ref())
-                .or_else(|_| templates::render_magic_link(url, &branding, None))?
+            templates::render_magic_link(
+                url,
+                &expires_in,
+                &branding,
+                self.custom_templates.as_ref(),
+            )
+            .or_else(|_| templates::render_magic_link(url, &expires_in, &branding, None))?
         };
         msg.to = to.to_string();
         self.sender.send(&msg)
@@ -458,12 +498,15 @@ impl EmailService {
         &self,
         to: &str,
         url: &str,
+        valid_for: Duration,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
         let branding = self.resolve_branding(realm_branding);
+        let expires_in = duration_in_words(valid_for);
         let vars = [
             ("reset_url", url),
+            ("expires_in", expires_in.as_str()),
             ("product_name", branding.product_name.as_str()),
             (
                 "support_email",
@@ -480,12 +523,24 @@ impl EmailService {
                 body,
                 &vars,
                 "password_reset",
-                || templates::render_password_reset(url, &branding, self.custom_templates.as_ref()),
-                || templates::render_password_reset(url, &branding, None),
+                || {
+                    templates::render_password_reset(
+                        url,
+                        &expires_in,
+                        &branding,
+                        self.custom_templates.as_ref(),
+                    )
+                },
+                || templates::render_password_reset(url, &expires_in, &branding, None),
             )?
         } else {
-            templates::render_password_reset(url, &branding, self.custom_templates.as_ref())
-                .or_else(|_| templates::render_password_reset(url, &branding, None))?
+            templates::render_password_reset(
+                url,
+                &expires_in,
+                &branding,
+                self.custom_templates.as_ref(),
+            )
+            .or_else(|_| templates::render_password_reset(url, &expires_in, &branding, None))?
         };
         msg.to = to.to_string();
         self.sender.send(&msg)
@@ -495,6 +550,7 @@ impl EmailService {
         &self,
         to: &str,
         url: &str,
+        signs_in: bool,
         realm_branding: Option<&EmailBranding>,
         stored: Option<&LocalizedEmailTemplate>,
     ) -> Result<(), EmailError> {
@@ -518,12 +574,20 @@ impl EmailService {
                 body,
                 &vars,
                 "welcome",
-                || templates::render_welcome(url, to, &branding, self.custom_templates.as_ref()),
-                || templates::render_welcome(url, to, &branding, None),
+                || {
+                    templates::render_welcome(
+                        url,
+                        to,
+                        signs_in,
+                        &branding,
+                        self.custom_templates.as_ref(),
+                    )
+                },
+                || templates::render_welcome(url, to, signs_in, &branding, None),
             )?
         } else {
-            templates::render_welcome(url, to, &branding, self.custom_templates.as_ref())
-                .or_else(|_| templates::render_welcome(url, to, &branding, None))?
+            templates::render_welcome(url, to, signs_in, &branding, self.custom_templates.as_ref())
+                .or_else(|_| templates::render_welcome(url, to, signs_in, &branding, None))?
         };
         msg.to = to.to_string();
         self.sender.send(&msg)
@@ -650,11 +714,13 @@ impl EmailService {
     }
 }
 
-fn expiry_text(secs: u64) -> String {
-    let (amount, unit) = if secs.is_multiple_of(60) {
-        (secs / 60, "minute")
-    } else {
-        (secs, "second")
+pub fn duration_in_words(duration: Duration) -> String {
+    let secs = duration.as_secs();
+    let (amount, unit) = match secs {
+        s if s >= 2 * 86_400 && s.is_multiple_of(86_400) => (s / 86_400, "day"),
+        s if s > 0 && s.is_multiple_of(3_600) => (s / 3_600, "hour"),
+        s if s > 0 && s.is_multiple_of(60) => (s / 60, "minute"),
+        s => (s, "second"),
     };
     let plural = if amount == 1 { "" } else { "s" };
     format!("{amount} {unit}{plural}")
@@ -872,6 +938,7 @@ mod tests {
         let result = service.send_password_reset_email(
             "alice@example.com",
             "https://auth.example.com/reset?t=abc",
+            Duration::from_secs(1_800),
             None,
             None,
         );
@@ -888,6 +955,7 @@ mod tests {
         let result = service.send_password_reset_email(
             "alice@example.com",
             "https://auth.example.com/reset?t=abc",
+            Duration::from_secs(1_800),
             Some(&realm),
             None,
         );

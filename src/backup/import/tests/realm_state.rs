@@ -40,6 +40,7 @@ fn start(archive: String) -> RealmRestoreStart {
         archive,
         status: RealmStatus::Active,
         suspended_before_archive: false,
+        created_at: None,
     }
 }
 
@@ -99,6 +100,32 @@ fn set_status(rig: &TestRig, status: RealmStatus) {
     rig.identity
         .update_realm(&realm_id(), &request)
         .expect("set the status");
+}
+
+#[test]
+fn a_restored_realm_keeps_its_creation_time() {
+    for half_restored in [false, true] {
+        let tmp = TempDir::new().expect("tmpdir");
+        let rig = make_rig();
+        if half_restored {
+            let other = start("another archive".to_string());
+            let request = CreateRealmRequest {
+                name: SLUG.to_string(),
+                config: None,
+            };
+            rig.identity
+                .import_realm(&request, Some(realm_id()), None, Some(&other))
+                .expect("begin");
+            rig.identity
+                .stop_realm_restore(&realm_id(), other.run)
+                .expect("stop");
+        }
+        let backup = archive_with_status(&tmp, "Active");
+        restore(&rig, &backup, RestoreMode::Overwrite, false).expect("restore");
+        let realm = rig.identity.get_realm(&realm_id()).expect("get");
+        let created_at = realm.expect("realm").created_at();
+        assert_eq!(created_at.as_micros(), 0, "half restored: {half_restored}");
+    }
 }
 
 #[test]

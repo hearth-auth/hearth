@@ -107,10 +107,12 @@ Click any column header to sort by that column. Clicking the same header a secon
 | `q` | Any string | `""` (match all) | Search query, using the grammar above |
 | `sort` | `email`, `name`, `status`, `created` | `email` | Column to sort by; with no sort, the users table is in email order |
 | `dir` | `asc`, `desc` | `asc` | Sort direction |
-| `page` | Positive integer | `1` | 1-based page number |
+| `page` | Positive integer | `1` | 1-based page number of a search. On the users table it has no effect without `q` |
 | `per_page` | `5`, `10`, `25`, `50`, `100` | `25` | Rows per page |
 
 Unknown values for `sort` and `dir` are silently ignored — the server never returns an error for an unrecognised sort column.
+
+Without `q`, the users table pages by position: the **Next** and **Previous** links carry `after` or `before` with a user ID. Follow these links; `?page=2` shows the first page again.
 
 **Status sort order:** `Active` → `PendingVerification` → `Disabled`.
 
@@ -139,6 +141,8 @@ GET /admin/users?search=*@acme.com
 
 An empty `search` returns an empty result. A glob that is too broad for the search index returns `400`.
 
+To read the next page, send the `next_cursor` of the answer as `cursor`, with the same `search` and `limit`.
+
 Column sorting (`sort`, `dir`) is not currently available on the REST endpoint. Apply sort client-side, or use the admin UI for sorted exports.
 
 ---
@@ -147,8 +151,8 @@ Column sorting (`sort`, `dir`) is not currently available on the REST endpoint. 
 
 Sort applies to the **entire filtered result set** before the page slice is taken. On the users table, up to 10,000 matches are sorted in memory; with more matches, the search reads the sort index of the column in order and keeps the matches until the page is full. Consequences:
 
-- `total` in the response counts all matching users, not the page size.
-- Pages are stable — page 2 always contains the second batch in sorted order with no gaps or duplicates.
+- `total` in the REST answer to a search counts all matching users, not the page size. In the console, this number is beside the page links, as in `1–25 of 80`. The number in the head of the users page counts only the rows on this page.
+- Pages of a search are stable — page 2 always contains the second batch in sorted order with no gaps or duplicates.
 - Changing sort column or direction on a non-first page returns to page 1 automatically.
 
 **Example — newest `@acme.com` accounts, second page of 25:**

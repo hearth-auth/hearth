@@ -6,8 +6,8 @@ use hearth::core::{AgentId, RealmId, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    AgentOwner, ApprovalRequestStatus, CreateAgentRequest, CreateApprovalRequestInput,
-    SessionContext, ToolCall,
+    AgentOwner, ApprovalDecider, ApprovalRequestStatus, CreateAgentRequest,
+    CreateApprovalRequestInput, SessionContext, ToolCall,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth_test_support::{approvals, common};
@@ -47,7 +47,8 @@ fn pages(h: &common::TestHarness) -> axum::Router {
             None,
             h.clock_arc(),
         )
-        .with_dev_mode(true),
+        .with_dev_mode(true)
+        .with_agent_approval(true),
     )
 }
 
@@ -115,6 +116,17 @@ impl Fixture {
         path: &str,
         body: &str,
     ) -> (StatusCode, HeaderMap, String) {
+        self.at(user, method, &format!("/ui/account/approvals{path}"), body)
+            .await
+    }
+
+    async fn at(
+        &self,
+        user: &UserId,
+        method: Method,
+        uri: &str,
+        body: &str,
+    ) -> (StatusCode, HeaderMap, String) {
         use hmac::{Hmac, Mac};
         let id = self.h.identity();
         let session = id
@@ -126,7 +138,7 @@ impl Fixture {
         let tag = data_encoding::BASE64URL_NOPAD.encode(&mac.finalize().into_bytes());
         let request = Request::builder()
             .method(method)
-            .uri(format!("/ui/account/approvals{path}"))
+            .uri(uri)
             .header(
                 header::COOKIE,
                 format!("hearth_ui_session={sid}.{rid}.{tag}; hearth_ui_csrf=c"),
@@ -205,4 +217,33 @@ async fn only_the_user_decides_and_only_from_the_page() {
             .await;
         assert!(!shown.contains("Approve this call once"), "{shown}");
     }
+}
+
+#[tokio::test]
+async fn the_account_page_says_how_many_agents_wait() {
+    let f = fixture().await;
+    let (_, _, none) = f.at(&f.user, Method::GET, "/ui/account", "").await;
+    assert!(none.contains("Review approvals</a>"), "{none}");
+    assert!(!none.contains("waiting for you"), "{none}");
+
+    f.asked(r#"{"to":"a@example.com"}"#);
+    let (_, _, one) = f.at(&f.user, Method::GET, "/ui/account", "").await;
+    assert!(one.contains("1 request is waiting for you"), "{one}");
+
+    let second = f.asked(r#"{"to":"b@example.com"}"#);
+    let (_, _, two) = f.at(&f.user, Method::GET, "/ui/account", "").await;
+    assert!(two.contains("2 requests are waiting for you"), "{two}");
+    let (_, _, other) = f.at(&f.other, Method::GET, "/ui/account", "").await;
+    assert!(!other.contains("waiting for you"), "{other}");
+
+    f.h.identity()
+        .deny_approval_request(
+            &f.realm,
+            &second,
+            &ApprovalDecider::User(f.user.clone()),
+            None,
+        )
+        .unwrap();
+    let (_, _, left) = f.at(&f.user, Method::GET, "/ui/account", "").await;
+    assert!(left.contains("1 request is waiting for you"), "{left}");
 }

@@ -1,6 +1,7 @@
 use crate::core::LockUnpoisoned;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use crate::core::{PagedResult, RealmId, MAX_PAGE_LIMIT};
@@ -16,13 +17,27 @@ const MEMO_MAX_POSITIONS: usize = 4_096;
 pub(super) struct PositionMemo {
     // INVARIANT: guard released before each method returns; no .await in scope.
     last_keys: Mutex<HashMap<(RealmId, u64), Vec<u8>>>,
+    forgotten: AtomicU64,
 }
 
 impl PositionMemo {
     pub(super) fn new() -> Self {
         Self {
             last_keys: Mutex::new(HashMap::new()),
+            forgotten: AtomicU64::new(0),
         }
+    }
+
+    pub(super) fn forget_realm(&self, realm_id: &RealmId) {
+        let mut last_keys = self.last_keys.lock_unpoisoned();
+        self.forgotten.fetch_add(1, Ordering::SeqCst);
+        last_keys.retain(|(realm, _), _| realm != realm_id);
+    }
+
+    pub(super) fn forget_all(&self) {
+        let mut last_keys = self.last_keys.lock_unpoisoned();
+        self.forgotten.fetch_add(1, Ordering::SeqCst);
+        last_keys.clear();
     }
 
     fn get(&self, realm_id: &RealmId, position: u64) -> Option<Vec<u8>> {
@@ -32,8 +47,11 @@ impl PositionMemo {
             .cloned()
     }
 
-    fn remember(&self, realm_id: &RealmId, position: u64, last_key: Vec<u8>) {
+    fn remember(&self, realm_id: &RealmId, position: u64, last_key: Vec<u8>, read_at: u64) {
         let mut last_keys = self.last_keys.lock_unpoisoned();
+        if self.forgotten.load(Ordering::SeqCst) != read_at {
+            return;
+        }
         let key = (realm_id.clone(), position);
         if last_keys.len() >= MEMO_MAX_POSITIONS && !last_keys.contains_key(&key) {
             last_keys.clear();
@@ -54,6 +72,7 @@ impl EmbeddedIdentityEngine {
         position: u64,
         limit: u32,
     ) -> Result<PagedResult<User>, IdentityError> {
+        let read_at = self.scim_page_memo.forgotten.load(Ordering::SeqCst);
         let prefix = keys::user_id_scan_prefix();
         let total = self
             .storage
@@ -76,7 +95,7 @@ impl EmbeddedIdentityEngine {
         if let Some(last) = entries.last() {
             let end = position.saturating_add(entries.len() as u64);
             self.scim_page_memo
-                .remember(realm_id, end, last.key.clone());
+                .remember(realm_id, end, last.key.clone(), read_at);
         }
 
         let items = entries
@@ -136,15 +155,15 @@ mod tests {
         let memo = PositionMemo::new();
         let realm = RealmId::new(uuid::Uuid::new_v4());
         for position in 0..MEMO_MAX_POSITIONS as u64 {
-            memo.remember(&realm, position, vec![1]);
+            memo.remember(&realm, position, vec![1], 0);
         }
         assert_eq!(memo.len(), MEMO_MAX_POSITIONS);
 
-        memo.remember(&realm, 0, vec![2]);
+        memo.remember(&realm, 0, vec![2], 0);
         assert_eq!(memo.len(), MEMO_MAX_POSITIONS, "an update keeps the memo");
         assert_eq!(memo.get(&realm, 0), Some(vec![2]));
 
-        memo.remember(&realm, MEMO_MAX_POSITIONS as u64, vec![3]);
+        memo.remember(&realm, MEMO_MAX_POSITIONS as u64, vec![3], 0);
         assert_eq!(memo.len(), 1, "a new position in a full memo empties it");
         assert_eq!(memo.get(&realm, MEMO_MAX_POSITIONS as u64), Some(vec![3]));
         assert_eq!(memo.get(&realm, 0), None);
@@ -155,8 +174,23 @@ mod tests {
         let memo = PositionMemo::new();
         let a = RealmId::new(uuid::Uuid::new_v4());
         let b = RealmId::new(uuid::Uuid::new_v4());
-        memo.remember(&a, 5, vec![1]);
+        memo.remember(&a, 5, vec![1], 0);
         assert_eq!(memo.get(&a, 5), Some(vec![1]));
         assert_eq!(memo.get(&b, 5), None);
+    }
+
+    #[test]
+    fn a_page_read_before_a_new_user_arrived_is_not_remembered() {
+        let memo = PositionMemo::new();
+        let (a, b) = (RealmId::generate(), RealmId::generate());
+        memo.remember(&a, 5, vec![1], 0);
+        memo.remember(&b, 5, vec![2], 0);
+        memo.forget_realm(&a);
+        assert_eq!(memo.get(&a, 5), None);
+        assert_eq!(memo.get(&b, 5), Some(vec![2]));
+        memo.remember(&a, 5, vec![1], 0);
+        assert_eq!(memo.get(&a, 5), None);
+        memo.remember(&a, 5, vec![3], 1);
+        assert_eq!(memo.get(&a, 5), Some(vec![3]));
     }
 }

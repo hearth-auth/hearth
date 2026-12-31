@@ -228,6 +228,7 @@ Change a budget only through an OpenSpec change. Published figures live in
 | Bounded proofs of the storage formats | Kani (`make kani`) | Harnesses in `src/storage/**/proofs.rs`, compiled only under `cfg(kani)`. For every input up to each harness's bound, the WAL entry codec and the SST entry, data-block, index-entry, block-handle, footer-key and filter codecs round-trip, and their decoders (and the v3 footer parser) return `Ok` or `Err`: no panic, overflow or out-of-bounds slice. The WAL batch payload decoder and the v4 footer and v2 parsers have no proof: CBMC runs out of memory on them at every bound tried. Property tests in `src/storage/wal/tests.rs` cover the batch payload codec instead. `-Z stubbing` replaces `fmt::format`; harnesses `mem::forget` a `StorageError` instead of dropping it (`src/storage/kani_support.rs`), and round-trips loop over each concrete length, because CBMC does not finish on `io::Error`'s drop or on symbolic-length copies |
 | Benchmarks | `criterion` | Statistical benchmarking, regression detection |
 | HTTP testing | `reqwest` (test dependency) | For black box server-mode tests |
+| Outside login providers | `tests/simulators/check.py HEARTH MOCK_IDP` | Nightly: SAML sign-ins, forged answers and SCIM pushes as nine providers do them, played by the simulator `mock-idp`. A pass means "tested against a simulator", not "tested with Okta" |
 | Test fixtures | Custom `TestHarness` | Starts an in-process or server instance, handles cleanup |
 | Coverage | `cargo-llvm-cov` | LLVM-based, accurate line/branch coverage |
 | Simulation | `hearth-simulation` crate (`FaultFs`) | Real-thread crash recovery, I/O fault + latency injection |
@@ -426,7 +427,7 @@ watch = ["src"]
 | Tier | Trigger | Tests | Time Budget |
 |------|---------|-------|-------------|
 | **Fast** | Every commit / PR | Unit + black box integration | < 5 min |
-| **Standard** | PR merge to main | + benchmarks (regression check) | < 15 min |
+| **Standard** | PR merge to main | + benchmarks (advisory) | < 15 min |
 | **Extended** | Nightly | + property tests (high iteration count), fuzz (time-boxed) | < 60 min |
 | **Full** | Weekly / pre-release | + simulation, extended fuzz, conformance suites | < 4 hrs |
 
@@ -440,9 +441,11 @@ On a pull request, CI runs the whole suite once: in the `leak-check` job, under 
 
 CI's `kani` job runs `make kani` on pull requests that touch `src/storage/**` or `src/core/**`, and on every push to `main`.
 
-**Standard** (merge to main): Adds benchmark gates. For RBAC, CI runs `make bench-gate`
-(`cargo bench --bench rbac_check`) and fails if either P0 latency threshold is
-breached: `resolve_permissions` p99 > 1 ms or `hasPermission` p99 > 1 us.
+**Standard** (merge to main): Adds benchmarks. The `Benchmark Regression Gate` workflow
+runs when a change touches the storage engine, identity or the benchmarks. Its result is
+advisory: it is not a required check. The RBAC limits (`resolve_permissions` p99 > 1 ms,
+`hasPermission` p99 > 1 us) are in `make bench-gate`, which runs before a release and on
+your machine, not on a pull request.
 
 **Extended** (nightly): Runs `proptest` with a high case count (10,000+), `cargo fuzz` time-boxed to 30 minutes per target, and simulation tests with a broad seed range. Failures file issues automatically.
 

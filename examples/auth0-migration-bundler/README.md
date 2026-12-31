@@ -11,7 +11,7 @@ result in the bundle shape defined by
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22+
 - An Auth0 M2M (machine-to-machine) application authorized against the
   Management API with these scopes:
 

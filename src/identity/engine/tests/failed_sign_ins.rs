@@ -125,6 +125,67 @@ fn a_session_records_how_the_user_signed_in_or_why_the_network_policy_refused() 
 }
 
 #[test]
+fn a_right_proof_for_a_closed_account_is_one_refused_sign_in() {
+    let (_dir, engine, _clock, audit) = setup_engine_with_audit();
+    for (status, reason) in [
+        (UserStatus::Disabled, "account_disabled"),
+        (UserStatus::PendingVerification, "account_unverified"),
+    ] {
+        for (n, (sign_in, mfa_proof, method)) in [
+            (SignInMethod::Password, MfaProof::None, Some("password")),
+            (SignInMethod::Passkey, MfaProof::None, Some("passkey")),
+            (
+                SignInMethod::Federated,
+                MfaProof::Proved,
+                Some("federation"),
+            ),
+            (SignInMethod::Federated, MfaProof::None, None),
+            (SignInMethod::Unknown, MfaProof::None, None),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let realm = engine
+                .create_realm(&CreateRealmRequest {
+                    name: format!("r{n}-{}", reason.replace('_', "-")),
+                    config: None,
+                })
+                .expect("realm")
+                .id()
+                .clone();
+            let user = create_test_user(&engine, &realm);
+            let update = UpdateUserRequest {
+                status: Some(status),
+                ..Default::default()
+            };
+            engine
+                .update_user(&realm, user.id(), &update)
+                .expect("close the account");
+            let context = SessionContext {
+                ip_address: Some("192.0.2.7".to_string()),
+                sign_in,
+                mfa_proof,
+                ..Default::default()
+            };
+            engine
+                .create_session(&realm, user.id(), &context)
+                .expect_err("a closed account gets no session");
+            let Some(method) = method else {
+                let recorded = events(&audit, &realm, AuditAction::LoginFailed);
+                assert_eq!(recorded, [], "the page of the provider records {sign_in:?}");
+                continue;
+            };
+            let event = login_failed(&audit, &realm);
+            assert_eq!(event.resource_id, user.id().as_uuid().to_string());
+            let details = event.metadata.expect("details");
+            assert_eq!(details["method"], method);
+            assert_eq!(details["reason"], reason);
+            assert_eq!(details["ip"], "192.0.2.7");
+        }
+    }
+}
+
+#[test]
 fn a_flood_of_refused_addresses_does_not_hide_a_wrong_password() {
     let (_dir, engine, clock, audit) = setup_engine_with_audit();
     let realm = engine

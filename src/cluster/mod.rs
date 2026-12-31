@@ -1,5 +1,6 @@
 mod config;
 pub mod engine;
+pub(crate) mod entry_pieces;
 pub(crate) mod error;
 mod leader_stamps;
 mod log_file;
@@ -54,6 +55,7 @@ pub use engine::{
     is_not_leader, ClusterBuildError, ClusterEngine, ClusterError, ClusterStorageAdapter,
     MembershipChange, StartUpReads, CONFIG_DIFFERS_WAY_OUT, DEFAULT_MAX_WRITES_IN_FLIGHT,
 };
+pub use entry_pieces::EntryPiece;
 pub use log_store::{ClusterIdentity, HearthLogReader, HearthLogStore};
 pub use network::{HearthNetworkFactory, PeerFaults};
 pub use node_info::{NodeInfo, SigningKeyCheck, BUILD_VERSION};

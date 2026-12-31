@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_role_page import AdminRolePage
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
 from typing import cast
 
@@ -38,11 +39,16 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminRolePage | None:
+) -> AdminRolePage | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminRolePage.from_dict(response.json())
 
         return response_200
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -52,7 +58,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminRolePage]:
+) -> Response[AdminRolePage | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -63,10 +69,10 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminRolePage]:
+) -> Response[AdminRolePage | RpcStatus]:
     """List roles
 
      Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
@@ -80,7 +86,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRolePage]
+        Response[AdminRolePage | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -97,10 +103,10 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminRolePage | None:
+) -> AdminRolePage | RpcStatus | None:
     """List roles
 
      Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
@@ -114,7 +120,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRolePage
+        AdminRolePage | RpcStatus
     """
 
     return sync_detailed(
@@ -126,10 +132,10 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminRolePage]:
+) -> Response[AdminRolePage | RpcStatus]:
     """List roles
 
      Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
@@ -143,7 +149,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminRolePage]
+        Response[AdminRolePage | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -158,10 +164,10 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     cursor: str | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminRolePage | None:
+) -> AdminRolePage | RpcStatus | None:
     """List roles
 
      Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
@@ -175,7 +181,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminRolePage
+        AdminRolePage | RpcStatus
     """
 
     return (

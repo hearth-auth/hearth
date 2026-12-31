@@ -101,6 +101,7 @@ fn make_id_token_claims(
         exp,
         nbf,
         iat: Some(exp - 60),
+        auth_time: None,
         nonce: Some("nonce123".to_string()),
         name: None,
         given_name: None,
@@ -122,6 +123,7 @@ fn make_state_bag() -> hearth::identity::federation::StateBag {
         return_to: String::new(),
         expires_at: Timestamp::from_micros(9_999_999_999_999_999),
         apple_user_json: None,
+        fresh: None,
     }
 }
 

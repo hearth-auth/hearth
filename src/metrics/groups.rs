@@ -189,6 +189,21 @@ fn int_gauge(registry: &Registry, name: &str, help: &str) -> IntGauge {
     gauge
 }
 
+pub(super) fn passkey_prompt_total(registry: &Registry) -> CounterVec {
+    let total = CounterVec::new(
+        Opts::new(
+            "hearth_passkey_prompt_total",
+            "Passkey prompts after a sign-in, by what became of them",
+        ),
+        &["outcome"],
+    )
+    .expect("metric descriptor is valid");
+    registry
+        .register(Box::new(total.clone()))
+        .expect("metric registration succeeds on a fresh registry");
+    total
+}
+
 pub(super) fn agent_and_flag_metrics(registry: &Registry) -> AgentAndFlagMetrics {
     let agent_delegation_total = CounterVec::new(
         Opts::new(
@@ -752,8 +767,8 @@ pub(super) fn write_admission_metrics(registry: &Registry) -> WriteAdmissionMetr
 pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
     let control_epoch_bump_failures_total = Counter::new(
         "hearth_control_epoch_bump_failures_total",
-        "Control-epoch bumps that could not be persisted (other nodes miss the control \
-         until the next successful bump)",
+        "Control-epoch bumps that could not be persisted (other nodes enforce the \
+         control later than usual)",
     )
     .expect("metric descriptor is valid");
     registry
@@ -762,8 +777,8 @@ pub(super) fn cluster_metrics(registry: &Registry) -> ClusterMetrics {
 
     let control_epoch_bumps_owed = IntGauge::new(
         "hearth_control_epoch_bumps_owed",
-        "Controls whose control-epoch bump failed and is being retried; other nodes do \
-         not enforce them until it succeeds",
+        "Controls whose control-epoch bump failed and is being retried; other nodes \
+         enforce them later than usual",
     )
     .expect("metric descriptor is valid");
     registry

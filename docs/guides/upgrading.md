@@ -18,7 +18,7 @@ Work through this list for every upgrade, including patch releases.
 - [ ] **Check your file with the new version, before you stop the old server.** Put the new binary beside the old one and run it on your file, with the server's environment variables. It writes nothing. Fix what it names and run it again until it passes:
 
   ```bash
-  ./hearth-<version>-linux-x86_64 config validate /etc/hearth/hearth.yaml
+  ./hearth-linux-amd64 config validate /etc/hearth/hearth.yaml
   ```
 
   A file with your fixes may not load in the old version, so keep the old file until the new version runs.
@@ -48,7 +48,8 @@ Work through this list for every upgrade, including patch releases.
   > encrypted at rest, and the command cannot read them without the KEK. Export
   > `HEARTH_KEK`, or pass `--config` pointing at the `hearth.yaml` that carries
   > `security.key_encryption_key`. `HEARTH_MASTER_KEY` must be set as well, just
-  > as it is for `serve`.
+  > as it is for `serve`. `HEARTH_BACKUP_PASSPHRASE` protects the archive; without
+  > it the command refuses to run. Keep the passphrase: a restore needs it.
 
   > **Sign it now, not during a recovery.** If you ever need
   > this archive, a restore refuses an unsigned archive outside dev mode
@@ -63,7 +64,8 @@ Work through this list for every upgrade, including patch releases.
   > [Signed archives](./backup.md#signed-archives).
 
   ```bash
-  export HEARTH_KEK=$(cat /etc/hearth/kek.hex)
+  # HEARTH_MASTER_KEY, HEARTH_KEK and HEARTH_BACKUP_PASSPHRASE
+  set -a; . /etc/hearth/hearth.env; set +a
   PRE_UPGRADE=/backups/pre-upgrade-$(date +%Y%m%d-%H%M%S).hearth-backup
 
   hearth backup create \
@@ -96,7 +98,7 @@ Work through this list for every upgrade, including patch releases.
   hearth backup inspect \
     --input /backups/pre-upgrade-<timestamp>.hearth-backup
   # Archive:           /backups/pre-upgrade-<timestamp>.hearth-backup
-  #   format version : 2
+  #   format version : 4
   #   hearth version : 1.6.11-143-gcfb6c4f5   ← the binary that wrote the archive
   #   created at     : 2026-09-21T16:57:00Z
   #   signing key DEK: present (passphrase-protected)
@@ -104,7 +106,7 @@ Work through this list for every upgrade, including patch releases.
   #   realms (2): …
   ```
 
-  `format version` is the **archive** format (currently `2`). It is unrelated to the store format
+  `format version` is the **archive** format (currently `4`). It is unrelated to the store format
   and the WAL format versions checked below.
 
   The `signing key DEK` line reports `present (passphrase-protected)` on every archive this
@@ -252,7 +254,7 @@ This procedure replaces the binary while the service is managed by systemd. Tota
 
    ```bash
    # From GitHub Releases:
-   sudo install -m 755 hearth-<version>-linux-x86_64 /usr/local/bin/hearth
+   sudo install -m 755 hearth-linux-amd64 /usr/local/bin/hearth
 
    # Verify the binary is in place:
    hearth --version
@@ -290,11 +292,6 @@ This procedure replaces the binary while the service is managed by systemd. Tota
    ```bash
    docker pull ghcr.io/hearth-auth/hearth:<new-version>
    ```
-
-   > **Known gap:** re-checked 2026-09-21, an anonymous manifest fetch for this package returns
-   > **401** for every tag. Run `docker login ghcr.io` with a token carrying `read:packages`
-   > first, or upgrade via the release binary and the systemd path below. Tracked as remediation
-   > task 3.4.
 
 2. **Update the image tag** in your `docker-compose.yml` (or `.env` file, if you parameterise the tag):
 
@@ -414,10 +411,13 @@ Run these checks immediately after bringing the new binary up, regardless of dep
 - [ ] **Admin API is reachable.**
 
   ```bash
-  curl -fsS -H "Authorization: Bearer <admin-token>" \
-    -H "X-Realm-ID: <realm-uuid>" \
+  curl -fsS -H "Authorization: Bearer <system-token>" \
+    -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
     http://localhost:8420/admin/realms | jq .
   ```
+
+  Create the token in the console under **API Tokens**; see
+  [System-realm tokens](./clustering.md#system-realm-tokens).
 
   `X-Realm-ID` is mandatory on every `/admin/*` route. Omit it and the call answers
   `400 {"error":"missing X-Realm-ID header"}` — which is easy to misread as an upgrade
@@ -488,7 +488,7 @@ upgrade Hearth or restore from backup
 4. **Reinstall the previous binary.**
 
    ```bash
-   sudo install -m 755 hearth-<old-version>-linux-x86_64 /usr/local/bin/hearth
+   sudo install -m 755 hearth-linux-amd64 /usr/local/bin/hearth   # the file of the old release
    hearth --version  # confirm
    ```
 
@@ -611,7 +611,7 @@ Every key of an application in `hearth.yaml` is now applied on each start and re
 application changes nowhere else. Before the upgrade:
 
 1. An application without `trust_level` becomes third party: its users see a consent page, its
-   tokens carry only what the granted scopes allow, and each token request must name a scope. For
+   tokens carry the granted scopes but no roles or permissions, and each token request must name a scope. For
    your own applications, add `trust_level: first_party`. This includes an application whose token a
    script or tool uses for the admin API: as a third party it gets `403`, because its token no longer
    carries the user's permissions.
@@ -694,6 +694,23 @@ These changes concern you if you use `agent_auth.capabilities.approval`.
   the agent asks again.
 - The internal approval webhook is gone. No setting could switch it on. To be told about a new
   request, subscribe a webhook to the event `approval_requested`.
+- With a mail server configured, the user gets a mail when a request waits, at most one in five minutes.
+
+### Trust policies
+
+This concerns you if a realm has a policy at `/v1/cross-realm-policies`.
+
+- The console now obeys the policy as the admin API does. An operator that the policy does not permit
+  gets `403` on the pages of the realm.
+- An operator can no longer add or delete a policy of a realm that has one. The administrators of the
+  realm can, or a token made on the server with `hearth admin token`.
+- To add or delete a policy, an administrator of the realm needs `hearth.realm.admin`.
+  `hearth.agents.admin` alone is no longer enough.
+- An operator can restore an archive into a realm that has a policy only with a token made on the
+  server, or with `hearth backup restore` while the server is stopped. Otherwise the answer is
+  `403 realm_limits_operators`.
+- Backups now contain the policies. An archive from an earlier version has none: after you restore one,
+  add the policies again.
 
 ### Realm names
 
@@ -701,6 +718,8 @@ These changes concern you if you use `agent_auth.capabilities.approval`.
 URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, such as `login`. If
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
 name.
+
+`agents` is such a word since the version after 6.0.0, because the console has pages for agents.
 
 For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
 of the data directory first. Nobody can sign in to the old realm from step 2 until their account has
@@ -710,7 +729,9 @@ moved.
 2. Declare the new realm. Write its applications, roles, groups, permissions and sign-in providers
    into `hearth.yaml`, also those that were made in the console or over the API. Take the old realm
    out of the file and run `hearth config validate`.
-3. Start the new version of Hearth and run `hearth realm move-users <old-name> --to <new-name>`.
+3. Start the new version of Hearth and run
+   `hearth realm move-users <old-name> --to <new-name> --url https://auth.example.com --token-env SYSTEM_TOKEN`.
+   The variable holds a [system-realm token](./clustering.md#system-realm-tokens).
 4. The command names each user who could not move, with the reason, and everything of a user that
    stays behind. Add what is missing and run it again: the other users have moved already.
 
@@ -786,8 +807,9 @@ hand. A pepper can change with every node ready. See
 
 `archive_drop`, `rotate_signing_key` and `token.signing_key_rotation_grace_period` left
 `hearth.yaml`, and a file with one of them is refused. Remove them. To delete a realm for good,
-remove it from the file, reload, and run `hearth realm delete <name>`. To rotate a signing key, run
-`hearth realm rotate-signing-key <name> --grace-period 7d`. A rotation that the file asked for
+remove it from the file, reload, and run
+`hearth realm delete <name> --url https://auth.example.com --token-env SYSTEM_TOKEN`. To rotate a signing
+key, run `hearth realm rotate-signing-key <name> --grace-period 7d` with the same two options. A rotation that the file asked for
 before the upgrade is not repeated. See
 [Config-Driven Data Migration](./config-migration.md#signing-key-rotation).
 
@@ -797,7 +819,8 @@ is refused. What to do depends on the move:
 - **It is finished** (the console shows it as completed under **Migration History**): remove the keys.
 - **It is not finished, or has not started:** either start 4.18.7 with the file until the console
   shows the move as completed, and upgrade then. Or remove the keys, upgrade, and run
-  `hearth realm move-users <source> --to <destination>` (for `copy_from`: `copy-users`). The command
+  `hearth realm move-users <source> --to <destination>` (for `copy_from`: `copy-users`), also with
+  `--url` and `--token-env`. The command
   goes on with a move that stopped half way, as long as it names the same destination.
 
 `orgs: false` is now `--without-organizations`, and `on_conflict: skip` is `--skip-existing`. A move
@@ -885,7 +908,7 @@ the older build cannot restart such a node, and the new build refuses to start i
 Raft log is purged through index N but its data directory holds no persisted applied state …`).
 Do not re-seed such a node by moving its data directory aside and starting it empty: the data
 directory holds `raft.db`, so the node forgets its Raft vote, which Raft's safety proof does not
-allow for ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). In the full-cluster restart this release
+allow for ([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) G9). In the full-cluster restart this release
 requires, every node is in that state at once anyway, so there is no leader: rebuild the cluster
 from a backup.
 
@@ -917,17 +940,18 @@ from a backup.
   the system realm. Step 2 therefore takes it separately, offline, with this release's binary. A
   CLI `hearth backup create` without `--realm`, and a `POST /admin/backup` made by a system-realm
   caller **on this release**, both include it. Without it the rebuilt cluster has no
-  operator-console account and no supported way to create one (the setup URL is issued only while
-  the store holds no realm, and a restored store holds them all); tenant realms' own admins and
+  operator-console account, and no setup URL is issued, because a restored store holds realms. Make a
+  new administrator with `hearth admin create`
+  ([No administrator can sign in](./disaster-recovery.md#no-administrator-can-sign-in)). Until then,
+  tenant realms' own admins and
   API tokens keep working against `/admin` with their realm's `X-Realm-ID`, but the cluster
   endpoints (`/admin/cluster/*`) need a system-realm token.
 - **Sessions.** They are never exported. Every token bound to a session — every user's access and
   refresh token — stops validating, so **every user signs in again**.
-- **The revoked-token list.** It is excluded from backups. A token without a session (for example
-  a `client_credentials` access token) keeps validating until it expires — **including one that was
-  revoked before the backup**. If any such token was revoked and has not expired yet, rotate that
-  realm's signing key after the rebuild (default rotation stops every token signed with the old
-  key at once; see the [DR guide](./disaster-recovery.md#post-incident-signing-key-rotation)).
+- **Tokens revoked after the backup.** The archive carries the revocations that existed when it was
+  made. A token without a session (for example a `client_credentials` access token) that was revoked
+  later validates again until it expires. Revoke it again, or rotate that realm's signing key after
+  the rebuild (default rotation stops every token signed with the old key at once; see the [DR guide](./disaster-recovery.md#post-incident-signing-key-rotation)).
 - **Audit events**, unless the export passes `include_audit=true` (below does).
 
 The [Backup guide](./backup.md#what-a-backup-does-not-carry) lists the rest.
@@ -943,8 +967,8 @@ cluster must share one value anyway: run the restore and the new cluster with th
 1. **Before stopping anything**, stop client writes (a maintenance window) and take a backup from
    the leader over HTTP, with a **system-realm** token (only the system realm may export every
    realm — a realm-scoped admin token exports its own realm only) and the system realm's nil UUID
-   as `X-Realm-ID`. Mint the token in the **leader's admin console**: sign in at
-   `/ui/admin/login`, open **API Tokens** (`/ui/admin/api-tokens`), pick a lifetime that covers
+   as `X-Realm-ID`. Mint the token in the **admin console** at the public address (every node
+   accepts it): sign in at `/ui/admin/login`, open **API Tokens** (`/ui/admin/api-tokens`), pick a lifetime that covers
    the export (up to 60 minutes) and confirm with your password and second factor
    ([System-realm tokens](./clustering.md#system-realm-tokens)). The cluster keeps running, so
    this step is still reversible:
@@ -1095,12 +1119,14 @@ minimal service interruption as follows:
 2. **Identify the current leader.** Query each node — exactly one reports `"role": "leader"`. The
    call needs a system-realm token: mint one in the admin console at `/ui/admin/api-tokens`
    ([System-realm tokens](./clustering.md#system-realm-tokens)). It lives at most an hour; mint a
-   new one if the upgrade outlasts it.
+   new one if the upgrade outlasts it. The nodes must accept their own address as a host name:
+   put it into `security.allowed_hosts`. If a company CA signed the HTTPS certificate, add
+   `--cacert <file>` to each `curl` call.
 
    ```bash
    curl -fsS -H "Authorization: Bearer $SYSTEM_TOKEN" \
      -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-     http://10.0.0.1:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
+     https://10.0.0.1:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
    # → { "role": "leader", "term": 4, "last_applied_index": 10432 }
    ```
 
@@ -1111,7 +1137,7 @@ minimal service interruption as follows:
    ```bash
    curl -fsS -H "Authorization: Bearer $SYSTEM_TOKEN" \
      -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-     http://10.0.0.2:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
+     https://10.0.0.2:8420/admin/cluster/status | jq '{role, term, last_applied_index}'
    # → { "role": "follower", "term": 4, "last_applied_index": 10429 }
    ```
 
@@ -1120,13 +1146,15 @@ minimal service interruption as follows:
    > This is expected and is not a sign of a degraded cluster — judge follower health by querying the
    > **leader**, or by each node's own `role` and `last_applied_index`.
 
-4. **Step the leader down before upgrading it.** Rather than stopping the leader outright and waiting
-   for an election to time out, hand off leadership gracefully first:
+4. **Upgrade the leader last**, as in step 3. When it gets `SIGTERM` it hands the leadership to a
+   follower before it stops, so reads go on and writes wait in general less than a second. A leader
+   that still runs 6.0.0 or older does not do this. Step it down first, and expect the cluster to
+   answer `503` for 4.5 to 6 s:
 
    ```bash
    curl -fsS -X POST -H "Authorization: Bearer $SYSTEM_TOKEN" \
      -H "X-Realm-ID: 00000000-0000-0000-0000-000000000000" \
-     http://10.0.0.1:8420/admin/cluster/transfer-leadership
+     https://10.0.0.1:8420/admin/cluster/transfer-leadership
    # → { "new_leader_id": 2, "exact_target": false }
    ```
 
@@ -1134,9 +1162,6 @@ minimal service interruption as follows:
    `target_node_id`: the underlying Raft library has no targeted-transfer API, so a body naming one
    is refused with `422` and leadership does not move. The response's `new_leader_id` reports which
    voter won the election; `exact_target` is deprecated and always `false`.
-
-   **Expect slow writes for a moment:** writes wait 4.5 to 6 s for the new leader. Once another node reports `"role": "leader"`, upgrade the
-   old leader as a follower using step 3.
 
 5. **Verify** every node is on the new version, exactly one node reports `"role": "leader"`, and all
    nodes agree on `term`.

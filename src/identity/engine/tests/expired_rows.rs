@@ -6,7 +6,7 @@ use crate::identity::realm_rounds::sweep_all_realms;
 use crate::identity::types::{AatToolPermission, IssueAatRequest};
 use crate::identity::{
     AgentOwner, CreateAgentRequest, CreateApprovalRequestInput, CreateInvitationRequest,
-    CreateTransactionTokenRequest, DeriveAatRequest,
+    CreateTransactionTokenRequest, DeriveAatRequest, InvitationAcceptor,
 };
 use crate::storage::{ScanEntry, StorageError};
 
@@ -361,7 +361,10 @@ fn a_used_approval_stays_used_after_the_cleanup() {
         .expect("token");
     let token = token.expect("token").token;
     let call = || engine.authorize_approved_call(&rig.realm, &claims, &token, &deploy_call());
-    assert_eq!(call().expect("first use"), agent);
+    assert_eq!(
+        call().expect("first use"),
+        crate::identity::ToolCaller::Agent(agent)
+    );
 
     for at in [1, HOUR - 1, HOUR + 5, 89 * DAY, 91 * DAY] {
         rig.go_to(START + at);
@@ -438,6 +441,11 @@ fn a_deleted_user_leaves_the_address_only_in_the_reservation() {
             .issue_email_verification_token(&rig.realm, user.id())
             .expect("verification link");
     }
+    let rows_with = |rig: &Rig, text: &str| -> Vec<String> {
+        let mut rows = rig.keys_with(text);
+        rows.retain(|key| !key.starts_with("audit:"));
+        rows
+    };
     let change = serde_json::json!({
         "user_id": user.id().as_uuid().to_string(),
         "new_email": "new@example.com",
@@ -448,19 +456,51 @@ fn a_deleted_user_leaves_the_address_only_in_the_reservation() {
         &rig.realm,
         &[(keys::encode_email_change_token("h"), json(&change))],
     );
-    let of_other = rig.keys_with(other.email());
+    for (slug, invited) in [("joined", &user), ("open", &user), ("others", &other)] {
+        let organization = rig.engine.create_organization(
+            &rig.realm,
+            &CreateOrganizationRequest {
+                name: slug.to_string(),
+                slug: slug.to_string(),
+                ..CreateOrganizationRequest::default()
+            },
+        );
+        let request = CreateInvitationRequest {
+            org_id: organization.expect("organization").id().clone(),
+            email: invited.email().to_string(),
+            role: OrganizationRole::Member,
+            invited_by: UserId::generate(),
+        };
+        let (_, token) = rig
+            .engine
+            .create_invitation(&rig.realm, &request)
+            .expect("invite");
+        if slug == "joined" {
+            let acceptor = InvitationAcceptor::SignedIn(user.id().clone());
+            rig.engine
+                .accept_invitation(&rig.realm, &token, &acceptor)
+                .expect("accept");
+        }
+    }
+    let of_other = rows_with(&rig, other.email());
 
     rig.engine
         .delete_user(&rig.realm, user.id())
         .expect("delete");
 
     let reservation = format!("email:reserved:{}", user.email());
-    assert_eq!(rig.keys_with(user.email()), [reservation]);
+    assert_eq!(rows_with(&rig, user.email()), [reservation]);
     assert_eq!(rig.keys_with("new@example.com"), Vec::<String>::new());
-    assert_eq!(rig.keys_with(other.email()), of_other);
+    assert_eq!(rows_with(&rig, other.email()), of_other);
+    assert_eq!(rig.count(&rig.realm, b"orgi:list:"), 1, "of the other user");
+    assert_eq!(
+        rig.count(&rig.realm, b"orgi:token:"),
+        1,
+        "of the other user"
+    );
     rig.go_to(START + 91 * DAY);
     rig.sweep();
-    assert_eq!(rig.keys_with(user.email()), Vec::<String>::new());
+    assert_eq!(rows_with(&rig, user.email()), Vec::<String>::new());
 }
 
 fn invitation_rig() -> (Rig, CreateInvitationRequest) {
@@ -523,6 +563,23 @@ fn an_expired_invitation_does_not_block_a_new_one() {
 }
 
 #[test]
+fn an_invitation_that_expired_and_was_sent_again_goes_with_the_user() {
+    let (rig, mut request) = invitation_rig();
+    let user = create_test_user(&rig.engine, &rig.realm);
+    request.email = user.email().to_string();
+    invite(&rig, &request).expect("first");
+    rig.go_to(START + 7 * DAY);
+    invite(&rig, &request).expect("after the first expired");
+    assert_eq!(rig.count(&rig.realm, b"orgi:id:"), 2);
+
+    rig.engine
+        .delete_user(&rig.realm, user.id())
+        .expect("delete");
+
+    assert_eq!(rig.count(&rig.realm, b"orgi:"), 0);
+}
+
+#[test]
 fn an_old_signing_key_goes_after_its_grace_period_and_stays_marked() {
     let rig = Rig::new();
     let old = rig.engine.get_or_load_realm_signing_key(&rig.realm);
@@ -545,7 +602,7 @@ fn an_old_signing_key_goes_after_its_grace_period_and_stays_marked() {
     assert_ne!(marked, None, "a restore still refuses the key");
 }
 
-struct Follower(Arc<dyn StorageEngine>);
+pub(super) struct Follower(pub(super) Arc<dyn StorageEngine>);
 
 impl StorageEngine for Follower {
     fn write_window(&self) -> std::time::Duration {

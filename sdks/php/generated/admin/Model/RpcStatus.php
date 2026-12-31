@@ -16,33 +16,97 @@ class RpcStatus implements AdditionalPropertiesInterface
         return array_key_exists($property, $this->initialized);
     }
     /**
-     * @var int|null
+     * An OAuth error code, or a sentence, by route
+     *
+     * @var string|null
      */
-    protected $code;
+    protected $error;
+    /**
+     * @var string|null
+     */
+    protected $errorDescription;
+    /**
+     * A stable code for a program (docs/guides/error-codes.md)
+     *
+     * @var string|null
+     */
+    protected $errorCode;
     /**
      * @var string|null
      */
     protected $message;
     /**
-     * @var list<ProtobufAny>|null
+     * With 429, the limit that was reached
+     *
+     * @var string|null
      */
-    protected $details;
+    protected $limiter;
     /**
-     * @return int|null
+     * With `required_action`, what the user must do first
+     *
+     * @var list<string>|null
      */
-    public function getCode(): ?int
+    protected $actions;
+    /**
+     * An OAuth error code, or a sentence, by route
+     *
+     * @return string|null
+     */
+    public function getError(): ?string
     {
-        return $this->code;
+        return $this->error;
     }
     /**
-     * @param int|null $code
+     * An OAuth error code, or a sentence, by route
+     *
+     * @param string|null $error
      *
      * @return self
      */
-    public function setCode(?int $code): self
+    public function setError(?string $error): self
     {
-        $this->initialized['code'] = true;
-        $this->code = $code;
+        $this->initialized['error'] = true;
+        $this->error = $error;
+        return $this;
+    }
+    /**
+     * @return string|null
+     */
+    public function getErrorDescription(): ?string
+    {
+        return $this->errorDescription;
+    }
+    /**
+     * @param string|null $errorDescription
+     *
+     * @return self
+     */
+    public function setErrorDescription(?string $errorDescription): self
+    {
+        $this->initialized['errorDescription'] = true;
+        $this->errorDescription = $errorDescription;
+        return $this;
+    }
+    /**
+     * A stable code for a program (docs/guides/error-codes.md)
+     *
+     * @return string|null
+     */
+    public function getErrorCode(): ?string
+    {
+        return $this->errorCode;
+    }
+    /**
+     * A stable code for a program (docs/guides/error-codes.md)
+     *
+     * @param string|null $errorCode
+     *
+     * @return self
+     */
+    public function setErrorCode(?string $errorCode): self
+    {
+        $this->initialized['errorCode'] = true;
+        $this->errorCode = $errorCode;
         return $this;
     }
     /**
@@ -64,25 +128,51 @@ class RpcStatus implements AdditionalPropertiesInterface
         return $this;
     }
     /**
-     * @return list<ProtobufAny>|null
+     * With 429, the limit that was reached
+     *
+     * @return string|null
      */
-    public function getDetails(): ?array
+    public function getLimiter(): ?string
     {
-        return $this->details;
+        return $this->limiter;
     }
     /**
-     * @param list<ProtobufAny>|null $details
+     * With 429, the limit that was reached
+     *
+     * @param string|null $limiter
      *
      * @return self
      */
-    public function setDetails(?array $details): self
+    public function setLimiter(?string $limiter): self
     {
-        $this->initialized['details'] = true;
-        $this->details = $details;
+        $this->initialized['limiter'] = true;
+        $this->limiter = $limiter;
+        return $this;
+    }
+    /**
+     * With `required_action`, what the user must do first
+     *
+     * @return list<string>|null
+     */
+    public function getActions(): ?array
+    {
+        return $this->actions;
+    }
+    /**
+     * With `required_action`, what the user must do first
+     *
+     * @param list<string>|null $actions
+     *
+     * @return self
+     */
+    public function setActions(?array $actions): self
+    {
+        $this->initialized['actions'] = true;
+        $this->actions = $actions;
         return $this;
     }
     public function definedProperties(): array
     {
-        return ['code' => ['code', 'getCode', 'setCode'], 'message' => ['message', 'getMessage', 'setMessage'], 'details' => ['details', 'getDetails', 'setDetails']];
+        return ['error' => ['error', 'getError', 'setError'], 'errorDescription' => ['error_description', 'getErrorDescription', 'setErrorDescription'], 'errorCode' => ['error_code', 'getErrorCode', 'setErrorCode'], 'message' => ['message', 'getMessage', 'setMessage'], 'limiter' => ['limiter', 'getLimiter', 'setLimiter'], 'actions' => ['actions', 'getActions', 'setActions']];
     }
 }

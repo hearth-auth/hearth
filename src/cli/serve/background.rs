@@ -6,7 +6,7 @@ use tracing::{debug, error, info, warn};
 use hearth::audit::{run_owed_audit_payer, AuditEngine};
 use hearth::config::{CompactionSection, Config};
 use hearth::identity::clock_guard::{ClockGuard, LOOK_EVERY};
-use hearth::identity::realm_rounds::{sweep_all_realms, visit_realms};
+use hearth::identity::realm_rounds::{sweep_all_approvals, sweep_all_realms, visit_realms};
 use hearth::identity::IdentityEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageEngine, StorageError};
 use hearth::webhook::dispatcher::AuditEventReceiver;
@@ -43,7 +43,11 @@ pub(super) fn start_background_tasks(
             &clock_guard,
             engines.cleanup_interval_secs,
         );
-        spawn_approval_sweep(&engines.identity, engines.cleanup_interval_secs);
+        spawn_approval_sweep(
+            &engines.identity,
+            &clock_guard,
+            engines.cleanup_interval_secs,
+        );
     }
 
     spawn_search_merger(&engines.identity, shutdown);
@@ -122,24 +126,20 @@ fn spawn_expiry_sweep(
     });
 }
 
-fn spawn_approval_sweep(identity: &Arc<dyn IdentityEngine>, interval_secs: u64) {
-    let sweep_engine = Arc::clone(identity);
+fn spawn_approval_sweep(
+    identity: &Arc<dyn IdentityEngine>,
+    guard: &Arc<ClockGuard>,
+    interval_secs: u64,
+) {
+    let (engine, guard) = (Arc::clone(identity), Arc::clone(guard));
     tokio::spawn(async move {
         let mut interval = tokio::time::interval(Duration::from_secs(interval_secs));
         loop {
             interval.tick().await;
-            let engine = Arc::clone(&sweep_engine);
-            let joined = tokio::task::spawn_blocking(move || {
-                let swept = visit_realms(engine.as_ref(), &mut |realm| {
-                    if let Err(e) = engine.sweep_approval_requests(realm.id()) {
-                        warn!(error = %e, realm_id = %realm.id(), "approval_sweep: failed for realm");
-                    }
-                });
-                if let Err(e) = swept {
-                    warn!(error = %e, "approval_sweep: realm enumeration failed, retrying next tick");
-                }
-            })
-            .await;
+            let (engine, guard) = (Arc::clone(&engine), Arc::clone(&guard));
+            let joined =
+                tokio::task::spawn_blocking(move || sweep_all_approvals(engine.as_ref(), &guard))
+                    .await;
             if let Err(e) = joined {
                 warn!(error = %e, "approval_sweep: task failed, retrying next tick");
             }

@@ -404,6 +404,17 @@ impl RecordEngine for EmbeddedIdentityEngine {
                 return Ok(());
             }
         }
+        let mut policies = self.load_cross_realm_policies(realm_id)?;
+        let now = self.clock.now();
+        policies.sort_by_key(|policy| {
+            let ends = policy.expires_at.map_or(i64::MAX, |end| end.as_micros());
+            (!policy.permits_operators(now), std::cmp::Reverse(ends))
+        });
+        for policy in policies {
+            if visit(RevocationExport::TrustPolicy { policy }).is_break() {
+                break;
+            }
+        }
         Ok(())
     }
 
@@ -763,6 +774,15 @@ impl RecordEngine for EmbeddedIdentityEngine {
         self.check_import_client(realm_id, request)
     }
 
+    fn preview_records(
+        &self,
+        realm_id: &RealmId,
+        records: crate::identity::ImportRecords<'_>,
+        overwrite: bool,
+    ) -> Vec<Result<ImportOutcome, IdentityError>> {
+        self.preview_records_batch(realm_id, records, overwrite)
+    }
+
     fn import_records(
         &self,
         realm_id: &RealmId,
@@ -783,8 +803,9 @@ impl RecordEngine for EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         plaintext_json: &[u8],
-    ) -> Result<(), IdentityError> {
-        self.store_realm_saml_key_plaintext(realm_id, plaintext_json)
+        overwrite: bool,
+    ) -> Result<ImportOutcome, IdentityError> {
+        self.store_realm_saml_key_plaintext(realm_id, plaintext_json, overwrite)
     }
 
     fn export_realm_signing_key_pkcs8(&self, realm_id: &RealmId) -> Result<Vec<u8>, IdentityError> {

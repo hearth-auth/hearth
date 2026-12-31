@@ -224,6 +224,18 @@ fn restore_members(
     extra: &[(&str, &str)],
     mode: RestoreMode,
 ) -> (ImportReport, u64) {
+    let opts = ImportOptions {
+        mode,
+        ..opts_with_passphrase()
+    };
+    restore_members_with(rig, extra, &opts)
+}
+
+fn restore_members_with(
+    rig: &TestRig,
+    extra: &[(&str, &str)],
+    opts: &ImportOptions,
+) -> (ImportReport, u64) {
     let archive_dir = TempDir::new().expect("archive tmpdir");
     let slug = "batched-members";
     let auditor = serde_json::json!({
@@ -243,13 +255,9 @@ fn restore_members(
     }
     let archive_path = make_archive(&archive_dir, slug, BATCH_REALM, "", &members, &[]);
     let reader = BackupArchive::open(&archive_path).expect("open");
-    let opts = ImportOptions {
-        mode,
-        ..opts_with_passphrase()
-    };
     let before = rig.storage.wal_sync_count();
     let report = importer(rig)
-        .import_realm(slug, &reader, &opts)
+        .import_realm(slug, &reader, opts)
         .expect("import");
     (report, rig.storage.wal_sync_count() - before)
 }
@@ -355,6 +363,33 @@ fn a_second_restore_skips_every_record_of_every_large_member() {
                 "{member}: every record is already there"
             );
         }
+    }
+}
+
+#[test]
+fn a_dry_run_counts_every_large_member_as_the_restore_does() {
+    let lines_of = |n: u32| -> Vec<(&str, String)> {
+        let lines = |m: &&'static str| (*m, large_member_lines(m, n));
+        LARGE_MEMBERS.iter().map(lines).collect()
+    };
+    let (some, all) = (lines_of(20), lines_of(40));
+    let some: Vec<(&str, &str)> = some.iter().map(|(m, l)| (*m, l.as_str())).collect();
+    let all: Vec<(&str, &str)> = all.iter().map(|(m, l)| (*m, l.as_str())).collect();
+    let rig = make_rig();
+    restore_members(&rig, &some, RestoreMode::Skip);
+    let dry_run = ImportOptions {
+        dry_run: true,
+        ..opts_with_passphrase()
+    };
+
+    let (dry, _) = restore_members_with(&rig, &all, &dry_run);
+    let (real, _) = restore_members(&rig, &all, RestoreMode::Skip);
+
+    for member in LARGE_MEMBERS {
+        let counts = member_counts(&dry, member);
+        assert_eq!((counts.created, counts.skipped), (20, 20), "{member}");
+        let real = member_counts(&real, member);
+        assert_eq!(format!("{counts:?}"), format!("{real:?}"), "{member}");
     }
 }
 

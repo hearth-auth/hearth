@@ -374,7 +374,7 @@ message ResolveEffectivePermissionsRequest {
   string realm_id = 1;
   string user_id = 2;
   string org_id = 3; // optional; empty means realm-only
-  string scope = 4; // optional; empty means no narrowing
+  string scope = 4; // optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`
 }
 
 message ResolveEffectivePermissionsResponse {

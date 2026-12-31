@@ -5,15 +5,24 @@ namespace Hearth\Generated\Admin\Exception;
 class AdminGetRoleNotFoundException extends NotFoundException
 {
     /**
+     * @var \Hearth\Generated\Admin\Model\RpcStatus
+     */
+    private $rpcStatus;
+    /**
      * @var \Psr\Http\Message\ResponseInterface
      */
     private $response;
-    public function __construct(?\Psr\Http\Message\ResponseInterface $response = null)
+    public function __construct(\Hearth\Generated\Admin\Model\RpcStatus $rpcStatus, \Psr\Http\Message\ResponseInterface $response)
     {
         parent::__construct('No such role in the realm');
+        $this->rpcStatus = $rpcStatus;
         $this->response = $response;
     }
-    public function getResponse(): ?\Psr\Http\Message\ResponseInterface
+    public function getRpcStatus(): \Hearth\Generated\Admin\Model\RpcStatus
+    {
+        return $this->rpcStatus;
+    }
+    public function getResponse(): \Psr\Http\Message\ResponseInterface
     {
         return $this->response;
     }

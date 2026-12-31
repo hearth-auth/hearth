@@ -52,12 +52,14 @@
         <div>
           <p class="mb-2 px-2 font-mono text-[11px] font-medium uppercase tracking-[0.12em] text-ht-content-muted">Main</p>
           <ul class="space-y-0.5">
+            {% if is_admin %}
             <li>
               <a href="/ui" class="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm font-medium {% if active == "dashboard" %}bg-divider text-ht-content-primary{% else %}text-ht-content-secondary hover-bg-divider hover:text-ht-content-primary{% endif %}"{% if active == "dashboard" %} aria-current="page"{% endif %} data-crawl-skip>
                 <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
                 Dashboard
               </a>
             </li>
+            {% endif %}
             <li>
               <a href="/ui/account" class="flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm font-medium {% if active == "account" %}bg-divider text-ht-content-primary{% else %}text-ht-content-secondary hover-bg-divider hover:text-ht-content-primary{% endif %}"{% if active == "account" %} aria-current="page"{% endif %}>
                 <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/></svg>
@@ -121,16 +123,19 @@
       </nav>
 
       {# User pill #}
-      {% match user_email %}
-        {% when Some with (email) %}
         <div class="border-t border-divider px-3 py-3">
           <div class="flex items-center gap-2.5">
+            {% match user_email %}
+            {% when Some with (email) %}
             <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-brand-muted text-sm font-semibold text-ht-content-brand">
               {{ email.chars().next().unwrap_or('?')|upper }}
             </div>
             <div class="min-w-0 flex-1">
               <p class="truncate text-sm font-medium text-ht-content-secondary">{{ email }}</p>
             </div>
+            {% when None %}
+            <p class="min-w-0 flex-1 truncate text-sm font-medium text-ht-content-secondary">Signed in</p>
+            {% endmatch %}
             <form method="post" action="/ui/logout" class="shrink-0">
               {% match csrf %}
                 {% when Some with (token) %}
@@ -143,8 +148,6 @@
             </form>
           </div>
         </div>
-        {% when None %}
-      {% endmatch %}
     </aside>
 
     {# ── Main content area ── #}

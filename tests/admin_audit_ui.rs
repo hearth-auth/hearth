@@ -273,6 +273,28 @@ async fn audit_export_json() {
 }
 
 #[tokio::test]
+async fn another_site_cannot_start_an_export() {
+    let rig = build_rig();
+    let cookie = admin_cookie(&rig, "csrf-export");
+    let uri = format!("/ui/admin/realms/{}/audit/export", rig.tenant_realm_name);
+    for (site, status) in [
+        ("cross-site", StatusCode::FORBIDDEN),
+        ("same-site", StatusCode::FORBIDDEN),
+        ("same-origin", StatusCode::OK),
+        ("none", StatusCode::OK),
+    ] {
+        let request = Request::builder()
+            .uri(&uri)
+            .header(header::COOKIE, &cookie)
+            .header("sec-fetch-site", site)
+            .body(Body::empty())
+            .expect("request");
+        let resp = rig.app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(resp.status(), status, "{site}");
+    }
+}
+
+#[tokio::test]
 async fn audit_export_csv() {
     let rig = build_rig();
     let csrf = "csrf-csv";

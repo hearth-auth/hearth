@@ -4,10 +4,15 @@ use std::io::Read;
 use tracing::warn;
 
 use crate::core::{ImportOutcome, OrganizationId};
-use crate::identity::{Organization, OrganizationInvitation, OrganizationMembership};
+use crate::identity::federation::IdpConfig;
+use crate::identity::{
+    AgentExport, ConsentExport, FederationLinkExport, Organization, OrganizationInvitation,
+    OrganizationMembership, RetiringSigningKeyExport, RevocationExport, ScimMappingExport,
+};
 use crate::rbac::{
-    is_seed_role, Group, GroupId, GroupMember, GroupMembershipEdge, OrganizationRoleGrant, Role,
-    RoleAssignment, RoleId, Scope, Subject,
+    is_seed_role, Group, GroupId, GroupMember, GroupMembershipEdge, OrganizationRoleGrant,
+    PermissionRecord, Role, RoleAssignment, RoleId, Scope, ScopeExport, Subject,
+    UserPermissionGrant,
 };
 
 use super::{
@@ -29,7 +34,9 @@ pub(super) enum Place {
 }
 
 pub(super) trait PlaceRecord: Clone {
-    fn place(&mut self, taken: &TakenNames) -> Place;
+    fn place(&mut self, _taken: &TakenNames) -> Place {
+        Place::Free
+    }
 }
 
 const ROLE_TAKEN: &str = "another role of the realm has this name";
@@ -106,6 +113,17 @@ impl Place {
         }
     }
 }
+
+impl PlaceRecord for PermissionRecord {}
+impl PlaceRecord for ScopeExport {}
+impl PlaceRecord for UserPermissionGrant {}
+impl PlaceRecord for ConsentExport {}
+impl PlaceRecord for AgentExport {}
+impl PlaceRecord for IdpConfig {}
+impl PlaceRecord for FederationLinkExport {}
+impl PlaceRecord for ScimMappingExport {}
+impl PlaceRecord for RevocationExport {}
+impl PlaceRecord for RetiringSigningKeyExport {}
 
 impl PlaceRecord for Role {
     fn place(&mut self, taken: &TakenNames) -> Place {
@@ -208,7 +226,7 @@ impl RealmRestore<'_> {
         reader: &ArchiveReader,
         present: impl Fn(&str) -> bool,
     ) -> Result<(), BackupError> {
-        if self.target != Target::Live || self.opts.dry_run {
+        if self.target != Target::Live {
             return Ok(());
         }
         let prefix = format!("realms/{}/", self.realm_slug);

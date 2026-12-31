@@ -6,12 +6,39 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Added
+
+- **Cluster metrics:** `hearth_cluster_has_leader`, `hearth_cluster_is_leader`, `hearth_cluster_term`, `hearth_cluster_last_log_index`, `hearth_cluster_applied_index`, `hearth_cluster_voters` and `hearth_cluster_silent_voters`. See [what to alert on](docs/guides/clustering.md#cluster-status).
+- **`Idempotency-Key`** for `POST` and `PATCH` in the admin API and SCIM: after a lost answer, send the same request again with the same key, and the change is made at most once. The bulk import, a move of users to another realm, the restore of a backup and `/admin/cluster/` refuse the header. A repeat answers `409` with `HEARTH_REQUEST_REPEATED`. See [Repeat a request safely](docs/guides/clustering.md#repeat-a-request-safely).
+
+### Changed
+
+- **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
+- **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
+- **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
+
 ### Fixed
 
+- The webhook routes of the admin API answer `503` with `Retry-After` and `HEARTH_CLUSTER_UNAVAILABLE`, `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` or `HEARTH_DISK_FULL` when the server cannot store a change for the moment. They answered `500`.
+- **Cluster:** a write of up to 4 MiB reaches a follower over a slow link. It was sent again and again without end, and nothing after it was copied.
+- **Cluster:** a leader waits before it tries an unreachable node again, also with a snapshot. It tried about 260 times per second, which used most of a processor core and filled the log.
+- **Cluster:** the failed sign-ins that a node counts stay its own when it gets a snapshot. The counts of another node replaced them.
+- **Cluster:** a node forgets the keys and settings of a realm that another node deleted. They stayed in its memory until a restart. (#758)
+- **Cluster:** a step-down with `POST /admin/cluster/transfer-leadership` no longer stops the whole cluster. Reads go on, and writes, sign-ins included, wait less than a second for the new leader. All nodes answered `503` for about 4 s.
+- **Cluster:** the end of a session, a suspended realm, a shorter session limit or a blocked DPoP key reaches every node within about 2 s, also when the node that made the change stops or cannot reach the leader right after it. The other nodes could go on without it until the next such change or the next leader.
+- **Cluster:** a SCIM client that reads the user list page by page gets every user, also when different nodes answer the pages. Users could be missing when others had been added since an earlier read.
+- **Cluster:** a node that comes back after it was cut off or frozen no longer interrupts the healthy nodes for 1 to 2.5 s.
+- **Cluster:** a write on a follower that waits while the leader is elected again goes through when the same node wins. It hung for 12 s and failed.
+- **Cluster:** each webhook delivery is sent by one node. After a restart, every node sent the deliveries that were waiting, so a receiver got them several times.
+- **Webhooks:** an event that is recorded while the cluster cannot take writes, or whose webhooks cannot be read at that moment, is delivered when the cluster answers again within five minutes. It was lost.
+- **Webhooks:** the test message of the admin console carries `X-Hearth-Signature` and `X-Hearth-Timestamp` like every delivery, and the guide explains how to [refuse old messages](docs/guides/webhooks.mdx#refuse-old-messages) with them.
+- `hearth config validate` reports a certificate, key or CA file of the `cluster` section that does not exist, and a node that cannot read one names the setting and the file.
 - **Linux ARM64:** `hearth --version` names its own release. The program of a release gave the version of the release before. (#1245)
+- A change whose audit event is lost is always logged at `error`, with the action and the target. Some were logged at `warn`, and one line had no target.
 
 ### Security
 
+- **Cluster:** a token or session that is revoked directly after its sign-in is revoked, whichever node takes the request.
 - When a first-party app asks for a scope that the user does not hold, together with a standard scope such as `openid`, the browser sign-in issues a token without `permissions`, as the device flow does and the `custom-permissions` specification requires. The token carried the user's permissions. An app that needs all permissions of its user asks only for standard scopes. App sign-ins made before the upgrade keep their permissions when they are refreshed: to apply the rule to them, end those sessions (`DELETE /admin/sessions/{id}`, or sign out the user) (#1246).
 
 ## [6.0.0] — 2026-12-29

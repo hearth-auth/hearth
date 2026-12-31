@@ -75,10 +75,11 @@ realms:
 - `parents:` is resolved in two passes at startup so role order in the YAML list does not
   matter — parents may appear after their children.
 - `scope_kind: organization` roles are only meaningful when the realm has organizations and the
-  access token was issued with an active org context (`?organization=<id>` on the authorization
-  request).
-- Hearth's seed permissions (`user.read`, `user.write`, `user.impersonate`, `session.revoke`)
-  are always available; you do not need to redeclare them.
+  access token was issued with an active org context (`organization=<id>` on the
+  authorization request).
+- Hearth's seed permissions (`user.read`, `user.write`, `user.impersonate`, `org.read`,
+  `realm.read`, `hearth.users.admin` and others) are always available; you do not need to redeclare
+  them. The realm's page in the Admin console links to a list of all of them.
 
 ---
 
@@ -121,13 +122,14 @@ realms:
           - report.run
 ```
 
-- A client that requests `scope=billing:read openid` receives a token with
+- A first-party application that requests `scope=billing:read openid` receives a token with
   `permissions: ["invoice.read"]` embedded at issuance time — no runtime permission check
-  needed.
+  needed. The token of a third-party application (the default) has the granted scopes in `scope`
+  and no `permissions`.
 - The name of a scope bundle contains at least one `:`.
-- Scope bundles do not enforce that the _user_ has the underlying permissions; they only gate
-  which permissions flow into the token for that authorization request. Assign roles to users
-  for enforcement.
+- A bundle never gives a user a permission. The user must hold every permission of the bundle,
+  for example through a role. Otherwise a third-party application gets `invalid_scope`, and for a first-party
+  application the scope is left out.
 - `declared_scopes` on an application controls which scopes that client may request.
 
 ---
@@ -165,6 +167,7 @@ realms:
 - `silent-renew` as a redirect URI supports token refresh via a hidden iframe in the browser.
 - List only scopes the SPA actually needs in `declared_scopes`; requesting an undeclared scope
   at runtime is rejected.
+- `billing:read` must exist under `realms.<name>.scopes` (see [Example 29](#example-29--oauth-scope-bundles)).
 
 ---
 
@@ -191,6 +194,9 @@ realms:
           - analytics:run
 ```
 
+- The scopes must exist under `realms.<name>.scopes` (see [Example 29](#example-29--oauth-scope-bundles)),
+  and each token request must name at least one of them in `scope`. Otherwise the answer is
+  `invalid_scope`.
 - `client_credentials` tokens are not tied to a user session. They carry the scopes
   requested at the time of the grant and are revocable via the token revocation endpoint.
 - `client_secret` is stored as an Argon2id hash; the plaintext value is never persisted.
@@ -233,7 +239,7 @@ realms:
 
 ## Example 33 — Decision-mode client with `POST /oauth/authorize`
 
-**Audience:** operators deploying a backend microservice where permission changes must
+**Audience:** operators of an application where permission changes must
 take effect immediately, without waiting for a token refresh cycle. Typical use cases:
 financial services, healthcare, or any flow where access can be revoked mid-session.
 
@@ -266,12 +272,19 @@ realms:
         name: "Payments Service"
         confidential: true
         client_secret: "${PAYMENTS_CLIENT_SECRET}"
+        redirect_uris:
+          - "https://payments.example.com/callback"
         grant_types:
-          - client_credentials
+          - authorization_code
+          - refresh_token
+        require_consent: false             # your own application
         access_token_authorization: decision
 ```
 
-The resource server (pseudocode) verifies each incoming request like this:
+Permissions belong to users, so the application signs users in and sends their access tokens. A
+`client_credentials` token has no user and gets `{"allowed": false}` here.
+
+The resource server verifies each incoming request like this:
 
 ```bash
 # Resource server checks permission before processing a payment
@@ -283,14 +296,15 @@ curl -X POST https://auth.example.com/oauth/authorize \
 # → {"allowed": true}  or  {"allowed": false}
 ```
 
-For org-scoped checks (user must have the permission within a specific org context):
+For org-scoped checks (the token must have been issued for this organization, and the user must have
+the permission in it):
 
 ```bash
 curl -X POST https://auth.example.com/oauth/authorize \
   -H "Authorization: Bearer ${REQUEST_ACCESS_TOKEN}" \
   -H "X-Realm-ID: ${REALM_UUID}" \
   -H "Content-Type: application/json" \
-  -d '{"permission": "payment.initiate", "organization_id": "${ORG_UUID}"}'
+  -d "{\"permission\": \"payment.initiate\", \"organization_id\": \"${ORG_UUID}\"}"
 ```
 
 Key notes for resource server implementors:

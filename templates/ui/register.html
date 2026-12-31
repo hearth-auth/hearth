@@ -6,9 +6,9 @@
     <img src="{{ logo_url }}" alt="{{ product_name }}" class="brand-logo w-24">
   </div>
 
-  {% if disabled %}
+  {% if let Some(reason) = disabled %}
     <h1 class="mb-2 text-center font-display text-xl font-medium text-ht-content-primary">Registration unavailable</h1>
-    <p class="mb-4 text-center text-sm text-ht-content-secondary">Self-service registration is not enabled for this realm. Contact an administrator to request an account.</p>
+    <p class="mb-4 text-center text-sm text-ht-content-secondary">{{ reason }}</p>
     <div class="mt-6 text-center">
       <a href="{{ login_url }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Back to sign in</a>
     </div>
@@ -60,6 +60,7 @@
                class="mt-1 input">
       </div>
 
+      {% if asks_for_password %}
       <div>
         <label for="password" class="block text-sm font-medium text-ht-content-secondary">Password</label>
         <input type="password" id="password" name="password" required autocomplete="new-password" minlength="8"
@@ -71,6 +72,7 @@
         <input type="password" id="password_confirm" name="password_confirm" required autocomplete="new-password" minlength="8"
                class="mt-1 input">
       </div>
+      {% endif %}
 
       {% if invite_only %}
       <div>
