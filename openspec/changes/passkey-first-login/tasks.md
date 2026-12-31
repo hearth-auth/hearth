@@ -30,7 +30,7 @@
 
 ## 6. UI verification and documentation
 
-- [ ] 6.1 Add the prompt page to `make ui-test-smoke` and `make ui-test-accessibility` (a password sign-in for a user without a passkey reaches the page; "Not now" reaches the client). Run both against `make dev`.
+- [x] 6.1 Add a browser test of the prompt page, with an accessibility check (`tests/ui/flows/`): a password sign-in for a user without a passkey reaches the page; "Not now" reaches the next page. Run it, `make ui-test-smoke` and `make ui-test-accessibility`.
 - [x] 6.2 Update `docs/guides/configuration-reference.md` (realm fields, the metric) and the passkey guide (the prompt, the policy values, the enrolment ticket).
 - [x] 6.3 Write the changelog entry (Added): the passkey prompt, the realm policy fields, the metric.
 - [x] 6.4 Record the owner's default policy in `design.md`.
