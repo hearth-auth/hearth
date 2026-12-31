@@ -49,7 +49,7 @@ fn html_escape(value: &str) -> String {
     out
 }
 
-async fn deliver_password_email(
+pub(super) async fn deliver_password_email(
     state: &WebState,
     session: &super::auth::UiSession,
     realm_id: &crate::core::RealmId,
@@ -236,7 +236,7 @@ pub async fn admin_user_detail(
     let role_assignments = build_role_assignment_rows(&state, target.id(), &uid).await;
     let role_inherited_groups = build_role_inherited_groups(&role_assignments);
 
-    let available_roles = detail::available_role_rows(&state, target.id());
+    let available_roles = assignable_roles(&state, target.id(), &AssignableIn::Either);
     let role_perms_json = detail::role_perms_json(&available_roles);
 
     let available_orgs = build_available_orgs(&state, target.id()).await;
@@ -864,6 +864,7 @@ pub async fn admin_users_bulk_action(
         }
         "send_invite" => bulk::send_invites(&state, &session, target.id(), &user_ids).await,
         "assign_role" => bulk::assign_role(&state, &session, target.id(), &user_ids, &form.role_id),
+        "export" => return bulk::export(&state, &session, target.id(), &user_ids),
         _ => Flash::error("Choose an action."),
     };
     show(outcome)

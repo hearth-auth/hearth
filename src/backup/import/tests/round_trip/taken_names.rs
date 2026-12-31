@@ -10,6 +10,7 @@ fn create_role(rig: &TestRig, realm: &RealmId, permission: &str) -> RoleId {
             &CreateRoleRequest {
                 name: "billing".to_string(),
                 permissions: vec![Permission::new(permission).expect("permission")],
+                scope_kind: RoleScopeKind::Any,
                 ..CreateRoleRequest::default()
             },
         )

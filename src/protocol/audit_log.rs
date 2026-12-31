@@ -26,6 +26,32 @@ pub(crate) fn record_change(
     );
 }
 
+pub(crate) fn actor_named(
+    identity: &crate::identity::IdentityFacade,
+    realms: &[&RealmId],
+    name: &str,
+) -> Result<String, String> {
+    let mut ids = Vec::new();
+    for realm in realms.iter().filter(|_| name.contains('@')) {
+        if let Some(user) = identity
+            .get_user_by_email(realm, name)
+            .map_err(|e| e.to_string())?
+        {
+            ids.push(Actor::User(user.id().clone()).label());
+        }
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    match &ids[..] {
+        [] => Ok(name.strip_prefix("user_").unwrap_or(name).to_string()),
+        [id] => Ok(id.clone()),
+        several => Err(format!(
+            "more than one account has the address {name}; search with one of the user IDs: {}",
+            several.join(", ")
+        )),
+    }
+}
+
 #[derive(serde::Serialize)]
 struct ClientAddress<'a> {
     ip: &'a str,

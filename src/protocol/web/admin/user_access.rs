@@ -196,6 +196,47 @@ pub(super) fn collect_org_permissions(state: &Arc<WebState>, realm_id: &RealmId)
     set.into_iter().collect()
 }
 
+pub(super) enum AssignableIn {
+    Either,
+    Realm,
+    Organization,
+}
+
+pub(super) fn assignable_roles(
+    state: &WebState,
+    realm_id: &RealmId,
+    place: &AssignableIn,
+) -> Vec<AvailableRole> {
+    state
+        .rbac
+        .list_roles(realm_id, None, usize::MAX)
+        .map(|p| p.items)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|r| r.status == crate::rbac::RoleStatus::Active)
+        .filter(|r| match place {
+            AssignableIn::Either => true,
+            AssignableIn::Realm => r.scope_kind != crate::rbac::RoleScopeKind::Organization,
+            AssignableIn::Organization => r.scope_kind != crate::rbac::RoleScopeKind::Realm,
+        })
+        .map(|r| {
+            let mut perms: Vec<String> = r
+                .permissions
+                .iter()
+                .map(|p| p.as_str().to_string())
+                .collect();
+            perms.sort_unstable();
+            AvailableRole {
+                id: r.id.as_uuid().to_string(),
+                name: r.name,
+                description: r.description.unwrap_or_default(),
+                scope_kind: format!("{:?}", r.scope_kind),
+                permissions: perms,
+            }
+        })
+        .collect()
+}
+
 pub(super) async fn build_available_orgs(
     state: &Arc<WebState>,
     realm_id: &RealmId,

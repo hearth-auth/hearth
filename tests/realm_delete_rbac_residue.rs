@@ -73,9 +73,13 @@ fn build_realm_with_every_rbac_family(h: &common::TestHarness, slug: &str) -> Re
     h.identity()
         .add_member(&realm_id, org.id(), &user_id, OrganizationRole::Member)
         .expect("add org member");
-    h.rbac()
-        .add_additional_role(&realm_id, org.id(), &user_id, "realm.admin", None)
-        .expect("add org extra role");
+    common::holds_an_extra_role_since_an_older_version(
+        h.rbac(),
+        &realm_id,
+        org.id(),
+        &user_id,
+        "realm.admin",
+    );
 
     let group = h
         .rbac()

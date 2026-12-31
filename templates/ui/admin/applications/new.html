@@ -70,8 +70,8 @@
 
     <div>
       <label for="redirect_uris" class="block text-sm font-medium text-ht-content-secondary">Redirect URIs</label>
-      <p class="mb-1.5 text-xs text-ht-content-muted">One URI per line. Must match exactly what your app sends in the authorization request.</p>
-      <textarea id="redirect_uris" name="redirect_uris" rows="4" required
+      <p class="mb-1.5 text-xs text-ht-content-muted">One URI per line. Must match exactly what your app sends in the authorization request. Needed for sign-in; leave it empty for an application that only uses client_credentials or the device flow.</p>
+      <textarea id="redirect_uris" name="redirect_uris" rows="4"
                 placeholder="https://app.example.com/callback&#10;https://app.example.com/auth/callback"
                 class="input font-mono">{{ form_redirect_uris }}</textarea>
     </div>
