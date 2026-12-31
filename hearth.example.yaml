@@ -419,6 +419,8 @@ oidc:
 #   backup:
 #     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
 #     export_rate_limit: 10                       # default: 10/hr per admin
+#     tokens:                                     # tokens that only make backups
+#       nightly: "<SHA-256>"                      # from `hearth backup token`
 
 # --- Login providers inside your own network -------------------------------
 # Hearth calls login providers at public addresses only. Name your own private

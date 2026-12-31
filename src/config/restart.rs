@@ -6,6 +6,7 @@ use sha2::{Digest, Sha256};
 
 use super::{env, Config, ConfigError};
 use crate::cluster::NodeSettings;
+use crate::core::hide_backup_tokens;
 use crate::identity::PepperKey;
 
 #[derive(Default)]
@@ -28,7 +29,7 @@ impl RestartSettings {
         let keys: BTreeSet<&String> = self.0.keys().chain(running.0.keys()).collect();
         keys.into_iter()
             .filter(|key| self.0.get(*key) != running.0.get(*key))
-            .cloned()
+            .map(|key| hide_backup_tokens(key, "***"))
             .collect()
     }
 
@@ -160,6 +161,7 @@ fn applied_by_a_reload(path: &[String]) -> bool {
         Some("realms") => at(2) != Some("web"),
         Some("auth") | None => true,
         Some("email") => at(1) == Some("branding"),
+        Some("security") => at(1) == Some("backup") && at(2) == Some("tokens"),
         Some(_) => false,
     }
 }

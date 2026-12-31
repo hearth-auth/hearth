@@ -53,13 +53,7 @@ impl OfflineStore {
             .into());
         }
         if !holds_a_store(&data_dir)? {
-            return Err(format!(
-                "data directory '{}' holds no store. Check that --data-dir or --config names the \
-                 right one. For a new server, start `hearth serve` and create the first \
-                 administrator on the setup page",
-                data_dir.display()
-            )
-            .into());
+            return Err(no_store(&data_dir).into());
         }
         if data_dir.join("raft.db").exists() && !sole_cluster_node {
             return Err(format!(
@@ -92,7 +86,10 @@ impl OfflineStore {
             }
             Err(e) => return Err(e.into()),
         };
-        let config = config.unwrap_or_default();
+        let config = match config {
+            Some(config) => config,
+            None => config_of_the_last_start(storage.as_ref())?,
+        };
         let (identity, audit, rbac) = build_all_engines_with(
             &(storage as Arc<dyn StorageEngine>),
             IdentityConfig {
@@ -112,6 +109,16 @@ impl OfflineStore {
     }
 }
 
+fn config_of_the_last_start(storage: &dyn StorageEngine) -> Result<Config, StorageError> {
+    let mut config = Config::default();
+    if let Some(last) = hearth::config::reconcile::load_snapshot(storage)? {
+        config.oidc.issuer = last.oidc_issuer;
+        config.token.issuer = last.token.issuer;
+        config.token.audience = last.token.audience;
+    }
+    Ok(config)
+}
+
 pub(crate) fn scratch_without_store(
     data_dir: &Path,
     read_only: bool,
@@ -122,7 +129,16 @@ pub(crate) fn scratch_without_store(
     tempfile::tempdir().map(Some)
 }
 
-fn holds_a_store(data_dir: &Path) -> std::io::Result<bool> {
+pub(crate) fn no_store(data_dir: &Path) -> String {
+    format!(
+        "data directory '{}' holds no store. Check that --data-dir or --config names the right \
+         one. For a new server, start `hearth serve` and create the first administrator on the \
+         setup page",
+        data_dir.display()
+    )
+}
+
+pub(crate) fn holds_a_store(data_dir: &Path) -> std::io::Result<bool> {
     for file in ["FORMAT", "hearth.wal", "hearth.keys", "hearth.host_key"] {
         if data_dir.join(file).try_exists()? {
             return Ok(true);

@@ -181,7 +181,14 @@ impl Fs for RealFs {
     }
 
     fn create_dir_all(&self, path: &Path) -> io::Result<()> {
-        std::fs::create_dir_all(path)
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(path)
     }
 
     fn read_dir(&self, path: &Path) -> io::Result<Vec<std::path::PathBuf>> {
@@ -217,6 +224,24 @@ fn whole_listing(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_data_directory_itself_is_closed_to_others() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let root = tempfile::tempdir().expect("tempdir");
+        let mode = |path: &Path| {
+            let metadata = std::fs::metadata(path).expect("metadata");
+            metadata.permissions().mode() & 0o777
+        };
+        let usual = root.path().join("usual");
+        std::fs::create_dir(&usual).expect("a directory with the usual mode");
+        RealFs
+            .create_dir_all(&root.path().join("new/data"))
+            .expect("create");
+        assert_eq!(mode(&root.path().join("new/data")), 0o700);
+        assert_eq!(mode(&root.path().join("new")), mode(&usual));
+    }
 
     #[test]
     fn a_failed_directory_entry_fails_the_whole_listing() {

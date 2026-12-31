@@ -457,6 +457,49 @@ fn admin_token_signs_with_the_configured_issuer_and_audience() {
     );
 }
 
+#[test]
+fn admin_token_without_a_configuration_takes_the_issuer_of_the_last_start_or_refuses() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let data_dir = dir.path().join("data");
+    seed_store(&data_dir);
+    let token = || {
+        let out = Command::new(env!("CARGO_BIN_EXE_hearth"))
+            .args(["admin", "token", "--user", OPERATOR, "--data-dir"])
+            .arg(&data_dir)
+            .env("HEARTH_MASTER_KEY", MASTER_KEY)
+            .env("HEARTH_KEK", KEK_HEX)
+            .output()
+            .expect("run hearth");
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).into_owned();
+        (out.status.code(), text(&out.stdout), text(&out.stderr))
+    };
+
+    let (code, stdout, stderr) = token();
+    assert_eq!((code, &*stdout), (Some(2), ""), "{stderr}");
+    assert!(stderr.contains("--config"), "{stderr}");
+
+    let config = hearth::config::Config::from_yaml_str_unchecked(
+        "oidc: { issuer: 'https://auth.hearth.example' }\ntoken: { audience: ours }\n",
+    )
+    .expect("YAML");
+    let storage = EmbeddedStorageEngine::open(StorageConfig::production(
+        data_dir.clone(),
+        64 * 1024 * 1024,
+        4 * 1024 * 1024,
+        10_000,
+    ))
+    .expect("open the store");
+    let snapshot = hearth::config::ConfigSnapshot::from_config(&config, SystemClock.now());
+    hearth::config::reconcile::save_snapshot(&storage, &snapshot).expect("save");
+    drop(storage);
+
+    let (code, stdout, stderr) = token();
+    assert_eq!(code, Some(0), "{stderr}");
+    let claims = jwt_claims(stdout.trim());
+    assert_eq!(claims["iss"], "https://auth.hearth.example/realms/system");
+    assert_eq!(claims["aud"], "ours");
+}
+
 fn jwt_claims(token: &str) -> serde_json::Value {
     use base64::Engine as _;
     let payload = token
