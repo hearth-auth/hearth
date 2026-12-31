@@ -509,10 +509,10 @@ mod tests {
         rig.fail(&denied, START + SEC);
         rig.fail(&denied, START + SEC);
         for i in 1..100 {
-            let at = START + i * 91 * SEC;
+            let at = START + DAY + i * 91 * SEC;
             rig.fail(&rig.value(ANN, at), at);
         }
-        assert!(!rig.is_trusted(&denied, START + DAY));
+        assert!(!rig.is_trusted(&denied, START + 3 * DAY));
     }
 
     #[test]
