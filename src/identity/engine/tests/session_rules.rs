@@ -118,7 +118,7 @@ fn the_session_of_an_app_keeps_the_address_it_was_opened_from() {
             &f.realm,
             &user,
             crate::identity::MfaProof::None,
-            None,
+            (None, crate::identity::AuthTime::default()),
             generation,
             Some(browser.id()),
             Some("192.0.2.7".to_string()),

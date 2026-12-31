@@ -762,7 +762,11 @@ class TestMagicLink:
             side_effect=handler
         )
         self._client().request_magic_link("user@example.com")
-        assert captured["json"]["email"] == "user@example.com"
+        assert captured["json"] == {"email": "user@example.com"}
+
+        page = "http://localhost:8420/realms/realm-1/authorize?client_id=shop"
+        self._client().request_magic_link("user@example.com", return_to=page)
+        assert captured["json"] == {"email": "user@example.com", "return_to": page}
 
     def test_does_not_raise_on_202(self, respx_mock):
         """202 Accepted must not raise (enumeration resistance — always 202)."""

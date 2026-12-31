@@ -86,6 +86,8 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      *    "start_time"?: int, //Microseconds since the Unix epoch.
      *    "end_time"?: int, //Microseconds since the Unix epoch.
      *    "limit"?: int, //Default 50, at most 200.
+     *    "agent_id"?: string, //The ID of an agent. Finds the events that name this agent as the actor, as the changed record, or anywhere in a delegation chain.
+     *    "tool"?: string, //The exact name of a tool.
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminListAuditEventsBadRequestException
@@ -682,6 +684,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRotateRealmSigningKeyForbiddenException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -848,7 +851,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
     }
     /**
      * @param array{
-     *    "format"?: string, //`ndjson` for one user per line; JSON without it
+     *    "format"?: string, //`ndjson` for one user per line. Any other value is refused
      *    "email"?: string, //Exact email match
      *    "username"?: string, //Part of the display name
      *    "status"?: string,
@@ -856,6 +859,8 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersTooManyRequestsException
      *
      * @return ($fetch is 'object' ? null : \Psr\Http\Message\ResponseInterface)
      */
@@ -1013,7 +1018,7 @@ class Client extends \Hearth\Generated\Admin\Runtime\Client\Client
      * @param array{
      *    "realm_id"?: string,
      *    "org_id"?: string, //optional; empty means realm-only
-     *    "scope"?: string, //optional; empty means no narrowing
+     *    "scope"?: string, //optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`
      * } $queryParameters
      * @param string $fetch Fetch mode to use (can be OBJECT or RESPONSE)
      *

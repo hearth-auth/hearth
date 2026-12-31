@@ -37,9 +37,9 @@
       <h2 class="text-base font-semibold text-ht-content-primary">Send a test message</h2>
       <p class="mt-0.5 text-sm text-ht-content-muted">
         {% if configured_transport == "log" %}
-          The <strong class="text-ht-content-secondary">log</strong> transport writes email to stdout instead of sending it. Switch to a real transport in settings for production use.
+          The <strong class="text-ht-content-secondary">log</strong> transport delivers nothing. It only writes a line to the server log. Switch to a real transport in settings for production use.
         {% else %}
-          A verification email will be sent immediately. Check your inbox and spam folder.
+          A test email will be sent immediately. Check your inbox and spam folder.
         {% endif %}
       </p>
     </div>

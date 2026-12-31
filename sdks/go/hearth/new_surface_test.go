@@ -900,6 +900,27 @@ func TestRequestMagicLink_PostsToCorrectEndpoint(t *testing.T) {
 	}
 }
 
+func TestRequestMagicLinkTo_SendsThePageWhereTheSignInEnds(t *testing.T) {
+	var body map[string]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Errorf("magic-link request body was not valid JSON: %v", err)
+		}
+		w.WriteHeader(202)
+		writeJSON(t, w, map[string]any{"message": "ok"})
+	}))
+	defer srv.Close()
+
+	page := srv.URL + "/realms/realm-1/authorize?client_id=shop"
+	client := NewClient(srv.URL, "realm-1")
+	if err := client.RequestMagicLinkTo(context.Background(), "user@example.com", page); err != nil {
+		t.Fatalf("RequestMagicLinkTo: %v", err)
+	}
+	if body["email"] != "user@example.com" || body["return_to"] != page {
+		t.Fatalf("body: %v", body)
+	}
+}
+
 func TestRequestMagicLink_SendsEmailInJSONBody(t *testing.T) {
 	var capturedEmail string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

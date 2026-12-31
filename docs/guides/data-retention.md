@@ -18,6 +18,7 @@ The background cleanup runs every 5 minutes, in every realm and in the system re
 | **Accounts** | | | |
 | User records | Until deleted | — | Deletion of the user |
 | Password hashes, password history, TOTP secrets, passkeys, consents, provider links | Lifetime of the user (TOTP and passkeys: or until removed) | — | Deletion of the user |
+| Time of the last "Not now" on the [passkey page](configuration-reference.md#passkey-prompt-after-a-sign-in) (only with `passkey_prompt: "interval"`) | Lifetime of the user | — | Deletion of the user |
 | Address of a deleted user (tombstone) | 90 days after the deletion | — | Cleanup |
 | Former address of a user who still exists | Until another account takes it or the user is deleted | — | Deletion of the user |
 | Sessions | 24 hours | `auth.session_ttl` | Cleanup |
@@ -248,7 +249,7 @@ Hearth's user deletion API satisfies a GDPR erasure request for the core identit
 
 ### What it is
 
-When a user account is deleted, Hearth reserves the email address for **90 days** under the key `email:reserved:{normalized_email}`. During this window, the same email address cannot be used to register a new account. The old address of a user whose address changes is reserved in the same way, together with the ID of the user; the user can go back to it. Deleting the user removes the ID and starts the 90 days again.
+When a user account is deleted, Hearth reserves the email address for **90 days** under the key `email:reserved:{normalized_email}`. During this window, the same email address cannot be used to register a new account. The old address of a user whose address changes is reserved in the same way, together with the ID of the user; the user can go back to it. Deleting the user removes the ID and starts the 90 days again. An invitation is the exception: a person whom an administrator invites again after the deletion can accept with the same address. The address that a living user left stays reserved for that user, also against an invitation.
 
 ### Why it exists
 

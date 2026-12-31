@@ -5,9 +5,11 @@
 # The script puts every ${VAR} below in the container environment, with
 # fresh random values for each run. Hearth expands them at startup.
 #
-# One key differs from the defaults: realms.conformance.auth.mfa_required is
-# false. MFA is not part of OpenID Connect Core 1.0, and the suite's browser
+# Two keys differ from the defaults. realms.conformance.auth.mfa_required is
+# false: MFA is not part of OpenID Connect Core 1.0, and the suite's browser
 # cannot enter a TOTP code. docs/dev/TESTING.md §7 records this decision.
+# realms.conformance.auth.passkey_prompt is "off": the suite's browser does not
+# know that page.
 
 server:
   bind_address: "0.0.0.0"
@@ -32,6 +34,8 @@ realms:
   conformance:
     auth:
       mfa_required: false
+      # The suite's browser follows the sign-in straight to the client.
+      passkey_prompt: "off"
       # The Dynamic OP plan registers its own clients (RFC 7591).
       dcr:
         mode: open

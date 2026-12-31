@@ -394,3 +394,66 @@ async fn invalid_token_returns_401() {
 
     assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
 }
+
+async fn preview(app: &axum::Router, token: &str, realm: &RealmId, path: &str) -> (u16, String) {
+    let request = Request::get(path)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("X-Realm-ID", realm.as_uuid().to_string())
+        .body(Body::empty())
+        .expect("request");
+    let answer = app.clone().oneshot(request).await.expect("answer");
+    let status = answer.status().as_u16();
+    let body = to_bytes(answer.into_body(), 1_000_000).await.expect("body");
+    (status, String::from_utf8(body.to_vec()).expect("text"))
+}
+
+#[tokio::test]
+async fn the_preview_matches_the_issued_token() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let (admin_token, _) = issue_token_for(&h, &realm, "admin@example.com", true);
+    let (_, user) = issue_token_for(&h, &realm, "target@example.com", false);
+    let role = CreateRoleRequest {
+        name: "docs.owner".into(),
+        permissions: ["docs.view", "docs.delete"]
+            .map(|p| Permission::new(p).expect("permission"))
+            .to_vec(),
+        ..Default::default()
+    };
+    let role = h.rbac().create_role(&realm, &role).expect("role");
+    let assigned = AssignRoleRequest {
+        subject: Subject::User(hearth::core::UserId::new(user.parse().expect("uuid"))),
+        role_id: role.id,
+        scope: Scope::Realm,
+        assigned_by: None,
+    };
+    h.rbac().assign_role(&realm, &assigned).expect("assign");
+    let scopes = [("docs:read", "docs.view"), ("mail:send", "mail.send")].map(|(name, holds)| {
+        hearth::rbac::ScopeSpec {
+            name: name.into(),
+            permissions: Some(vec![holds.into()]),
+        }
+    });
+    h.rbac().reconcile_scopes(&realm, &scopes).expect("scopes");
+
+    let app = build_app(&h);
+    let path = format!("/admin/users/{user}/effective-permissions");
+    for (scope, permissions) in [
+        ("?scope=openid%20docs:read", r#"["docs.view"]"#),
+        ("?scope=docs:read%20mail:send", r#"["docs.view"]"#),
+        ("?scope=openid", r#"["docs.delete","docs.view"]"#),
+        ("?scope=", r#"["docs.delete","docs.view"]"#),
+        ("", r#"["docs.delete","docs.view"]"#),
+    ] {
+        let (status, body) = preview(&app, &admin_token, &realm, &format!("{path}{scope}")).await;
+        assert_eq!(status, 200, "{scope}: {body}");
+        let expected = format!(r#""permissions":{permissions}"#);
+        assert!(body.contains(&expected), "{scope}: {body}");
+    }
+    for scope in ["?scope=nobody:knows", "?scope=mail:send"] {
+        let (status, body) = preview(&app, &admin_token, &realm, &format!("{path}{scope}")).await;
+        assert_eq!(status, 400, "{scope}: {body}");
+        assert!(body.contains("invalid_scope"), "{scope}: {body}");
+    }
+}

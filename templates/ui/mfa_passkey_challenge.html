@@ -42,8 +42,16 @@
     </button>
   </div>
 
+  {% if code_instead %}
   <div class="mt-4 text-center text-sm font-medium">
-    <a href="/ui/login"
+    <a href="/ui/mfa-challenge"
+       class="text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+      Use an authenticator code instead
+    </a>
+  </div>
+  {% endif %}
+  <div class="mt-4 text-center text-sm font-medium">
+    <a href="{{ login_url }}"
        class="text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
       Start over
     </a>

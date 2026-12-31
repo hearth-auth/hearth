@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use crate::core::{PageRequest, PagedResult, RealmId, SessionId, UserId};
 use crate::identity::{IdentityError, Session, SessionContext};
 
@@ -65,6 +67,12 @@ pub trait SessionEngine: Send + Sync {
         user_id: &UserId,
         page: &PageRequest,
     ) -> Result<PagedResult<Session>, IdentityError>;
+
+    fn names_of_opened_apps(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<HashMap<SessionId, String>, IdentityError>;
 
     fn count_live_sessions(&self) -> Result<u64, IdentityError>;
 

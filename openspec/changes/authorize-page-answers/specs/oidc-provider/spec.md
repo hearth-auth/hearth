@@ -3,6 +3,10 @@
 ### Requirement: A browser request refused at code issuance goes back to the app
 When the browser authorization flow refuses a request at code issuance because of the request itself, the server SHALL redirect to the client's registered redirect URI with `error=invalid_request`, an `error_description` that names the reason, the `state` and the `iss`. Approving the consent page with no scope selected SHALL answer `access_denied` and SHALL store no consent.
 
+#### Scenario: A nonce is used again
+- **WHEN** a signed-in user opens an authorization URL whose `nonce` already produced a code
+- **THEN** the request is not refused, and the app receives a new code
+
 #### Scenario: A method is missing
 - **WHEN** a signed-in user opens an authorization URL that has `code_challenge` and no `code_challenge_method`
 - **THEN** the app receives `error=invalid_request` with its `state`, and a description that names `code_challenge_method`

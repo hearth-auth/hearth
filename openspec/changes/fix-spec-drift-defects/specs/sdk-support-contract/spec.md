@@ -109,7 +109,7 @@ The request is `POST {token_endpoint}` with body `grant_type=client_credentials&
 ### Requirement: Device authorization flow
 Every SDK MUST implement the device authorization flow (RFC 8628) for devices and CLI tools with limited input: `startDeviceFlow(scope?: string) → DeviceAuthorizationResponse`, plus a poll method.
 
-`startDeviceFlow` posts `client_id={clientId}[&scope={scope}]`, form-encoded, to the discovered `device_authorization_endpoint`. Hearth advertises that endpoint as `{issuer}/device_authorization`. `DeviceAuthorizationResponse` SHALL expose:
+`startDeviceFlow` posts `client_id={clientId}[&client_secret={clientSecret}][&scope={scope}]`, form-encoded, to the discovered `device_authorization_endpoint`. Hearth advertises that endpoint as `{issuer}/device_authorization`. `DeviceAuthorizationResponse` SHALL expose:
 
 | Field | Type | Notes |
 |---|---|---|
@@ -120,7 +120,7 @@ Every SDK MUST implement the device authorization flow (RFC 8628) for devices an
 | `expires_in` | int | Seconds until the device code expires |
 | `interval` | int | Minimum polling interval in seconds |
 
-Every poll posts `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={deviceCode}&client_id={clientId}`, form-encoded, to the discovered `token_endpoint`. The poll method has two shapes:
+Every poll posts `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={deviceCode}&client_id={clientId}[&client_secret={clientSecret}]`, form-encoded, to the discovered `token_endpoint`. The TypeScript, Go and Python SDKs send the secret on both calls when one is configured; the PHP SDK sends `client_id` only. The poll method has two shapes:
 
 - **TypeScript and PHP** `pollDeviceToken(deviceCode, interval)` poll until the user decides. They MUST wait `interval` seconds between polls; on `authorization_pending`, keep polling without surfacing an error; on `slow_down`, add 5 s to the interval per occurrence, and keep polling.
 - **Go and Python** `PollDeviceToken(ctx, deviceCode)` and `poll_device_token(device_code, client_id=None)` make one poll per call. They return `nil` or `None` on `authorization_pending` or `slow_down`. The caller waits and calls again.
@@ -157,9 +157,9 @@ Every server-side SDK (TypeScript on Node.js, Go, Python, PHP) MUST provide HTTP
 1. Extracts the bearer token from `Authorization: Bearer <token>`.
 2. Verifies the token locally, through JWKS, by default. Introspection is opt-in.
 3. On success, injects the verified claims into the request context under a well-known key.
-4. On a missing or invalid token, answers `401 Unauthorized` with `WWW-Authenticate: Bearer realm="hearth"`.
+4. On a missing or invalid token, answers `401 Unauthorized` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`. In decision mode the Go and Python middleware MAY answer `403` for a token that Hearth does not accept, because the endpoint does not tell it from a missing permission. When the keys cannot be fetched, the TypeScript, Go and Python middleware answers `503` (see "One token check for every adapter"), and PHP answers `401`.
 5. On insufficient scope or role, answers `403 Forbidden`.
-6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized` and raise `RequiredActionError`, not a generic unauthorized error, with `requiredActions` filled from the token's `required_actions` claim. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
+6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized`. The supported SDKs name the cause: Go hands a `RequiredActionError` with the pending actions to `OnRequiredAction`, TypeScript names it in `error_description`, and Python in the challenge (`error="required_action"`). PHP answers a plain `401`. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
 7. Does not call `next` when authentication fails.
 
 The middleware SHALL follow the configured authorization mode: verify, introspect or decide. The browser code of `@hearth-auth/sdk` is exempt from the middleware requirement, but MUST provide equivalent helpers for SPA route guards.
@@ -178,7 +178,7 @@ The middleware SHALL follow the configured authorization mode: verify, introspec
 
 #### Scenario: Required-action token
 - **WHEN** a request carries a token with `token_type: "required_action"`
-- **THEN** the middleware answers `401`, and raises `RequiredActionError` with the token's `required_actions`
+- **THEN** the middleware answers `401`, and the handler does not run
 
 #### Scenario: Regression — Go middleware without a token
 - **WHEN** a request without an `Authorization` header reaches Go `RequirePermission`
@@ -189,6 +189,6 @@ The middleware SHALL follow the configured authorization mode: verify, introspec
 - **THEN** the handler can read the verified claims from the request context
 
 #### Scenario: Regression — Python middleware without a token
-- **WHEN** a request without an `Authorization` header, or with an invalid token, reaches `RequirePermissionMiddleware` or `WsgiPermissionMiddleware`
-- **THEN** it answers `401` with `WWW-Authenticate: Bearer realm="hearth"`, not `403`
+- **WHEN** a request without an `Authorization` header, or with an invalid token, reaches `RequirePermissionMiddleware` or `WsgiPermissionMiddleware` in embedded mode
+- **THEN** it answers `401` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`, not `403`
 

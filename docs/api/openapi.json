@@ -427,6 +427,22 @@
               "type": "integer",
               "minimum": 1
             }
+          },
+          {
+            "name": "agent_id",
+            "in": "query",
+            "description": "The ID of an agent. Finds the events that name this agent as the actor, as the changed record, or anywhere in a delegation chain.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tool",
+            "in": "query",
+            "description": "The exact name of a tool.",
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -2376,6 +2392,9 @@
           },
           "400": {
             "description": "grace_period_secs was not a non-negative integer"
+          },
+          "403": {
+            "description": "The token does not hold `hearth.admin`, or belongs to another realm"
           }
         }
       }
@@ -2853,10 +2872,12 @@
             "schema": {
               "type": "string",
               "enum": [
+                "json",
                 "ndjson"
-              ]
+              ],
+              "default": "json"
             },
-            "description": "`ndjson` for one user per line; JSON without it"
+            "description": "`ndjson` for one user per line. Any other value is refused"
           },
           {
             "name": "email",
@@ -2901,6 +2922,12 @@
           },
           "400": {
             "description": "A filter is malformed, or a parameter is not known"
+          },
+          "403": {
+            "description": "The token does not hold `hearth.export`"
+          },
+          "429": {
+            "description": "More exports in the last hour than `security.backup.export_rate_limit` allows"
           }
         }
       }
@@ -3052,7 +3079,7 @@
     "/admin/users/{id}/password-email": {
       "post": {
         "operationId": "IdentityAdminService_SendPasswordEmail",
-        "summary": "Emails the user a single-use link to choose a password: the welcome\nemail with a set-password link when the user has no password, the reset\nemail when the user has one. It counts against the user's reset limit.",
+        "summary": "Emails the user a single-use link to choose a password: the welcome\nemail with a set-password link when the user has no password, the reset\nemail when the user has one. In a realm without passwords the link signs\nthe user in once. It counts against the user's reset limit.",
         "tags": [
           "IdentityAdminService"
         ],
@@ -3393,7 +3420,7 @@
           },
           {
             "name": "scope",
-            "description": "optional; empty means no narrowing",
+            "description": "optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`",
             "in": "query",
             "required": false,
             "schema": {
@@ -5466,6 +5493,10 @@
                   "email": {
                     "type": "string"
                   },
+                  "return_to": {
+                    "type": "string",
+                    "description": "An authorization URL of this realm. The browser continues there after the link is opened. Any other address is a `400`.\n"
+                  },
                   "captcha_token": {
                     "type": "string",
                     "description": "A solved CAPTCHA, sent after a `403` `HEARTH_ABUSE_CHALLENGE_REQUIRED` answer.\n"
@@ -5478,6 +5509,9 @@
         "responses": {
           "202": {
             "description": "Accepted. The same answer whether or not the address has an account; a link is mailed only to an address that can sign in.\n"
+          },
+          "400": {
+            "description": "`return_to` is not an authorization URL of this realm.\n"
           },
           "403": {
             "description": "The caller is challenged: resend with a solved `captcha_token`. `error_code` is `HEARTH_ABUSE_CHALLENGE_REQUIRED`. Or the realm's network list refuses the caller's address: the body has no such code, and a `captcha_token` does not help.\n"
@@ -7173,7 +7207,7 @@
           "PASSWORD_EMAIL_KIND_RESET"
         ],
         "default": "PASSWORD_EMAIL_KIND_UNSPECIFIED",
-        "description": "Which password email Hearth sent.\n\n - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.\n - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email."
+        "description": "Which password email Hearth sent.\n\n - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,\nin a realm without passwords, with a link that signs in once.\n - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email."
       },
       "v1PermissionEntry": {
         "type": "object",

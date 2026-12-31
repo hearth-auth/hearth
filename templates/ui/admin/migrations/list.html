@@ -4,7 +4,7 @@
 <div class="mb-6 flex items-center justify-between gap-4">
   <div>
     <h1 class="font-display text-2xl font-medium text-ht-content-primary">Migration History</h1>
-    <p class="mt-1 text-sm text-ht-content-muted">Cross-realm user migrations run at startup.</p>
+    <p class="mt-1 text-sm text-ht-content-muted">Moves of users from one realm to another, made with <code class="font-mono">hearth realm move-users</code>.</p>
   </div>
 </div>
 
@@ -44,7 +44,7 @@
             <form method="POST" action="/ui/admin/migrations/orphans/resolve"
                   hx-post="/ui/admin/migrations/orphans/resolve"
                   hx-target="#yaml-result-{{ loop.index }}"
-                  hx-swap="outerHTML">
+                  hx-swap="innerHTML">
               {% if let Some(token) = csrf %}
               <input type="hidden" name="csrf" value="{{ token }}">
               {% endif %}

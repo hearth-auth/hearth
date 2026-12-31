@@ -1,3 +1,4 @@
+use super::attestation_certificate::{check_fido_u2f, check_packed};
 use super::{
     client_challenge_matches, parse_client_data_json, parse_extensions_has_prf, verify_signature,
     AttestationObject, AttestationStatement, AttestedCredentialData, ClientExtensionResults,
@@ -41,10 +42,12 @@ pub(super) fn check_registration_client_data(
 pub(super) fn check_attestation_statement(
     att_obj: &AttestationObject,
     cred_data: &AttestedCredentialData,
-    alg: i64,
+    (alg, raw_key): (i64, &[u8]),
     client_data_json: &[u8],
     policy: Option<&crate::identity::WebAuthnAttestationPolicy>,
 ) -> Result<(), IdentityError> {
+    let client_data_hash = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_data_json);
+    let client_data_hash = client_data_hash.as_ref();
     match &att_obj.att_stmt {
         AttestationStatement::None => {
             if let Some(p) = policy {
@@ -64,17 +67,23 @@ pub(super) fn check_attestation_statement(
                     ),
                 });
             }
-            let client_data_hash =
-                aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, client_data_json);
-            let mut signed_data = att_obj.auth_data.clone();
-            signed_data.extend_from_slice(client_data_hash.as_ref());
+            let signed_data = [&att_obj.auth_data, client_data_hash].concat();
             verify_signature(&cred_data.cose_public_key, &signed_data, sig)?;
         }
-        AttestationStatement::PackedFull => {
-            return Err(IdentityError::InvalidAttestation {
-                reason: "packed attestation with x5c certificate chain is not supported"
-                    .to_string(),
-            });
+        AttestationStatement::PackedFull { alg, sig, chain } => {
+            let signed_data = [&att_obj.auth_data, client_data_hash].concat();
+            check_packed(chain, *alg, cred_data.aaguid, &signed_data, sig)?;
+        }
+        AttestationStatement::FidoU2f { sig, chain } => {
+            let signed_data = [
+                &[0],
+                &att_obj.auth_data[..32],
+                client_data_hash,
+                &cred_data.credential_id,
+                raw_key,
+            ]
+            .concat();
+            check_fido_u2f(chain, cred_data.aaguid, &signed_data, sig)?;
         }
         AttestationStatement::Unsupported(fmt) => {
             return Err(IdentityError::InvalidAttestation {

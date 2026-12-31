@@ -31,7 +31,7 @@ A sign-in, a token refresh and an import store the change and its event in one w
 
 ### Failed sign-ins
 
-A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why, see [When an OIDC sign-in fails](./federation.md#when-an-oidc-sign-in-fails)); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why, see [When an OIDC sign-in fails](./federation.md#when-an-oidc-sign-in-fails)); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A right password, passkey or link for an account that gets no session is recorded too: `metadata.reason` is `account_disabled`, `account_unverified` or `access_ended` (the account was closed during the sign-in). For a link or a mailed code, `metadata.method` is then `email`. A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
 
 A refused SAML answer writes `saml_login_failed` instead, with the address and a `metadata.reason`:
 
@@ -44,6 +44,7 @@ A refused SAML answer writes `saml_login_failed` instead, with the address and a
 | `unknown_idp` | The connector is gone |
 | `provider_refused` | The provider reports that the sign-in failed |
 | `signature`, `expired`, `replay`, `audience`, `issuer`, `destination`, `algorithm` | The answer failed this check |
+| `not_fresh` | The app asked for a new sign-in, and the provider did not confirm one |
 | `invalid_authn_request` | The answer belongs to another sign-in request |
 | `link` | The provider's account could not be linked to a user |
 | `realm_suspended` | The realm is suspended |
@@ -61,7 +62,7 @@ To keep an attack from filling the disk, a realm records at most 600 failed sign
 
 ### Admin UI
 
-`GET /admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, or date range. Each row expands to show full metadata. The page shows the newest events first.
+`GET /admin/realms/{realm}/audit` — the audit log page. Filter by actor, action, agent, tool, or date range. Each row expands to show full metadata. The page shows the newest events first.
 
 ### Console API
 
@@ -99,9 +100,16 @@ Returns a JSON object:
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |
 | `limit` | Max events to return (default 200, max 1 000) |
+| `agent_id` | Events that name this agent, see below |
+| `tool` | Events about the tool with exactly this name |
 
 A filter that Hearth cannot read, such as an action that does not exist or a date in another form,
 is refused with `400`.
+
+**Agent and tool.** `agent_id` takes the ID that the agent pages show, with or without `agt_`. It finds
+every event that names the agent: changes to the agent itself, approval requests, tool calls, and token
+exchanges in which the agent acted or stands anywhere in the delegation chain (`metadata.delegation_chain`).
+Agents and tools have no index, so on a large log add a date range to keep the search short.
 
 **Action names.** An action has two spellings. JSON answers, the NDJSON export and the body of a
 webhook say `UserCreated`. The CSV export, the header `X-Hearth-Event` and `event_filters` of the
@@ -138,7 +146,7 @@ Downloads every event that matches the filters as a file attachment, oldest firs
 | *(omitted or any non-csv value)* | `application/x-ndjson` | `audit-{realm}-{date}.ndjson` |
 | `csv` | `text/csv; charset=utf-8` | `audit-{realm}-{date}.csv` |
 
-NDJSON (newline-delimited JSON) is the default and is suitable for streaming into log aggregators, SIEM tools, and `jq` pipelines. CSV is useful for spreadsheet analysis.
+NDJSON (newline-delimited JSON) is the default and is suitable for streaming into log aggregators, SIEM tools, and `jq` pipelines. CSV is useful for spreadsheet analysis. In the CSV file, a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return gets a leading `'`, so that a spreadsheet does not run it as a formula. The CSV export of the user list does the same. NDJSON holds the values unchanged.
 
 **Example — download NDJSON and pipe to jq:**
 
@@ -156,8 +164,15 @@ curl -sf "https://auth.example.com/ui/admin/realms/production/audit/export?forma
   -o audit-production-$(date +%F).csv
 ```
 
-Accepts the same `actor`, `action`, `start_date` and `end_date` query parameters as the events API above.
+Accepts the same `actor`, `action`, `start_date`, `end_date`, `agent_id` and `tool` query parameters as the events API above.
 `limit` is optional here and has no maximum: `limit=500` gives the 500 oldest matching events.
+
+An export needs the permission `hearth.export` next to `hearth.admin`; the role `realm.admin` holds both.
+Without it the answer is `403`. The exports of the
+console and of the admin API count together to the limit of `security.backup.export_rate_limit`
+(10 per user and hour by default); above it the answer is `429`. Each export writes a
+`realm_export_watermarked` event with the user, the kind of export and the realm. The same holds for the
+CSV export of the user list.
 
 If Hearth cannot read an event, it breaks the download off, and `curl` ends with an error. Do not
 use the file then. Without an error, the file is whole.
@@ -286,7 +301,7 @@ with an admin bearer token and `X-Realm-ID` rather than a console session:
 
 | Operation | Route |
 |---|---|
-| List audit events | `GET /admin/audit` — with no `start_time`, the newest events first; with a `start_time` (Unix microseconds), the oldest first from it |
+| List audit events | `GET /admin/audit` — with no `start_time`, the newest events first; with a `start_time` (Unix microseconds), the oldest first from it. Takes `actor`, `action`, `start_time`, `end_time`, `agent_id`, `tool` and `limit` (default 50, max 200) |
 | Verify the hash chain | `POST /admin/audit/verify` — answers `200` with `{"ok": <bool>, "event_count": <n>}` |
 
 ```bash

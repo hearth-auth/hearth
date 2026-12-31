@@ -195,10 +195,19 @@ fn request_rate_limits(config: &Config) -> RequestRateLimits {
         .rate_limiting
         .as_ref()
         .and_then(|rl| rl.token_per_minute);
+    let registration_rate_limit = config
+        .security
+        .rate_limiting
+        .as_ref()
+        .and_then(|rl| rl.registration_per_hour);
     let export_rate_limit = config.security.backup.export_rate_limit;
     for (key, value) in [
         ("security.rate_limiting.admin_per_minute", admin_rate_limit),
         ("security.rate_limiting.token_per_minute", token_rate_limit),
+        (
+            "security.rate_limiting.registration_per_hour",
+            registration_rate_limit,
+        ),
         ("security.backup.export_rate_limit", export_rate_limit),
     ] {
         match value {

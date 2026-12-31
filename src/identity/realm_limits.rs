@@ -1,4 +1,6 @@
-use crate::identity::{IdentityError, RealmConfig, ARGON2_MAX_MEMORY_KIB, ARGON2_MAX_TIME_COST};
+use crate::identity::{
+    IdentityError, PasskeyPrompt, RealmConfig, ARGON2_MAX_MEMORY_KIB, ARGON2_MAX_TIME_COST,
+};
 
 pub(crate) const MAX_DAYS: u32 = 36_500;
 const MAX_SECS: u32 = MAX_DAYS * 86_400;
@@ -80,6 +82,15 @@ impl RealmConfig {
                 policy.and_then(|p| p.max_age_days),
                 MAX_DAYS,
                 "; leave the key out if passwords never expire",
+            ),
+            over(
+                "auth.passkey_prompt_interval_days",
+                match self.passkey_prompt {
+                    Some(PasskeyPrompt::Interval { days }) => Some(days),
+                    _ => None,
+                },
+                MAX_DAYS,
+                "",
             ),
             over(
                 "password_memory_cost",

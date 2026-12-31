@@ -250,19 +250,9 @@ impl EmbeddedIdentityEngine {
         history_depth: usize,
     ) -> Result<(), IdentityError> {
         if history_depth > 0 {
-            let cfg = self.credential_config_for_realm(realm_id)?;
-            let current_key = keys::encode_credential_key(user_id);
-            if let Some(bytes) = self
-                .storage
-                .get(realm_id, &current_key)
-                .map_err(Self::storage_err)?
-            {
-                let current_cred = Self::deserialize_credential(&bytes)?;
-                if credentials::verify_password_with_pepper(password, &current_cred, &cfg)?.0 {
-                    return Err(IdentityError::PasswordReused);
-                }
-            }
+            self.refuse_current_password(realm_id, user_id, password)?;
 
+            let cfg = self.credential_config_for_realm(realm_id)?;
             let hist_key = keys::encode_credential_history_key(user_id);
             let hist_bytes = self
                 .storage
@@ -278,6 +268,26 @@ impl EmbeddedIdentityEngine {
             }
         }
 
+        Ok(())
+    }
+
+    pub(super) fn refuse_current_password(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        password: &CleartextPassword,
+    ) -> Result<(), IdentityError> {
+        let current = self
+            .storage
+            .get(realm_id, &keys::encode_credential_key(user_id))
+            .map_err(Self::storage_err)?;
+        if let Some(bytes) = current {
+            let cfg = self.credential_config_for_realm(realm_id)?;
+            let credential = Self::deserialize_credential(&bytes)?;
+            if credentials::verify_password_with_pepper(password, &credential, &cfg)?.0 {
+                return Err(IdentityError::PasswordReused);
+            }
+        }
         Ok(())
     }
 

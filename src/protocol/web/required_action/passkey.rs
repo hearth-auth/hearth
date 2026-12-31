@@ -15,8 +15,8 @@ use super::super::link_token::keyed_binding;
 use super::super::templates::render;
 use super::super::WebState;
 use super::{
-    advance_flow, clear_persisted_action, client_context, enroll_mfa_status, ra_form_token,
-    read_ra_cookie, validated_ra_session, EnrollMfaStatus,
+    advance_flow, clear_persisted_action, client_context, enroll_mfa_status, no_open_sign_in,
+    ra_form_token, read_ra_cookie, validated_ra_session, EnrollMfaStatus,
 };
 use crate::audit::{AuditAction, CreateAuditEvent};
 use crate::core::UserId;
@@ -32,6 +32,7 @@ const BINDING_TTL_SECS: u32 = 300;
 #[derive(Template)]
 #[template(path = "ui/required_action/enroll_passkey.html")]
 struct EnrollPasskeyTemplate {
+    code_instead: bool,
     begin_url: &'static str,
     complete_url: &'static str,
     chrome: bool,
@@ -47,8 +48,13 @@ struct EnrollPasskeyTemplate {
     inline_theme_css: Option<String>,
 }
 
-pub(super) fn render_enroll_passkey_page(state: &Arc<WebState>, headers: &HeaderMap) -> Response {
+pub(super) fn render_enroll_passkey_page(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    code_instead: bool,
+) -> Response {
     render(&EnrollPasskeyTemplate {
+        code_instead,
         begin_url: BEGIN_URL,
         complete_url: COMPLETE_URL,
         chrome: false,
@@ -130,9 +136,7 @@ async fn pending_passkey_user(
     Response,
 > {
     if read_ra_cookie(headers).is_none() {
-        return Err(handlers_common::bad_request(
-            "No active required-action session",
-        ));
+        return Err(no_open_sign_in());
     }
     if !header_token_ok(state, headers) {
         return Err(forbidden());
@@ -146,7 +150,9 @@ async fn pending_passkey_user(
     };
     let user_id = UserId::new(user_uuid);
     match enroll_mfa_status(state, &realm, &user_id, &claims).await {
-        Ok(EnrollMfaStatus::NeedsPasskey) => Ok((realm, claims, user_id)),
+        Ok(EnrollMfaStatus::NeedsPasskey | EnrollMfaStatus::NeedsTotp { or_passkey: true }) => {
+            Ok((realm, claims, user_id))
+        }
         Ok(_) => Err(nothing_to_register()),
         Err(()) => Err(handlers_common::server_error()),
     }
@@ -164,7 +170,12 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
         .await
         .ok()
         .flatten()
-        .and_then(|r| r.config().webauthn_resident_key.clone())
+        .and_then(|r| {
+            if r.config().asks_everyone_for_a_passkey() {
+                return Some("required".to_string());
+            }
+            r.config().webauthn_resident_key.clone()
+        })
         .unwrap_or_else(|| "preferred".to_string());
     let Ok(Some(user)) = state.identity.get_user(&realm, &user_id) else {
         return handlers_common::server_error();
@@ -180,6 +191,9 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
     {
         Ok(c) => c,
         Err(e) => {
+            if let Some(refused) = handlers_common::passkey_registration_refused(&e) {
+                return refused;
+            }
             tracing::warn!(error = %e, "ra passkey_begin: start_webauthn_registration failed");
             return (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -203,9 +217,8 @@ pub async fn passkey_begin(State(state): State<Arc<WebState>>, headers: HeaderMa
             "residentKey": resident_key,
             "userVerification": "required",
         },
-        "attestation": "none",
     });
-    handlers_common::add_registration_extensions(&state, &realm, &mut body).await;
+    handlers_common::apply_registration_policy(&state, &realm, &mut body).await;
     // INVARIANT: `pending_passkey_user` proved the RA cookie is present.
     let ra_token = read_ra_cookie(&headers).unwrap_or_default();
     let secure = state.is_secure_request(&headers);
@@ -331,6 +344,13 @@ fn as_json_continuation(next: &Response, secure: bool) -> Response {
         .get(header::LOCATION)
         .and_then(|v| v.to_str().ok())
     else {
+        if next.status() == StatusCode::TOO_MANY_REQUESTS {
+            return (
+                StatusCode::TOO_MANY_REQUESTS,
+                handlers_common::SESSION_LIMIT,
+            )
+                .into_response();
+        }
         tracing::warn!(status = %next.status(), "ra passkey_complete: continuation did not redirect");
         return handlers_common::server_error();
     };
