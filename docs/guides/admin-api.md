@@ -694,7 +694,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list. Each entry is validated by the same rules as `redirect_uris` (absolute; `https`, or `http` for loopback; native custom schemes; no fragment; no wildcard); an invalid entry is refused with `400`. |
 | `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |
-| `require_consent` | Whether to show the OAuth consent screen |
+| `require_consent` | Whether to show the OAuth consent screen. It follows `trust_level`: a third-party client always shows it, so `false` gets `400` there, and a first-party client never does |
 | `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 

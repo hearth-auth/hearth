@@ -16,6 +16,8 @@ describe the realm.
 - **BREAKING** A scope that names a permission the realm does not know is `invalid_scope`.
 - **BREAKING** Token exchange needs `subject_token_type`, as RFC 8693 says.
 - **BREAKING** An application whose grant is not in its `grant_types` gets `unauthorized_client`.
+- **BREAKING** The admin API refuses `require_consent: false` for a third-party application, as
+  `hearth.yaml` does.
 - `/userinfo` and `/v1/me/permissions` answer the registered origins of the token's application, and
   `/userinfo` shows no permission that the token does not carry.
 - A refused token comes with a `WWW-Authenticate` challenge, and every refusal of the OAuth
@@ -30,7 +32,7 @@ describe the realm.
 ### Modified Capabilities
 - `oidc-provider`: the magic-link grant, machine-token lifetime, refusals, discovery, cross-origin
   answers.
-- `client-authentication`: logout addresses at registration.
+- `client-authentication`: logout addresses at registration, consent of third-party applications.
 - `mcp-authorization`: the discovery field for resource indicators goes.
 - `rbac-token-claims`: unknown permissions in `scope`.
 

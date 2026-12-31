@@ -543,7 +543,7 @@ async fn userinfo_shows_a_delegate_only_what_its_token_holds() {
         "client_credentials",
         "urn:ietf:params:oauth:grant-type:token-exchange",
     ]);
-    let subject = rig.user_token(&app, "openid", None);
+    let subject = rig.user_token(&app, "openid docs.view", None);
     let caller = Some((&app, SECRET));
     let answer = rig
         .post_as(
@@ -567,13 +567,11 @@ async fn userinfo_shows_a_delegate_only_what_its_token_holds() {
     let delegated = answer.body["access_token"].as_str().expect("token");
     let claims = rig.claims(delegated);
     assert!(claims.act.is_some() && claims.permissions.is_empty());
+    assert_eq!(claims.scope.as_deref(), Some("docs.view openid"));
     let answer = rig.get("/userinfo", delegated).await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
-    assert_ne!(
-        answer.body["rights"],
-        json!(["docs.erase", "docs.view"]),
-        "no more than the token of the delegate"
-    );
+    let rights = answer.body["rights"].as_array().map_or(0, Vec::len);
+    assert_eq!(rights, 0, "no more than its token: {}", answer.body);
 }
 
 #[tokio::test]
@@ -590,37 +588,8 @@ async fn the_magic_link_grant_checks_its_application() {
     let unknown = uuid::Uuid::new_v4().to_string();
     let (own, secret_app, third) = (id(&app), id(&confidential), id(&outside));
 
-    let agent = rig
-        .h
-        .identity()
-        .create_agent_with_login(
-            &rig.realm,
-            &hearth::identity::CreateAgentRequest {
-                display_name: "Helper".into(),
-                description: None,
-                owner: hearth::identity::AgentOwner::User(rig.user.clone()),
-                capabilities: vec![],
-                max_delegation_depth: 1,
-                endpoint_url: None,
-            },
-            &hearth::identity::AgentLoginRequest::default(),
-            None,
-        )
-        .expect("agent");
-    let agent_id = id(&agent.login);
-    let agent_secret = agent.client_secret.expect("secret").expose().to_string();
-
     for (what, extra, status, error) in [
         ("no application", vec![], 401, "invalid_client"),
-        (
-            "an agent",
-            vec![
-                ("client_id", agent_id.as_str()),
-                ("client_secret", agent_secret.as_str()),
-            ],
-            400,
-            "unauthorized_client",
-        ),
         (
             "an unknown one",
             vec![("client_id", unknown.as_str())],
@@ -681,6 +650,59 @@ async fn the_magic_link_grant_checks_its_application() {
         )
         .await;
     assert_eq!(answer.status, StatusCode::OK, "{}", answer.body);
+}
+
+#[tokio::test]
+async fn an_agent_cannot_redeem_a_magic_link() {
+    let rig = rig(RealmConfig::default()).await;
+    let agent = rig
+        .h
+        .identity()
+        .create_agent_with_login(
+            &rig.realm,
+            &hearth::identity::CreateAgentRequest {
+                display_name: "Helper".into(),
+                description: None,
+                owner: hearth::identity::AgentOwner::User(rig.user.clone()),
+                capabilities: vec![],
+                max_delegation_depth: 1,
+                endpoint_url: None,
+            },
+            &hearth::identity::AgentLoginRequest::default(),
+            None,
+        )
+        .expect("agent");
+    let widened = rig.h.identity().update_client(
+        &rig.realm,
+        agent.login.client_id(),
+        &UpdateClientRequest {
+            trust_level: Some(ClientTrustLevel::FirstParty),
+            ..Default::default()
+        },
+    );
+    assert!(
+        matches!(
+            widened,
+            Err(hearth::identity::IdentityError::InvalidInput { .. })
+        ),
+        "an agent stays an outside app: {widened:?}"
+    );
+    let agent_id = id(&agent.login);
+    let agent_secret = agent.client_secret.expect("secret").expose().to_string();
+    let link = rig.magic_link();
+    let answer = rig
+        .post(
+            "/token",
+            &[
+                ("grant_type", MAGIC_LINK),
+                ("token", &link),
+                ("client_id", &agent_id),
+                ("client_secret", &agent_secret),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{}", answer.body);
+    assert_eq!(answer.body["error"], "unauthorized_client");
 }
 
 #[tokio::test]
@@ -1351,4 +1373,37 @@ async fn a_sign_out_names_a_missing_hint() {
         assert_eq!(answer.body["error"], "invalid_request");
         assert_eq!(answer.body["error_description"], reason);
     }
+}
+
+#[tokio::test]
+async fn a_third_party_application_always_asks_the_user() {
+    let rig = rig(RealmConfig::default()).await;
+    let app = rig.client(RegisterClientRequest {
+        redirect_uris: vec![format!("{ORIGIN}/cb")],
+        ..Default::default()
+    });
+    let update = |trust_level, require_consent| {
+        rig.h.identity().update_client(
+            &rig.realm,
+            app.client_id(),
+            &UpdateClientRequest {
+                trust_level,
+                require_consent: Some(require_consent),
+                ..Default::default()
+            },
+        )
+    };
+    for trust_level in [None, Some(ClientTrustLevel::ThirdParty)] {
+        let refused = update(trust_level, false).expect_err("a third party must ask");
+        assert!(refused.to_string().contains("require_consent"), "{refused}");
+    }
+    let stored = rig
+        .h
+        .identity()
+        .get_client(&rig.realm, app.client_id())
+        .expect("read")
+        .expect("client");
+    assert!(stored.has_consent_step());
+    update(None, true).expect("the rule itself");
+    update(Some(ClientTrustLevel::FirstParty), false).expect("a first-party application");
 }

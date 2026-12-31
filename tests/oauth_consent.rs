@@ -1710,19 +1710,17 @@ async fn non_admin_cannot_access_admin_consent_page() {
 }
 
 #[tokio::test]
-async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() {
+async fn a_third_party_client_always_shows_the_consent_page_and_a_first_party_client_never() {
     let rig = build_rig();
     let set_require_consent = |require: bool| {
-        rig.identity
-            .update_client(
-                &rig.realm_id,
-                rig.untrusted_client.client_id(),
-                &UpdateClientRequest {
-                    require_consent: Some(require),
-                    ..Default::default()
-                },
-            )
-            .expect("update");
+        rig.identity.update_client(
+            &rig.realm_id,
+            rig.untrusted_client.client_id(),
+            &UpdateClientRequest {
+                require_consent: Some(require),
+                ..Default::default()
+            },
+        )
     };
     let cookie = auth_cookie(&rig.realm_id, &rig.alice_session, "x");
     let authorize = || async {
@@ -1742,17 +1740,10 @@ async fn toggling_require_consent_on_a_third_party_client_controls_the_prompt() 
         location_header(&resp).expect("location")
     };
 
-    set_require_consent(false);
-    assert!(
-        authorize().await.contains("code="),
-        "with require_consent=false the code is issued without a prompt"
-    );
-    set_require_consent(true);
-    assert_eq!(
-        authorize().await,
-        "/ui/oauth/consent",
-        "now that require_consent=true, prompt should appear"
-    );
+    set_require_consent(false).expect_err("a third-party client always asks");
+    assert_eq!(authorize().await, "/ui/oauth/consent");
+    set_require_consent(true).expect("the rule itself");
+    assert_eq!(authorize().await, "/ui/oauth/consent");
 
     rig.identity
         .update_client(
