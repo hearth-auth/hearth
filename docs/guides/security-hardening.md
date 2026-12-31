@@ -324,6 +324,20 @@ cluster share this count.
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
 
+A browser from which the user signed in before is not locked out. It holds a device cookie,
+`__Host-hearth_device_<realm-id>` (`Secure`, `HttpOnly`, 90 days), so another person's wrong passwords
+cannot keep the user away. The cookie gives no access by itself. After 5 wrong passwords in 15 minutes
+a node ignores the cookie. Hearth does not end the cookie at sign-out. On shared computers, or if you
+want the lockout to hold for every browser, turn the cookies off with
+[`security.device_cookies.enabled: false`](configuration-reference.md#securitydevice_cookies-a-53).
+
+### Sign-in during a login flood
+
+When more password sign-ins arrive than the node can hash, attempts with a device cookie go first and
+other attempts can get `503`. If you configure a CAPTCHA provider (`security.captcha`), other attempts
+get a CAPTCHA before they take hashing capacity
+([`kdf_pressure`](configuration-reference.md#securitycaptchakdf_pressure-a-54)).
+
 ### Admin API rate limit
 
 | Config key | Default | Effect |
@@ -349,6 +363,7 @@ behaviour as `admin_per_minute`.
 |---|---|
 | Per-account lockout (`login_per_account`) | **Yes** — WAL-persisted |
 | Per-IP login flood (`login_per_ip`) | **No** — in-memory only |
+| Wrong passwords per device cookie (`device_cookies`) | **No** — in-memory only |
 | Magic-link / password-reset request rate | **No** — in-memory only |
 | Self-registration rate | **No** — in-memory only |
 

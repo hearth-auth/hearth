@@ -39,20 +39,20 @@
 
 ## 7. A-53 device cookies
 
-- [ ] 7.1 Resolve design open questions 1 (root of `k_realm`) and 3 (`ttl_days`); record both in `design.md`.
-- [ ] 7.2 Test first: unit tests for the cookie codec: a round trip; a wrong tag, a wrong realm, a wrong identifier and an expired cookie are each untrusted; the value contains no email and no user id; tag comparison is constant-time.
-- [ ] 7.3 Implement the codec, key derivation and `security.device_cookies.*` config. Test first: config defaults and refusal of `ttl_days: 0` and `max_failures: 0`.
-- [ ] 7.4 Create `tests/abuse_a53_device_cookies.rs` with the `abuse-prevention` A-53 scenarios: cookie set on a completed sign-in only (not after the password alone when MFA is required); the account owner signs in through an attacker's lockout; a cookie for another account does not help; forged and expired cookies do not help; a stolen cookie is denied after `max_failures`; renewal changes the value; `enabled: false` sets nothing. All fail before 7.5–7.7.
-- [ ] 7.5 Issue the cookie on every completed sign-in on the hosted pages (password, passkey, magic link, federation) and renew it on each sign-in.
-- [ ] 7.6 Classify login-form attempts as trusted or untrusted in `login_prepare`, before the gate, and pass the class to the gate.
-- [ ] 7.7 Exempt trusted attempts from the `login_per_account` lockout; count their wrong passwords per cookie; add the bounded per-node deny list.
-- [ ] 7.8 Add the A-53 row to the guard table in the docs and the `__Host-hearth_device_<realm-id>` cookie to the privacy and security-hardening guides.
+- [x] 7.1 Resolve design open questions 1 (root of `k_realm`) and 3 (`ttl_days`); record both in `design.md`.
+- [x] 7.2 Test first: unit tests for the cookie codec: a round trip; a wrong tag, a wrong realm, a wrong identifier and an expired cookie are each untrusted; the value contains no email and no user id; tag comparison is constant-time.
+- [x] 7.3 Implement the codec, key derivation and `security.device_cookies.*` config. Test first: config defaults and refusal of `ttl_days: 0` and `max_failures: 0`.
+- [x] 7.4 Create `tests/abuse_a53_device_cookies.rs` with the `abuse-prevention` A-53 scenarios: cookie set on a completed sign-in only (not after the password alone when MFA is required); the account owner signs in through an attacker's lockout; a cookie for another account does not help; forged and expired cookies do not help; a stolen cookie is denied after `max_failures`; renewal changes the value; `enabled: false` sets nothing. All fail before 7.5–7.7.
+- [x] 7.5 Issue the cookie on every completed sign-in on the hosted pages (password, passkey, magic link, federation) and renew it on each sign-in.
+- [x] 7.6 Classify login-form attempts as trusted or untrusted in `login_prepare`, before the gate, and pass the class to the gate.
+- [x] 7.7 Exempt trusted attempts from the `login_per_account` lockout; count their wrong passwords per cookie; add the bounded per-node deny list.
+- [x] 7.8 Add the A-53 row to the guard table in the docs and the `__Host-hearth_device_<realm-id>` cookie to the privacy and security-hardening guides.
 
 ## 8. A-54 challenge under KDF pressure
 
-- [ ] 8.1 Create `tests/abuse_a54_kdf_pressure.rs` with the `abuse-prevention` A-54 scenarios: challenge under pressure with a provider; a verified token continues; a trusted attempt is not challenged; no challenge without pressure; no effect without a provider; one `AbuseDetected` per IP and username per window. All fail before 8.2.
-- [ ] 8.2 Consult the pressure state in `login_prepare` for untrusted attempts and answer with the A-16 challenge response; add `security.captcha.kdf_pressure`.
-- [ ] 8.3 Resolve design open question 4 (JSON sign-in endpoints) and record it in `design.md`.
+- [x] 8.1 Create `tests/abuse_a54_kdf_pressure.rs` with the `abuse-prevention` A-54 scenarios: challenge under pressure with a provider; a verified token continues; a trusted attempt is not challenged; no challenge without pressure; no effect without a provider; one `AbuseDetected` per IP and username per window. All fail before 8.2.
+- [x] 8.2 Consult the pressure state in `login_prepare` for untrusted attempts and answer with the A-16 challenge response; add `security.captcha.kdf_pressure`.
+- [x] 8.3 Resolve design open question 4 (JSON sign-in endpoints) and record it in `design.md`.
 
 ## 9. Goodput past saturation (D7)
 

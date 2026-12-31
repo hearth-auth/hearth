@@ -438,3 +438,35 @@ fn config_from_yaml_parses_and_validates_pepper() {
         "zero-key pepper must be rejected at Config::validate"
     );
 }
+
+#[test]
+fn device_cookies_default_to_on_and_refuse_bounds_that_break_them() {
+    let sec = SecurityYaml::default();
+    sec.validate_device_cookies().expect("the default is valid");
+    let yaml = &sec.device_cookies;
+    assert!(yaml.enabled);
+    assert_eq!((yaml.ttl_days, yaml.max_failures), (90, 5));
+    assert_eq!(
+        (yaml.failure_window_secs, yaml.deny_list_capacity),
+        (900, 100_000)
+    );
+
+    for (field, value) in [
+        ("ttl_days", "0"),
+        ("ttl_days", "36501"),
+        ("max_failures", "0"),
+        ("failure_window_secs", "0"),
+        ("deny_list_capacity", "0"),
+    ] {
+        let config: Config = serde_norway::from_str(&format!(
+            "security: {{ device_cookies: {{ {field}: {value} }} }}"
+        ))
+        .expect("yaml");
+        let refused = config.validate_all();
+        let key = format!("security.device_cookies.{field}");
+        assert!(
+            refused.iter().any(|issue| issue.field == key),
+            "{field}: {value} must be refused: {refused:?}"
+        );
+    }
+}

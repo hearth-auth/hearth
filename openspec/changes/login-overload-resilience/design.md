@@ -49,13 +49,21 @@ The value is `base64url(version || nonce[16] || issued_at || account_tag[16] || 
 
 - `account_tag = HMAC-SHA256(k_realm, "acct" || normalized login identifier)[..16]`. The identifier is the normalized email the user typed. No PII is readable in the cookie.
 - `mac = HMAC-SHA256(k_realm, everything before it)`.
-- `k_realm` is derived with HKDF-SHA256 from realm key material that every cluster node holds, with the info label `hearth device cookie v1`. See open question 1.
+- `k_realm = HMAC-SHA256(cookie secret, "hearth device cookie v1" || realm id)`. The cookie secret is the 32-byte secret that already signs the browser session cookies. It is made once and stored sealed in the system realm. Every cluster node and every restart reads the same value, and it never rotates (only its seal does). Thus no previous key is needed.
 
 An attempt is **trusted** when all of these are true: the MAC verifies (constant-time compare), the version is known, `issued_at` is inside `ttl_days`, the realm matches, the `account_tag` matches the submitted identifier, and the nonce is not on the node's deny list.
 
+An attempt is also untrusted while another trusted attempt for the same account runs or waits on this node. Without this limit, one ordinary account could fill the trusted queue with correct sign-ins.
+
+The failure of an attempt is decided when the attempt ends. An attempt that began its password check and did not prove the password counts, also when the client went away. An attempt that never reached the check (shed by the gate, or challenged) does not count. With one attempt per account at a time, parallel guesses with one cookie cannot pass `max_failures`.
+
+A trusted attempt does not touch the per-account lockout: a wrong password does not count for it, and a right password does not clear it. If it cleared the lockout, the owner's sign-in would give an attacker fresh guesses.
+
+The cookie is issued in the one function that makes the cookies of a new browser session. Each caller runs after `start_session`, which refuses a sign-in that still owes a factor. Default `ttl_days` is `90`: long enough for a user who signs in once a quarter.
+
 The check needs no storage read and no user lookup. Thus it runs before the gate at almost no cost, and it is the same for known and unknown addresses.
 
-Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures` inside `failure_window_secs`, the nonce goes on the deny list until it expires. The deny list is bounded (LRU, `deny_list_capacity`).
+Each successful sign-in renews the cookie (new nonce, new `issued_at`). Wrong passwords on a trusted attempt count against the nonce. At `max_failures` inside `failure_window_secs`, the nonce goes on the deny list until it expires. The deny list is bounded (`deny_list_capacity`) and drops the cookies that expire first.
 
 *Alternatives considered:*
 
@@ -125,6 +133,8 @@ The shared gate is **under pressure** while it shed at least one untrusted waite
 
 A-54 reads this state before the gate. Under pressure, an untrusted login-form attempt gets the A-16 challenge response when a CAPTCHA provider is configured. A solved CAPTCHA lets that one attempt continue. Without a provider, A-54 does nothing, and the gate sheds as before.
 
+A-54 covers the login form only. The JSON sign-in endpoints hash no password, so they add no load to the gate. The admin console's login uses the admin pool, so the pressure of the shared gate does not challenge it.
+
 ### D7. Goodput past saturation: profile first, then choose the mechanism
 
 The spec sets a budget (served rate at 2× the sustained rate ≥ 90% of the sustained rate). The mechanism is chosen after a CPU profile of the overload phase in a live run. The round-2 tooling already captures `perf` and `offcputime`. Candidate mechanisms, in the order they will be tested:
@@ -158,7 +168,7 @@ Hearth has no deployed users. The change ships in one release:
 
 ## Open Questions
 
-1. **The root of `k_realm`.** Which existing realm key material does every cluster node hold, and does it rotate? If the signing keys rotate, the HKDF input must be a stable secret, or a rotation must accept the previous key for `ttl_days`.
+1. **The root of `k_realm`.** Answered in D1: the cookie secret of the browser sessions.
 2. **The thread-priority call.** Use the `thread-priority` crate, or a `libc::setpriority` wrapper in a layer that permits `unsafe`?
-3. **Default `ttl_days`.** The draft uses `90`. A longer value helps users who sign in rarely. A shorter value limits the value of a stolen cookie.
-4. **Should A-54 also cover the JSON sign-in endpoints?** The draft covers the login form only, because the KDF flood that matters targets the hosted form.
+3. **Default `ttl_days`.** Answered in D1: `90`.
+4. **Should A-54 also cover the JSON sign-in endpoints?** Answered in D6: no.

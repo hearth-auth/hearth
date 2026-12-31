@@ -188,12 +188,19 @@ security:
     challenge_threshold: 25                 # failures in `window_secs` per IP
     window_secs: 60
     challenge_ttl_secs: 1800
+    kdf_pressure: true                      # challenge unknown browsers while hashing is overloaded
     turnstile:
       site_key: "1x00000000000000000000AA"  # Cloudflare's always-passes test key
       secret_key: "${TURNSTILE_SECRET_KEY}"
       verify_url: "https://challenges.cloudflare.com/turnstile/v0/siteverify"
 
   # --- Abuse guards constructed on the production path (audit §4.17#9) ------
+  device_cookies:
+    enabled: true
+    ttl_days: 90
+    max_failures: 5                         # wrong passwords per cookie
+    failure_window_secs: 900
+    deny_list_capacity: 100000              # per node
   adaptive_backoff:
     durations: ["1m", "5m", "30m", "24h"]   # nth offence -> nth duration
     offense_cooldown: "7d"                  # clean streak that resets the ladder

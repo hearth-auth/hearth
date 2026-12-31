@@ -1058,7 +1058,7 @@ security:
 #### Abuse-prevention guards
 
 The abuse-prevention guards documented in [`openspec/specs/abuse-prevention/spec.md`](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/abuse-prevention/spec.md) are configured here. **Every
-one is off by default** — an existing configuration is unaffected until an
+one except the device cookies (A-53) is off by default** — an existing configuration is unaffected until an
 operator opts in, which is the fail-open posture openspec/specs/abuse-prevention/spec.md requires.
 
 Until the keys below existed, `security:` carried `deny_unknown_fields` and none
@@ -1087,6 +1087,50 @@ failed passkey assertions count toward `challenge_threshold`; a magic-link
 request does not. Every challenge writes an `AbuseDetected` audit event
 (metadata `ip`, `username` where the endpoint has one, `guard`, `surface`), at
 most one per guard, IP and username per window.
+
+##### `security.captcha.kdf_pressure` (A-54)
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `kdf_pressure` | bool | `true` | Challenge sign-ins from unknown browsers while password hashing is overloaded. Needs a CAPTCHA provider; without one it does nothing. |
+
+Password hashing is overloaded while the shared admission gate
+(`security.password.kdf`) refused a sign-in in the last `pressure_window_secs`.
+In that time the login page shows the widget to every password attempt without
+a valid device cookie (A-53), before the attempt takes hashing capacity. A solved
+CAPTCHA lets that one attempt continue. The admin console and the JSON sign-in
+endpoints are not challenged by this guard. Each challenge writes an
+`AbuseDetected` audit event with `guard: "a54"`, at most one per IP and username
+in each `pressure_window_secs`.
+
+##### `security.device_cookies` (A-53)
+
+A completed sign-in on the hosted pages (password, passkey, email link or
+federation, after every second factor) puts a signed cookie in the browser,
+`__Host-hearth_device_<realm-id>`. It proves only that this account signed in from
+this browser before; the password is still needed. A later password attempt for
+the same account from that browser:
+
+- is hashed before the attempts of unknown browsers when hashing is busy;
+- is not refused by the lockout of the account (`login_per_account`), so nobody
+  can lock a user out of a browser that they use, and it does not count for it;
+- is not challenged by A-54.
+
+All other limits apply as usual. At most one attempt per account has these
+advantages at a time.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `enabled` | bool | `true` | Whether device cookies are issued and checked. |
+| `ttl_days` | integer | `90` | Lifetime of a cookie, `1` to `36500`. Each sign-in renews it. |
+| `max_failures` | integer | `5` | Wrong passwords with one cookie inside `failure_window_secs` before the node ignores that cookie until it expires. |
+| `failure_window_secs` | integer | `900` | Window for counting those wrong passwords. |
+| `deny_list_capacity` | integer | `100000` | Ignored cookies that a node remembers. When the list is full, the cookies that expire first are dropped. |
+
+Browsers accept the cookie only over HTTPS (and on `localhost`). The counts and
+the list of ignored cookies are kept in memory on each node, and a restart clears
+them. The key is derived from the cookie secret that all nodes of a cluster share,
+so each node accepts the cookies of the others.
 
 ##### `security.distributed_attack_detector` (A-3)
 
@@ -2275,6 +2319,12 @@ Every field's default value at a glance.
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |
+| `security.captcha` | `kdf_pressure` | `true` |
+| `security.device_cookies` | `enabled` | `true` |
+| `security.device_cookies` | `ttl_days` | `90` |
+| `security.device_cookies` | `max_failures` | `5` |
+| `security.device_cookies` | `failure_window_secs` | `900` |
+| `security.device_cookies` | `deny_list_capacity` | `100000` |
 | `security.distributed_attack_detector` | `enabled` | `false` |
 | `security.distributed_attack_detector` | `window` | `"300s"` |
 | `security.distributed_attack_detector` | `username_per_ip_threshold` | `20` |
