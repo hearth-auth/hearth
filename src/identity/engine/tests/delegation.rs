@@ -92,6 +92,13 @@ fn revoking_a_delegation_revokes_the_delegations_exchanged_from_it() {
         engine.validate_token(&realm_id, &second).is_err(),
         "the onward token must be revoked with the first delegation"
     );
+    let claims = tokens::decode_claims_unverified(&first).expect("decode");
+    let row = keys::encode_revoked_jti(claims.jti.as_deref().expect("jti"));
+    assert_eq!(
+        engine.storage.get(&realm_id, &row).expect("read"),
+        Some(claims.exp.to_le_bytes().to_vec()),
+        "the revocation is kept until the token ends"
+    );
 }
 
 #[test]

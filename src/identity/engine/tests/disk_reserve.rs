@@ -537,6 +537,17 @@ fn updates_that_take_away(w: &World) -> Vec<Removal<'_>> {
                 .expect("exchange clients");
             move || engine.update_client(realm, &client, &exchangers(&[&client]))
         }),
+        removal("update_client", {
+            let (_, client) = w.consented();
+            let scopes = |names: &[&str]| UpdateClientRequest {
+                declared_scopes: Some(names.iter().map(ToString::to_string).collect()),
+                ..UpdateClientRequest::default()
+            };
+            engine
+                .update_client(realm, &client, &scopes(&["openid", "email"]))
+                .expect("scopes");
+            move || engine.update_client(realm, &client, &scopes(&["openid"]))
+        }),
         removal("update_agent_login", {
             let agent = w.agent();
             engine
@@ -645,7 +656,7 @@ fn role_removals(w: &World) -> Vec<Removal<'_>> {
         ..request
     };
     let administrator = rbac.assign_role(realm, &request).expect("assignment").id;
-    let narrowed = w.role();
+    let (narrowed, archived) = (w.role(), w.role());
     let permissions = |names: &[&str]| UpdateRoleRequest {
         permissions: Some(
             names
@@ -665,6 +676,13 @@ fn role_removals(w: &World) -> Vec<Removal<'_>> {
         }),
         removal("update_role", move || {
             rbac.update_role(realm, &narrowed, &permissions(&["app.read"]))
+        }),
+        removal("update_role", move || {
+            let request = UpdateRoleRequest {
+                status: Some(crate::rbac::RoleStatus::Archived),
+                ..UpdateRoleRequest::default()
+            };
+            rbac.update_role(realm, &archived, &request)
         }),
         removal("unassign_role", move || {
             rbac.unassign_role(realm, &assignment)

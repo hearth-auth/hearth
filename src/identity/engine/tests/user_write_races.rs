@@ -5,7 +5,7 @@ mod mailbox_proof;
 mod registration_mail;
 
 use super::bulk_import::import_context;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::identity::RequiredAction;
@@ -21,6 +21,7 @@ pub(super) struct HookedStorage {
     lose_answer: AtomicBool,
     fail_deletes: AtomicBool,
     refused_row: Mutex<Option<Vec<u8>>>,
+    pub(super) conditional_writes_to_refuse: AtomicUsize,
 }
 
 impl HookedStorage {
@@ -139,6 +140,15 @@ impl StorageEngine for HookedStorage {
         deletes: &[Vec<u8>],
     ) -> Result<Option<StorageDurabilityHandle>, StorageError> {
         self.fail_if_armed()?;
+        let left = &self.conditional_writes_to_refuse;
+        if left
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
+                left.checked_sub(1)
+            })
+            .is_ok()
+        {
+            return Ok(None);
+        }
         self.refuse_if_named(puts.iter().map(|(key, _)| key.as_slice()))?;
         let written = self
             .inner
@@ -189,6 +199,7 @@ impl Fixture {
             lose_answer: AtomicBool::new(false),
             fail_deletes: AtomicBool::new(false),
             refused_row: Mutex::new(None),
+            conditional_writes_to_refuse: AtomicUsize::new(0),
         });
         let shared = Arc::clone(&storage) as Arc<dyn StorageEngine>;
         let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));

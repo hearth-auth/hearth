@@ -25,6 +25,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - `hearth config validate` reports a certificate, key or CA file of the `cluster` section that does not exist, and a node that cannot read one names the setting and the file.
 - **Linux ARM64:** `hearth --version` names its own release. The program of a release gave the version of the release before. (#1245)
 
+### Security
+
+- When a first-party app asks for a scope that the user does not hold, together with a standard scope such as `openid`, the browser sign-in issues a token without `permissions`, as the device flow does and the `custom-permissions` specification requires. The token carried the user's permissions. An app that needs all permissions of its user asks only for standard scopes. App sign-ins made before the upgrade keep their permissions when they are refreshed: to apply the rule to them, end those sessions (`DELETE /admin/sessions/{id}`, or sign out the user) (#1246).
+
 ## [6.0.0] — 2026-12-29
 
 ### Added

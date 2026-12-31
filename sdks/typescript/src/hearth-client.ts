@@ -2,11 +2,20 @@ import {
   AuthorizationModeMismatchError,
   ConfigurationError,
   DiscoveryError,
+  failureReason,
   OAuthFlowError,
+  requiredActionError,
+  type RequiredActionError,
   TokenExpiredError,
 } from "./errors.js";
 import { DEFAULT_AUDIENCE, JwksClient } from "./jwks-client.js";
-import { readJsonCapped, ResponseTooLargeError } from "./read-capped.js";
+import {
+  brokenLists,
+  hasAccessToken,
+  readJsonCapped,
+  readTextCapped,
+  ResponseTooLargeError,
+} from "./read-capped.js";
 import { IntrospectionClient, type IntrospectionResult } from "./introspection-client.js";
 import type {
   AccessTokenAuthorizationMode,
@@ -19,7 +28,12 @@ import type {
   UserInfoResponse,
 } from "./types.js";
 import { Claims } from "./claims.js";
-import { buildAuthorizationUrl, generateCodeChallenge, generateCodeVerifier } from "./pkce.js";
+import {
+  buildAuthorizationUrl,
+  generateCodeChallenge,
+  generateCodeVerifier,
+  type LoginOptions,
+} from "./pkce.js";
 import { isLoopbackHost, requireSecureUrl } from "./secure-url.js";
 
 /** Configuration for {@link HearthClient}. */
@@ -45,6 +59,7 @@ export interface HearthClientConfig {
   /**
    * OAuth 2.0 client secret.
    * Required for confidential client flows (e.g. introspection).
+   * For servers only: everybody can read what is in a web page.
    */
   clientSecret?: string;
   /**
@@ -157,6 +172,26 @@ export function splitBase(
   return { root, issuer, realm };
 }
 
+let warnedOfSecret = false;
+
+/**
+ * Say once that a secret is in a web page. Only a page has `window.document`:
+ * the Edge runtime, Workers, Deno and Bun have none. Node.js with jsdom has one
+ * too, and is told apart by `process`.
+ */
+function warnOfSecretInPage(): void {
+  const { window, process } = globalThis as {
+    window?: { document?: unknown };
+    process?: { versions?: { node?: string } };
+  };
+  if (warnedOfSecret || !window?.document || process?.versions?.node) return;
+  warnedOfSecret = true;
+  console.warn(
+    "HearthClient: a clientSecret in a web page is no secret, everybody can read it. " +
+      "Leave it out (a browser app is a public client and uses PKCE), and replace it in Hearth.",
+  );
+}
+
 /**
  * Primary entry point for the Hearth SDK.
  *
@@ -207,6 +242,7 @@ export class HearthClient {
     this.realm = split.realm;
     this.clientId = config.clientId;
     this.clientSecret = config.clientSecret;
+    if (config.clientSecret) warnOfSecretInPage();
     // Keep the secret out of JSON.stringify and console.log output; it stays
     // readable as a property for the token calls that need it.
     Object.defineProperty(this, "clientSecret", { enumerable: false });
@@ -264,7 +300,10 @@ export class HearthClient {
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {
-      throw new DiscoveryError(`OIDC discovery endpoint unreachable: ${url}`, { cause: err });
+      throw new DiscoveryError(
+        `OIDC discovery endpoint unreachable: ${url}: ${failureReason(err)}`,
+        err,
+      );
     }
 
     if (!resp.ok) {
@@ -276,13 +315,9 @@ export class HearthClient {
       doc = (await readJsonCapped(resp)) as OidcConfiguration;
     } catch (err) {
       if (err instanceof ResponseTooLargeError) {
-        throw new DiscoveryError(`OIDC discovery document too large: ${err.message}`, {
-          cause: err,
-        });
+        throw new DiscoveryError(`OIDC discovery document too large: ${err.message}`, err);
       }
-      throw new DiscoveryError(`OIDC discovery returned invalid JSON`, {
-        cause: err,
-      });
+      throw new DiscoveryError(`OIDC discovery returned invalid JSON`, err);
     }
 
     if (!doc.jwks_uri) {
@@ -432,11 +467,12 @@ export class HearthClient {
     // A 400 means the request itself is malformed (a misconfigured realm, say),
     // not a decision; surfacing it as "not allowed" would hide a setup error.
     if (resp.status === 400) {
-      throw new ConfigurationError(`the decision request was rejected (400): ${await resp.text()}`);
+      const answer = await readTextCapped(resp);
+      throw new ConfigurationError(`the decision request was rejected (400): ${answer}`);
     }
     if (!resp.ok) return false; // an explicit refusal (401/403/…) is fail-closed
     try {
-      const data = (await resp.json()) as { allowed?: boolean };
+      const data = (await readJsonCapped(resp)) as { allowed?: boolean };
       return data.allowed === true;
     } catch {
       return false;
@@ -519,14 +555,20 @@ export class HearthClient {
    *
    * @param redirectUri - Callback URL registered for this client.
    * @param scope - Space-delimited scopes. Default: `"openid"`.
+   * @param opts - Organization, prompt and resource of the login.
    * @throws {@link ConfigurationError} when `clientId` is absent or discovery has
    *   no `authorization_endpoint`.
    */
-  async beginLogin(redirectUri: string, scope = "openid"): Promise<LoginBeginResult> {
+  async beginLogin(
+    redirectUri: string,
+    scope = "openid",
+    opts?: LoginOptions,
+  ): Promise<LoginBeginResult> {
     const clientId = this.requireClientId("beginLogin");
     const authorizationEndpoint = await this.endpoint("authorization_endpoint");
     const codeVerifier = generateCodeVerifier();
     const { url, state } = buildAuthorizationUrl({
+      ...opts,
       authorizationEndpoint,
       clientId,
       redirectUri,
@@ -582,7 +624,7 @@ export class HearthClient {
       ...this.clientAuthParams("exchangeCode"),
     };
     if (opts?.codeVerifier) params.code_verifier = opts.codeVerifier;
-    return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
+    return this.grant(params);
   }
 
   /**
@@ -603,7 +645,7 @@ export class HearthClient {
       ...this.clientAuthParams("refreshTokens"),
     };
     if (scope !== undefined) params.scope = scope;
-    return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
+    return this.grant(params);
   }
 
   /**
@@ -625,7 +667,7 @@ export class HearthClient {
       ...this.clientAuthParams("clientCredentials"),
     };
     if (scope !== undefined) params.scope = scope;
-    return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
+    return this.grant(params);
   }
 
   /**
@@ -688,11 +730,12 @@ export class HearthClient {
       if (Date.now() >= deadline) throw new TokenExpiredError(new Date());
 
       try {
-        return await this.postForm<TokenResponse>(tokenEndpoint, {
+        const params = {
           grant_type: "urn:ietf:params:oauth:grant-type:device_code",
           device_code: deviceCode,
           ...auth,
-        });
+        };
+        return await this.postForm<TokenResponse>(tokenEndpoint, params, tokenFault);
       } catch (err) {
         if (!(err instanceof OAuthFlowError)) throw err;
         if (err.errorCode === "authorization_pending") continue;
@@ -747,7 +790,7 @@ export class HearthClient {
       token,
     };
     if (this.clientId) params.client_id = this.clientId;
-    return this.postForm<TokenResponse>(await this.endpoint("token_endpoint"), params);
+    return this.grant(params);
   }
 
   // ── UserInfo and live permissions ───────────────────────────────────────
@@ -774,7 +817,7 @@ export class HearthClient {
    */
   async mePermissions(accessToken: string): Promise<MePermissionsResponse> {
     const url = `${this.realmScopedBase("mePermissions")}/v1/me/permissions`;
-    return this.getRequired<MePermissionsResponse>(url, accessToken);
+    return this.getRequired<MePermissionsResponse>(url, accessToken, permissionsFault);
   }
 
   // ── Private helpers ──────────────────────────────────────────────────────
@@ -809,19 +852,51 @@ export class HearthClient {
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {
-      const detail = err instanceof Error ? err.message : String(err);
-      throw new OAuthFlowError(0, "request_failed", `Request to ${url} failed: ${detail}`);
+      throw requestFailed(url, err);
     }
   }
 
-  private async postForm<T>(endpoint: string, params: Record<string, string>): Promise<T> {
+  /** The body of a 2xx answer, refused when `fault` names something wrong with it. */
+  private async answer<T>(
+    url: string,
+    resp: Response,
+    fault?: (body: unknown) => string | undefined,
+  ): Promise<T> {
+    let body: unknown;
+    let problem: string | undefined;
+    let cause: unknown;
+    try {
+      body = await readJsonCapped(resp);
+      problem = fault?.(body);
+    } catch (err) {
+      cause = err;
+      // A parse error quotes the body, which can hold a token.
+      if (err instanceof SyntaxError) problem = "it is not JSON";
+      else if (err instanceof ResponseTooLargeError) problem = err.message;
+      else throw requestFailed(url, err);
+    }
+    if (problem === undefined) return body as T;
+    const message = `The answer of ${url} cannot be used: ${problem}`;
+    throw new OAuthFlowError(resp.status, "invalid_response", message, cause);
+  }
+
+  /** POST to the token endpoint. */
+  private async grant(params: Record<string, string>): Promise<TokenResponse> {
+    return this.postForm(await this.endpoint("token_endpoint"), params, tokenFault);
+  }
+
+  private async postForm<T>(
+    endpoint: string,
+    params: Record<string, string>,
+    fault?: (body: unknown) => string | undefined,
+  ): Promise<T> {
     const resp = await this.send(endpoint, {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded" },
       body: new URLSearchParams(params).toString(),
     });
     if (!resp.ok) throw await oauthFlowError(resp);
-    return resp.json() as Promise<T>;
+    return this.answer(endpoint, resp, fault);
   }
 
   // Every realm call goes under the issuer, which names the realm in its path;
@@ -836,26 +911,48 @@ export class HearthClient {
   }
 
   /** GET with a bearer token, for endpoints that must return a body. */
-  private async getRequired<T>(url: string, token: string): Promise<T> {
+  private async getRequired<T>(
+    url: string,
+    token: string,
+    fault?: (body: unknown) => string | undefined,
+  ): Promise<T> {
     const headers: Record<string, string> = { Authorization: `Bearer ${token}` };
     const resp = await this.send(url, { headers });
     if (resp.status === 204) {
       throw new OAuthFlowError(204, "no_content", `${url} answered 204 No Content`);
     }
     if (!resp.ok) throw await oauthFlowError(resp);
-    return resp.json() as Promise<T>;
+    return this.answer(url, resp, fault);
   }
+}
+
+/** A failure of the network, which has no HTTP status. */
+function requestFailed(url: string, err: unknown): OAuthFlowError {
+  const message = `Request to ${url} failed: ${failureReason(err)}`;
+  return new OAuthFlowError(0, "request_failed", message, err);
+}
+
+function tokenFault(body: unknown): string | undefined {
+  return hasAccessToken(body) ? undefined : "it has no access_token";
+}
+
+function permissionsFault(body: unknown): string | undefined {
+  const broken = brokenLists(body);
+  return broken.length > 0 ? `it has no list of ${broken.join(", ")}` : undefined;
 }
 
 /**
  * Build an {@link OAuthFlowError} from a non-2xx response, taking `error` and
- * `error_description` from an RFC 6749 §5.2 JSON body when there is one.
+ * `error_description` from an RFC 6749 §5.2 JSON body when there is one, or a
+ * {@link RequiredActionError} when the user has actions to complete.
  */
-async function oauthFlowError(resp: Response): Promise<OAuthFlowError> {
+async function oauthFlowError(resp: Response): Promise<OAuthFlowError | RequiredActionError> {
   let errorCode = `HTTP ${resp.status}`;
   let description: string | undefined;
   try {
-    const parsed = (await resp.json()) as Record<string, unknown>;
+    const parsed = (await readJsonCapped(resp)) as Record<string, unknown>;
+    const pending = requiredActionError(parsed);
+    if (pending) return pending;
     if (typeof parsed["error"] === "string") errorCode = parsed["error"];
     if (typeof parsed["error_description"] === "string") {
       description = parsed["error_description"];

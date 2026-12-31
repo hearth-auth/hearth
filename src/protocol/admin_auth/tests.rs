@@ -676,3 +676,101 @@ fn a_token_request_given_back_is_not_counted() {
         }
     );
 }
+
+struct Ceiling {
+    _dir: tempfile::TempDir,
+    state: std::sync::Arc<crate::protocol::http::AppState>,
+    realm: RealmId,
+}
+
+impl Ceiling {
+    async fn new() -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let state = crate::protocol::http::tests::test_state(dir.path());
+        let request = crate::identity::CreateRealmRequest {
+            name: "ceiling".to_string(),
+            config: None,
+        };
+        let realm = state.identity.create_realm(&request).await.expect("realm");
+        Self {
+            _dir: dir,
+            state,
+            realm: realm.id().clone(),
+        }
+    }
+
+    fn walk<'a>(&'a self, actor: &'a [String]) -> CeilingWalk<'a> {
+        CeilingWalk::new(
+            &self.state.identity,
+            self.state.rbac.as_ref(),
+            &self.realm,
+            actor,
+        )
+    }
+}
+
+#[test]
+fn only_the_superuser_permission_makes_a_superuser() {
+    assert!(is_superuser(&owned(&["app.read", SUPERUSER_PERMISSION])));
+    assert!(!is_superuser(&owned(&["hearth.users.admin"])));
+}
+
+#[tokio::test]
+async fn the_ceiling_check_stops_when_its_budget_is_spent() {
+    let c = Ceiling::new().await;
+    for (mut budget, left) in [(2, Ok(1)), (1, Ok(0)), (0, Err(()))] {
+        let held = target_admin_permissions(
+            &c.state.identity,
+            c.state.rbac.as_ref(),
+            &c.realm,
+            &user(),
+            &mut budget,
+            &mut |_| (),
+        )
+        .await;
+        assert_eq!(held.map(|_| budget).map_err(drop), left);
+    }
+}
+
+#[tokio::test]
+async fn an_addition_is_checked_for_admin_holders_only() {
+    let c = Ceiling::new().await;
+    let actor = owned(&["hearth.users.admin"]);
+    let holder = user();
+    let mut walk = c.walk(&actor);
+    walk.addition = Some(RoleAddition::default());
+    walk.holders = Some(std::collections::HashSet::from([holder.clone()]));
+
+    walk.user(&user()).await.expect("no admin");
+    assert_eq!(walk.budget, MAX_CEILING_RESOLUTIONS, "nothing resolved");
+    walk.user(&holder).await.expect("holds nothing any more");
+    assert_eq!(walk.budget, MAX_CEILING_RESOLUTIONS - 1);
+}
+
+#[tokio::test]
+async fn after_the_first_users_the_ceiling_check_looks_up_the_admin_holders() {
+    let c = Ceiling::new().await;
+    let actor = owned(&["hearth.users.admin"]);
+    let mut walk = c.walk(&actor);
+    walk.holders = Some(std::collections::HashSet::new());
+    for _ in 0..CEILING_DIRECT_CHECKS + 2 {
+        walk.user(&user()).await.expect("no admin");
+    }
+    assert_eq!(
+        walk.budget,
+        MAX_CEILING_RESOLUTIONS - CEILING_DIRECT_CHECKS,
+        "only the first {CEILING_DIRECT_CHECKS} users are resolved"
+    );
+}
+
+#[tokio::test]
+async fn the_ceiling_check_takes_as_many_users_as_its_bound() {
+    let c = Ceiling::new().await;
+    let actor = owned(&["hearth.users.admin"]);
+    let mut walk = c.walk(&actor);
+    walk.holders = Some(std::collections::HashSet::new());
+    walk.users = (1..MAX_CEILING_AFFECTED_USERS).map(|_| user()).collect();
+    walk.user(&user()).await.expect("the last one in the bound");
+    let refused = walk.user(&user()).await;
+    assert!(matches!(refused, Err(UserCeilingError::Unresolved)));
+}

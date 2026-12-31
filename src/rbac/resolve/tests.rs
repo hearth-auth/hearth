@@ -492,18 +492,39 @@ fn group_depth_exceeds_limit_returns_error() {
 }
 
 #[test]
+fn groups_nested_as_deep_as_the_limit_resolve() {
+    let realm = RealmId::generate();
+    let alice = UserId::generate();
+    let mut fake = Fake::new();
+    let mut member = GroupMember::User(alice.clone());
+    for i in 0..MAX_GROUP_DEPTH {
+        let group = GroupId::generate();
+        fake.upsert_group_slug(&group, &format!("g{i}"));
+        fake.add_parent(&member, group.clone());
+        member = GroupMember::Group(group);
+    }
+    let resolved = resolve_permissions(&fake, &alice, &realm, None, None).expect("resolve");
+    assert_eq!(resolved.groups.len(), MAX_GROUP_DEPTH);
+}
+
+#[test]
 fn group_breadth_exceeds_limit_returns_error() {
     let realm = RealmId::generate();
     let alice = UserId::generate();
 
     let mut fake = Fake::new();
-    let total = MAX_GROUP_BREADTH + 10;
-    for i in 0..total {
+    let join = |fake: &mut Fake, n: usize| {
         let g = GroupId::generate();
-        fake.upsert_group_slug(&g, &format!("g{i}"));
+        fake.upsert_group_slug(&g, &format!("g{n}"));
         fake.add_parent(&GroupMember::User(alice.clone()), g);
+    };
+    for n in 0..MAX_GROUP_BREADTH {
+        join(&mut fake, n);
     }
+    let groups = bfs_groups(&fake, &realm, &alice).expect("at the limit");
+    assert_eq!(groups.len(), MAX_GROUP_BREADTH);
 
+    join(&mut fake, MAX_GROUP_BREADTH);
     let result = resolve_permissions(&fake, &alice, &realm, None, None);
     match result {
         Err(RbacError::BreadthExceeded {
@@ -1030,6 +1051,128 @@ fn only_resource_bundles_apply_under_a_resource() {
 }
 
 #[test]
+fn a_scope_that_is_no_bundle_never_applies_under_a_resource() {
+    let (mut f, realm, alice) = scope_fixture();
+    let rows = f.resource_scopes.get_mut(MCP).expect("resource");
+    rows.insert(
+        "org".to_string(),
+        Some(vec![Permission::new("org.read").expect("perm")]),
+    );
+    let uri = Uri::try_from(MCP.to_string()).expect("uri");
+    assert_eq!(
+        scope_definitions(&f, &realm, &strings(&["org"]), Some(&uri)).expect("definitions"),
+        Vec::<String>::new()
+    );
+    let r = resolve_scopes(
+        &f,
+        &realm,
+        Some(&alice),
+        &["openid", "org"],
+        FirstParty,
+        Request,
+        &[],
+        Some(MCP),
+    );
+    assert!(matches!(r, Err(RbacError::InvalidScope { .. })), "{r:?}");
+}
+
+#[test]
+fn on_reissue_an_undeclared_scope_stays_with_a_first_party_client_only() {
+    let (f, realm, alice) = scope_fixture();
+    for (trust_level, expected) in [
+        (FirstParty, vec!["openid", "view:docs"]),
+        (ThirdParty, vec!["openid"]),
+    ] {
+        let r = resolve_scopes(
+            &f,
+            &realm,
+            Some(&alice),
+            &["openid", "view:docs"],
+            trust_level,
+            Reissue,
+            &["read:docs"],
+            None,
+        )
+        .expect("reissue");
+        assert_eq!(r.granted_scopes, strings(&expected), "{trust_level:?}");
+    }
+}
+
+#[test]
+fn the_organizations_of_a_user_come_from_roles_groups_and_grants() {
+    let realm = RealmId::generate();
+    let alice = UserId::generate();
+    let group = GroupId::generate();
+    let role = RoleId::generate();
+    let [by_role, by_group, by_grant] = [(); 3].map(|()| OrganizationId::generate());
+    let in_org = |org_id: &OrganizationId| Scope::Org {
+        org_id: org_id.clone(),
+    };
+    let mut fake = Fake::new();
+    fake.add_parent(&GroupMember::User(alice.clone()), group.clone());
+    let user = Subject::User(alice.clone());
+    fake.user_asgn.insert(
+        alice.clone(),
+        vec![
+            mk_asgn(&realm, user.clone(), role.clone(), in_org(&by_role)),
+            mk_asgn(&realm, user, role.clone(), Scope::Realm),
+        ],
+    );
+    fake.group_asgn.insert(
+        group.clone(),
+        vec![mk_asgn(
+            &realm,
+            Subject::Group(group),
+            role,
+            in_org(&by_group),
+        )],
+    );
+    fake.user_perms.insert(
+        alice.clone(),
+        vec![UserPermissionGrant {
+            realm_id: realm.clone(),
+            user_id: alice.clone(),
+            permission: Permission::new("docs.read").expect("perm"),
+            scope: in_org(&by_grant),
+            granted_at: Timestamp::from_micros(1),
+            granted_by: None,
+        }],
+    );
+    assert_eq!(
+        org_contexts(&fake, &realm, &alice).expect("contexts"),
+        BTreeSet::from([by_role, by_group, by_grant])
+    );
+}
+
+#[test]
+fn a_direct_grant_is_a_source_only_for_its_permission_and_in_the_realm() {
+    let realm = RealmId::generate();
+    let alice = UserId::generate();
+    let read = Permission::new("docs.read").expect("perm");
+    let sources = |permission: &str, scope: Scope| {
+        let mut fake = Fake::new();
+        fake.user_perms.insert(
+            alice.clone(),
+            vec![UserPermissionGrant {
+                realm_id: realm.clone(),
+                user_id: alice.clone(),
+                permission: Permission::new(permission).expect("perm"),
+                scope,
+                granted_at: Timestamp::from_micros(1),
+                granted_by: None,
+            }],
+        );
+        permission_sources(&fake, &realm, &alice, &read)
+            .expect("sources")
+            .len()
+    };
+    let org_id = OrganizationId::generate();
+    assert_eq!(sources("docs.read", Scope::Realm), 1);
+    assert_eq!(sources("docs.write", Scope::Realm), 0);
+    assert_eq!(sources("docs.read", Scope::Org { org_id }), 0);
+}
+
+#[test]
 fn a_resource_bundle_must_be_declared_too() {
     let (f, realm, alice) = scope_fixture();
     let r = resolve_scopes(
@@ -1185,6 +1328,7 @@ fn without_a_user_legal_scopes_are_granted_with_no_permissions() {
     )
     .expect("client credentials");
     assert_eq!(r.granted_scopes, strings(&["read:docs"]));
+    assert!(r.scope_narrowed, "a bundle narrows the token");
     assert!(r.permissions.is_empty() && r.roles.is_empty());
     let r = resolve_scopes(
         &f,

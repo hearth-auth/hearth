@@ -106,7 +106,7 @@ fn a_refresh_makes_one_durable_write() {
     );
 }
 
-struct RefuseFamilyWrite {
+pub(super) struct RefuseFamilyWrite {
     inner: Arc<dyn StorageEngine>,
     target: Mutex<Option<Vec<u8>>>,
     refused: AtomicBool,
@@ -224,8 +224,11 @@ impl StorageEngine for RefuseFamilyWrite {
     }
 }
 
-#[test]
-fn a_refresh_refused_by_the_write_limit_leaves_its_token_redeemable() {
+pub(super) fn engine_without_joined_writes() -> (
+    tempfile::TempDir,
+    EmbeddedIdentityEngine,
+    Arc<RefuseFamilyWrite>,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let inner = Arc::new(
         EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf())).expect("open"),
@@ -251,7 +254,12 @@ fn a_refresh_refused_by_the_write_limit_leaves_its_token_redeemable() {
     )
     .expect("engine")
     .with_hibp_transport(Arc::new(NeverPwnedStub));
+    (dir, engine, storage)
+}
 
+#[test]
+fn a_refresh_refused_by_the_write_limit_leaves_its_token_redeemable() {
+    let (_dir, engine, storage) = engine_without_joined_writes();
     let realm_id = create_test_realm(&engine);
     let user = create_test_user(&engine, &realm_id);
     let session = engine

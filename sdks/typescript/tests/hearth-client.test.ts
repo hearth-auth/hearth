@@ -47,6 +47,51 @@ describe("HearthClient — construction", () => {
   });
 });
 
+describe("HearthClient — a clientSecret in a web page", () => {
+  const config = {
+    issuerUrl: "https://auth.example.com",
+    clientId: "cid",
+    clientSecret: "sh-secret",
+  };
+
+  /** The warnings of two clients made where the globals are those of `env`. */
+  async function warnings(env: Record<string, unknown>, cfg = config): Promise<string[]> {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.resetModules();
+    const sdk = await import("../src/hearth-client.js");
+    for (const [name, value] of Object.entries(env)) vi.stubGlobal(name, value);
+    try {
+      new sdk.HearthClient(cfg);
+      new sdk.HearthClient(cfg);
+      return warn.mock.calls.map(String);
+    } finally {
+      vi.unstubAllGlobals();
+      warn.mockRestore();
+    }
+  }
+  const page = { window: { document: {} }, process: undefined };
+
+  it("warns once, without the secret", async () => {
+    const [first, ...more] = await warnings(page);
+    expect(first).toMatch(/clientSecret/);
+    expect(first).not.toContain("sh-secret");
+    expect(more).toEqual([]);
+    // A bundler's stand-in for `process` does not make the page a server.
+    expect(await warnings({ ...page, process: { env: {}, versions: {} } })).toHaveLength(1);
+  });
+
+  it.each([
+    ["a page without a secret", page, { ...config, clientSecret: undefined as never }],
+    ["Node.js", {}, config],
+    ["Node.js with jsdom", { window: { document: {} } }, config],
+    ["the Edge runtime and Workers", { process: undefined }, config],
+    ["Deno 1", { window: globalThis, process: undefined }, config],
+    ["React Native", { window: {}, process: undefined }, config],
+  ])("is silent in %s", async (_name, env, cfg) => {
+    expect(await warnings(env, cfg)).toEqual([]);
+  });
+});
+
 describe("HearthClient — OIDC discovery", () => {
   beforeEach(() => {
     vi.stubGlobal("fetch", vi.fn());

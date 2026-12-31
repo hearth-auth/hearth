@@ -101,3 +101,39 @@ fn a_bound_token_is_sent_as_dpop_and_an_unbound_one_as_bearer() {
         );
     }
 }
+
+#[test]
+fn an_admin_over_the_limit_is_told_to_wait() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let state = test_state(dir.path());
+    let admin = crate::core::UserId::generate();
+    let refused = (0..=crate::protocol::admin_auth::ADMIN_RATE_LIMIT)
+        .map(|_| auth::check_admin_rate_limit(&state, &admin))
+        .find(Result::is_err);
+    assert_eq!(
+        status(refused.expect("one call over the limit")),
+        StatusCode::TOO_MANY_REQUESTS
+    );
+}
+
+#[test]
+fn a_saml_failure_has_the_status_of_its_cause() {
+    use crate::identity::federation::saml::SamlError;
+
+    for (error, expected) in [
+        (
+            SamlError::MetadataFetch {
+                reason: "no answer".to_string(),
+            },
+            StatusCode::BAD_GATEWAY,
+        ),
+        (SamlError::UnknownIdp, StatusCode::NOT_FOUND),
+        (SamlError::NoSigningKey, StatusCode::CONFLICT),
+        (SamlError::NoKeyWaiting, StatusCode::CONFLICT),
+        (SamlError::KeyWaiting, StatusCode::CONFLICT),
+        (SamlError::Signature, StatusCode::BAD_REQUEST),
+    ] {
+        let error = crate::identity::IdentityError::Saml(error);
+        assert_eq!(auth::identity_error_to_response(&error).0, expected);
+    }
+}

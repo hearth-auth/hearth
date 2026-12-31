@@ -9,7 +9,7 @@ use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageEr
 
 const RACE_ATTEMPTS: usize = 64;
 
-fn load_family(
+pub(super) fn load_family(
     engine: &EmbeddedIdentityEngine,
     realm_id: &RealmId,
     fid: &str,
@@ -28,7 +28,7 @@ fn fid_of(refresh_token: &str) -> String {
         .expect("refresh token must carry a grant family")
 }
 
-fn seed_family(
+pub(super) fn seed_family(
     engine: &EmbeddedIdentityEngine,
     realm_id: &RealmId,
 ) -> (UserId, SessionId, String, String) {
@@ -836,7 +836,7 @@ fn a_device_code_that_cannot_be_consumed_does_not_mint_tokens() {
     );
 }
 
-fn commit_stale_rotation(
+pub(super) fn commit_stale_rotation(
     engine: &EmbeddedIdentityEngine,
     realm_id: &RealmId,
     session_id: &SessionId,

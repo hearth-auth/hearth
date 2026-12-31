@@ -30,7 +30,7 @@ Bench gates SHALL report a budget breach as a failed job, and they SHALL NOT blo
 
 The regression threshold for every operation is +20%. No gate enforces it. At release, the release engineer reviews a regression of more than 20% against the recorded baseline. On a pull request, `scripts/check-bench-regression.sh` compares each bench's mean with the cached `main` baseline and emits a warning when a mean grows by more than 10%. It always exits 0.
 
-The `token_validation`, `user_lookup`, `oidc_exchange`, `oauth`, `admin` and `audit` benches assert no threshold. The `agent_credentials` and `point_lookup` benches assert thresholds, but no workflow and no make target runs them. The only load test in CI, `loadtest-smoke`, treats latency as advisory.
+The `token_validation`, `user_lookup`, `oidc_exchange`, `oauth`, `admin` and `audit` benches assert no threshold. The `point_lookup` bench asserts a threshold, but no workflow and no make target runs it. The only load test in CI, `loadtest-smoke`, treats latency as advisory.
 
 #### Scenario: A gate breaches on a pull request
 - **WHEN** a pull request changes `src/identity/**` and the `validate_token` gate measures p99 above its limit
@@ -183,13 +183,6 @@ No gate enforces these budgets. The `admin` and `audit` benches measure without 
 #### Scenario: Time-range audit query
 - **WHEN** a client queries 100K audit entries with a time-range filter
 - **THEN** p50 is below 10 ms and p99 is below 100 ms
-
-### Requirement: Agent API key verification budget
-`verify_agent_api_key` runs on every agent-authenticated request. It SHALL meet p99 < 1 ms. The `agent_credentials` bench asserts p99 ≤ 1 ms for a correct key on an agent with one active credential, but no workflow and no make target runs it.
-
-#### Scenario: Verifying a correct agent key
-- **WHEN** a correct API key is verified for an agent with one active credential
-- **THEN** p99 is below 1 ms
 
 ### Requirement: Single-node capacity targets
 A single node SHALL meet the capacity targets in the table below. No gate enforces any of them.

@@ -287,6 +287,6 @@ impl EmbeddedIdentityEngine {
     }
 }
 
-fn agent_cut_off_id(agent_id: &AgentId) -> String {
+pub(super) fn agent_cut_off_id(agent_id: &AgentId) -> String {
     format!("{AGENT_CUT_OFF_PREFIX}{}", agent_id.as_uuid())
 }

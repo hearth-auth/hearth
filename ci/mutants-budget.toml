@@ -320,7 +320,6 @@ survivors = 214
 [modules.sessions]
 night = "weekday-b"
 files = [
-    "src/identity/sessions.rs",
     "src/identity/types/session.rs",
     "src/identity/engine/users.rs",
     "src/identity/engine/sessions.rs",
@@ -329,7 +328,7 @@ files = [
     "src/identity/engine/user_write.rs",
 ]
 re = [
-    '^src/identity/(sessions|types/session)\.rs:',
+    '^src/identity/types/session\.rs:',
     '^src/identity/engine/(sessions|access_cut|browser_sessions)\.rs:',
     # The functions that are not trait methods.
     '^src/identity/engine/(users|user_write)\.rs:([^>]|>[^:])*>?$',

@@ -4,8 +4,9 @@
  */
 
 import { describe, it, expect, vi, afterEach } from "vitest";
-import { RequiredActionError } from "../src/errors.js";
-import { HearthApiClient } from "../src/client.js";
+import { OAuthFlowError, RequiredActionError } from "../src/errors.js";
+import { HearthApiClient, HearthError } from "../src/client.js";
+import { HearthClient } from "../src/hearth-client.js";
 
 // ── RequiredActionError ────────────────────────────────────────────────────
 
@@ -141,5 +142,69 @@ describe("HearthApiClient.handleCallback()", () => {
 
     const body = JSON.parse(fetchSpy.mock.calls[0][1]?.body as string);
     expect(body.code_verifier).toBe("pkce_verifier_value");
+  });
+});
+
+// ── A token call that the server refuses with pending actions ──────────────
+
+describe("400 required_actions_pending", () => {
+  const ISSUER = "https://auth.example.com/realms/r";
+  const refusal = {
+    error: "required_actions_pending",
+    error_code: "HEARTH_REQUIRED_ACTIONS",
+    actions: ["VERIFY_EMAIL", "UPDATE_PASSWORD"],
+  };
+  const server = new HearthClient({ issuerUrl: ISSUER, clientId: "c", clientSecret: "s" });
+  const api = new HearthApiClient({ baseUrl: ISSUER });
+
+  function answer(status: number, body: unknown) {
+    vi.stubGlobal("fetch", async (url: string) =>
+      url.endsWith("/openid-configuration")
+        ? Response.json({
+            issuer: ISSUER,
+            jwks_uri: `${ISSUER}/jwks`,
+            token_endpoint: `${ISSUER}/token`,
+          })
+        : Response.json(body, { status }),
+    );
+  }
+
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it.each<[string, () => Promise<unknown>]>([
+    ["exchangeCode", () => server.exchangeCode("code", "https://app/cb")],
+    ["completeLogin", () => server.completeLogin("code", "verifier", "https://app/cb")],
+    ["refreshTokens", () => server.refreshTokens("rt")],
+    ["exchangeMagicLink", () => server.exchangeMagicLink("t")],
+    ["clientCredentials", () => server.clientCredentials()],
+    [
+      "pollDeviceToken",
+      async () => {
+        vi.useFakeTimers();
+        const poll = server.pollDeviceToken("d", 5);
+        poll.catch(() => {});
+        await vi.advanceTimersByTimeAsync(5_000);
+        return poll;
+      },
+    ],
+    ["HearthApiClient.refreshTokens", () => api.refreshTokens("c", "rt")],
+    [
+      "HearthApiClient.exchangeCode",
+      () => api.exchangeCode({ clientId: "c", code: "code", redirectUri: "https://app/cb" }),
+    ],
+  ])("%s throws RequiredActionError with the names", async (_name, call) => {
+    answer(400, refusal);
+    const err = await call().catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(RequiredActionError);
+    expect((err as RequiredActionError).requiredActions).toEqual(refusal.actions);
+  });
+
+  it("another refusal stays what it was", async () => {
+    answer(400, { error: "invalid_grant", actions: ["VERIFY_EMAIL"] });
+    await expect(server.refreshTokens("rt")).rejects.toBeInstanceOf(OAuthFlowError);
+    await expect(api.refreshTokens("c", "rt")).rejects.toBeInstanceOf(HearthError);
   });
 });

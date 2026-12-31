@@ -4,8 +4,8 @@ Status: **Reference. Cluster mode is incomplete.** The normative promises — th
 meets today — are in `openspec/specs/cluster-consistency/spec.md`, including R2, R3, R4 and V2
 (`cluster-read-fencing`) and S1–S5 (`cluster-file-snapshots`), both archived 2026-11-27, and W6
 (`cluster-membership-changes`, archived 2026-12-04), all under `openspec/changes/archive/`. The
-membership rules are in `openspec/specs/cluster-membership/spec.md`. W7 is in the active change
-`openspec/changes/cluster-audit-chain/`. One parked change proposes more promises, under
+membership rules are in `openspec/specs/cluster-membership/spec.md`. W7
+(`cluster-audit-chain`, archived 2026-12-31) is in the first spec too. One parked change proposes more promises, under
 `openspec/parked/cluster-local-state-and-clock/`. It is not part of the contract until it moves
 back to `openspec/changes/`.
 The Jepsen harness that tests them is described in [`jepsen/README.md`](../../jepsen/README.md).

@@ -557,3 +557,236 @@ describe("createHearthAuth — two tabs with one session", () => {
     expect(posted).not.toHaveBeenCalled();
   });
 });
+
+describe("createHearthAuth — login options", () => {
+  /** The query of the page that `login` goes to. */
+  async function query(
+    config: Partial<AuthConfig>,
+    login: (auth: ReturnType<typeof createHearthAuth>) => Promise<void>,
+  ) {
+    const urls = navigations();
+    await login(createHearthAuth(stubClient(), { ...CONFIG, ...config }));
+    return Object.fromEntries(new URL(urls[0]).searchParams);
+  }
+
+  it("asks for an organization, a prompt, a resource and a scope", async () => {
+    const options = { organization: "acme", prompt: "login", resource: "https://api.example.com" };
+    expect(
+      await query({}, (auth) => auth.startLogin({ ...options, scope: "openid docs:read" })),
+    ).toMatchObject({ ...options, scope: "openid docs:read" });
+  });
+
+  it("takes the scope from the call, then the config, then the default", async () => {
+    const login = (auth: ReturnType<typeof createHearthAuth>) => auth.startLogin();
+    expect((await query({}, login)).scope).toBe("openid profile email");
+    expect((await query({ scope: "openid a" }, login)).scope).toBe("openid a");
+    const perCall = await query({ scope: "openid a" }, (auth) => auth.startLogin({ scope: "b" }));
+    expect(perCall.scope).toBe("b");
+  });
+
+  it("ignores the event of a click handler", async () => {
+    const plain = await query({}, (auth) => auth.startLogin());
+    const clicked = await query({}, async (auth) => {
+      const onClick: (event: MouseEvent) => unknown = auth.startLogin;
+      await onClick(Object.assign(new MouseEvent("click"), { prompt: () => {} }));
+    });
+    expect(Object.keys(clicked)).toEqual(Object.keys(plain));
+    expect(clicked.scope).toBe("openid profile email");
+  });
+});
+
+describe("createHearthAuth — restoreSession", () => {
+  const refused = new HearthError(400, { error: "invalid_grant" });
+
+  // Earlier facades still listen, and share `sessionStorage` here. An app of
+  // its own for each page load keeps their late messages out.
+  let config = CONFIG;
+  let loads = 0;
+
+  /** A page load that finds the refresh token of an earlier page. */
+  function reloaded(refreshTokens = stubClient().refreshTokens) {
+    sessionStorage.setItem("hearth_refresh_token", "refresh-1");
+    config = { ...CONFIG, clientId: `reloaded-${(loads += 1)}` };
+    const client = { ...stubClient(), refreshTokens } as unknown as HearthApiClient;
+    return createHearthAuth(client, config);
+  }
+
+  it("gets an access token with the stored refresh token, once for two calls", async () => {
+    const refresh = vi.fn(stubClient().refreshTokens);
+    const auth = reloaded(refresh);
+    // React's StrictMode runs the effect twice.
+    expect(await Promise.all([auth.restoreSession(), auth.restoreSession()])).toEqual([true, true]);
+    expect(auth.getAccessToken()).toBe("access-2");
+    expect(await auth.restoreSession()).toBe(true);
+    expect(refresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("is false when there is no stored session", async () => {
+    const client = stubClient();
+    expect(await createHearthAuth(client, config).restoreSession()).toBe(false);
+    expect(client.refreshTokens).not.toHaveBeenCalled();
+  });
+
+  it("is false when Hearth refuses the token, and the session is gone", async () => {
+    const auth = reloaded(vi.fn().mockRejectedValue(refused));
+    expect(await auth.restoreSession()).toBe(false);
+    expect(auth.getRefreshToken()).toBeNull();
+  });
+
+  it.each([
+    { clientId: "other-app", realmSlug: CONFIG.realmSlug },
+    { clientId: CONFIG.clientId, realmSlug: "other-realm" },
+  ])("leaves the session of another app alone: %o", async (other) => {
+    const auth = createHearthAuth(stubClient(), CONFIG);
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    const client = stubClient();
+    const stranger = createHearthAuth(client, { ...CONFIG, ...other });
+    expect(await stranger.restoreSession()).toBe(false);
+    expect(stranger.getIdToken()).toBeNull();
+    stranger.clearTokens();
+    expect(client.refreshTokens).not.toHaveBeenCalled();
+    expect(auth.getRefreshToken()).toBe("refresh-1");
+  });
+
+  it("is false when another tab continued the session", async () => {
+    await reloaded().refreshAccessToken();
+    // A copied tab: the same session, with a token older than its newest one.
+    sessionStorage.setItem("hearth_refresh_token", "refresh-0");
+    const refresh = vi.fn();
+    const copy = createHearthAuth({ ...stubClient(), refreshTokens: refresh } as never, config);
+    expect(await copy.restoreSession()).toBe(false);
+    expect(refresh).not.toHaveBeenCalled();
+  });
+
+  it("rejects when Hearth cannot be reached, and can be tried again", async () => {
+    const offline = new TypeError("Failed to fetch");
+    const refresh = vi
+      .fn()
+      .mockRejectedValueOnce(offline)
+      .mockRejectedValueOnce(new HearthError(503, null))
+      .mockResolvedValue(TOKENS);
+    const auth = reloaded(refresh);
+    await expect(auth.restoreSession()).rejects.toBe(offline);
+    await expect(auth.restoreSession()).rejects.toMatchObject({ status: 503 });
+    expect(auth.getRefreshToken()).toBe("refresh-1");
+    expect(await auth.restoreSession()).toBe(true);
+  });
+
+  it("a refused old token does not end a login that finished meanwhile", async () => {
+    let refuse: (err: Error) => void = () => {};
+    const refresh = vi.fn(() => new Promise<never>((_resolve, reject) => (refuse = reject)));
+    const auth = reloaded(refresh);
+    navigations();
+    sessionStorage.setItem("hearth_oauth_state", "s");
+    const restored = auth.restoreSession();
+    await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+    TOKENS.refresh_token = "refresh-new";
+    await auth.handleCallback("code", "s").finally(() => (TOKENS.refresh_token = "refresh-1"));
+    refuse(refused);
+    expect(await restored).toBe(true);
+    expect(auth.getRefreshToken()).toBe("refresh-new");
+  });
+});
+
+describe("createHearthAuth — a new login replaces the old session", () => {
+  it("also when its answer has no refresh token and no ID token", async () => {
+    const answer = vi.fn(async () => TOKENS);
+    const client = { ...stubClient(), handleCallback: answer } as unknown as HearthApiClient;
+    const auth = createHearthAuth(client, CONFIG);
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    answer.mockResolvedValue({ access_token: "bob", token_type: "Bearer", expires_in: 900 });
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    expect(auth.getAccessToken()).toBe("bob");
+    expect(auth.getRefreshToken()).toBeNull();
+    expect(auth.getIdToken()).toBeNull();
+  });
+});
+
+describe("createHearthAuth — onTokenChange", () => {
+  it("tells of a login, a refresh, a dropped session, and of nothing after that", async () => {
+    const auth = createHearthAuth(stubClient(), CONFIG);
+    const seen: (string | null)[] = [];
+    const stop = auth.onTokenChange(() => seen.push(auth.getAccessToken()));
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    await auth.refreshAccessToken();
+    auth.clearTokens();
+    await Promise.resolve();
+    expect(seen).toEqual(["access-1", "access-2", null]);
+
+    auth.clearTokens(); // nothing left to drop
+    stop();
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    expect(seen).toHaveLength(3);
+  });
+
+  it("one function subscribed twice stays subscribed until both stop", async () => {
+    const auth = createHearthAuth(stubClient(), CONFIG);
+    const listener = vi.fn();
+    const stop = auth.onTokenChange(listener);
+    auth.onTokenChange(listener);
+    stop();
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("a listener may end the session, and does not loop", async () => {
+    const auth = createHearthAuth(stubClient(), CONFIG);
+    auth.onTokenChange(() => auth.clearTokens());
+    await signIn(auth, () => sessionStorage.getItem("hearth_oauth_state"));
+    expect(auth.getAccessToken()).toBeNull();
+  });
+
+  it("the end of an old session in another tab leaves a newer login in the store", async () => {
+    const config = { ...CONFIG, clientId: "newer-login", storage: "localStorage" as const };
+    const tab = createHearthAuth(stubClient(), config);
+    await signIn(tab, () => localStorage.getItem("hearth_oauth_state"));
+    localStorage.setItem("hearth_refresh_token", "refresh-of-the-new-login");
+    vi.useRealTimers();
+    const name = `hearth:${CONFIG.hearthUrl}/realms/${CONFIG.realmSlug}:newer-login:hearth_`;
+    const other = new BroadcastChannel(name);
+    other.postMessage({ previous: "refresh-1", tokens: null });
+    await vi.waitFor(() => expect(tab.getAccessToken()).toBeNull());
+    other.close();
+    expect(tab.getRefreshToken()).toBe("refresh-of-the-new-login");
+  });
+
+  it("tells of a refresh and a logout in another tab", async () => {
+    const config = { ...CONFIG, clientId: "two-tabs", storage: "localStorage" as const };
+    const first = createHearthAuth(stubClient(), config);
+    const second = createHearthAuth(stubClient(), config);
+    await signIn(first, () => localStorage.getItem("hearth_oauth_state"));
+    const seen: (string | null)[] = [];
+    first.onTokenChange(() => seen.push(first.getAccessToken()));
+    vi.useRealTimers();
+
+    expect(await second.restoreSession()).toBe(true);
+    await vi.waitFor(() => expect(seen).toEqual(["access-2"]));
+    vi.stubGlobal("window", { location: { origin: "https://app.example.com", href: "" } });
+    await second.logout();
+    await vi.waitFor(() => expect(seen).toEqual(["access-2", null]));
+  });
+});
+
+describe("createHearthAuth — the clean-up of old localStorage keys spares live sessions", () => {
+  it("of a wrapper over localStorage", async () => {
+    const wrapper: TokenStorage = {
+      getItem: (k) => localStorage.getItem(k),
+      setItem: (k, v) => localStorage.setItem(k, v),
+      removeItem: (k) => localStorage.removeItem(k),
+    };
+    const auth = createHearthAuth(stubClient(), { ...CONFIG, storage: wrapper });
+    await signIn(auth, () => localStorage.getItem("hearth_oauth_state"));
+    const reloaded = createHearthAuth(stubClient(), { ...CONFIG, storage: wrapper });
+    expect(reloaded.getRefreshToken()).toBe("refresh-1");
+    expect(reloaded.getIdToken()).toBe("id-1");
+  });
+
+  it("of another instance that uses localStorage", async () => {
+    const kept = createHearthAuth(stubClient(), { ...CONFIG, storage: "localStorage" });
+    await signIn(kept, () => localStorage.getItem("hearth_oauth_state"));
+    createHearthAuth(stubClient(), CONFIG);
+    createHearthAuth(stubClient(), { ...CONFIG, storage: "localStorage", storageKeyPrefix: "b_" });
+    expect(kept.getRefreshToken()).toBe("refresh-1");
+    expect(kept.getIdToken()).toBe("id-1");
+  });
+});

@@ -15,14 +15,14 @@ from __future__ import annotations
 import base64
 import hashlib
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 
 @dataclass(frozen=True)
 class PkcePair:
     """RFC 7636 PKCE pair — ``code_verifier`` is the secret, ``code_challenge`` is sent."""
 
-    code_verifier: str
+    code_verifier: str = field(repr=False)
     code_challenge: str
 
 

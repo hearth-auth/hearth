@@ -48,7 +48,7 @@ The following are **in scope** for security reports:
 | Storage encryption | AES-256-GCM three-tier envelope encryption (`src/storage/encryption.rs`) |
 | JWT signing & verification | Ed25519 token issuance and validation (`src/identity/tokens.rs`) |
 | Credential hashing | Argon2id password hashing and legacy migration (`src/identity/credentials.rs`) |
-| Session management | Session lifecycle, TTL, revocation (`src/identity/sessions.rs`, `src/identity/engine/`) |
+| Session management | Session lifecycle, TTL, revocation (`src/identity/engine/sessions.rs`, `src/identity/engine/`) |
 | SAML 2.0 | SP/IdP flows, XML signature validation (`src/identity/federation/saml/`) |
 | OIDC / OAuth 2.0 | Relying party, authorization server, PKCE (`src/identity/federation/oidc.rs`, `src/protocol/web/`) |
 | RBAC engine | Role composition, cycle detection, org scoping (`src/rbac/`) |

@@ -20,12 +20,18 @@ T = TypeVar("T")
 AccessTokenAuthorizationMode = Literal["embedded", "introspection", "decision"]
 
 
-class BootstrapResponse(BaseModel):
-    admin_token: str
+class _SecretAnswer(BaseModel):
+    """An answer with secrets: a validation error must not quote the answer."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class BootstrapResponse(_SecretAnswer):
+    admin_token: str = Field(repr=False)
     realm_id: str
     user_id: str
-    access_token: str
-    refresh_token: str
+    access_token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
 
 
 class User(BaseModel):
@@ -121,17 +127,17 @@ class LoginBeginResult(BaseModel):
     """Full PKCE authorization URL — redirect the browser here."""
     state: str
     """Random CSRF-protection value — verify against the callback ``state`` param."""
-    code_verifier: str
+    code_verifier: str = Field(repr=False)
     """PKCE code verifier — pass to ``complete_login`` on the callback route."""
 
 
-class TokenResponse(BaseModel):
-    access_token: str
+class TokenResponse(_SecretAnswer):
+    access_token: str = Field(repr=False)
     token_type: str
     expires_in: int
-    refresh_token: str | None = None
+    refresh_token: str | None = Field(default=None, repr=False)
     scope: str | None = None
-    id_token: str | None = None
+    id_token: str | None = Field(default=None, repr=False)
 
 
 class UserInfoResponse(BaseModel):
@@ -174,7 +180,7 @@ def _proto_trust_level(value: str | None) -> str | None:
     return _PROTO_TRUST_LEVEL.get(value, value)
 
 
-class OAuthClient(BaseModel):
+class OAuthClient(_SecretAnswer):
     """An OAuth client.
 
     Every client route (``POST /clients`` and ``/admin/applications``) answers
@@ -408,15 +414,36 @@ class Jwk(BaseModel):
 
 
 class JwksDocument(BaseModel):
+    """The realm's access-token keys.
+
+    A key of another kind, such as the RSA key for ID tokens, is left out.
+    """
+
     keys: list[Jwk]
+
+    @field_validator("keys", mode="before")
+    @classmethod
+    def _only_ed25519(cls, keys: Any) -> Any:
+        if not isinstance(keys, list):
+            return keys
+        return [
+            key
+            for key in keys
+            if isinstance(key, Jwk)
+            or (
+                isinstance(key, dict)
+                and key.get("kty") == "OKP"
+                and key.get("crv") == "Ed25519"
+            )
+        ]
 
 
 class IntrospectRequest(BaseModel):
     """Parameters for RFC 7662 token introspection (POST /realms/{realm_id}/introspect)."""
 
-    token: str
+    token: str = Field(repr=False)
     client_id: str
-    client_secret: str | None = None
+    client_secret: str | None = Field(default=None, repr=False)
     token_type_hint: str | None = None
 
 
@@ -468,7 +495,7 @@ class CheckPermissionResponse(BaseModel):
 class PkcePair(BaseModel):
     """RFC 7636 S256 PKCE pair — verifier is secret, challenge is sent to server."""
 
-    code_verifier: str
+    code_verifier: str = Field(repr=False)
     code_challenge: str
 
 
@@ -477,10 +504,10 @@ class PkcePair(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class DeviceAuthorizationResponse(BaseModel):
+class DeviceAuthorizationResponse(_SecretAnswer):
     """Response from the device authorization endpoint (RFC 8628)."""
 
-    device_code: str
+    device_code: str = Field(repr=False)
     user_code: str
     verification_uri: str
     expires_in: int

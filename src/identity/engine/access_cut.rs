@@ -420,4 +420,50 @@ mod tests {
             assert_eq!(told(made), expected);
         }
     }
+
+    #[test]
+    fn of_two_failures_of_the_same_kind_the_first_is_told() {
+        for late in [false, true] {
+            let failed = |e: StorageError| {
+                let e = IdentityError::from(e);
+                Err(if late { e.after_change() } else { e })
+            };
+            let Err(told) = worse_of(
+                failed(StorageError::DiskFull),
+                failed(StorageError::InvalidRange),
+            ) else {
+                panic!("both failed");
+            };
+            assert_eq!(told.change_is_done(), late);
+            let told = told.to_string();
+            assert!(
+                told.contains(&StorageError::DiskFull.to_string()),
+                "late={late}: {told}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_change_with_conditions_only_changes_nothing() {
+        let row = || b"row".to_vec();
+        let mut change = RowChange {
+            conditions: vec![Precondition::absent(row())],
+            ..RowChange::default()
+        };
+        assert!(change.changes_nothing());
+        change.puts.push((row(), row()));
+        assert!(!change.changes_nothing());
+        change.puts.clear();
+        change.deletes.push(row());
+        assert!(!change.changes_nothing());
+    }
+
+    #[test]
+    fn each_new_generation_of_the_user_or_the_realm_gives_a_new_combination() {
+        let (realm, user) = (Uuid::from_u128(u128::MAX), Uuid::from_u128(1));
+        let before = combined(realm, user);
+        assert_ne!(before, combined(realm, Uuid::from_u128(2)));
+        assert_ne!(before, combined(Uuid::from_u128(u128::MAX - 1), user));
+        assert_ne!(before, combined(Uuid::nil(), user));
+    }
 }
