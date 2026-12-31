@@ -265,18 +265,15 @@ pub(super) fn log_opened(
     wal_records: usize,
     sst_files: usize,
     open_started: std::time::Instant,
-    wal_read: std::time::Duration,
     ssts_opened: std::time::Duration,
+    wal_read: std::time::Duration,
 ) {
     tracing::info!(
         wal_records,
         sst_files,
-        wal_read_ms = wal_read.as_millis(),
-        sst_open_ms = ssts_opened.saturating_sub(wal_read).as_millis(),
-        wal_replay_ms = open_started
-            .elapsed()
-            .saturating_sub(ssts_opened)
-            .as_millis(),
+        sst_open_ms = ssts_opened.as_millis(),
+        wal_read_ms = wal_read.saturating_sub(ssts_opened).as_millis(),
+        wal_replay_ms = open_started.elapsed().saturating_sub(wal_read).as_millis(),
         "storage engine opened"
     );
 }

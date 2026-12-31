@@ -7,6 +7,8 @@ const ACTOR_PREFIX: &str = "audit:actor:";
 
 const ACTION_PREFIX: &str = "audit:action:";
 
+const RESTORED_EVENT_PREFIX: &str = "audit:restored:";
+
 const RETENTION_CONFIG_KEY: &str = "audit:config:retention";
 
 const AUDIT_HMAC_KEY: &str = "audit:hmac:key";
@@ -113,6 +115,20 @@ pub(crate) fn encode_action_index(
 
 pub(crate) fn action_scan_prefix(action: &str) -> Vec<u8> {
     format!("{ACTION_PREFIX}{action}:").into_bytes()
+}
+
+pub(crate) fn restored_event_prefix() -> Vec<u8> {
+    RESTORED_EVENT_PREFIX.as_bytes().to_vec()
+}
+
+pub(crate) fn restored_event_key(original_time: Timestamp, event_id: &AuditEventId) -> Vec<u8> {
+    let mut key = time_bound(RESTORED_EVENT_PREFIX.as_bytes(), original_time);
+    key.extend_from_slice(event_id.as_uuid().as_bytes());
+    key
+}
+
+pub(crate) fn event_id_at_the_end(key: &[u8]) -> Option<uuid::Uuid> {
+    key.last_chunk().copied().map(uuid::Uuid::from_bytes)
 }
 
 pub(crate) fn retention_config_key() -> Vec<u8> {

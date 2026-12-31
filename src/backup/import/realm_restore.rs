@@ -3,12 +3,12 @@ use std::io::{BufRead, Read};
 use tracing::warn;
 
 use crate::audit::{Actor, AuditAction, AuditEvent, AuditMetadata, ChainBreaks, CreateAuditEvent};
-use crate::core::RealmId;
+use crate::core::{ImportOutcome, RealmId};
 use crate::identity::{IdentityError, RealmStatus};
 
 use super::{
-    identity_to_backup_err, open_member, tally, ArchiveReader, BackupError, BackupImporter,
-    Conflict, ImportOptions, NdjsonRecords, RealmRestore, RestoreMode,
+    identity_to_backup_err, open_member, preview, tally, ArchiveReader, BackupError,
+    BackupImporter, Conflict, ImportOptions, NdjsonRecords, RealmRestore, RestoreMode,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,15 +207,18 @@ impl RealmRestore<'_> {
         let Some(pkcs8) = self.id_token_rsa_pkcs8 else {
             return Ok(());
         };
-        if self.opts.dry_run {
-            self.report.id_token_signing_key.created += 1;
-            return Ok(());
-        }
-        match self.importer.identity.import_realm_id_token_rsa_key(
-            self.realm.id(),
-            pkcs8,
-            self.opts.mode == RestoreMode::Overwrite,
-        ) {
+        let identity = &self.importer.identity;
+        let overwrite = self.opts.mode == RestoreMode::Overwrite;
+        let outcome = if self.only_counts() {
+            Ok(ImportOutcome::Created)
+        } else if self.opts.dry_run {
+            identity
+                .export_realm_id_token_rsa_key(self.realm.id())
+                .map(|key| preview(key.is_some(), overwrite))
+        } else {
+            identity.import_realm_id_token_rsa_key(self.realm.id(), pkcs8, overwrite)
+        };
+        match outcome {
             Ok(outcome) => {
                 tally(&mut self.report.id_token_signing_key, outcome);
                 Ok(())
@@ -246,19 +249,7 @@ impl RealmRestore<'_> {
         if name == "audit.ndjson" {
             return self.audit_events(member);
         }
-        let realm_id = self.realm.id().clone();
-        let handled = self.restore_principal_member(name, path, member, &realm_id)?
-            || self.restore_rbac_model_member(name, path, member, &realm_id)?
-            || self.restore_rbac_grant_member(name, path, member, &realm_id)?
-            || self.restore_organization_member(name, path, member, &realm_id)?
-            || self.restore_federation_member(name, path, member, &realm_id)?
-            || self.restore_webhook_and_key_member(name, path, member, &realm_id)?;
-        if !handled {
-            return Err(BackupError::UnrecognizedMember {
-                path: format!("realms/{}/{name}", self.realm_slug),
-            });
-        }
-        Ok(())
+        self.restore_member(name, path, member)
     }
 
     fn audit_events(&mut self, member: &mut dyn BufRead) -> Result<(), BackupError> {
