@@ -45,6 +45,12 @@ A proof's `iat` MUST be within `DPOP_MAX_AGE_SECS` (120 s) plus `DPOP_MAX_CLOCK_
 - **THEN** it is refused
 - **AND** a later proof from the legitimate key with the same `jti` is not refused as a replay
 
+#### Scenario: Regression — a wrong-key refresh proof burns its jti
+- **WHEN** a `refresh_token` request on a DPoP-bound grant family carries a proof from a key other than the family's bound key, with a given `jti`
+- **AND** the legitimate holder then refreshes with a proof from the bound key that carries the same `jti`
+- **THEN** the first request is refused
+- **AND** the legitimate refresh is not refused as a replay
+
 ### Requirement: The token endpoint issues DPoP nonces
 Hearth MUST include a `DPoP-Nonce` response header at the token endpoint, so the server can provide nonces for tighter replay protection. Clients MUST include the server nonce in subsequent DPoP proofs when one is provided. A DPoP `nonce` SHALL NOT be required at resource endpoints.
 
