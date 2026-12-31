@@ -4,6 +4,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 use crate::identity::oidc::BackchannelTarget;
+use crate::webhook::{outbound, OutboundPolicy};
 
 const BCL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const BCL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -75,13 +76,11 @@ impl BackchannelLogoutDispatcher {
 }
 
 fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), String> {
-    crate::webhook::ssrf::check_webhook_url(uri)
+    let policy = OutboundPolicy::installed();
+    policy
+        .check_url(uri)
         .map_err(|e| format!("SSRF guard blocked back-channel logout: {e}"))?;
-
-    let config = crate::webhook::outbound::config(BCL_CONNECT_TIMEOUT, BCL_REQUEST_TIMEOUT)
-        .https_only(true)
-        .build();
-    let agent = crate::webhook::ssrf::ssrf_agent(config);
+    let agent = policy.agent(outbound::config(BCL_CONNECT_TIMEOUT, BCL_REQUEST_TIMEOUT));
 
     let body = form_urlencoded::Serializer::new(String::new())
         .append_pair("logout_token", logout_token)

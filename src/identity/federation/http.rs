@@ -2,7 +2,9 @@ use std::io::Read;
 use std::sync::Mutex;
 
 use crate::core::LockUnpoisoned;
+use crate::identity::federation::types::IdpKind;
 use crate::identity::IdentityError;
+use crate::webhook::OutboundPolicy;
 
 #[derive(Debug, Clone)]
 pub struct FedHttpRequest {
@@ -23,31 +25,122 @@ pub trait FederationHttpTransport: Send + Sync {
     fn send(&self, request: &FedHttpRequest) -> Result<FedHttpResponse, IdentityError>;
 }
 
-pub struct UreqFederationTransport;
+pub struct UreqFederationTransport {
+    policy: &'static OutboundPolicy,
+}
+
+impl UreqFederationTransport {
+    #[must_use]
+    pub fn to_providers() -> Self {
+        Self {
+            policy: OutboundPolicy::installed(),
+        }
+    }
+
+    #[must_use]
+    pub fn to_public_hosts() -> Self {
+        Self {
+            policy: OutboundPolicy::public_only(),
+        }
+    }
+}
+
+const MAX_SHOWN_CHARS: usize = 300;
+
+pub(super) fn shown(text: &str) -> String {
+    let kept = text.chars().filter(|c| !c.is_control());
+    kept.take(MAX_SHOWN_CHARS).collect()
+}
+
+pub(crate) fn provider_text(error: &str, description: Option<&str>) -> String {
+    let mut text = shown(error);
+    if let Some(description) = description.filter(|d| !d.is_empty()) {
+        text = format!("{text}: {}", shown(description));
+    }
+    crate::telemetry::log_text::sanitize_log_text(&text)
+}
+
+#[derive(serde::Deserialize)]
+struct ProviderError {
+    error: String,
+    #[serde(default)]
+    error_description: Option<String>,
+}
+
+pub(super) fn request_json<T: serde::de::DeserializeOwned>(
+    http: &dyn FederationHttpTransport,
+    kind: IdpKind,
+    endpoint: &str,
+    request: &FedHttpRequest,
+) -> Result<T, IdentityError> {
+    let answer = http.send(request)?;
+    let status = answer.status;
+    let reason = match serde_json::from_str::<ProviderError>(&answer.body) {
+        Ok(said) => {
+            let said = provider_text(&said.error, said.error_description.as_deref());
+            format!("{endpoint} answered {status}: {said}")
+        }
+        Err(_) if !(200..300).contains(&status) => format!("{endpoint} answered {status}"),
+        Err(_) => match serde_json::from_str(&answer.body) {
+            Ok(parsed) => return Ok(parsed),
+            Err(e) if e.to_string().starts_with("missing field") => {
+                format!("{endpoint} answered {status}: {e}")
+            }
+            Err(_) => format!("{endpoint} answered {status} with a body that is not as expected"),
+        },
+    };
+    Err(IdentityError::FederationUpstreamError {
+        provider: kind.label().to_string(),
+        reason,
+    })
+}
+
+pub(super) fn get(url: &str) -> FedHttpRequest {
+    FedHttpRequest {
+        method: "GET",
+        url: url.to_string(),
+        headers: vec![("Accept".to_string(), "application/json".to_string())],
+        body: Vec::new(),
+        content_type: None,
+    }
+}
+
+pub(super) fn post_form(url: &str, form: String) -> FedHttpRequest {
+    FedHttpRequest {
+        method: "POST",
+        body: form.into_bytes(),
+        content_type: Some("application/x-www-form-urlencoded".to_string()),
+        ..get(url)
+    }
+}
+
+pub(super) fn bearer(access_token: &str) -> (String, String) {
+    (
+        "Authorization".to_string(),
+        format!("Bearer {access_token}"),
+    )
+}
 
 const FED_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 const MAX_FED_RESPONSE_BYTES: u64 = 1024 * 1024;
 const FED_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-fn federation_agent_config() -> ureq::config::Config {
+fn federation_agent_config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     crate::webhook::outbound::config(FED_CONNECT_TIMEOUT, FED_REQUEST_TIMEOUT)
         .https_only(true)
-        .build()
+        .http_status_as_error(false)
 }
 
 impl FederationHttpTransport for UreqFederationTransport {
     fn send(&self, request: &FedHttpRequest) -> Result<FedHttpResponse, IdentityError> {
-        crate::webhook::ssrf::check_webhook_url(&request.url).map_err(|e| {
+        self.policy.check_url(&request.url).map_err(|e| {
             IdentityError::FederationUpstreamError {
                 provider: "transport".to_string(),
                 reason: format!("SSRF guard blocked federation upstream fetch: {e}"),
             }
         })?;
 
-        send_with(
-            &crate::webhook::ssrf::ssrf_agent(federation_agent_config()),
-            request,
-        )
+        send_with(&self.policy.agent(federation_agent_config()), request)
     }
 }
 
@@ -292,7 +385,7 @@ mod tests {
     #[tokio::test]
     async fn ureq_transport_send_is_sync_callable_from_spawn_blocking() {
         let result = tokio::task::spawn_blocking(|| {
-            UreqFederationTransport.send(&FedHttpRequest {
+            UreqFederationTransport::to_public_hosts().send(&FedHttpRequest {
                 method: "GET",
                 url: "http://127.0.0.1:1".to_string(),
                 headers: vec![],
@@ -307,7 +400,7 @@ mod tests {
 
     #[test]
     fn federation_agent_config_caps_redirects_and_sets_timeouts() {
-        let config = federation_agent_config();
+        let config = federation_agent_config().build();
         assert_eq!(
             config.max_redirects(),
             crate::webhook::ssrf::MAX_WEBHOOK_REDIRECTS,

@@ -212,6 +212,7 @@ async fn identity_config(
     }
 
     install_admission_gates(config);
+    install_outbound_policy(config)?;
 
     let base_credential = config.base_credential_config(pepper);
     info!(
@@ -258,6 +259,20 @@ async fn identity_config(
 
     size_password_memory(&identity_config.credential);
     Ok(identity_config)
+}
+
+fn install_outbound_policy(config: &Config) -> Result<(), hearth::config::ConfigError> {
+    let outbound = &config.security.outbound;
+    outbound.policy()?.install();
+    if !outbound.allowed_networks.is_empty() || outbound.ca_file.is_some() {
+        info!(
+            allowed_networks = ?outbound.allowed_networks,
+            ca_file = ?outbound.ca_file,
+            "calls to identity providers, logout addresses and webhooks may reach the networks \
+             named under security.outbound"
+        );
+    }
+    Ok(())
 }
 
 fn install_admission_gates(config: &Config) {

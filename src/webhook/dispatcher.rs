@@ -341,12 +341,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn deliver_once(url: &str, body: &[u8], hdrs: &DeliveryHeaders<'_>) -> Result<u16, String> {
-    super::ssrf::check_webhook_url(url).map_err(|e| format!("SSRF guard blocked delivery: {e}"))?;
-
-    let config = super::outbound::config(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
-        .https_only(true)
-        .build();
-    let agent = super::ssrf::ssrf_agent(config);
+    let policy = super::OutboundPolicy::installed();
+    policy.check_url(url).map_err(|e| e.to_string())?;
+    let agent = policy.agent(super::outbound::config(CONNECT_TIMEOUT, REQUEST_TIMEOUT));
 
     let response = agent
         .post(url)

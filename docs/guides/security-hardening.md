@@ -361,8 +361,8 @@ in high-threat environments.
 
 ## Webhook Egress Security
 
-Hearth enforces several protections on all outbound webhook HTTP calls (event dispatcher
-and the admin webhook test-ping):
+Hearth enforces several protections on webhook calls (event dispatcher and the admin webhook
+test-ping), on back-channel logout notices, and on calls to identity providers:
 
 - **SSRF guard with connect-time DNS validation.** Before connecting, Hearth validates the
   destination URL against a blocklist of private, link-local, and loopback address ranges
@@ -379,10 +379,17 @@ and the admin webhook test-ping):
 
 - **HTTPS required.** Only `https://` destinations are accepted.
 
-> **Operator note:** these protections are enforced in code and cannot be disabled via
-> configuration. If your webhook destination requires a private network route (internal
-> SIEM, intranet receiver), deploy a dedicated HTTPS relay at a public-resolvable address
-> that Hearth can reach, then forward from the relay.
+- **The refusal does not say why.** Whoever enters an address that Hearth does not call gets the same
+  answer for an unknown host and for a private address, so the answer does not map your network. The
+  server log names the host and the address.
+
+> **Operator note:** none of these protections can be switched off. If a destination is inside your
+> own network (an internal identity provider, SIEM or intranet receiver), name that network under
+> [`security.outbound.allowed_networks`](./configuration-reference.md#securityoutbound). Name the
+> smallest network that works: every administrator who can set a webhook or a logout address, also of
+> a single realm, can then make Hearth call `https` servers in it. Loopback, link-local and cloud
+> metadata addresses cannot be allowed, and a client metadata document is always read from a
+> public address.
 
 ---
 

@@ -1,0 +1,43 @@
+## ADDED Requirements
+
+### Requirement: Userinfo fills in what the ID token leaves out
+If a provider has a `userinfo_endpoint` and its ID token lacks `email`, `email_verified`, `name` or a claim that `claim_mappings` names, Hearth SHALL ask that endpoint with the access token. An answer SHALL NOT replace a claim of the ID token. An answer whose `sub` differs from the ID token's, or is absent, SHALL NOT be used. If the endpoint fails, the sign-in SHALL go on with the ID token alone and the server log SHALL hold a warning.
+
+#### Scenario: The address comes only from userinfo
+- **WHEN** the ID token holds no `email` and the userinfo answer for the same `sub` holds one
+- **THEN** the sign-in uses that address
+
+#### Scenario: Userinfo of another user
+- **WHEN** the userinfo answer names another `sub`
+- **THEN** nothing of the answer is used
+
+### Requirement: Standard asymmetric signatures are accepted
+Hearth SHALL accept ID tokens signed with `RS256`, `RS384`, `RS512`, `PS256`, `PS384`, `PS512`, `ES256`, `ES384`, `ES512` or `EdDSA`, with a key from the provider's key set that fits the algorithm. It SHALL refuse `none` and algorithms with a shared secret.
+
+#### Scenario: An ES256 token
+- **WHEN** the ID token is signed with `ES256` by a P-256 key in the key set
+- **THEN** the signature is accepted
+
+#### Scenario: An algorithm with a shared secret
+- **WHEN** the ID token's header names `HS256`
+- **THEN** the sign-in is refused with the reason `algorithm`
+
+### Requirement: A failed sign-in names its cause to the administrator
+If a sign-in with a provider fails, the audit event SHALL hold a reason that names the failed check, and the server log SHALL hold the detail, such as the expected and the received issuer, or the error that the provider's token endpoint answered. The page that the user sees SHALL NOT hold the detail. Neither log SHALL hold a token, a code or a secret.
+
+#### Scenario: A wrong client secret
+- **WHEN** the provider's token endpoint answers `401` with `invalid_client`
+- **THEN** the audit event has the reason `provider_error`
+- **AND** the server log names the status and `invalid_client`
+
+#### Scenario: Another issuer
+- **WHEN** the ID token's issuer is not the configured one
+- **THEN** the audit event has the reason `issuer`
+- **AND** the server log names both issuers
+
+### Requirement: Provider settings that do nothing give a warning
+`hearth config validate`, the start and a reload SHALL warn about a provider key that its type does not use, a mapped field that Hearth does not know, a `leeway_seconds` above the limit, and an endpoint that Hearth would refuse to call. A warning SHALL NOT stop the start.
+
+#### Scenario: A single-logout address
+- **WHEN** a SAML provider sets `slo_url`
+- **THEN** `hearth config validate` succeeds and says that the address has no effect

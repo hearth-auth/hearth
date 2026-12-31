@@ -33,6 +33,11 @@ impl ClaimValue {
     }
 
     #[must_use]
+    pub fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+
+    #[must_use]
     pub fn number(number: i64) -> Self {
         Self(serde_json::Value::from(number))
     }

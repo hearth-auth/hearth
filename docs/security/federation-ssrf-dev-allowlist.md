@@ -1,6 +1,14 @@
 # Decision — no development allowlist for the federation SSRF guard
 
-**Status:** Decided — **Option (a), no allowlist.**
+**Status:** Replaced in part on 2026-12-31. The owner decided to add `security.outbound`, so that a
+company can connect its own identity provider. What stays of this note: no address is opened by
+default, `--dev` opens none, `https` and "no redirects" are unconditional, and loopback, link-local
+and cloud metadata addresses cannot be opened by any configuration. Only private networks
+(`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10`, `fc00::/7`) can be named, so the
+metadata service, the main risk named below, stays out of reach. A client metadata document, whose
+address a stranger chooses, is still read from public addresses only.
+
+**Original status:** Decided — **Option (a), no allowlist.**
 **Date:** 2026-09-15
 **Scope:** `src/webhook/ssrf.rs`, `src/identity/federation/http.rs`, `examples/federation-flow/`
 **Raised by:** production-readiness audit 2026-08-28, task 25.23 (follow-up to 25.12)

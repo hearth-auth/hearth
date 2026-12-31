@@ -117,7 +117,7 @@ impl IdentityError {
             Self::FederationUnknownConnector => Some("HEARTH_FEDERATION_UNKNOWN_CONNECTOR"),
             Self::FederationInvalidState => Some("HEARTH_FEDERATION_INVALID_STATE"),
             Self::FederationUpstreamError { .. } => Some("HEARTH_FEDERATION_UPSTREAM_ERROR"),
-            Self::FederationTokenVerificationFailed => {
+            Self::FederationTokenVerificationFailed { .. } => {
                 Some("HEARTH_FEDERATION_TOKEN_VERIFICATION_FAILED")
             }
             Self::FederationIdpMixup => Some("HEARTH_FEDERATION_IDP_MIXUP"),

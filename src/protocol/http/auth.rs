@@ -629,7 +629,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::FederationUpstreamError { .. } => {
             (StatusCode::BAD_GATEWAY, "federation upstream error")
         }
-        IdentityError::FederationTokenVerificationFailed => (
+        IdentityError::FederationTokenVerificationFailed { .. } => (
             StatusCode::UNAUTHORIZED,
             "federation token verification failed",
         ),

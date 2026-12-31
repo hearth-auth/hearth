@@ -345,6 +345,9 @@ fn log_startup_notices(config: &hearth::config::Config) {
     {
         warn!("{warning}");
     }
+    for warning in hearth::config::provider_warnings(config) {
+        warn!("{warning}");
+    }
 
     info!(
         dev_mode = config.dev_mode,

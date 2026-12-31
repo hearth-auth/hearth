@@ -13,7 +13,7 @@ fn get(url: &str) -> FedHttpRequest {
 }
 
 fn assert_refused(url: &str, request: &FedHttpRequest) {
-    let err = UreqFederationTransport
+    let err = UreqFederationTransport::to_providers()
         .send(request)
         .expect_err("the SSRF guard must refuse this upstream");
     let msg = err.to_string();
