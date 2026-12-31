@@ -186,9 +186,6 @@ fn every_example_in_the_guides_passes_the_check() {
     let mut checked = 0usize;
     let mut failures = Vec::new();
     for snippet in yaml_of_the_guides() {
-        if docs::BEING_CORRECTED.contains(&snippet.source.as_str()) {
-            continue;
-        }
         let body = with_secrets_filled_in(&snippet.body, &apple_key);
         let at = format!("{}:{}", snippet.source, snippet.line);
         checked += 1;
@@ -218,7 +215,7 @@ fn every_example_in_the_guides_passes_the_check() {
 
 #[test]
 fn the_reader_finds_indented_and_plain_blocks() {
-    let text = "prose\n```yaml\nserver:\n  port: 1\n```\n- item\n  ```yaml\n  storage:\n    data_dir: \"/x\"\n  ```\n";
+    let text = "prose\n```yaml\nserver:\n  port: 1\n```\n- item\n  ~~~YAML\n  storage:\n    data_dir: \"/x\"\n  ~~~\n";
     let page = docs::Page {
         name: "page.md".to_string(),
         text: text.to_string(),

@@ -32,12 +32,13 @@ ALL_PAGES = sorted(
 )
 LANGUAGES = {
     "go": "go",
+    "golang": "go",
+    "py": "python",
     "python": "python",
     "ts": "typescript",
     "tsx": "typescript",
     "typescript": "typescript",
 }
-MYPY = "mypy==1.19.1"
 
 
 pages = ALL_PAGES
@@ -49,14 +50,14 @@ def samples(language):
         lines = page.read_text().splitlines()
         at = 0
         while at < len(lines):
-            fence = re.match(r"(\s*)```(\w+)", lines[at])
+            fence = re.match(r"(\s*)(```|~~~)(\w+)", lines[at])
             at += 1
             if not fence:
                 continue
             start, indent = at, len(fence[1])
-            while at < len(lines) and lines[at].strip() != "```":
+            while at < len(lines) and lines[at].strip() != fence[2]:
                 at += 1
-            if LANGUAGES.get(fence[2]) == language:
+            if LANGUAGES.get(fence[3].lower()) == language:
                 code = [l[indent:] if not l[:indent].strip() else l for l in lines[start:at]]
                 # `{ ... }` stands for code that the page leaves out.
                 yield os.path.relpath(page, ROOT), start + 1, "\n".join(code).replace("{ ... }", "{}")
@@ -128,6 +129,13 @@ def check_go():
     with tempfile.TemporaryDirectory() as tmp:
         overlay, origin = {}, {}
         for number, (page, line, code) in enumerate(samples("go")):
+            for at, text in enumerate(code.splitlines()):
+                found = GO_IMPORT.match(text)
+                if found and "hearth-auth/hearth" in found[1] and not (
+                    found[1].startswith(modules[0]) and (module / found[1][len(modules[0]) + 1 :]).is_dir()
+                ):
+                    yield page, line + at, f"no such package: {found[1]}"
+                    code = code.replace(text, "")
             text, lines = go_file(code, modules)
             package = module / f"docsample{number}"
             source = Path(tmp, f"{number}.go")
@@ -158,7 +166,14 @@ def check_go():
 # ── Python ───────────────────────────────────────────────────────────────────
 
 
-def python_file(code):
+PYTHON_NAMES = {
+    "admin": "hearth.AdminClient",
+    "client": "hearth.HearthClient",
+}
+
+
+def python_file(code, sdk):
+    """Return the sample's lines, how many lines come before them, and its wrong imports."""
     tree = compile(code, "sample", "exec", ast.PyCF_ONLY_AST | ast.PyCF_ALLOW_TOP_LEVEL_AWAIT)
     loose = [n for n in tree.body if not isinstance(n, (ast.Import, ast.ImportFrom))]
     waits = any(
@@ -169,9 +184,23 @@ def python_file(code):
     )
     # A sample of one module of an app imports the app's other modules.
     lines = [re.sub(r"^from \.(\w*)", r"from the_app.\1", l).replace(". import", " import") for l in code.splitlines()]
+    names = list(ast.walk(tree))
+    own = {n.id for n in names if isinstance(n, ast.Name) and isinstance(n.ctx, ast.Store)}
+    own |= {n.arg for n in names if isinstance(n, ast.arg)}
+    own |= {n.asname or n.name for n in names if isinstance(n, ast.alias)}
+    first = "; ".join(["import hearth"] + [f"{n}: {t}" for n, t in PYTHON_NAMES.items() if n not in own])
+    wrong = []
+    for node in names:
+        modules = [a.name for a in node.names] if isinstance(node, ast.Import) else []
+        if isinstance(node, ast.ImportFrom) and not node.level:
+            modules = [node.module]
+        for module in modules:
+            path = sdk / "src" / module.replace(".", "/")
+            if module.split(".")[0] == "hearth" and not (path.is_dir() or path.with_suffix(".py").is_file()):
+                wrong.append((node.lineno, module))
     if not waits:
-        return lines, 0
-    return ["async def sample() -> None:", *("    " + l if l else l for l in lines)], 1
+        return [first, *lines], 1, wrong
+    return [first, "async def sample() -> None:", *("    " + l if l else l for l in lines)], 2, wrong
 
 
 def check_python():
@@ -180,14 +209,16 @@ def check_python():
         origin = {}
         for number, (page, line, code) in enumerate(samples("python")):
             try:
-                text, added = python_file(code)
+                text, added, wrong = python_file(code, sdk)
             except SyntaxError as error:
                 yield page, line + (error.lineno or 1) - 1, f"syntax: {error.msg}"
                 continue
+            for at, module in wrong:
+                yield page, line + at - 1, f"no such module: {module}"
             Path(tmp, f"sample{number}.py").write_text("\n".join(text) + "\n")
             origin[f"sample{number}.py"] = (page, line, added)
         output = run(
-            ["uv", "run", "--locked", "--extra", "dev", "--with", MYPY, "mypy"]
+            ["uv", "run", "--locked", "--extra", "dev", "mypy"]
             + ["--ignore-missing-imports", "--check-untyped-defs", "--no-error-summary"]
             + ["--disable-error-code=name-defined", "--disable-error-code=import-untyped"]
             + ["--disable-error-code=assignment", "--disable-error-code=has-type"]
@@ -224,6 +255,15 @@ TS_ALLOWED = {
     "TS18004",
 }
 
+TS_NAMES = {
+    "admin": 'import("@hearth-auth/sdk").AdminClient',
+    "auth": 'ReturnType<typeof import("@hearth-auth/sdk").createHearthAuth>',
+    "client": 'import("@hearth-auth/sdk").HearthClient',
+    # The guides use this name for both the facade and the client.
+    "hearth": 'ReturnType<typeof import("@hearth-auth/sdk").createHearth>'
+    ' & import("@hearth-auth/sdk").HearthClient',
+}
+
 
 def check_typescript():
     sdk = ROOT / "sdks/typescript"
@@ -248,14 +288,20 @@ def check_typescript():
         }
         (work / "tsconfig.json").write_text(json.dumps(config))
         # A syntax error keeps tsc from checking the types of every file, so
-        # the samples that have one are reported and taken out first.
-        for _ in range(2):
-            broken = set()
+        # the samples that have one are reported and taken out first. Then the
+        # samples that use a client without making one get one.
+        for _ in range(3):
+            broken, missing = set(), set()
             output = run(["npx", "--no-install", "tsc", "-p", str(work), "--pretty", "false"], sdk)
             for message in output.splitlines():
                 found = re.match(r"(?:.*/)?(sample\d+\.tsx)\((\d+),\d+\): error (TS\d+): (.*)", message)
                 if found:
                     page, line = origin[found[1]]
+                    name = re.match(r"Cannot find (?:name|module) '([^']+)'", found[4])
+                    if name and found[3] in ("TS2304", "TS2552") and name[1] in TS_NAMES:
+                        missing.add((found[1], name[1]))
+                    if name and name[1].startswith("@hearth"):
+                        yield page, line + int(found[2]) - 1, f"no such package: {name[1]}"
                     if re.fullmatch(r"TS1\d{3}", found[3]) and found[3] not in TS_ALLOWED:
                         broken.add(found[1])
                     if found[3] not in TS_ALLOWED:
@@ -264,7 +310,10 @@ def check_typescript():
                     yield "typescript", 0, message
             for name in broken:
                 (work / name).unlink()
-            if not broken:
+            for file, name in missing:
+                with (work / file).open("a") as sample:
+                    sample.write(f"declare const {name}: {TS_NAMES[name]};\n")
+            if not broken and not missing:
                 break
     finally:
         shutil.rmtree(work)

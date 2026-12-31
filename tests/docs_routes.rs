@@ -352,9 +352,6 @@ async fn every_route_that_a_guide_names_is_served() {
     let mut wrong = Vec::new();
     let mut unused: BTreeSet<_> = NAMED_AS_ABSENT.iter().collect();
     for mention in &mentions {
-        if docs::BEING_CORRECTED.contains(&mention.page.as_str()) {
-            continue;
-        }
         if mention.method.is_none() && has_routes_below(&mention.path, &answers) {
             continue;
         }

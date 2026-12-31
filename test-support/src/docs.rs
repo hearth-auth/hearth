@@ -1,14 +1,5 @@
 use std::path::{Path, PathBuf};
 
-pub const BEING_CORRECTED: &[&str] = &[
-    "docs/guides/auditing.md",
-    "docs/guides/configuration-reference.md",
-    "docs/guides/migrating-from-auth0.md",
-    "docs/guides/migrating-from-keycloak.md",
-    "docs/guides/rbac.mdx",
-    "docs/guides/security-hardening.md",
-];
-
 pub struct Page {
     pub name: String,
     pub text: String,
@@ -68,13 +59,16 @@ pub fn blocks(page: &Page) -> Vec<Block> {
     let mut lines = page.text.lines().enumerate();
     while let Some((number, line)) = lines.next() {
         let indent = line.len() - line.trim_start().len();
-        let Some(language) = line.trim_start().strip_prefix("```") else {
+        let opened = ["```", "~~~"]
+            .into_iter()
+            .find_map(|fence| Some((fence, line.trim_start().strip_prefix(fence)?)));
+        let Some((fence, language)) = opened else {
             continue;
         };
         let body: Vec<&str> = lines
             .by_ref()
             .map(|(_, l)| l)
-            .take_while(|l| l.trim() != "```")
+            .take_while(|l| l.trim() != fence)
             .map(|l| match l.get(..indent) {
                 Some(margin) if margin.trim().is_empty() => &l[indent..],
                 _ => l.trim_start(),
@@ -87,7 +81,7 @@ pub fn blocks(page: &Page) -> Vec<Block> {
                 .split_whitespace()
                 .next()
                 .unwrap_or_default()
-                .to_string(),
+                .to_lowercase(),
             body: body.join("\n"),
         });
     }

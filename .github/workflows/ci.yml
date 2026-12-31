@@ -210,6 +210,8 @@ jobs:
               - 'docs/STATUS.md'
               - 'README.md'
               - 'deploy/README.md'
+              - 'hearth.example.yaml'
+              - 'hearth.maximal.yaml'
               - 'sdks/**'
               - 'scripts/check-doc-samples.py'
               - 'scripts/tests/check-doc-samples.test.sh'

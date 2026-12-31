@@ -168,7 +168,7 @@ that application each mark the family revoked; the next refresh on it fails with
 
 ### Key endpoints
 
-The first five exist under the realm's address, `/realms/{name}/token` and so on. Without that prefix they need the `X-Realm-ID` header, and answer `400` when it is missing.
+The first five exist under the realm's address, `/realms/{name}/token` and so on. Without that prefix they need the `X-Realm-ID` header, and answer `400` when it is missing. Only `GET /authorize` differs: it sends the browser to a sign-in page.
 
 | Endpoint | Purpose |
 |---|---|

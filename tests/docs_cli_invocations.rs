@@ -38,7 +38,11 @@ fn parse_invocation(guide: &str, line: usize, raw: &str) -> Option<Invocation> {
     if words.next_if_eq(&"-u").is_some() {
         words.next();
     }
-    let program = words.next()?;
+    let mut program = words.next()?;
+    if matches!(program, "docker" | "podman") && words.next_if_eq(&"run").is_some() {
+        program = words.find(|w| w.contains("/hearth-auth/hearth"))?;
+        program = program.split([':', '@']).next()?;
+    }
     if program != "hearth" && !program.ends_with("/hearth") {
         return None;
     }
@@ -77,7 +81,10 @@ fn extract_invocations(page: &Page) -> Vec<Invocation> {
         found.extend(parts.filter_map(|part| parse_invocation(&page.name, line, part)));
     };
     for block in docs::blocks(page) {
-        if !matches!(block.language.as_str(), "bash" | "sh" | "") {
+        if !matches!(
+            block.language.as_str(),
+            "bash" | "sh" | "shell" | "console" | "zsh" | ""
+        ) {
             continue;
         }
         let mut command = String::new();
@@ -153,6 +160,14 @@ fn extractor_finds_invocations_in_every_runbook() {
         let found = extract_invocations(&page).len();
         assert!(found >= 3, "only {found} commands found in {}", page.name);
     }
+    let in_a_container = parse_invocation(
+        "page.md",
+        1,
+        "docker run --rm x.io/hearth-auth/hearth:v1 serve --dev",
+    )
+    .expect("a command");
+    assert_eq!(in_a_container.path, ["serve"]);
+    assert_eq!(in_a_container.long_flags, ["--dev"]);
 }
 
 #[test]
