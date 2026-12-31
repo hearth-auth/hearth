@@ -82,7 +82,6 @@ pub(super) fn build_router(
         &config.security,
     )))
     .with_dev_mode(config.dev_mode);
-    web_state = with_agent_pages(web_state, config);
 
     if !guards.trusted_proxies.is_empty() {
         info!(
@@ -90,7 +89,7 @@ pub(super) fn build_router(
             "loaded trusted_proxies"
         );
     }
-    web_state = web_state.with_trusted_proxies(guards.trusted_proxies);
+    web_state = with_agent_pages(web_state, config).with_trusted_proxies(guards.trusted_proxies);
 
     if let Some((bytes, content_type)) = custom_logo {
         web_state = web_state.with_custom_logo(bytes, content_type);
