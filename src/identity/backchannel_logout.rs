@@ -4,6 +4,7 @@ use std::time::Duration;
 use tokio::sync::Semaphore;
 
 use crate::identity::oidc::BackchannelTarget;
+use crate::webhook::{outbound, OutboundPolicy};
 
 const BCL_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const BCL_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
@@ -75,13 +76,11 @@ impl BackchannelLogoutDispatcher {
 }
 
 fn deliver_backchannel_logout(uri: &str, logout_token: &str) -> Result<(), String> {
-    crate::webhook::ssrf::check_webhook_url(uri)
+    let policy = OutboundPolicy::public_only();
+    policy
+        .check_url(uri)
         .map_err(|e| format!("SSRF guard blocked back-channel logout: {e}"))?;
-
-    let config = crate::webhook::outbound::config(BCL_CONNECT_TIMEOUT, BCL_REQUEST_TIMEOUT)
-        .https_only(true)
-        .build();
-    let agent = crate::webhook::ssrf::ssrf_agent(config);
+    let agent = policy.agent(outbound::config(BCL_CONNECT_TIMEOUT, BCL_REQUEST_TIMEOUT));
 
     let body = form_urlencoded::Serializer::new(String::new())
         .append_pair("logout_token", logout_token)
@@ -155,6 +154,16 @@ mod tests {
                 "expected the SSRF guard to refuse {uri}, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn a_network_named_for_login_providers_stays_closed_to_logout_notices() {
+        crate::webhook::OutboundPolicy::new(&["10.0.0.0/8".to_string()], None)
+            .expect("a private network")
+            .install();
+        let err = deliver_backchannel_logout("https://10.0.0.1/logout", "tok")
+            .expect_err("a private address must be refused");
+        assert!(err.contains("SSRF guard"), "{err}");
     }
 
     #[test]

@@ -31,7 +31,7 @@ A sign-in, a token refresh and an import store the change and its event in one w
 
 ### Failed sign-ins
 
-A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
+A refused sign-in writes `login_failed` with the client's address in `metadata.ip`. `metadata.method` is `password`, `passkey`, `email_link` or `federation` (a return from an outside provider that was refused; `metadata.reason` says why, see [When an OIDC sign-in fails](./federation.md#when-an-oidc-sign-in-fails)); for the second step, `metadata.stage` is `mfa` and `metadata.factor` names the factor instead (`totp`, `recovery_code`, `email_code`, `passkey`). A name that matches no account is recorded as `unknown_account`, never as typed. If `metadata.account` is `claimed`, the refused passkey or link named this account, but nobody proved to be its owner. A fault of the server itself, such as a storage error, is not recorded as a failed sign-in.
 
 A refused SAML answer writes `saml_login_failed` instead, with the address and a `metadata.reason`:
 
@@ -42,8 +42,9 @@ A refused SAML answer writes `saml_login_failed` instead, with the address and a
 | `relay_state` | The `RelayState` is unknown, used or expired |
 | `parse` | The answer cannot be read |
 | `unknown_idp` | The connector is gone |
-| `status` | The provider reports that the sign-in failed |
+| `provider_refused` | The provider reports that the sign-in failed |
 | `signature`, `expired`, `replay`, `audience`, `issuer`, `destination`, `algorithm` | The answer failed this check |
+| `invalid_authn_request` | The answer belongs to another sign-in request |
 | `link` | The provider's account could not be linked to a user |
 | `realm_suspended` | The realm is suspended |
 | `session` | No session could be made, for example because the account is disabled |

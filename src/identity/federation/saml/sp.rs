@@ -133,9 +133,10 @@ fn assertion_to_external_identity(
         .to_string();
 
     let email = resolve(map, "email", a, &nameid).unwrap_or_else(|| nameid.clone());
-    let display_name = resolve(map, "display_name", a, &nameid).unwrap_or_default();
     let first_name = resolve(map, "first_name", a, &nameid).unwrap_or_default();
     let last_name = resolve(map, "last_name", a, &nameid).unwrap_or_default();
+    let display_name = resolve(map, "display_name", a, &nameid)
+        .unwrap_or_else(|| format!("{first_name} {last_name}").trim().to_string());
     let mapped_sub = resolve(map, "external_sub", a, &nameid);
     let changes = a.subject_name_id_format.as_deref() == Some(TRANSIENT_NAME_ID);
     let from_name = mapped_sub.is_none() || map.get("external_sub").is_some_and(|s| s == "NameID");
@@ -205,6 +206,45 @@ mod tests {
         };
         let ext = assertion_to_external_identity(IdpId::generate(), &a, &m, false).expect("map");
         assert_eq!(ext.email, "alice@example.com");
+    }
+
+    #[test]
+    fn a_name_without_a_mapped_display_name_is_put_together() {
+        use std::collections::BTreeMap;
+        let attributes = [("fn", "Zoë"), ("ln", "Ñúñez"), ("dn", "Z. Ñúñez")];
+        let a = Assertion {
+            id: "a1".into(),
+            issuer: "idp".into(),
+            subject_name_id: Some("zoe".into()),
+            subject_name_id_format: None,
+            not_before: None,
+            not_on_or_after: None,
+            audience_restrictions: Vec::new(),
+            attributes: attributes
+                .map(|(name, value)| (name.to_string(), vec![value.to_string()]))
+                .into(),
+            repeated_attributes: std::collections::BTreeSet::new(),
+            in_response_to: None,
+            session_index: None,
+            session_until: None,
+            destination: None,
+            bearer_confirmations: Vec::new(),
+        };
+        let name = |fields: &[(&str, &str)]| {
+            let map: BTreeMap<_, _> = fields
+                .iter()
+                .map(|(field, source)| ((*field).to_string(), (*source).to_string()))
+                .collect();
+            let idp = crate::core::IdpId::generate();
+            assertion_to_external_identity(idp, &a, &map, false)
+                .expect("map")
+                .display_name
+        };
+        let (first, last) = (("first_name", "fn"), ("last_name", "ln"));
+        assert_eq!(name(&[first, last]), "Zoë Ñúñez");
+        assert_eq!(name(&[last]), "Ñúñez");
+        assert_eq!(name(&[first, last, ("display_name", "dn")]), "Z. Ñúñez");
+        assert_eq!(name(&[]), "");
     }
 
     #[test]

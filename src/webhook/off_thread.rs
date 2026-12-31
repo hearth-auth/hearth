@@ -164,7 +164,7 @@ pub(super) async fn record_attempt(
 }
 
 pub async fn check_url(url: String) -> Result<(), WebhookError> {
-    off_thread(move || super::ssrf::check_webhook_url(&url)).await
+    off_thread(move || super::OutboundPolicy::public_only().check_url(&url)).await
 }
 
 pub async fn send_test_ping(url: String, secret: Option<String>, now: Timestamp) -> (bool, String) {
@@ -181,7 +181,8 @@ struct PingPayload {
 }
 
 fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) {
-    if let Err(e) = super::ssrf::check_webhook_url(url) {
+    let policy = super::OutboundPolicy::public_only();
+    if let Err(e) = policy.check_url(url) {
         return (false, format!("Blocked: {e}"));
     }
 
@@ -194,13 +195,10 @@ fn test_ping(url: &str, secret: Option<&str>, now: Timestamp) -> (bool, String) 
         Ok(b) => b,
         Err(e) => return (false, format!("Failed to build payload: {e}")),
     };
-    let config = super::outbound::config(
+    let agent = policy.agent(super::outbound::config(
         std::time::Duration::from_secs(5),
         std::time::Duration::from_secs(10),
-    )
-    .https_only(true)
-    .build();
-    let agent = super::ssrf::ssrf_agent(config);
+    ));
     let mut req = agent
         .post(url)
         .header("Content-Type", "application/json")

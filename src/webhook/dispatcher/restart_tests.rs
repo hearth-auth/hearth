@@ -310,7 +310,7 @@ async fn a_waiting_retry_uses_the_address_that_the_webhook_has_by_then() {
             &node.sub.realm_id,
             &node.sub.id,
             &UpdateWebhookRequest {
-                url: Some("https://10.9.8.7/new".to_string()),
+                url: Some("https://[10.9.8.7/new".to_string()),
                 ..UpdateWebhookRequest::default()
             },
         )
@@ -325,7 +325,7 @@ async fn a_waiting_retry_uses_the_address_that_the_webhook_has_by_then() {
         .map(|d| (d.attempt, d.error_message.unwrap_or_default()))
         .collect();
     let second = errors.iter().find(|(n, _)| *n == 2).expect("attempt 2");
-    assert!(second.1.contains("10.9.8.7"), "{errors:?}");
+    assert!(second.1.contains("unclosed"), "{errors:?}");
 }
 
 #[tokio::test(start_paused = true)]
