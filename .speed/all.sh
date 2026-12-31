@@ -16,7 +16,7 @@ done
 echo "## introspect, 10 million deleted rows"
 export I911_USERS=1000000 I911_DATA=$W/store; cd $W
 C=$R/.speed/introspect
-RUST_LOG= $W/hearth-base serve --dev --config $C/c.yaml > seed.log 2>&1 & P=$!
+env -u RUST_LOG $W/hearth-base serve --dev --config $C/c.yaml > seed.log 2>&1 & P=$!
 for i in $(seq 400); do sleep 2; a=$(sed 's/\x1b\[[0-9;]*m//g' seed.log | grep "applied search index" | sed 's/.*applied=//' | awk '{s+=$1} END{print s+0}'); [ $a -ge $I911_USERS ] && break; done
 echo "$a users in the search index"; sleep 3; kill $P; wait $P
 $W/fill $W/store largest 10000000; du -sh $W/store
