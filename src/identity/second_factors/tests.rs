@@ -155,6 +155,7 @@ fn mail_opens_a_passkey_realm_only_to_set_up_a_passkey() {
         assert_eq!(step("", LINK), SET_UP_KEY);
         assert_eq!(step("totp", LINK), ASK_TOTP);
         assert_eq!(step("totp", (Inbox, Proved)), SET_UP_KEY);
+        assert_eq!(step("webauthn", LINK), ASK_KEY);
         assert_eq!(step("webauthn", KEY_AND_PIN), Done);
     }
     assert_eq!(with("").next_step(Federated, NO_PROOF, false), Done);
@@ -342,7 +343,9 @@ fn a_sign_in_is_refused_only_where_no_offered_method_meets_the_requirement() {
     for factors in all_factors() {
         for mfa_required in [false, true] {
             let offered = factors.offered;
-            let can_be_met = if factors.passkey_required {
+            let can_be_met = if factors.passkey() {
+                true
+            } else if factors.passkey_required {
                 offered.passkey
             } else if mfa_required {
                 offered.totp || offered.passkey

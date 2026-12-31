@@ -460,7 +460,7 @@
   // FormLink — a link that carries the current values of a form
   //
   // data-form="#id"             form whose values replace those of the link
-  // data-without="name"         field that stays out (optional)
+  // data-skip="name"         field that stays out (optional)
   // =========================================================================
 
   class FormLink extends Component {
@@ -471,7 +471,7 @@
       this.on(root, 'click', () => {
         const url = new URL(root.href);
         for (const [name, value] of new FormData(form)) {
-          if (value && name !== root.dataset.without) url.searchParams.set(name, value);
+          if (value && name !== root.dataset.skip) url.searchParams.set(name, value);
           else url.searchParams.delete(name);
         }
         root.href = url.href;

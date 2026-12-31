@@ -182,14 +182,7 @@ pub async fn sp_acs(
                     now,
                 )
                 .await;
-                let mut response = for_browser(answer);
-                if portal_round_running(&headers, &idp_cfg.id) {
-                    super::handlers::append_cookie(
-                        &mut response,
-                        &portal_cookie(&idp_cfg.id, "", 0),
-                    );
-                }
-                response
+                end_portal_round(&headers, &idp_cfg.id, for_browser(answer))
             }
             SamlSpOutcome::Rejected { error } => {
                 let refused = reject_saml_response(&caller, &realm, &error).await;
@@ -203,6 +196,17 @@ pub async fn sp_acs(
     }
     .instrument(span)
     .await
+}
+
+fn end_portal_round(
+    headers: &axum::http::HeaderMap,
+    idp: &IdpId,
+    mut response: Response,
+) -> Response {
+    if portal_round_running(headers, idp) {
+        super::handlers::append_cookie(&mut response, &portal_cookie(idp, "", 0));
+    }
+    response
 }
 
 fn login_failed(realm_name: &str, bag: &SamlStateBag) -> Response {

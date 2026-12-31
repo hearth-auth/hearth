@@ -19,6 +19,8 @@ pub(super) const MARKER_PARAM: &str = "hearth_reauth";
 
 pub(super) const MARKER_TTL_SECS: i64 = 600;
 
+const SET_UP_PARAM: &str = "hearth_set_up";
+
 const BURN_PREFIX: &str = "reauth:";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -67,6 +69,24 @@ pub(super) fn demanded_by(return_to: &str) -> Option<i64> {
     } else {
         demand.max_age
     }
+}
+
+pub(super) fn for_set_up(raw_query: &str) -> String {
+    let mut query = form_urlencoded::Serializer::new(raw_query.to_string());
+    if !names_set_up(raw_query) {
+        query.append_pair(SET_UP_PARAM, "1");
+    }
+    query.finish()
+}
+
+pub(super) fn waits_for_set_up(return_to: &str) -> bool {
+    return_to
+        .split_once('?')
+        .is_some_and(|(path, query)| path.ends_with("/oauth/authorize") && names_set_up(query))
+}
+
+fn names_set_up(query: &str) -> bool {
+    form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == SET_UP_PARAM)
 }
 
 async fn proven_at(state: &WebState, realm: &RealmId, session: &UiSession) -> Timestamp {

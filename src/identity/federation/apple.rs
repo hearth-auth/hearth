@@ -652,6 +652,44 @@ mod tests {
     }
 
     #[test]
+    fn the_sign_in_time_of_apple_is_kept() {
+        let now = SystemClock.now();
+        let key = crate::identity::tokens::RsaSigningKey::generate("apple", 1, now).expect("key");
+        let cfg = apple_config();
+        let part = |json: serde_json::Value| URL_SAFE_NO_PAD.encode(json.to_string());
+        let signed = format!(
+            "{}.{}",
+            part(serde_json::json!({ "alg": "RS256", "kid": "k" })),
+            part(serde_json::json!({
+                "iss": cfg.issuer,
+                "aud": cfg.client_id,
+                "sub": "person-1",
+                "exp": now.as_secs() + 600,
+                "nonce": "n",
+                "auth_time": now.as_secs() - 7_200,
+            })),
+        );
+        let signature = URL_SAFE_NO_PAD.encode(key.sign(signed.as_bytes()).expect("sign"));
+        let jwk = key.to_jwk().expect("jwk");
+        let stub = Arc::new(StubFederationTransport::new());
+        let token = serde_json::json!({ "id_token": format!("{signed}.{signature}") });
+        stub.stub("POST", cfg.token_endpoint.clone(), 200, token.to_string());
+        let jwks = serde_json::json!({ "keys": [
+            { "kty": "RSA", "alg": "RS256", "kid": "k", "n": jwk.n, "e": jwk.e }
+        ]});
+        let jwks_uri = cfg.jwks_uri.clone().expect("jwks_uri");
+        stub.stub("GET", jwks_uri, 200, jwks.to_string());
+
+        let conn = AppleConnector::new(cfg, stub, "https://h/cb".to_string()).expect("new");
+        let identity = conn.exchange("code", &sample_state("n"), now);
+        let at = identity
+            .expect("exchange")
+            .authenticated_at
+            .expect("a time");
+        assert_eq!(at.as_secs(), now.as_secs() - 7_200);
+    }
+
+    #[test]
     fn exchange_rejects_token_endpoint_5xx() {
         let cfg = apple_config();
         let stub = Arc::new(StubFederationTransport::new());

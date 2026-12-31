@@ -5,8 +5,8 @@ use crate::identity::magic_link;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     CreateUserRequest, InvitationAcceptor, NewMember, PasswordPolicy, Realm, RealmStatus,
-    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy, User,
-    UserStatus,
+    RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy, SignInMethod,
+    User, UserStatus,
 };
 use crate::identity::CleartextPassword;
 use crate::identity::{keys, validation};
@@ -318,10 +318,15 @@ impl EmbeddedIdentityEngine {
         email: &str,
     ) -> Result<RegisterUserResponse, IdentityError> {
         let (token, mail) = match self.get_user_by_email(realm_id, email)? {
-            Some(user) if user.status() == UserStatus::PendingVerification => (
-                self.store_verification_token(realm_id, &user, None)?,
-                RegistrationMail::VerificationLink,
-            ),
+            Some(user)
+                if user.status() == UserStatus::PendingVerification
+                    || self.has_no_way_in(realm_id, &user)? =>
+            {
+                (
+                    self.store_verification_token(realm_id, &user, None)?,
+                    RegistrationMail::VerificationLink,
+                )
+            }
             owner => {
                 let made_up = magic_link::generate_magic_link_token()?;
                 let mail = match owner {
@@ -336,6 +341,15 @@ impl EmbeddedIdentityEngine {
             verification_token: Some(token),
             mail,
         })
+    }
+
+    fn has_no_way_in(&self, realm_id: &RealmId, user: &User) -> Result<bool, IdentityError> {
+        let factors = self.second_factors(realm_id, user.id())?;
+        Ok(user.status() == UserStatus::Active
+            && factors.lacks_the_way_in(SignInMethod::Inbox)
+            && self
+                .list_external_identities_for_user(realm_id, user.id())?
+                .is_empty())
     }
 
     fn validated_registration_profile(

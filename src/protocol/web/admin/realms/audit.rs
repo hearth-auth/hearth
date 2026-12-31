@@ -591,8 +591,17 @@ pub async fn admin_audit_export(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
+    if crate::protocol::web::security::sent_by_another_site(&headers) {
+        let page = super::handlers_common::ForbiddenTemplate {
+            detail: "Start the export from the audit page of this console.",
+            is_admin: true,
+            ..super::handlers_common::ForbiddenTemplate::new(Some(session.user_email.clone()))
+        };
+        return super::templates::render_status(&page, StatusCode::FORBIDDEN);
+    }
     let mut query = match audit_filter_query(&state, target.id(), &params, 0) {
         Ok(query) => query,
         Err(reason) => return refused_filter(&reason),

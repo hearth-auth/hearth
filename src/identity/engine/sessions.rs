@@ -602,6 +602,19 @@ impl EmbeddedIdentityEngine {
         })
     }
 
+    fn check_session_quota(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let max = self
+            .get_realm(realm_id)?
+            .and_then(|realm| realm.config().quotas.as_ref()?.max_sessions);
+        match max {
+            Some(max) => {
+                let prefix = keys::session_id_scan_prefix();
+                self.check_resource_quota(realm_id, "sessions", &prefix, max)
+            }
+            None => Ok(()),
+        }
+    }
+
     pub(super) fn create_session_gated(
         &self,
         realm_id: &RealmId,
@@ -616,15 +629,7 @@ impl EmbeddedIdentityEngine {
                 self.access_generation_rows(realm_id, user_id)?;
             self.require_active_realm(realm_id)?;
 
-            if let Some(realm) = self.get_realm(realm_id)? {
-                if let Some(quotas) = &realm.config().quotas {
-                    if let Some(max) = quotas.max_sessions {
-                        let prefix = keys::session_id_scan_prefix();
-                        self.check_resource_quota(realm_id, "sessions", &prefix, max)?;
-                    }
-                }
-            }
-
+            self.check_session_quota(realm_id)?;
             self.check_provider_sign_in(realm_id, user_id, context)?;
 
             if matches!(admission, Admission::SignIn) {

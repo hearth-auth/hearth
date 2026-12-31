@@ -9,14 +9,13 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::core::UserId;
-use crate::identity::{IdentityError, MagicLinkSignIn, Realm, SignInMethod, VerificationOrigin};
+use crate::identity::{IdentityError, Realm, SignInMethod, VerificationOrigin};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::link_token;
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
-use super::magic_link::sign_in_from_mailbox;
 use super::realm_resolution::{
     internal_error_response, resolve_for_source, PreAuthRealm, RealmSource,
 };
@@ -411,20 +410,27 @@ async fn first_passkey(
     kept_return: Option<&str>,
 ) -> Option<Response> {
     let factors = state.identity.second_factors(realm.id(), &user_id).await;
-    if !factors.is_ok_and(|held| held.lacks_the_way_in(SignInMethod::Inbox)) {
+    let linked = state
+        .identity
+        .list_external_identities_for_user(realm.id(), &user_id)
+        .await;
+    if !factors.is_ok_and(|held| held.lacks_the_way_in(SignInMethod::Inbox))
+        || !linked.is_ok_and(|linked| linked.is_empty())
+    {
         return None;
     }
-    let access_generation = state
-        .identity
-        .access_generation(realm.id(), &user_id)
-        .ok()?;
-    let sign_in = MagicLinkSignIn {
-        user_id,
-        access_generation,
-        return_to: kept_return.and_then(|query| {
-            let mut pairs = form_urlencoded::parse(query.as_bytes());
-            pairs.next().map(|(_, target)| target.into_owned())
-        }),
-    };
-    Some(sign_in_from_mailbox(state, headers, peer, realm, action_prefix, sign_in).await)
+    let return_to = kept_return.and_then(|query| {
+        let mut pairs = form_urlencoded::parse(query.as_bytes());
+        pairs.next().map(|(_, target)| target.into_owned())
+    });
+    let next = super::magic_link::first_sign_in(
+        state,
+        headers,
+        peer,
+        realm,
+        action_prefix,
+        &user_id,
+        return_to,
+    );
+    Some(next.await)
 }

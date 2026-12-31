@@ -3,7 +3,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 
-use axum::http::{HeaderName, HeaderValue, Request, Response};
+use axum::http::{header::ORIGIN, HeaderMap, HeaderName, HeaderValue, Request, Response};
 use tower::{Layer, Service};
 
 #[derive(Clone, Debug)]
@@ -235,6 +235,22 @@ pub(crate) fn allow_captcha_origins(resp: &mut axum::response::Response, origins
         resp.headers_mut()
             .insert(HeaderName::from_static("content-security-policy"), value);
     }
+}
+
+pub(super) fn sent_by_another_site(headers: &HeaderMap) -> bool {
+    fetch_site(headers).is_some_and(|site| site != "same-origin" && site != "none")
+}
+
+pub(super) fn from_own_origin(headers: &HeaderMap, own: &str) -> bool {
+    match headers.get(ORIGIN).map(HeaderValue::as_bytes) {
+        None => true,
+        Some(b"null") => fetch_site(headers) == Some("same-origin"),
+        Some(origin) => origin == own.as_bytes(),
+    }
+}
+
+fn fetch_site(headers: &HeaderMap) -> Option<&str> {
+    headers.get("sec-fetch-site")?.to_str().ok()
 }
 
 #[cfg(test)]

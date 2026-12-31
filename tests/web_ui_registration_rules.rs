@@ -16,6 +16,7 @@ use hearth::protocol::web::auth::SESSION_COOKIE;
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth_test_support::browser::{body_text, hidden_fields, location, Browser};
 use hearth_test_support::common::TestHarness;
+use hearth_test_support::connector::{register_connector, ISSUER};
 
 const EMAIL: &str = "erin@example.com";
 const PASSWORD: &str = "correct-horse-battery-staple";
@@ -266,6 +267,55 @@ async fn a_realm_with_passkeys_only_asks_for_one_right_after_the_verification_li
     assert!(!browser.has_cookie(SESSION_COOKIE), "no passkey yet");
     let set_up = page(&mut browser, &next).await;
     assert!(set_up.contains("passkey"), "{set_up}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_person_who_left_the_passkey_page_gets_a_new_link() {
+    let rig = rig(only("passkey")).await;
+    register_without_a_password(&rig, &mut rig.browser()).await;
+
+    let mut browser = rig.browser();
+    let form = page(&mut browser, REGISTER).await;
+    let (_, next, html) = submit(&mut browser, &form, REGISTER, &PERSON).await;
+    assert_eq!(next, "/ui/realms/acme/register/sent", "{html}");
+    let token = token_of(&rig.mail().await);
+    let html = open_link(&mut browser, VERIFY, &token).await;
+    let (_, next, html) = submit(&mut browser, &html, VERIFY, &[]).await;
+    assert_eq!(next, "/required-action/enroll-mfa", "{html}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mailbox_alone_does_not_open_the_account_of_a_provider_user() {
+    let methods = ["passkey", "federation"].map(str::to_string).to_vec();
+    let rig = rig(RealmConfig {
+        allowed_auth_methods: Some(methods),
+        ..open_registration()
+    })
+    .await;
+    let identity = rig.harness.identity();
+    let request = CreateUserRequest {
+        email: EMAIL.to_string(),
+        display_name: "Erin".to_string(),
+        ..Default::default()
+    };
+    let user = identity.create_user(&rig.realm, &request).expect("user");
+    let user = user.id().clone();
+    let connector = register_connector(identity, &rig.realm);
+    identity
+        .link_external_identity(&rig.realm, &user, &connector, ISSUER, "erin")
+        .expect("link");
+    let token = identity
+        .issue_email_verification_token(&rig.realm, &user)
+        .expect("token");
+
+    let mut browser = rig.browser();
+    let html = open_link(&mut browser, VERIFY, &token).await;
+    let (_, next, html) = submit(&mut browser, &html, VERIFY, &[]).await;
+    let verified = rig.user(EMAIL).expect("the account");
+    assert_eq!(verified.status(), UserStatus::Active, "{html}");
+    assert!(next.is_empty(), "{next}");
+    assert!(html.contains(LOGIN), "{html}");
+    assert!(!browser.has_cookie(SESSION_COOKIE));
 }
 
 #[tokio::test(flavor = "multi_thread")]

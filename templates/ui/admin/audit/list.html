@@ -108,12 +108,12 @@
       </button>
     </form>
     <a href="/ui/admin/realms/{{ realm_name }}/audit/export?format=json&{{ export_query }}"
-       data-component="form-link" data-form="#audit-filters" data-without="limit"
+       data-component="form-link" data-form="#audit-filters" data-skip="limit"
        class="rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
       Export JSON
     </a>
     <a href="/ui/admin/realms/{{ realm_name }}/audit/export?format=csv&{{ export_query }}"
-       data-component="form-link" data-form="#audit-filters" data-without="limit"
+       data-component="form-link" data-form="#audit-filters" data-skip="limit"
        class="rounded border border-strong bg-ht-surface-elevated px-3 py-1.5 text-sm font-medium text-ht-content-secondary hover-bg-divider">
       Export CSV
     </a>

@@ -40,7 +40,7 @@ The `otpauth` address SHALL carry the product name of the realm, without colons,
 - **THEN** the app shows the entry under the name "Acme"
 
 ### Requirement: The verification link of a required action works in every browser
-The link in the mail of `VERIFY_EMAIL` SHALL verify the address also in a browser without the open sign-in, and SHALL sign that browser in to nothing. One case differs: an account that has no way to sign in yet, in a realm that allows only passkeys, goes on to the set-up of its first passkey there, as after a registration. The browser with the open sign-in SHALL go on when its page is loaded again. Any other page of a required action that is opened without an open sign-in SHALL say so and SHALL point to the browser where the user signed in.
+The link in the mail of `VERIFY_EMAIL` SHALL verify the address also in a browser without the open sign-in, and SHALL sign that browser in to nothing. One case differs: an account that has no way to sign in yet and is linked to no outside provider, in a realm that allows neither `password` nor `magic_link`, goes on to the set-up of its first passkey there, as after a registration. The browser with the open sign-in SHALL go on when its page is loaded again. Any other page of a required action that is opened without an open sign-in SHALL say so and SHALL point to the browser where the user signed in.
 
 #### Scenario: Link opened on a phone
 - **WHEN** a user signs in on a computer, opens the link on a phone and confirms there

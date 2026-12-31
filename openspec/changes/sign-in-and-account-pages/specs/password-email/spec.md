@@ -26,13 +26,17 @@ A sign-in link that a person asked for SHALL be refused when the realm no longer
 In a realm that allows `magic_link` or `passkey` but not `password`, an accepted invitation that makes an account and the administrator's password email SHALL ask for no password. The mailed link SHALL be the proof of the address and SHALL sign the person in, after a second factor if one is due.
 
 - Where the realm does not allow `magic_link`, a person without a passkey SHALL set one up before a session starts.
-- A person who has a passkey SHALL prove it, if `mfa_methods` allows passkeys.
+- A person who has a passkey SHALL prove it, if `mfa_methods` allows passkeys or the realm allows neither `password` nor `magic_link`.
 - Where the realm does not allow `magic_link`, Hearth SHALL NOT send such a mail to a person who asks for it themselves.
 
 #### Scenario: An invitation to a passkey realm
 - **WHEN** a new person accepts an invitation in a realm that allows only `passkey`
 - **THEN** the page asks for no password, and the next page sets up a passkey
 - **AND** no session exists until the passkey is registered
+
+#### Scenario: The code of an invitation on the registration page
+- **WHEN** a new person enters the code of the invitation on the registration page of such a realm
+- **THEN** the next page sets up a passkey, as after the link
 
 #### Scenario: The administrator's mail
 - **WHEN** an administrator sends the password email in a realm that allows only `passkey`

@@ -181,8 +181,12 @@ pub(super) fn fresh_sign_in(
         required,
     };
     let return_to = return_to?;
+    let set_up = super::reauthentication::waits_for_set_up(return_to);
     if let Some(max_age) = super::reauthentication::demanded_by(return_to) {
-        return Some(demand(max_age, true));
+        return Some(demand(if set_up { 0 } else { max_age }, true));
+    }
+    if set_up {
+        return Some(demand(0, false));
     }
     if !return_to.starts_with("/ui/") || return_to.contains("/oauth/authorize") {
         return None;

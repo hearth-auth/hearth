@@ -446,6 +446,8 @@ await client.requestMagicLink("user@example.com");
 // (enumeration resistance). The user clicks the link to complete authentication.
 
 // The sign-in ends in your application instead of on the account page:
+const authorizationUrl =
+  "https://hearth.example.com/realms/<realm-name>/authorize?client_id=<client-id>&response_type=code";
 await client.requestMagicLink("user@example.com", { returnTo: authorizationUrl });
 ```
 

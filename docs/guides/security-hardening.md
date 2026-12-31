@@ -103,7 +103,7 @@ For `packed` and `fido-u2f` with a certificate, Hearth checks that:
 - the certificate has the form of an authenticator certificate (`packed`), and names the same
   model (AAGUID) as the authenticator when it names one.
 
-Hearth does **not** check who issued the certificate. It has no list of trusted makers and does
+Hearth does **not** check who issued the certificate, nor whether it has expired. It has no list of trusted makers and does
 not use the FIDO Metadata Service. Anyone can make such a certificate, so software can claim to
 be any model.
 

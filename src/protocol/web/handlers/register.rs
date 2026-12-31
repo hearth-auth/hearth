@@ -498,6 +498,18 @@ async fn register_submit_impl(
     };
 
     let Some(verification_token) = response.verification_token else {
+        if realm.config().first_sign_in_is_by_mail() {
+            return super::magic_link::first_sign_in(
+                &state,
+                &headers,
+                peer_addr,
+                &realm,
+                &action_prefix,
+                &response.user_id,
+                None,
+            )
+            .await;
+        }
         return Redirect::to(&format!("{action_prefix}/login")).into_response();
     };
     send_registration_mail(

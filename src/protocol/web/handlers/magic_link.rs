@@ -198,7 +198,31 @@ fn inbox_context(state: &WebState, headers: &HeaderMap, peer_addr: SocketAddr) -
     }
 }
 
-pub(in crate::protocol::web) async fn sign_in_from_mailbox(
+pub(super) async fn first_sign_in(
+    state: &Arc<WebState>,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    realm: &Realm,
+    action_prefix: &str,
+    user_id: &UserId,
+    return_to: Option<String>,
+) -> Response {
+    let access_generation = match state.identity.access_generation(realm.id(), user_id) {
+        Ok(generation) => generation,
+        Err(e) => {
+            tracing::warn!(error = %e, "first sign-in: account lookup failed");
+            return internal_error_response();
+        }
+    };
+    let sign_in = MagicLinkSignIn {
+        user_id: user_id.clone(),
+        access_generation,
+        return_to,
+    };
+    sign_in_from_mailbox(state, headers, peer_addr, realm, action_prefix, sign_in).await
+}
+
+async fn sign_in_from_mailbox(
     state: &Arc<WebState>,
     headers: &HeaderMap,
     peer_addr: SocketAddr,
@@ -374,10 +398,7 @@ async fn magic_link_request_impl(
         Some(cookie) => super::auth::csrf_token_eq(cookie, &form.csrf),
         None => state.dev_mode,
     };
-    let own_origin = headers
-        .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok())
-        .is_none_or(|origin| origin == state.public_origin_str(headers));
+    let own_origin = super::security::from_own_origin(headers, &state.public_origin_str(headers));
     if !csrf_ok || !own_origin {
         return ctx.csrf_error(email, state.is_secure_request(headers));
     }

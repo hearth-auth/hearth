@@ -409,6 +409,107 @@ async fn a_link_is_mailed_only_for_a_form_of_this_page() {
 }
 
 #[tokio::test]
+async fn a_link_is_asked_for_from_this_server_only() {
+    let own = "http://localhost:8420";
+    for (origin, site, taken) in [
+        ("https://evil.example", "cross-site", false),
+        ("null", "cross-site", false),
+        ("null", "same-origin", true),
+        (own, "same-origin", true),
+    ] {
+        let (rig, _) = Rig::with_user(ways(&["magic_link"])).await;
+        let mut browser = rig.browser();
+        browser.set_header("host", "localhost:8420");
+        browser.set_header("origin", origin);
+        browser.set_header("sec-fetch-site", site);
+        let answer = ask_for_link(&mut browser, ANA, None).await;
+        let case = format!("{origin} {site}: {}", answer.status());
+        assert_eq!(answer.status().is_success(), taken, "{case}");
+        if taken {
+            rig.mailed_link().await;
+        } else {
+            assert_eq!(rig.mails(), Vec::<String>::new(), "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn one_address_cannot_ask_for_links_without_end() {
+    let rig = Rig::new(ways(&["magic_link"])).await;
+    let mut browser = rig.browser();
+    for n in 0..500 {
+        let answer = ask_for_link(&mut browser, &format!("p{n}@example.com"), None).await;
+        if answer.status() == StatusCode::TOO_MANY_REQUESTS {
+            assert!(n > 0, "the first request is taken");
+            return;
+        }
+    }
+    panic!("500 requests from one address were taken");
+}
+
+#[tokio::test]
+async fn a_link_to_a_new_address_follows_the_registration_rule() {
+    let only_corp = RegistrationPolicy::DomainRestricted(vec!["corp.example".to_string()]);
+    for (policy, stranger, mailed) in [
+        (RegistrationPolicy::InviteOnly, "new@corp.example", false),
+        (only_corp.clone(), "new@other.example", false),
+        (only_corp, "new@corp.example", true),
+    ] {
+        let rig = Rig::new(RealmConfig {
+            registration_policy: Some(policy),
+            ..ways(&["magic_link"])
+        })
+        .await;
+        rig.user(ANA);
+        let mut browser = rig.browser();
+        let first = ask_for_link(&mut browser, stranger, None).await;
+        let first = location(&first);
+        let second = ask_for_link(&mut browser, ANA, None).await;
+        assert_eq!(first, location(&second), "the same answer");
+        let expected = 1 + usize::from(mailed);
+        let arrive = async {
+            while rig.mails().len() < expected {
+                tokio::task::yield_now().await;
+            }
+        };
+        let arrived = tokio::time::timeout(std::time::Duration::from_secs(10), arrive).await;
+        arrived.expect("the mails arrive");
+        assert_eq!(rig.mails().len(), expected, "{stranger}");
+    }
+}
+
+#[tokio::test]
+async fn a_first_sign_in_link_buys_no_tokens() {
+    let (rig, user) = Rig::with_user(ways(&["magic_link"])).await;
+    let first_link = || {
+        let mail = rig.h.identity().request_password_email(&rig.realm, &user);
+        mail.expect("mail").token.clone()
+    };
+    let realm = rig.realm.as_uuid().to_string();
+    let grant = async |token: &str| {
+        let body = serde_json::json!({
+            "grant_type": "urn:hearth:grant-type:magic-link",
+            "token": token,
+        });
+        let mut client = Browser::new(rig.api.clone());
+        let realm = [("x-realm-id", realm.as_str())];
+        client.post_json("/token", &body, &realm).await.status()
+    };
+    assert_eq!(grant(&first_link()).await, StatusCode::OK);
+
+    rig.configure(ways(&["passkey"]));
+    let token = first_link();
+    assert_eq!(grant(&token).await, StatusCode::UNAUTHORIZED);
+    let link = format!("/ui/realms/acme/magic-link?token={token}");
+    let done = follow(&mut rig.browser(), &link).await;
+    assert_eq!(
+        location(&done).as_deref(),
+        Some("/required-action/enroll-mfa"),
+        "the link still works on the page"
+    );
+}
+
+#[tokio::test]
 async fn an_application_gets_its_user_back_from_a_link_it_asked_for() {
     let (rig, _) = Rig::with_user(ways(&["magic_link"])).await;
     let ask = async |return_to: &str| {
@@ -544,6 +645,35 @@ async fn an_invited_person_enters_a_passkey_realm_by_setting_up_a_passkey() {
     assert!(!browser.has_cookie("hearth_ui_session"), "no passkey yet");
     let (_, end) = register_passkey(&mut browser, "").await;
     assert_eq!(end, "/ui required");
+    assert!(browser.has_cookie("hearth_ui_session"));
+}
+
+#[tokio::test]
+async fn an_invitation_code_on_the_registration_page_leads_to_the_passkey() {
+    let rig = Rig::new(RealmConfig {
+        registration_policy: Some(RegistrationPolicy::InviteOnly),
+        ..ways(&["passkey"])
+    })
+    .await;
+    let link = rig.invite("new@example.com");
+    let (_, code) = link.split_once("token=").expect("a token");
+    let page = "/ui/realms/acme/register";
+    let mut browser = rig.browser();
+    let mut fields = open_form(&mut browser, page, page).await;
+    for (name, value) in [
+        ("email", "new@example.com"),
+        ("first_name", "New"),
+        ("last_name", "Person"),
+        ("invitation_token", code),
+    ] {
+        fields.push((name.to_string(), value.to_string()));
+    }
+    let joined = browser.post_form(page, &fields).await;
+    assert_eq!(
+        location(&joined).as_deref(),
+        Some("/required-action/enroll-mfa")
+    );
+    register_passkey(&mut browser, "").await;
     assert!(browser.has_cookie("hearth_ui_session"));
 }
 
@@ -783,12 +913,10 @@ async fn an_application_can_fill_in_the_address() {
     let page = format!("{LOGIN}?login_hint=ana%40example.com");
     let html = body_text(rig.browser().get(&page).await).await;
     assert!(html.contains("value=\"ana@example.com\""), "{html}");
-    let mut browser = rig.browser();
-    let asked = browser
-        .get(&format!("{APP}&login_hint=ana%40example.com"))
-        .await;
-    let to_the_login = location(&asked).expect("the login page");
-    let html = body_text(browser.get(&to_the_login).await).await;
+    let asked = format!("{APP}&login_hint=ana%40example.com");
+    let asked: String = form_urlencoded::byte_serialize(asked.as_bytes()).collect();
+    let page = format!("{LOGIN}?return_to={asked}");
+    let html = body_text(rig.browser().get(&page).await).await;
     assert!(html.contains("value=\"ana@example.com\""), "{html}");
     let page = format!("{LOGIN}?login_hint=%22%3E%3Cscript%3E");
     let html = body_text(rig.browser().get(&page).await).await;

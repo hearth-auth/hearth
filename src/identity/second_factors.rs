@@ -91,7 +91,7 @@ impl SecondFactors {
 
     #[must_use]
     pub fn passkey(self) -> bool {
-        self.passkey_enrolled && self.offered.passkey
+        self.passkey_enrolled && (self.offered.passkey || self.passkey_is_the_way_in)
     }
 
     #[must_use]
@@ -202,7 +202,7 @@ impl SecondFactors {
         if self.withdrawn_totp() {
             return Some(SecondFactor::WithdrawnTotp);
         }
-        let passkey = self.passkey_enrolled && !self.offered.passkey;
+        let passkey = self.passkey_enrolled && !self.passkey();
         (passkey && !opened_by_a_passkey(sign_in, proof)).then_some(SecondFactor::WithdrawnPasskey)
     }
 

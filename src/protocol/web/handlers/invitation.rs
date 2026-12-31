@@ -8,10 +8,10 @@ use axum::response::Response;
 use axum::Form;
 use serde::Deserialize;
 
-use crate::core::{FormSecret, UserId};
+use crate::core::FormSecret;
 use crate::identity::{
     gate, CleartextPassword, IdentityError, InvitationAcceptor, InvitationDetails, KdfGateError,
-    MagicLinkSignIn, NewMember,
+    NewMember,
 };
 use crate::protocol::client_info::PeerAddr;
 
@@ -21,9 +21,8 @@ use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::login::kdf_shed_html_response;
 use super::login_page::with_return_to;
-use super::magic_link::sign_in_from_mailbox;
 use super::password_reset::MIN_BROWSER_PASSWORD_LENGTH;
-use super::realm_resolution::{internal_error_response, resolve_pre_auth_realm, PreAuthRealm};
+use super::realm_resolution::{resolve_pre_auth_realm, PreAuthRealm};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Step {
@@ -322,7 +321,20 @@ async fn accept_invitation_confirmed(
     };
     match accepted {
         Ok(membership) if step == Step::CreateAccount && !page.asks_password() => {
-            link_token::mark_spent(first_sign_in(&page, peer_addr, membership.user_id()).await)
+            let PreAuthRealm {
+                realm,
+                action_prefix,
+            } = &page.place;
+            let next = super::magic_link::first_sign_in(
+                &page.state,
+                &page.headers,
+                peer_addr,
+                realm,
+                action_prefix,
+                membership.user_id(),
+                None,
+            );
+            link_token::mark_spent(next.await)
         }
         Ok(_) => {
             let mut joined = page.page(Step::Joined);
@@ -344,32 +356,6 @@ async fn accept_invitation_confirmed(
         Err(IdentityError::InvitationRequiresSignIn) => page.open(&token, invited, form, None),
         Err(e) => page.refused(&e),
     }
-}
-
-async fn first_sign_in(page: &Invitation, peer_addr: SocketAddr, user_id: &UserId) -> Response {
-    let realm = &page.place.realm;
-    let access_generation = match page.state.identity.access_generation(realm.id(), user_id) {
-        Ok(generation) => generation,
-        Err(e) => {
-            tracing::warn!(error = %e, "accept_invitation: account lookup failed");
-            return internal_error_response();
-        }
-    };
-    let sign_in = MagicLinkSignIn {
-        user_id: user_id.clone(),
-        access_generation,
-        return_to: None,
-    };
-    let prefix = &page.place.action_prefix;
-    sign_in_from_mailbox(
-        &page.state,
-        &page.headers,
-        peer_addr,
-        realm,
-        prefix,
-        sign_in,
-    )
-    .await
 }
 
 fn new_member(form: &AcceptInvitationForm, asks_password: bool) -> Result<NewMember, String> {

@@ -1,7 +1,7 @@
 ## ADDED Requirements
 
 ### Requirement: A demanded new sign-in reaches the provider
-When an authorization request with `prompt=login` or `max_age` waits for the sign-in, the server SHALL ask the provider for a new sign-in. It SHALL also ask when the browser holds a session of the realm whose sign-in is no longer recent.
+When an authorization request with `prompt=login` or `max_age` waits for the sign-in, the server SHALL ask the provider for a new sign-in. It SHALL also ask when Hearth itself needs a new sign-in: when the browser holds a session of the realm whose sign-in is no longer recent and the person goes to a page of the console or the account, and when an app requires a second factor that the person has still to set up.
 
 - For OIDC it SHALL send `max_age`, and `prompt=login` when no earlier sign-in will do. For SAML it SHALL send `ForceAuthn="true"`. For Google it SHALL ask for the account chooser and for `auth_time`. Apple has no such parameter, so the server only checks the answer.
 - It SHALL refuse an answer whose `auth_time` or `AuthnInstant` is older than the request allows, with the connector's clock leeway.
@@ -12,6 +12,11 @@ When an authorization request with `prompt=login` or `max_age` waits for the sig
 #### Scenario: An old session at the provider
 - **WHEN** an app sends `max_age=60`, and the provider answers with an `auth_time` two hours old
 - **THEN** no session is made, and the login page says that the provider did not confirm a new sign-in
+
+#### Scenario: A set-up needs a new sign-in
+- **WHEN** an app requires a second factor, the person has none, and the provider's sign-in is 30 minutes old
+- **THEN** the next sign-in asks the provider for a new one, and after it the person sets up the factor
+- **AND** if the provider answers with the old time again, the login page says that it did not confirm a new sign-in
 
 #### Scenario: GitHub
 - **WHEN** an app sends `prompt=login` and the user picks a GitHub provider

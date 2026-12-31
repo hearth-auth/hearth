@@ -1016,7 +1016,7 @@ pub fn sanitize_return_to(value: &str) -> Option<String> {
     if !trimmed.starts_with("/ui/") && trimmed != "/ui" {
         return None;
     }
-    if trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.contains(char::is_control) {
         return None;
     }
     Some(trimmed.to_string())
@@ -1214,6 +1214,8 @@ mod tests {
         assert!(sanitize_return_to("/admin/api").is_none());
         assert!(sanitize_return_to("javascript:alert(1)").is_none());
         assert!(sanitize_return_to("/ui/\r\nSet-Cookie: evil").is_none());
+        assert!(sanitize_return_to("/ui/\u{1}x").is_none());
+        assert!(sanitize_return_to("/ui/\u{7f}x").is_none());
     }
 
     #[test]

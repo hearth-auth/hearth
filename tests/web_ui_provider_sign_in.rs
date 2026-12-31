@@ -17,9 +17,10 @@ use hearth::identity::federation::{
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::{
-    CleartextPassword, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, OAuthClient, OidcTokenResponse,
-    RealmConfig, RegisterClientRequest, TokenExchangeRequest, UpdateUserRequest, UserStatus,
+    CleartextPassword, ClientTrustLevel, CodeChallengeMethod, CreateRealmRequest,
+    CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine, IdentityConfig, IdentityEngine,
+    OAuthClient, OidcTokenResponse, PushedAuthorizationRequest, RealmConfig, RegisterClientRequest,
+    TokenExchangeRequest, UpdateClientRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -180,6 +181,47 @@ impl Rig {
             .expect("register connector");
     }
 
+    fn pushed(&self, prompt: &str) -> String {
+        let challenge = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, VERIFIER.as_bytes());
+        let request = PushedAuthorizationRequest {
+            client_id: self.client.client_id().clone(),
+            redirect_uri: APP.to_string(),
+            scope: "openid".to_string(),
+            state: "s".to_string(),
+            response_type: "code".to_string(),
+            code_challenge: Some(URL_SAFE_NO_PAD.encode(challenge)),
+            code_challenge_method: Some(CodeChallengeMethod::S256),
+            nonce: Some("n".to_string()),
+            prompt: Some(prompt.to_string()),
+            dpop_jkt: None,
+            organization: None,
+            resource: None,
+            request: None,
+            response_mode: None,
+            max_age: None,
+            id_token_hint: None,
+        };
+        let pushed = self
+            .identity
+            .push_authorization_request(&self.realm, &request)
+            .expect("push");
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", &request.client_id.as_uuid().to_string())
+            .append_pair("request_uri", &pushed.request_uri)
+            .finish();
+        format!("/ui/realms/demo/oauth/authorize?{query}")
+    }
+
+    fn app_requires_mfa(&self) {
+        let request = UpdateClientRequest {
+            mfa_required: Some(Some(true)),
+            ..UpdateClientRequest::default()
+        };
+        self.identity
+            .update_client(&self.realm, self.client.client_id(), &request)
+            .expect("the app requires a second factor");
+    }
+
     fn saml_connector(&self) {
         let certificate = STANDARD.encode(KEY.cert_der());
         self.connector(
@@ -334,6 +376,13 @@ impl Begun {
         param(&self.url, name).is_some()
     }
 
+    fn demands_a_new_sign_in(&self) -> bool {
+        if self.has("SAMLRequest") {
+            return self.saml_request().contains("ForceAuthn=\"true\"");
+        }
+        self.has("prompt")
+    }
+
     fn callback(&self) -> String {
         format!(
             "/ui/realms/demo/federation/callback/corp?state={}&code=c",
@@ -408,6 +457,13 @@ async fn a_demanded_fresh_sign_in_reaches_an_oidc_provider() {
     let begun = begin_from_app(&rig, &mut rig.browser(), "&prompt=login", "corp").await;
     assert_eq!(begun.param("prompt"), "login");
     assert_eq!(begun.param("max_age"), "0");
+
+    let mut browser = rig.browser();
+    let login = to(browser.get(&rig.pushed("login")).await).await;
+    let begun = Begun {
+        url: press_button(&mut browser, &login, "corp").await,
+    };
+    assert_eq!(begun.param("prompt"), "login", "a pushed request");
 
     let begun = begin_from_app(&rig, &mut rig.browser(), "&max_age=3600", "corp").await;
     assert_eq!(begun.param("max_age"), "3600");
@@ -582,6 +638,46 @@ async fn hearths_own_new_sign_in_reaches_the_provider() {
     assert!(!plain.has("prompt"), "nor does an app that did not ask");
 }
 
+async fn sign_in_at(rig: &Rig, browser: &mut Browser, begun: &Begun, at: i64) -> String {
+    if begun.url.starts_with(SAML) {
+        return to(acs(browser, &rig.saml_answer(begun, Some(at))).await).await;
+    }
+    rig.answer_with(begun, &serde_json::json!({ "auth_time": at }));
+    to(browser.get(&begun.callback()).await).await
+}
+
+#[tokio::test]
+async fn an_app_that_needs_a_second_factor_gets_one_new_sign_in_at_the_provider() {
+    for (demand, provider) in [("", "corp"), ("&max_age=3600", "corp"), ("", "saml")] {
+        let case = format!("{demand} {provider}");
+        let rig = rig();
+        rig.saml_connector();
+        rig.app_requires_mfa();
+        let mut browser = rig.browser();
+        let begun = begin_from_app(&rig, &mut browser, demand, provider).await;
+        assert!(!begun.demands_a_new_sign_in(), "{case}: {}", begun.url);
+        let half_an_hour_ago = rig.secs_ago(1_800);
+        let resume = sign_in_at(&rig, &mut browser, &begun, half_an_hour_ago).await;
+        let login = to(browser.get(&resume).await).await;
+        assert!(login.starts_with(LOGIN), "{case}: {login}");
+
+        let begun = Begun {
+            url: press_button(&mut browser, &login, provider).await,
+        };
+        assert!(begun.demands_a_new_sign_in(), "{case}: {}", begun.url);
+        let refused = sign_in_at(&rig, &mut browser, &begun, half_an_hour_ago).await;
+        returned_to_login(&refused, "federation_not_fresh");
+
+        let begun = Begun {
+            url: press_button(&mut browser, &refused, provider).await,
+        };
+        assert!(begun.demands_a_new_sign_in(), "{case}: {}", begun.url);
+        let resume = sign_in_at(&rig, &mut browser, &begun, rig.secs_ago(0)).await;
+        let set_up = to(browser.get(&resume).await).await;
+        assert!(set_up.contains("/required-action/"), "{case}: {set_up}");
+    }
+}
+
 #[tokio::test]
 async fn a_demanded_fresh_sign_in_reaches_a_saml_provider() {
     let rig = rig();
@@ -603,11 +699,11 @@ async fn a_demanded_fresh_sign_in_reaches_a_saml_provider() {
 
     let mut browser = rig.browser();
     let begun = begin_from_app(&rig, &mut browser, "&prompt=login", "saml").await;
-    let at = rig.secs_ago(0);
-    let answer = acs(&mut browser, &rig.saml_answer(&begun, Some(at))).await;
-    let resume = to(answer).await;
+    let answer = rig.saml_answer(&begun, Some(rig.secs_ago(-3_600)));
+    let resume = to(acs(&mut browser, &answer).await).await;
     let callback = to(browser.get(&resume).await).await;
-    assert_eq!(id_claims(&rig.exchange(&callback))["auth_time"], at);
+    let auth_time = &id_claims(&rig.exchange(&callback))["auth_time"];
+    assert_eq!(*auth_time, rig.secs_ago(0), "never in the future");
 }
 
 fn saml_failures(rig: &Rig) -> Vec<String> {
