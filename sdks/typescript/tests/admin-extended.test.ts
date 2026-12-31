@@ -65,6 +65,19 @@ describe("AdminClient — ids that change the route", () => {
     getOrganization: (a, id) => a.getOrganization(id),
     updateOrganization: (a, id) => a.updateOrganization(id, {}),
     deleteOrganization: (a, id) => a.deleteOrganization(id),
+    listUserRoles: (a, id) => a.listUserRoles(id),
+    assignUserRole: (a, id) => a.assignUserRole(id, { role_id: "r1" }),
+    unassignRole: (a, id) => a.unassignRole(id),
+    listMembers: (a, id) => a.listMembers(id),
+    addMember: (a, id) => a.addMember(id, { user_id: "u1", role: "member" }),
+    "updateMember, organization": (a, id) => a.updateMember(id, "u1", { role: "admin" }),
+    "updateMember, user": (a, id) => a.updateMember("o1", id, { role: "admin" }),
+    "removeMember, organization": (a, id) => a.removeMember(id, "u1"),
+    "removeMember, user": (a, id) => a.removeMember("o1", id),
+    listInvitations: (a, id) => a.listInvitations(id),
+    createInvitation: (a, id) => a.createInvitation(id, { email: "a@b.test", role: "member" }),
+    "revokeInvitation, organization": (a, id) => a.revokeInvitation(id, "i1"),
+    "revokeInvitation, invitation": (a, id) => a.revokeInvitation("o1", id),
     "listMemberRoles, organization": (a, id) => a.listMemberRoles(id, "u1"),
     "listMemberRoles, user": (a, id) => a.listMemberRoles("o1", id),
     "addMemberRole, organization": (a, id) => a.addMemberRole(id, "u1", "r"),
@@ -378,5 +391,120 @@ describe("AdminClient — Organizations", () => {
     const admin = makeAdmin() as unknown as Record<string, unknown>;
     const dead = ["addOrgMember", "listOrgMembers", "removeOrgMember"];
     expect(dead.filter((name) => typeof admin[name] === "function")).toEqual([]);
+  });
+});
+
+describe("AdminClient — a user's roles", () => {
+  const ASSIGNMENT = {
+    id: "a0000000-0000-0000-0000-000000000001",
+    realm_id: REALM,
+    subject: { type: "user", id: "b0000000-0000-0000-0000-000000000001" },
+    role_id: "c0000000-0000-0000-0000-000000000001",
+    scope: { type: "realm" },
+    assigned_at: 1_700_000_000_000_000,
+    assigned_by: null,
+  };
+  const lastCall = () => vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+
+  it("listUserRoles GETs the assignments", async () => {
+    vi.mocked(fetch).mockResolvedValue(mockOk({ items: [ASSIGNMENT] }));
+    expect(await makeAdmin().listUserRoles("u1")).toEqual([ASSIGNMENT]);
+    const [url, init] = lastCall();
+    expect(url).toBe(`${BASE}/admin/users/u1/roles`);
+    expect(init.method).toBe("GET");
+  });
+
+  it.each([
+    { role_id: ASSIGNMENT.role_id },
+    { role_id: ASSIGNMENT.role_id, org_id: "d0000000-0000-0000-0000-000000000001" },
+  ])("assignUserRole POSTs %o and returns the assignment", async (params) => {
+    vi.mocked(fetch).mockResolvedValue(mockOk(ASSIGNMENT, 201));
+    expect((await makeAdmin().assignUserRole("u1", params)).id).toBe(ASSIGNMENT.id);
+    const [url, init] = lastCall();
+    expect(url).toBe(`${BASE}/admin/users/u1/roles`);
+    expect(init.method).toBe("POST");
+    expect(JSON.parse(String(init.body))).toEqual(params);
+  });
+
+  it("assignUserRole throws HearthError 403 when the caller may not grant the role", async () => {
+    vi.mocked(fetch).mockResolvedValue(mockOk({ error: "forbidden" }, 403));
+    await expect(
+      makeAdmin().assignUserRole("u1", { role_id: ASSIGNMENT.role_id }),
+    ).rejects.toMatchObject({ status: 403 });
+  });
+
+  it("unassignRole DELETEs the assignment", async () => {
+    vi.mocked(fetch).mockResolvedValue(mockNoContent());
+    await expect(makeAdmin().unassignRole(ASSIGNMENT.id)).resolves.toBeUndefined();
+    const [url, init] = lastCall();
+    expect(url).toBe(`${BASE}/admin/assignments/${ASSIGNMENT.id}`);
+    expect(init.method).toBe("DELETE");
+  });
+});
+
+describe("AdminClient — members and invitations of an organization", () => {
+  const MEMBER = { user_id: "u1", role: "member", joined_at: 1 };
+  const INVITATION = {
+    id: "i1",
+    email: "bob@example.com",
+    role: "admin",
+    status: "pending",
+    created_at: 1,
+    expires_at: 2,
+  };
+  const at = `${BASE}/admin/organizations/o1`;
+
+  it.each<[string, (a: AdminClient) => Promise<unknown>, string, string, unknown, unknown]>([
+    [
+      "addMember",
+      (a) => a.addMember("o1", { user_id: "u1", role: "member" }),
+      "POST",
+      "/members",
+      { user_id: "u1", role: "member" },
+      MEMBER,
+    ],
+    [
+      "updateMember",
+      (a) => a.updateMember("o1", "u1", { role: "admin" }),
+      "PATCH",
+      "/members/u1",
+      { role: "admin" },
+      { ...MEMBER, role: "admin" },
+    ],
+    ["removeMember", (a) => a.removeMember("o1", "u1"), "DELETE", "/members/u1", null, undefined],
+    [
+      "createInvitation",
+      (a) => a.createInvitation("o1", { email: "bob@example.com", role: "admin" }),
+      "POST",
+      "/invitations",
+      { email: "bob@example.com", role: "admin" },
+      { ...INVITATION, email_sent: true },
+    ],
+    [
+      "revokeInvitation",
+      (a) => a.revokeInvitation("o1", "i1"),
+      "DELETE",
+      "/invitations/i1",
+      null,
+      undefined,
+    ],
+  ])("%s", async (_name, call, method, path, body, answer) => {
+    vi.mocked(fetch).mockResolvedValue(answer ? mockOk(answer) : mockNoContent());
+    expect(await call(makeAdmin())).toEqual(answer);
+    const [url, init] = vi.mocked(fetch).mock.calls[0] as [string, RequestInit];
+    expect(url).toBe(at + path);
+    expect(init.method).toBe(method);
+    expect(init.body ? JSON.parse(String(init.body)) : null).toEqual(body);
+  });
+
+  it.each<[string, (a: AdminClient) => Promise<unknown>, unknown]>([
+    ["members", (a) => a.listMembers("o1", { limit: 2, cursor: "c" }), MEMBER],
+    ["invitations", (a) => a.listInvitations("o1", { limit: 2, cursor: "c" }), INVITATION],
+  ])("lists the %s by page", async (path, call, item) => {
+    vi.mocked(fetch).mockResolvedValue(mockOk({ items: [item] }));
+    expect(await call(makeAdmin())).toEqual({ items: [item], next_cursor: null });
+    const [url] = vi.mocked(fetch).mock.calls[0] as [string];
+    expect(url).toMatch(`${at}/${path}?`);
+    expect(Object.fromEntries(new URL(url).searchParams)).toEqual({ limit: "2", cursor: "c" });
   });
 });

@@ -589,6 +589,12 @@ user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 page, err := admin.ListUsers(ctx, hearth.ListOptions{Limit: 50})
 // page.Items []hearth.User, page.NextCursor *string
 
+// Give a user a role. OrgID limits it to one organization, for a role made with
+// ScopeKind "organization" or "any".
+made, err := admin.AssignUserRole(ctx, userID, hearth.AssignUserRoleRequest{RoleID: roleID})
+assignments, err := admin.ListUserRoles(ctx, userID) // direct ones, not through a group
+err = admin.UnassignRole(ctx, made.Id.String())
+
 // Organizations and a member's extra organization roles
 org, err := admin.CreateOrganization(ctx, hearth.CreateOrganizationRequest{
     Slug:        "acme",
@@ -600,8 +606,25 @@ err = admin.RemoveMemberRole(ctx, org.Id.String(), userID, "billing-admin")
 ```
 
 `ListOrganizations`, `GetOrganization`, `UpdateOrganization` and
-`DeleteOrganization` complete the set. Organization membership itself has no
-REST route.
+`DeleteOrganization` complete the set.
+
+Members and invitations of an organization:
+
+```go
+// At once, without an email. The role is owner, admin or member.
+member, err := admin.AddMember(ctx, orgID, hearth.AddMemberRequest{UserId: userID, Role: "member"})
+member, err = admin.UpdateMember(ctx, orgID, userID, hearth.UpdateMemberRequest{Role: "admin"})
+members, err := admin.ListMembers(ctx, orgID, hearth.ListOptions{Limit: 50}) // members.Items
+err = admin.RemoveMember(ctx, orgID, userID)                                 // 409 for the last owner
+
+// Hearth sends the link by email and never returns it
+invitation, err := admin.CreateInvitation(ctx, orgID, hearth.CreateInvitationRequest{
+    Email: "bob@example.com",
+    Role:  "member",
+})
+invitations, err := admin.ListInvitations(ctx, orgID, hearth.ListOptions{})
+err = admin.RevokeInvitation(ctx, orgID, invitation.Id.String())
+```
 
 `AdminClient` is a thin layer over the client in `sdks/go/generated/admin`,
 generated from `docs/api/openapi.json` by `oapi-codegen` (`make sdk-admin-gen`)
