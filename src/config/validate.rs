@@ -425,7 +425,7 @@ impl SecurityYaml {
         if !(1..=max_days).contains(&yaml.ttl_days) {
             return Err(invalid(
                 "security.device_cookies.ttl_days",
-                &format!(
+                format!(
                     "must be from 1 to {max_days}; set security.device_cookies.enabled: false \
                      to turn device cookies off"
                 ),

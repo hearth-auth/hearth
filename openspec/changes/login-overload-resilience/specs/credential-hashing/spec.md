@@ -55,6 +55,8 @@ The shared gate SHALL classify each waiter as trusted or untrusted. A login-form
 ### Requirement: A permit covers the Argon2id work only
 A request SHALL release its KDF permit when its Argon2id work ends. Between the admission and that work it MAY read the records that the work needs and claim the one attempt that the work decides. For a password sign-in, the permit SHALL cover the credential verify and, when the credential needs one, the computation of its re-hash. The request SHALL release the permit before it stores a new hash, runs the second-factor check or the required-action check, issues a session or writes the audit event of the sign-in. The `hearth_kdf_compute_seconds` histogram SHALL measure only the Argon2id work.
 
+There is one exception. When an administrator saves the user form with a new password, the request SHALL hold its permit from the start of the save until the hash is done, and that includes the write of the other fields. Thus a save that the gate sheds changes nothing.
+
 #### Scenario: Session issuance runs after the permit is released
 - **WHEN** a password sign-in verifies and then creates a session
 - **THEN** the shared gate counts the permit as free before the session is written

@@ -17,7 +17,8 @@ Inputs:
   --out          verdict JSON; the Markdown report goes to stdout
 
 A budget is not graded, and does not count as met, when a side journey failed
-without the flood too, or when a login was refused rather than shed.
+without the flood too, when k6 did not finish the flood's logins, or when a login
+was refused rather than shed.
 
 Exit status: 0 when both budgets are met, 1 when not.
 """
@@ -31,25 +32,31 @@ import analyze
 GOODPUT_MIN = 0.90
 SIDE_P99_MAX = 2.0
 SIDE_FAILURES_MAX = 0.01
+FLOOD_FINISHED_MIN = 0.95
 
 
 def step_numbers(report, step, hold_s):
     """What one journey did in one step, or a step without a finished journey."""
     row = next((r for r in report["steps"] if r["step"] == step and r["finished"] > 0), None)
     if row is None:
-        return {"step": step, "ok_rps": 0.0, "failure_ratio": 1.0, "p50_ms": None, "p99_ms": None,
+        return {"step": step, "ok_rps": 0.0, "failure_ratio": 1.0, "finished_ratio": 0.0, "p50_ms": None, "p99_ms": None,
                 "fail_classes": {}}
     # Against the offered load, so a request that never started counts too.
     served = row["finished"] - row["failed"]
+    offered = row["offered_rps"] * hold_s
     return {
         **row,
-        "failure_ratio": round(max(0.0, 1 - served / (row["offered_rps"] * hold_s)), 4),
+        "failure_ratio": round(max(0.0, 1 - served / offered), 4),
+        "finished_ratio": round(row["finished"] / offered, 4),
     }
 
 
-def side_verdict(quiet, flood):
+def side_verdict(quiet, flood, logins):
     p99s = quiet["p99_ms"], flood["p99_ms"]
     note = None
+    if logins["finished_ratio"] < FLOOD_FINISHED_MIN:
+        note = (f"only {100 * logins['finished_ratio']:.0f}% of the flood's logins got an answer: "
+                "there was no full flood, raise VUS")
     if quiet["failure_ratio"] > SIDE_FAILURES_MAX:
         note = "overloaded without the flood too: lower its rate, or run it apart (SIDE_GROUPS)"
     return {
@@ -108,8 +115,8 @@ def grade(raw, summary_path, sampler=None, gen_sampler=None):
         if journey == "login":
             continue
         # A side journey runs in two steps: without the flood, then with it.
-        quiet, flood = (steps[journey][i] for i in sorted(steps[journey]))
-        side[journey] = side_verdict(quiet, flood)
+        quiet, flood = sorted(steps[journey])
+        side[journey] = side_verdict(steps[journey][quiet], steps[journey][flood], steps["login"][flood])
     goodput = goodput_verdict(run["sustained"]["login"], steps["login"][len(rates["login"]) - 1])
     return {
         "goodput": goodput,

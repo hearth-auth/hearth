@@ -426,6 +426,20 @@ impl EmbeddedIdentityEngine {
         }
     }
 
+    fn password_set_at(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<Option<i64>, IdentityError> {
+        let credential = self
+            .storage
+            .get(realm_id, &keys::encode_credential_key(user_id))
+            .map_err(Self::storage_err)?;
+        credential
+            .map(|bytes| Ok(Self::deserialize_credential(&bytes)?.created_at))
+            .transpose()
+    }
+
     fn compare_password(
         &self,
         realm_id: &RealmId,
@@ -565,8 +579,13 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         user_id: &UserId,
         password: &CleartextPassword,
+        known_since: Timestamp,
     ) -> Result<bool, IdentityError> {
         self.check_allowed_auth_method(realm_id, "password")?;
+        let set_at = self.password_set_at(realm_id, user_id)?;
+        if set_at.is_none_or(|set_at| set_at > known_since.as_micros()) {
+            return self.verify_password(realm_id, user_id, password);
+        }
         let answer = self.compare_password(realm_id, user_id, password);
         if matches!(
             answer,
@@ -613,19 +632,10 @@ impl CredentialEngine for EmbeddedIdentityEngine {
         let Some(days) = max_age_days else {
             return Ok(false);
         };
-        let credential = self
-            .storage
-            .get(realm_id, &keys::encode_credential_key(user_id))
-            .map_err(Self::storage_err)?;
-        let Some(credential) = credential else {
-            return Ok(false);
-        };
-        let set_at = Self::deserialize_credential(&credential)?.created_at;
-        Ok(is_older_than_days(
-            set_at,
-            self.clock.now().as_micros(),
-            days,
-        ))
+        let now = self.clock.now().as_micros();
+        Ok(self
+            .password_set_at(realm_id, user_id)?
+            .is_some_and(|set_at| is_older_than_days(set_at, now, days)))
     }
 
     fn change_password(

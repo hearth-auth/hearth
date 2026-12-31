@@ -1,15 +1,17 @@
 use hearth_test_support::abuse_rig;
 
-use std::sync::Arc;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
-use abuse_rig::{password, wrong_password, Rig};
+use abuse_rig::{a16, password, wrong_password, Rig, SOLVED, WIDGET};
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use data_encoding::BASE64URL_NOPAD;
+use hearth::abuse::challenge::CaptchaProvider;
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{Clock, FakeClock, Timestamp, UserId};
-use hearth::identity::KdfGateConfig;
+use hearth::identity::{CleartextPassword, KdfGateConfig};
 use tower::ServiceExt as _;
 
 const LOCKOUT_FAILURES: usize = 5;
@@ -373,4 +375,131 @@ async fn a53_one_trusted_attempt_per_account_waits_at_a_time() {
         signs_in(&rig, &browsers[1], &email).await,
         "the place is free again"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_an_account_has_ten_trusted_sign_ins_in_a_window() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    for _ in 0..10 {
+        assert!(signs_in(&rig, &browser, &email).await);
+    }
+
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(!signs_in(&rig, &browser, &email).await, "all ten are used");
+    clock.advance(900_000_000);
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(signs_in(&rig, &browser, &email).await);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_cookie_from_before_a_new_password_does_not_skip_the_lockout() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let old = rig.known_browser(&email).await;
+    clock.advance(1);
+    let new_password = CleartextPassword::from_string(password());
+    rig.h
+        .identity()
+        .set_password(&rig.realm, &user_id(&rig, &email), &new_password)
+        .expect("a new password");
+
+    guess(&rig, &old, &email, 4).await;
+    assert!(!is_locked(&rig, &email));
+    guess(&rig, "", &email, 1).await;
+    assert!(is_locked(&rig, &email), "all five count for the lockout");
+    clock.advance(PAST_THE_IP_WINDOW);
+    assert!(!signs_in(&rig, &old, &email).await);
+
+    clock.advance(10 * PAST_THE_IP_WINDOW);
+    let new = rig.known_browser(&email).await;
+    lock_the_account(&rig, &clock, &email).await;
+    assert!(signs_in(&rig, &new, &email).await);
+}
+
+struct SlowCaptcha {
+    asked: tokio::sync::mpsc::UnboundedSender<()>,
+    answer: Mutex<mpsc::Receiver<()>>,
+}
+
+impl CaptchaProvider for SlowCaptcha {
+    fn widget_html(&self) -> &'static str {
+        "<div data-test-captcha-widget></div>"
+    }
+
+    fn verify(&self, token: &str, _ip: IpAddr) -> bool {
+        self.asked.send(()).expect("the test waits");
+        self.answer
+            .lock()
+            .expect("one attempt")
+            .recv()
+            .expect("the test answers");
+        token == SOLVED
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a53_waiting_for_the_captcha_provider_does_not_hold_the_place_of_the_account() {
+    let (asked, mut is_asked) = tokio::sync::mpsc::unbounded_channel();
+    let (answer, answers) = mpsc::channel();
+    let captcha = SlowCaptcha {
+        asked,
+        answer: Mutex::new(answers),
+    };
+    let clock = a_clock();
+    let rig = Rig::with_captcha(
+        &a16(5, false),
+        Some(Arc::new(captcha)),
+        Arc::clone(&clock) as Arc<dyn Clock>,
+    )
+    .await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    lock_the_account(&rig, &clock, &email).await;
+
+    let elsewhere: SocketAddr = "203.0.113.9:4000".parse().expect("address");
+    let secret = password();
+    let ((challenged, _, _), (other, _, _)) = tokio::join!(
+        rig.ui_login_from(&browser, &email, &secret, Some(SOLVED)),
+        async {
+            is_asked.recv().await.expect("the provider is asked");
+            let other = rig
+                .ui_login_at(elsewhere, &browser, &email, &secret, None)
+                .await;
+            answer.send(()).expect("the provider waits");
+            other
+        }
+    );
+    assert_eq!(other, StatusCode::OK, "the place is free in the meantime");
+    assert_eq!(challenged, StatusCode::OK, "and is taken again afterwards");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_a16_still_challenges_a_trusted_attempt() {
+    let clock = a_clock();
+    let rig = Rig::with_clock(&a16(5, false), true, Arc::clone(&clock) as Arc<dyn Clock>).await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    lock_the_account(&rig, &clock, &email).await;
+
+    let (status, _, page) = rig.ui_login_from(&browser, &email, &password(), None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert!(page.contains(WIDGET));
+    let (status, _, page) = rig
+        .ui_login_from(&browser, &email, &password(), Some(SOLVED))
+        .await;
+    assert_eq!(status, StatusCode::OK, "{page}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a53_the_ip_limit_still_refuses_a_trusted_attempt() {
+    let (rig, clock) = a_rig("{}").await;
+    let email = rig.create_user();
+    let browser = rig.known_browser(&email).await;
+    guess(&rig, "", "nobody@example.com", 10).await;
+
+    assert!(!signs_in(&rig, &browser, &email).await);
+    clock.advance(PAST_THE_IP_WINDOW);
+    assert!(signs_in(&rig, &browser, &email).await);
 }

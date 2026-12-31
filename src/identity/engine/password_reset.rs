@@ -9,6 +9,7 @@ use crate::identity::magic_link::{
 use crate::identity::prelude::*;
 use crate::identity::{keys, validation};
 
+use super::access_cut::Made;
 use super::address_proof::RESET_LINK_USED;
 use super::{AttemptTracker, EmbeddedIdentityEngine, PasswordResetWatermark, RateTrackerBlob};
 
@@ -362,6 +363,33 @@ impl EmbeddedIdentityEngine {
         ))
     }
 
+    fn store_password_by_link(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        new_password: &CleartextPassword,
+        (stored, key): (&StoredPasswordReset, &[u8]),
+        mut claim_link: impl FnMut(Timestamp) -> Result<bool, IdentityError>,
+    ) -> Result<Made<uuid::Uuid>, IdentityError> {
+        loop {
+            let seen = self.password_rows(realm_id, user_id, None)?;
+            let expires_at = self.check_password_link_usable(realm_id, user_id, stored, key)?;
+            let history_depth = self.vet_new_password(realm_id, user_id, new_password)?;
+            if !claim_link(expires_at)? {
+                return Err(IdentityError::PasswordResetTokenInvalid);
+            }
+            let proof = self
+                .waiting_account_rows(realm_id, user_id, RESET_LINK_USED)?
+                .unwrap_or_default();
+            let password = (new_password, history_depth);
+            if let Some(changed) =
+                self.store_vetted_password(realm_id, user_id, password, seen, proof)?
+            {
+                return Ok(changed);
+            }
+        }
+    }
+
     pub(super) fn redeem_password_link(
         &self,
         realm_id: &RealmId,
@@ -395,28 +423,22 @@ impl EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
-        let marker = keys::encode_consumed_password_reset(&token_hash);
+        let claim = keys::encode_consumed_password_reset(&token_hash);
         let mut claimed = false;
-        let changed = loop {
-            let seen = self.password_rows(realm_id, &user_id, None)?;
-            let expires_at = self.check_password_link_usable(realm_id, &user_id, &stored, &key)?;
-            let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
-            if !claimed && !self.claim_single_use(realm_id, &marker, expires_at)? {
-                return Err(IdentityError::PasswordResetTokenInvalid);
-            }
-            claimed = true;
-            let proof = self
-                .waiting_account_rows(realm_id, &user_id, RESET_LINK_USED)?
-                .unwrap_or_default();
-            let password = (new_password, history_depth);
-            let stored = self.store_vetted_password(realm_id, &user_id, password, seen, proof);
-            if matches!(stored, Err(IdentityError::KdfOverloaded { .. })) {
-                self.release_single_use(realm_id, &marker);
-            }
-            if let Some(changed) = stored? {
-                break changed;
-            }
-        };
+        let changed = self.store_password_by_link(
+            realm_id,
+            &user_id,
+            new_password,
+            (&stored, &key),
+            |expires_at| {
+                claimed = claimed || self.claim_single_use(realm_id, &claim, expires_at)?;
+                Ok(claimed)
+            },
+        );
+        if claimed && matches!(changed, Err(IdentityError::KdfOverloaded { .. })) {
+            self.release_single_use(realm_id, &claim);
+        }
+        let changed = changed?;
 
         stored.used = true;
         let marked = serde_json::to_vec(&stored)

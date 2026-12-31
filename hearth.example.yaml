@@ -479,6 +479,18 @@ oidc:
 #       retry_after_seconds: 1         # default: 1 s — Retry-After header on shed 503 responses
 #       pressure_window_secs: 10       # default: 10 s — a shed login counts as pressure this long (>= 1)
 #       nice: 5                        # default: 5 — lower CPU priority of hashing threads, 0 to 19 (Linux)
+#
+#   # A browser in which an account signed in before gets a signed cookie. While
+#   # hashing is overloaded its sign-ins go first, and the lockout of the account
+#   # does not stop them.
+#   device_cookies:
+#     enabled: true                    # default: true
+#     ttl_days: 90                     # default: 90
+#     max_failures: 5                  # default: 5 — wrong passwords before the cookie is ignored
+#
+#   # With a CAPTCHA provider: challenge unknown browsers while hashing is overloaded.
+#   captcha:
+#     kdf_pressure: true               # default: true
 
 # --- Auth defaults (global) -------------------------------------------------
 # These apply to all realms unless overridden per-realm below.

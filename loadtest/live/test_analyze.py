@@ -199,7 +199,7 @@ class FloodTest(unittest.TestCase):
     RATES = {"login": [0, 80, 80], "refresh": [10, 10, 0]}
 
     def grade(self, logins=(200, 380), quiet_ms=20.0, flood_ms=40.0, flood_ok=100, flood_failed=0,
-              dropped=0, cls="login_submit:503"):
+              dropped=0, cls="login_submit:503", offered_logins=800):
         """Holds are 10 s: 100 refreshes and 800 logins are offered in each."""
         rows = []
 
@@ -215,7 +215,7 @@ class FloodTest(unittest.TestCase):
         add("refresh", 0, 100, 0, quiet_ms)
         add("refresh", 1, flood_ok, flood_failed, flood_ms)
         for step, served in enumerate(logins, start=1):
-            add("login", step, served, 800 - served, 300.0)
+            add("login", step, served, offered_logins - served, 300.0)
         rows.append(["dropped_iterations", START + 25, dropped, "refresh", ""])
         with tempfile.TemporaryDirectory() as d:
             raw, summary = os.path.join(d, "raw.csv"), os.path.join(d, "summary.json")
@@ -269,10 +269,17 @@ class FloodTest(unittest.TestCase):
         self.assertFalse(self.grade(flood_ok=0)["side"]["refresh"]["met"])
 
     def test_an_overloaded_quiet_step_gives_no_verdict(self):
-        r = flood.side_verdict({"p99_ms": 500.0, "failure_ratio": 0.2}, {"p99_ms": 600.0, "failure_ratio": 0.0})
+        r = flood.side_verdict({"p99_ms": 500.0, "failure_ratio": 0.2}, {"p99_ms": 600.0, "failure_ratio": 0.0},
+                               {"finished_ratio": 1.0})
         self.assertFalse(r["met"])
         self.assertIn("without the flood", r["note"])
         self.assertIn("**not graded**", flood.verdict_line("`refresh`", r, ""))
+
+    def test_a_side_journey_beside_a_flood_that_never_came_gives_no_verdict(self):
+        r = self.grade(logins=(5, 380), offered_logins=759)["side"]["refresh"]
+        self.assertFalse(r["met"])
+        self.assertIn("no full flood", r["note"])
+        self.assertIsNone(self.grade(offered_logins=760)["side"]["refresh"]["note"])
 
     def test_logins_refused_by_something_other_than_the_gate_are_named(self):
         self.assertIsNone(self.grade()["goodput"]["note"])

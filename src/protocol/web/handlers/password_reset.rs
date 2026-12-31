@@ -574,7 +574,7 @@ async fn reset_password_submit_gated(
     let shed_state = Arc::clone(&state);
     let retry_url = format!("{}/reset-password", prepared.action_prefix);
     match gate_for_realm(prepared.realm.id())
-        .admitted(reset_password_submit_impl(state, form, prepared))
+        .admitted(Box::pin(reset_password_submit_impl(state, form, prepared)))
         .await
     {
         Ok(resp) => resp,

@@ -184,26 +184,24 @@ async fn a_password_sign_in_writes_its_session_without_a_permit() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn the_compute_metric_counts_no_session_write() {
-    const SLOW_WRITE: Duration = Duration::from_millis(1500);
     let rig = rig();
-    let compute = || {
-        let histogram = &hearth::metrics::metrics().kdf_compute_seconds;
-        (histogram.get_sample_count(), histogram.get_sample_sum())
+    let hashes = || {
+        hearth::metrics::metrics()
+            .kdf_compute_seconds
+            .get_sample_count()
     };
-    let (hashes, seconds) = compute();
-    rig.storage
-        .before_next_write(SESSION_ROW, || std::thread::sleep(SLOW_WRITE));
+    let before = hashes();
+    let at_write = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&at_write);
+    rig.storage.before_next_write(SESSION_ROW, move || {
+        *seen.lock().expect("seen") = Some(hashes());
+    });
 
     rig.sign_in().await;
 
-    rig.storage.assert_hook_ran();
-    let (hashes_after, seconds_after) = compute();
-    assert!(hashes_after > hashes, "the sign-in ran no hash");
-    assert!(
-        seconds_after - seconds < SLOW_WRITE.as_secs_f64(),
-        "{} s of hashing contains the session write",
-        seconds_after - seconds
-    );
+    let at_write = at_write.lock().expect("seen").expect("a session write");
+    assert!(at_write > before, "the hash is measured before the write");
+    assert_eq!(hashes(), at_write, "nothing after the write is measured");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -274,7 +272,7 @@ async fn a_registration_is_written_without_a_permit() {
     assert_eq!(free.load(Ordering::SeqCst), 1);
 }
 
-fn assert_shed<T: std::fmt::Debug>(call: &str, answer: Result<T, IdentityError>) {
+fn assert_shed<T: std::fmt::Debug>(call: &str, answer: &Result<T, IdentityError>) {
     assert!(
         matches!(answer, Err(IdentityError::KdfOverloaded { .. })),
         "{call}: {answer:?}"
@@ -295,41 +293,41 @@ async fn a_call_that_hashes_asks_for_a_permit_on_its_own() {
 
     assert_shed(
         "set_password",
-        facade
+        &facade
             .set_password(realm, user, password(NEW_PASSWORD))
             .await,
     );
     assert_shed(
         "verify_password",
-        facade
+        &facade
             .verify_password(realm, user, password(PASSWORD))
             .await,
     );
     assert_shed(
         "check_new_password",
-        facade
+        &facade
             .check_new_password(realm, user, password(NEW_PASSWORD))
             .await,
     );
     assert_shed(
         "create_user_with_password",
-        facade
+        &facade
             .create_user_with_password(realm, &new_user, password(PASSWORD), UserStatus::Active)
             .await,
     );
     assert_shed(
         "verify_totp_enrollment",
-        facade.verify_totp_enrollment(realm, user, "123456").await,
+        &facade.verify_totp_enrollment(realm, user, "123456").await,
     );
     assert_shed(
         "confirm_totp_replacement",
-        facade
+        &facade
             .confirm_totp_replacement(realm, user, uuid::Uuid::new_v4(), "123456")
             .await,
     );
     assert_shed(
         "regenerate_recovery_codes",
-        facade.regenerate_recovery_codes(realm, user).await,
+        &facade.regenerate_recovery_codes(realm, user).await,
     );
 
     drop(held);
@@ -367,12 +365,14 @@ async fn an_operators_password_takes_a_permit_of_the_admin_gate() {
     while admin_gate().available_permits() > 0 {
         admin.push(admin_gate().admit().await.expect("an admin permit"));
     }
-    assert_shed("set_password of an operator", set().await);
+    assert_shed("set_password of an operator", &set().await);
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_reset_link_survives_a_shed_of_its_last_hash() {
-    let rig = rig();
+async fn assert_the_reset_link_survives_a_shed_at(
+    rig: Rig,
+    row: &str,
+    first: impl FnOnce() + Send + 'static,
+) {
     let realm = rig.realm.id();
     let policy = PasswordPolicy {
         history_depth: Some(2),
@@ -400,14 +400,40 @@ async fn a_reset_link_survives_a_shed_of_its_last_hash() {
     };
     let flood = Arc::new(Mutex::new(None));
     let starts = Arc::clone(&flood);
-    rig.storage.before_next_write(RESET_LINK_CLAIM, move || {
+    rig.storage.before_next_write(row, move || {
+        first();
         let admit = tokio::runtime::Handle::current().block_on(gate().admit());
         *starts.lock().expect("flood") = Some(admit.expect("a free permit"));
     });
 
-    assert_shed("the last hash of the reset", reset().await);
+    assert_shed("the next hash of the reset", &reset().await);
 
     rig.storage.assert_hook_ran();
     flood.lock().expect("flood").take();
     reset().await.expect("the same link sets the password");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_link_survives_a_shed_of_its_last_hash() {
+    assert_the_reset_link_survives_a_shed_at(rig(), RESET_LINK_CLAIM, || ()).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_reset_link_survives_a_shed_after_a_lost_write_race() {
+    let rig = rig();
+    let (identity, realm, user) = (
+        Arc::clone(&rig.identity),
+        rig.realm.id().clone(),
+        rig.user.id().clone(),
+    );
+    let renames = move || {
+        let renamed = UpdateUserRequest {
+            display_name: Some("Countess".to_string()),
+            ..Default::default()
+        };
+        identity
+            .update_user(&realm, &user, &renamed)
+            .expect("another change of the user");
+    };
+    assert_the_reset_link_survives_a_shed_at(rig, CREDENTIAL_ROW, renames).await;
 }

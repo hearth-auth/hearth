@@ -10,7 +10,7 @@ use serde::Deserialize;
 
 use crate::abuse::runtime::PreAuthVerdict;
 use crate::audit::Actor;
-use crate::core::FormSecret;
+use crate::core::{FormSecret, Timestamp};
 use crate::identity::{
     admin_gate, gate, CleartextPassword, IdentityError, KdfClass, KdfGateError, SessionContext,
 };
@@ -565,21 +565,26 @@ async fn login_submit_gated(
     peer_addr: SocketAddr,
 ) -> Response {
     let started = tokio::time::Instant::now();
-    let prepared = match login_prepare(&state, &headers, &form, source, peer_addr).await {
+    let mut prepared = match login_prepare(&state, &headers, &form, source, peer_addr).await {
         Ok(prepared) => prepared,
         Err(response) => return response,
     };
-    if prepared.captcha_pending
-        && !crate::protocol::abuse_challenge::verify_captcha(
+    if prepared.captcha_pending {
+        prepared.trusted = None;
+        let solved = crate::protocol::abuse_challenge::verify_captcha(
             &state.abuse_guards,
             prepared.guard_ip,
             &form.captcha_token,
         )
-        .await
-    {
-        return prepared
-            .render_ctx
-            .challenge_page(&prepared.email, &state.abuse_guards, &headers);
+        .await;
+        if !solved {
+            return prepared.render_ctx.challenge_page(
+                &prepared.email,
+                &state.abuse_guards,
+                &headers,
+            );
+        }
+        prepared.trusted = trusted_attempt(&state, &headers, &prepared.realm, &prepared.email);
     }
 
     let is_admin = prepared.is_admin;
@@ -671,13 +676,7 @@ async fn login_prepare(
     }
 
     let guard_ip = guard_ip_of(&session_ctx);
-    let trusted = state.device_cookies.trust(
-        &state.cookie_secret,
-        realm.id(),
-        &email,
-        headers,
-        state.clock.now(),
-    );
+    let trusted = trusted_attempt(state, headers, &realm, &email);
     let verdict =
         state
             .abuse_guards
@@ -721,6 +720,21 @@ async fn login_prepare(
         captcha_pending: challenge.is_some(),
         trusted,
     })
+}
+
+fn trusted_attempt(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm: &Realm,
+    email: &str,
+) -> Option<TrustedAttempt> {
+    state.device_cookies.trust(
+        &state.cookie_secret,
+        realm.id(),
+        email,
+        headers,
+        state.clock.now(),
+    )
 }
 
 fn check_login_request_allowed(
@@ -777,7 +791,7 @@ async fn login_finish(
         mut trusted,
     } = prepared;
     if let Some(attempt) = &mut trusted {
-        attempt.counts_unless_proved();
+        attempt.begins_password_check();
     }
     let return_to = render_ctx.return_to.clone();
 
@@ -795,13 +809,13 @@ async fn login_finish(
     };
 
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
-    let known_device = trusted.is_some();
+    let known_since = trusted.as_ref().map(TrustedAttempt::known_since);
     if !verify_login_password(
         &state,
         &realm,
         &user,
         password,
-        known_device,
+        known_since,
         &client_ip,
         guard_ip,
     )
@@ -940,16 +954,16 @@ async fn verify_login_password(
     realm: &Realm,
     user: &crate::identity::User,
     password: CleartextPassword,
-    known_device: bool,
+    known_since: Option<Timestamp>,
     client_ip: &str,
     guard_ip: Option<std::net::IpAddr>,
 ) -> bool {
     let identity = state
         .identity
         .acting_as(signing_in(Actor::Anonymous, Some(client_ip)));
-    let verified = if known_device {
+    let verified = if let Some(known_since) = known_since {
         identity
-            .verify_password_from_known_device(realm.id(), user.id(), password)
+            .verify_password_from_known_device(realm.id(), user.id(), password, known_since)
             .await
     } else {
         identity

@@ -21,6 +21,7 @@ const MAC_LEN: usize = 32;
 const SIGNED_LEN: usize = 1 + TAG_LEN + size_of::<i64>() + TAG_LEN;
 const DAY_SECS: u64 = 86_400;
 const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+const MAX_CHECKS_PER_ACCOUNT: usize = 10;
 
 type Tag = [u8; TAG_LEN];
 
@@ -93,9 +94,20 @@ fn cookie_name(realm_id: &RealmId) -> String {
     format!("__Host-hearth_device_{}", realm_id.as_uuid().as_simple())
 }
 
+type Times = ExpiringMap<Tag, Vec<i64>, i64>;
+
+fn count(times: &mut Times, tag: Tag, at: i64, window: Duration) -> usize {
+    times.upsert(tag, at, Vec::new, |times| {
+        times.retain(|earlier| earlier.plus(window) > at);
+        times.push(at);
+        (times.len(), at.plus(window))
+    })
+}
+
 struct Devices {
     trying: HashSet<Tag>,
-    failures: ExpiringMap<Tag, Vec<i64>, i64>,
+    checks: Times,
+    failures: Times,
     denied: ExpiringMap<Tag, (), i64>,
 }
 
@@ -112,10 +124,15 @@ impl DeviceCookies {
             config,
             devices: Mutex::new(Devices {
                 trying: HashSet::new(),
+                checks: ExpiringMap::new(capacity, SWEEP_INTERVAL),
                 failures: ExpiringMap::new(capacity, SWEEP_INTERVAL),
                 denied: ExpiringMap::new(capacity, SWEEP_INTERVAL),
             }),
         }
+    }
+
+    fn window(&self) -> Duration {
+        Duration::from_secs(self.config.failure_window_secs)
     }
 
     fn ttl_secs(&self) -> u64 {
@@ -169,34 +186,41 @@ impl DeviceCookies {
             return None;
         }
         let mut devices = self.devices.lock_unpoisoned();
-        if devices.denied.get(&cookie.nonce).is_some() || !devices.trying.insert(account) {
+        let checks = devices.checks.get(&account).map_or(0, |checks| {
+            let recent = |at: &&i64| at.plus(self.window()) > now;
+            checks.iter().filter(recent).count()
+        });
+        if checks >= MAX_CHECKS_PER_ACCOUNT
+            || devices.denied.get(&cookie.nonce).is_some()
+            || !devices.trying.insert(account)
+        {
             return None;
         }
         Some(TrustedAttempt {
             cookies: Arc::clone(self),
             nonce: cookie.nonce,
             account,
+            issued_at: cookie.issued_at,
             at: now,
             expires_at,
-            counts: false,
+            began: false,
+            proved: false,
         })
     }
 
     fn end(&self, attempt: &TrustedAttempt) {
         let mut devices = self.devices.lock_unpoisoned();
         devices.trying.remove(&attempt.account);
-        if !attempt.counts {
+        if !attempt.began {
             return;
         }
-        let window = Duration::from_secs(self.config.failure_window_secs);
-        let recent = devices
-            .failures
-            .upsert(attempt.nonce, attempt.at, Vec::new, |failures| {
-                failures.retain(|at| at.plus(window) > attempt.at);
-                failures.push(attempt.at);
-                (failures.len(), attempt.at.plus(window))
-            });
-        if recent >= self.config.max_failures {
+        let window = self.window();
+        count(&mut devices.checks, attempt.account, attempt.at, window);
+        if attempt.proved {
+            return;
+        }
+        let failures = count(&mut devices.failures, attempt.nonce, attempt.at, window);
+        if failures >= self.config.max_failures {
             devices.failures.remove(&attempt.nonce);
             devices.denied.upsert(
                 attempt.nonce,
@@ -212,18 +236,24 @@ pub(super) struct TrustedAttempt {
     cookies: Arc<DeviceCookies>,
     nonce: Tag,
     account: Tag,
+    issued_at: i64,
     at: i64,
     expires_at: i64,
-    counts: bool,
+    began: bool,
+    proved: bool,
 }
 
 impl TrustedAttempt {
-    pub(super) fn counts_unless_proved(&mut self) {
-        self.counts = true;
+    pub(super) fn begins_password_check(&mut self) {
+        self.began = true;
+    }
+
+    pub(super) fn known_since(&self) -> Timestamp {
+        Timestamp::from_micros(self.issued_at)
     }
 
     pub(super) fn proved(mut self) {
-        self.counts = false;
+        self.proved = true;
     }
 }
 
@@ -294,7 +324,7 @@ mod tests {
         fn fail(&self, value: &str, now: i64) {
             self.trust(value, ANN, now)
                 .expect("trusted")
-                .counts_unless_proved();
+                .begins_password_check();
         }
 
         fn is_trusted(&self, value: &str, now: i64) -> bool {
@@ -401,7 +431,7 @@ mod tests {
                 scope.spawn(|| {
                     for _ in 0..200 {
                         if let Some(mut attempt) = rig.trust(&value, ANN, START) {
-                            attempt.counts_unless_proved();
+                            attempt.begins_password_check();
                             guesses.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                             std::thread::yield_now();
                         }
@@ -418,10 +448,34 @@ mod tests {
         let value = rig.value(ANN, START);
         drop(rig.trust(&value, ANN, START));
         let mut attempt = rig.trust(&value, ANN, START).expect("trusted");
-        attempt.counts_unless_proved();
+        attempt.begins_password_check();
         attempt.proved();
         rig.fail(&value, START);
         assert!(!rig.is_trusted(&value, START));
+    }
+
+    #[test]
+    fn an_account_has_ten_trusted_password_checks_in_a_window() {
+        let rig = rig("{ failure_window_secs: 100 }");
+        let bob = "bob@example.com";
+        let bobs = rig.value(bob, START);
+        for i in 0..20 {
+            let shed = rig.trust(&rig.value(ANN, START), ANN, START);
+            assert!(
+                shed.is_some(),
+                "attempt {i} never reached the password check"
+            );
+        }
+        for i in 0..10 {
+            let value = rig.value(ANN, START + i * SEC);
+            let mut attempt = rig.trust(&value, ANN, START + i * SEC).expect("trusted");
+            attempt.begins_password_check();
+            attempt.proved();
+        }
+        let value = rig.value(ANN, START);
+        assert!(!rig.is_trusted(&value, START + 99 * SEC), "ten are used");
+        assert!(rig.trust(&bobs, bob, START + 99 * SEC).is_some());
+        assert!(rig.is_trusted(&value, START + 100 * SEC), "one is free");
     }
 
     #[test]
@@ -442,7 +496,7 @@ mod tests {
         rig.fail(&value, START + SEC);
         for i in 0..2_000 {
             let other = rig.value(ANN, START + DAY);
-            rig.fail(&other, START + DAY + i);
+            rig.fail(&other, START + DAY + i * SEC);
         }
         assert!(!rig.is_trusted(&value, START + 2 * DAY));
         let fresh = rig.value(ANN, START + 2 * DAY + 61 * SEC);
