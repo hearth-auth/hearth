@@ -31,7 +31,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Annotated
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from .claims import Claims
 from .errors import HearthSdkError
@@ -88,9 +88,9 @@ class VerifiedClaims(BaseModel):
             iss=claims.issuer(),
             exp=claims.expiry(),
             aud=claims.audiences() or None,
-            permissions=list(claims.get("permissions") or []),
-            roles=list(claims.get("roles") or []),
-            groups=list(claims.get("groups") or []),
+            permissions=claims._strings("permissions"),
+            roles=claims._strings("roles"),
+            groups=claims._strings("groups"),
             organization_id=claims.organization_id(),
             jti=claims.jwtID(),
         )
@@ -249,7 +249,7 @@ try:
         base_url: str = ""
         realm_id: str = ""
         client_id: str | None = None
-        client_secret: str | None = None
+        client_secret: str | None = Field(default=None, repr=False)
 
         model_config = {"env_prefix": "HEARTH_"}
 

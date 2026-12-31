@@ -106,19 +106,17 @@ class Claims:
 
     def scopes(self) -> list[str]:
         """Return the individual scopes from the ``scope`` claim."""
-        raw = self._payload.get("scope", "")
-        if not raw:
-            return []
-        return [s for s in str(raw).split() if s]
+        raw = self._payload.get("scope")
+        return raw.split() if isinstance(raw, str) else []
 
     def hasScope(self, scope: str) -> bool:
         """Return True iff the token contains the given scope."""
         return scope in self.scopes()
 
-    def _lists(self, name: str, value: str) -> bool:
+    def _strings(self, name: str) -> list[str]:
+        """The strings of a list claim; a claim of another type holds nothing."""
         held = self._payload.get(name)
-        # "in" also finds a part of a string, and a key of an object.
-        return isinstance(held, list) and value in held
+        return [v for v in held if isinstance(v, str)] if isinstance(held, list) else []
 
     def scope(self) -> str:
         """Return the ``scope`` claim as a space-delimited string (spec §4)."""
@@ -126,7 +124,7 @@ class Claims:
 
     def in_group(self, group_id: str) -> bool:
         """Return True iff the token's ``groups`` claim contains the given group."""
-        return self._lists("groups", group_id)
+        return group_id in self._strings("groups")
 
     def in_org(self, org_id: str) -> bool:
         """Return True iff the token's ``oid`` claim matches org_id (exact)."""
@@ -144,16 +142,15 @@ class Claims:
 
     def org_groups(self) -> list[str]:
         """Return the ``org_groups`` claim (Keycloak-style paths, e.g. ``/org-slug/group``)."""
-        val = self._payload.get("org_groups", []) or []
-        return [str(g) for g in val]
+        return self._strings("org_groups")
 
     def hasRole(self, role: str) -> bool:
         """Return True iff the token's ``roles`` claim contains the given role."""
-        return self._lists("roles", role)
+        return role in self._strings("roles")
 
     def hasPermission(self, permission: str) -> bool:
         """Return True iff the token's ``permissions`` claim contains the given permission."""
-        return self._lists("permissions", permission)
+        return permission in self._strings("permissions")
 
     def get(self, key: str) -> Any:
         """Return an arbitrary claim by key."""

@@ -191,7 +191,9 @@ export interface User {
   email: string;
   display_name: string;
   status: string;
+  /** Microseconds since the Unix epoch: `new Date(created_at / 1000)`. */
   created_at?: number;
+  /** Microseconds since the Unix epoch. */
   updated_at?: number;
 }
 
@@ -215,7 +217,9 @@ export interface Realm {
   name: string;
   status: string;
   config: Record<string, unknown> | null;
+  /** Microseconds since the Unix epoch: `new Date(created_at / 1000)`. */
   created_at?: number;
+  /** Microseconds since the Unix epoch. */
   updated_at?: number;
 }
 
@@ -277,6 +281,7 @@ export interface OAuthClient {
   client_name: string;
   redirect_uris: string[];
   grant_types: string[];
+  /** Microseconds since the Unix epoch: `new Date(created_at / 1000)`. */
   created_at?: number;
   /**
    * The generated secret — present only on the response that created a

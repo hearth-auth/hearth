@@ -206,6 +206,7 @@ func TestMiddlewareIntrospectionHandsOverLiveClaims(t *testing.T) {
 	})
 	token := ti.sign(t, map[string]any{
 		"sub": "user_1", "roles": []string{"editor"}, "permissions": []string{"docs.delete"},
+		"org_groups": []string{"/acme/leads"},
 	})
 
 	var claims *Claims
@@ -223,6 +224,9 @@ func TestMiddlewareIntrospectionHandsOverLiveClaims(t *testing.T) {
 	}
 	if claims.HasRole("editor") || claims.HasPermission("docs.delete") {
 		t.Error("claims still hold roles or permissions from issue time")
+	}
+	if len(claims.OrgGroups()) != 0 || string(claims.Get("org_groups")) != `[]` {
+		t.Errorf("claims still hold organization groups from issue time: %v", claims.OrgGroups())
 	}
 	if string(claims.Get("permissions")) != `["docs.edit"]` || string(claims.Get("roles")) != `[]` {
 		t.Errorf("Get returns issue-time values: %s %s", claims.Get("permissions"), claims.Get("roles"))

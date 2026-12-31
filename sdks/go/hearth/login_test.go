@@ -114,6 +114,62 @@ func TestBeginLogin_AcceptsCustomScopes(t *testing.T) {
 	}
 }
 
+func TestBeginLogin_KeepsTheScopesAfterAnEmptyOne(t *testing.T) {
+	client := NewClient("http://localhost:8420", "realm-1", WithClientCredentials("my-app", ""))
+
+	result, err := client.BeginLogin(context.Background(), "https://app.example.com/callback", "", "openid", "email")
+	if err != nil {
+		t.Fatalf("BeginLogin: %v", err)
+	}
+
+	parsed, _ := url.Parse(result.AuthorizationURL)
+	if got := parsed.Query().Get("scope"); got != "openid email" {
+		t.Errorf("scope: %q", got)
+	}
+}
+
+func TestBeginLoginWith_SendsTheOptions(t *testing.T) {
+	client := NewClient("http://localhost:8420", "realm-1", WithClientCredentials("my-app", ""))
+
+	for _, tc := range []struct {
+		name string
+		opts LoginOptions
+		want map[string]string
+	}{
+		{"all", LoginOptions{
+			Scopes:       []string{"openid", "profile"},
+			Organization: "acme",
+			Prompt:       "login",
+			Resource:     "https://api.example.com",
+		}, map[string]string{
+			"scope":        "openid profile",
+			"organization": "acme",
+			"prompt":       "login",
+			"resource":     "https://api.example.com",
+		}},
+		{"none", LoginOptions{}, map[string]string{"scope": "openid"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			result, err := client.BeginLoginWith(context.Background(), "https://app.example.com/callback", tc.opts)
+			if err != nil {
+				t.Fatalf("BeginLoginWith: %v", err)
+			}
+			parsed, _ := url.Parse(result.AuthorizationURL)
+			query := parsed.Query()
+			for _, name := range []string{"scope", "organization", "prompt", "resource"} {
+				want, sent := tc.want[name]
+				if query.Has(name) != sent || query.Get(name) != want {
+					t.Errorf("%s: got %q (sent: %v), want %q (sent: %v)",
+						name, query.Get(name), query.Has(name), want, sent)
+				}
+			}
+			if query.Get("state") != result.State || query.Get("code_challenge") == "" {
+				t.Errorf("state or code_challenge missing: %s", result.AuthorizationURL)
+			}
+		})
+	}
+}
+
 func TestBeginLogin_RaisesConfigurationErrorWhenNoClientID(t *testing.T) {
 	client := NewClient("http://localhost:8420", "realm-1")
 	_, err := client.BeginLogin(context.Background(), "https://app.example.com/callback")

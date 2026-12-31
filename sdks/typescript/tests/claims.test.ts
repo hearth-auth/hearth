@@ -217,3 +217,33 @@ describe("Claims.scopes()", () => {
     expect(c.hasScope("admin")).toBe(false);
   });
 });
+
+// ── claims of the wrong type ───────────────────────────────────────────────
+
+describe("Claims — a claim of the wrong type counts as absent", () => {
+  const odd = new Claims({
+    sub: 7,
+    iss: {},
+    aud: [1, "hearth"],
+    scope: ["admin"],
+    token_type: 1,
+    oid: 5,
+    jti: 9,
+    exp: "soon",
+    iat: null,
+  } as never);
+
+  it("in the accessors", () => {
+    expect([odd.subject(), odd.issuer(), odd.scope(), odd.tokenType()]).toEqual(["", "", "", ""]);
+    expect(odd.audiences()).toEqual(["hearth"]);
+    expect(odd.scopes()).toEqual([]);
+    expect(odd.hasScope("admin")).toBe(false);
+    expect([odd.organizationId(), odd.jwtID()]).toEqual([undefined, null]);
+    expect([odd.expiry(), odd.issuedAt(), odd.notBefore()]).toEqual([null, null, null]);
+  });
+
+  it("but an `exp` or `nbf` that is not a number does not pass as valid", () => {
+    expect(() => odd.assertValid()).toThrow(/exp/);
+    expect(() => new Claims({ nbf: "later" } as never).assertValid()).toThrow(/nbf/);
+  });
+});
