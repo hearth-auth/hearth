@@ -3,8 +3,8 @@ use crate::audit::AuditAction;
 use crate::core::{FormSecret, WebhookId};
 use crate::identity::RealmStatus;
 use crate::webhook::{
-    CreateWebhookRequest, UpdateWebhookRequest, WebhookEngine, WebhookError, WebhookQuery,
-    WebhookSubscription, MIN_SECRET_LEN,
+    CreateWebhookRequest, DeliveryQuery, DeliveryStatus, UpdateWebhookRequest, WebhookEngine,
+    WebhookError, WebhookQuery, WebhookSubscription, MIN_SECRET_LEN,
 };
 
 pub struct WebhookRow {
@@ -51,6 +51,29 @@ pub struct WebhookListParams {
     pub q: Option<String>,
     pub sort: Option<String>,
     pub dir: Option<String>,
+}
+
+fn last_delivery(engine: &dyn WebhookEngine, realm_id: &RealmId, id: &str) -> Option<DeliveryRow> {
+    let query = DeliveryQuery {
+        realm_id: realm_id.clone(),
+        webhook_id: Some(WebhookId::new(uuid::Uuid::parse_str(id).ok()?)),
+        limit: Some(1),
+    };
+    let last = match engine.list_deliveries(&query) {
+        Ok(deliveries) => deliveries.into_iter().next()?,
+        Err(e) => {
+            tracing::warn!(error = %e, "the last delivery of a webhook could not be read");
+            return None;
+        }
+    };
+    let success = last.status == DeliveryStatus::Success;
+    Some(DeliveryRow {
+        success,
+        status_code: last
+            .response_status
+            .map_or_else(|| "No answer".to_string(), |code| format!("HTTP {code}")),
+        timestamp_display: format_ts(last.attempted_at),
+    })
 }
 
 fn back_to_list(
@@ -131,7 +154,10 @@ pub async fn admin_webhooks_list(
     let offset = ((params.page.unwrap_or(1).saturating_sub(1)) as usize) * per;
     let start = offset.min(webhook_rows.len());
     let end_idx = (start + per).min(webhook_rows.len());
-    let page_webhooks: Vec<WebhookRow> = webhook_rows.drain(start..end_idx).collect();
+    let mut page_webhooks: Vec<WebhookRow> = webhook_rows.drain(start..end_idx).collect();
+    for row in &mut page_webhooks {
+        row.last_delivery = last_delivery(engine.as_ref(), target.id(), &row.id);
+    }
     let mock_page = crate::core::PagedResult::new(page_webhooks, total, offset as u64, per_page);
     let preserved = super::pagination::join_params(&[
         super::pagination::encode_param("q", &search_query),
@@ -783,6 +809,12 @@ fn save_error_message(e: &WebhookError) -> String {
             format!("Endpoint URL refused: {reason}")
         }
         WebhookError::SecretTooShort => secret_too_short(),
+        WebhookError::Unavailable {
+            class: crate::storage::RetryClass::OutcomeUnknown,
+            ..
+        } => "Hearth got no answer for this change. Open the list of webhooks to see whether it \
+              was saved."
+            .to_string(),
         _ => "Failed to save webhook. Please try again.".to_string(),
     }
 }

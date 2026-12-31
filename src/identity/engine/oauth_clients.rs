@@ -5,6 +5,7 @@ use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{ClientId, RealmId};
 use crate::identity::credentials;
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate::with_a_permit;
 use crate::identity::keys;
 use crate::identity::mfa_policy::{check_client_requirement, MfaSetting};
 use crate::identity::oidc::{
@@ -125,10 +126,7 @@ impl EmbeddedIdentityEngine {
                         .to_string(),
                 });
             }
-            (Some(secret), None) => Some(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?),
+            (Some(secret), None) => Some(self.hash_client_secret(secret)?),
             (None, Some(generated)) => Some(credentials::hash_generated_client_secret(generated)),
             (None, None) => None,
         };
@@ -173,6 +171,15 @@ impl EmbeddedIdentityEngine {
         }
         client.set_require_pkce(request.require_pkce);
         Self::check_require_pkce(client)?;
+        Self::apply_client_logout_update(
+            client,
+            &UpdateClientRequest {
+                post_logout_redirect_uris: Some(request.post_logout_redirect_uris.clone()),
+                backchannel_logout_uri: request.backchannel_logout_uri.clone().map(Some),
+                frontchannel_logout_uri: request.frontchannel_logout_uri.clone().map(Some),
+                ..UpdateClientRequest::default()
+            },
+        )?;
 
         client.set_id_token_signed_response_alg(self.resolve_client_id_token_alg(
             realm_id,
@@ -242,6 +249,12 @@ impl EmbeddedIdentityEngine {
             .ok_or_else(|| refused("invalid assertion claims"))
     }
 
+    pub(super) fn hash_client_secret(&self, secret: &str) -> Result<String, IdentityError> {
+        with_a_permit(crate::identity::gate(), || {
+            credentials::hash_raw_secret(secret.as_bytes(), &self.config.credential)
+        })
+    }
+
     pub(super) fn verify_presented_client_secret(
         stored_hash: Option<&str>,
         presented: &str,
@@ -267,17 +280,8 @@ impl EmbeddedIdentityEngine {
                 }
                 let secret = zeroize::Zeroizing::new(presented.as_bytes().to_vec());
                 let hash = hash.to_string();
-                match crate::identity::gate()
-                    .try_run_inline(move || credentials::verify_raw_secret(&secret, &hash))
-                {
-                    Ok(verified) => verified,
-                    Err(crate::identity::KdfGateError::Overloaded { retry_after }) => {
-                        Err(IdentityError::KdfOverloaded { retry_after })
-                    }
-                    Err(e) => Err(IdentityError::Internal {
-                        reason: format!("client secret verification failed: {e}"),
-                    }),
-                }
+                crate::identity::gate()
+                    .try_run(move || credentials::verify_raw_secret(&secret, &hash))?
             }
             None => {
                 credentials::verify_dummy_client_secret(presented.as_bytes());
@@ -440,14 +444,20 @@ impl EmbeddedIdentityEngine {
             client.remove_client_secret();
             return Ok(());
         };
-        let unchanged = client.client_secret_hash().is_some_and(|hash| {
-            credentials::verify_client_secret(secret.as_bytes(), hash).unwrap_or(false)
-        });
+        let unchanged = match client.client_secret_hash() {
+            None => false,
+            Some(hash) => {
+                let verified = with_a_permit(crate::identity::gate(), || {
+                    credentials::verify_client_secret(secret.as_bytes(), hash)
+                });
+                match verified {
+                    Err(e @ IdentityError::KdfOverloaded { .. }) => return Err(e),
+                    verified => verified.unwrap_or(false),
+                }
+            }
+        };
         if !unchanged {
-            client.set_client_secret_hash(credentials::hash_raw_secret(
-                secret.as_bytes(),
-                &self.config.credential,
-            )?);
+            client.set_client_secret_hash(self.hash_client_secret(secret)?);
         }
         Ok(())
     }
@@ -487,6 +497,13 @@ impl EmbeddedIdentityEngine {
             client.set_trust_level(trust_level);
             client
                 .set_require_consent(trust_level == crate::identity::ClientTrustLevel::ThirdParty);
+        }
+        if request.require_consent == Some(false)
+            && client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
+        {
+            return Err(IdentityError::InvalidInput {
+                reason: "require_consent cannot be false for a third_party application".to_string(),
+            });
         }
         if let Some(declared_scopes) = &request.declared_scopes {
             client.set_declared_scopes(declared_scopes.clone());
@@ -672,6 +689,11 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if now_secs >= claims.exp {
             return Err(IdentityError::InvalidClientAssertion {
                 reason: "assertion has expired".to_string(),
+            });
+        }
+        if claims.starts_after(now_secs) {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "assertion is not valid yet (nbf)".to_string(),
             });
         }
 

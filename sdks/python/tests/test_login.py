@@ -73,6 +73,31 @@ class TestBeginLogin:
         params = parse_qs(urlparse(result.authorization_url).query)
         assert params["scope"][0] == "openid"
 
+    def test_organization_prompt_and_resource_are_sent(self):
+        result = make_client().begin_login(
+            "https://app.example.com/callback",
+            organization="acme",
+            prompt="login",
+            resource="https://api.example.com/v1?a=b",
+        )
+        params = parse_qs(urlparse(result.authorization_url).query)
+        assert params["organization"] == ["acme"]
+        assert params["prompt"] == ["login"]
+        assert params["resource"] == ["https://api.example.com/v1?a=b"]
+
+    def test_options_left_out_are_not_sent(self):
+        result = make_client().begin_login("https://app.example.com/callback")
+        params = parse_qs(urlparse(result.authorization_url).query)
+        assert not params.keys() & {"organization", "prompt", "resource"}
+
+    def test_an_empty_organization_is_not_dropped(self):
+        """Dropped, the user would be signed in without any organization."""
+        result = make_client().begin_login(
+            "https://app.example.com/callback", organization=""
+        )
+        query = urlparse(result.authorization_url).query
+        assert parse_qs(query, keep_blank_values=True)["organization"] == [""]
+
     def test_raises_configuration_error_when_client_id_missing(self):
         client = make_client(client_id=None)
         with pytest.raises(ConfigurationError):
@@ -129,3 +154,25 @@ class TestCompleteLogin:
     def test_an_empty_verifier_is_refused(self):
         with pytest.raises(ConfigurationError, match="code_verifier"):
             make_client().complete_login("code", "", "https://app.example.com/callback")
+
+    @respx.mock
+    @pytest.mark.parametrize(
+        ("client_id", "given", "sent"),
+        [
+            ("test-client", None, ["s3cr3t"]),
+            ("test-client", "other-secret", ["other-secret"]),
+            # The configured secret belongs to the configured client only.
+            ("other-client", None, None),
+        ],
+    )
+    def test_the_configured_secret_is_the_default(self, client_id, given, sent):
+        route = respx.post(url__regex=r".*/token$").respond(
+            json={"access_token": "a", "token_type": "Bearer", "expires_in": 900}
+        )
+        client = make_client()
+        client.exchange_code("code", client_id, given, "https://app.example.com/cb")
+        client.refresh_tokens("refresh", client_id, given)
+        assert len(route.calls) == 2
+        for call in route.calls:
+            form = parse_qs(call.request.content.decode())
+            assert form.get("client_secret") == sent

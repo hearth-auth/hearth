@@ -1,18 +1,16 @@
 # sdk-support-contract Specification
 
 ## Purpose
-The common contract every supported Hearth SDK (TypeScript, Go, Python, PHP) satisfies: configuration, token verification, claims, OAuth flows, errors, middleware, and the admin client.
-
+The common contract every supported Hearth SDK (TypeScript, Go, Python) satisfies: configuration, token verification, claims, OAuth flows, errors, middleware, and the admin client.
 ## Requirements
-
 ### Requirement: SDK client configuration
 Every SDK SHALL expose one primary entry point, configured as below.
 
 | SDK | Entry point | Configuration | Checked at construction |
 |---|---|---|---|
-| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode` | `ConfigurationError` when `issuerUrl` is missing or is not a valid URL |
-| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithSessionVersions(cfg)` | nothing |
-| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0)` | the parameters listed | nothing |
+| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL, is not secure or carries a query or a fragment, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
+| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, a plain-`http` base URL on a host that is not loopback, or a realm that differs from the one in the base URL |
+| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, a base URL that is insecure or carries a query or a fragment, a realm given as a UUID, or a realm that differs from the one in the base URL |
 | PHP | `new HearthClient($issuerUrl, $clientId, $clientSecret, $jwksTtl, $introspectionEndpoint, $httpTimeout = 10, $tokenAuthorizationMode, ...)` | the parameters listed, plus optional PSR-18 and PSR-17 objects | `ConfigurationException` when `issuerUrl` is empty |
 
 - The client ID is required for flows that need a client identity. The client secret is required for confidential-client flows.
@@ -89,17 +87,25 @@ When it parses a JWKS, the SDK SHALL skip, without an error, every key that is n
 - **THEN** the SDK skips the `RSA` key without an error, and access-token verification works
 
 ### Requirement: JWKS cache rules
-Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cached, the SDK SHALL re-fetch the JWKS once. When the `kid` is still absent, the token is bad, and the SDK SHALL throw `TokenInvalidError`. The SDK SHALL use `JWKSFetchError` for a JWKS endpoint that is unreachable, or that answers with an error status or an invalid document, and never for an unknown `kid`. The cache lifetime differs per SDK:
+Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cached, the SDK SHALL re-fetch the JWKS once. The Go, Python and TypeScript SDKs SHALL make such a re-fetch at most once per 10 seconds for all unknown `kid` values together, because anyone can send tokens that name unknown keys; a re-fetch that failed does not count. Callers that need a fetch at the same time SHALL share it. When the `kid` is still absent, the token is bad, and the SDK SHALL throw `TokenInvalidError`. When the Go, Python or TypeScript SDK verifies a token's signature, a token whose header has no `kid` is bad too; in introspection and decision mode Hearth judges the signature. The SDK SHALL use `JWKSFetchError` for a JWKS endpoint that is unreachable, or that answers with an error status or an invalid document, and never for an unknown `kid`. The cache lifetime differs per SDK:
 
 | SDK | Keys absent from the latest fetch | Cache lifetime |
 |---|---|---|
-| Go, Python | Kept | `Cache-Control: max-age` of the JWKS response, capped at 24 hours. The configured TTL (default 5 min) applies when the response has no `max-age`. |
+| Go, Python | Dropped: each fetch replaces the whole key set | `Cache-Control: max-age` of the JWKS response, capped at 24 hours. The configured TTL (default 5 min) applies when the response has no `max-age`. |
 | PHP | Kept | The configured `jwksTtl` when set; otherwise `Cache-Control: max-age`; otherwise 5 min. Capped at 24 hours. |
 | TypeScript | Dropped: each fetch replaces the whole key set | The configured `jwksTtl` (ms), default 5 min. `Cache-Control` is not read. |
 
 #### Scenario: Key rotation
 - **WHEN** Hearth starts signing with a new key, and the SDK receives a token whose `kid` is not cached
 - **THEN** the SDK re-fetches the JWKS once, and verifies the token with the new key
+
+#### Scenario: Withdrawn key
+- **WHEN** the Go, Python or TypeScript SDK holds a key that Hearth no longer publishes, and the cache lifetime has passed
+- **THEN** a token signed with that key fails with `TokenInvalidError`, without a restart of the process
+
+#### Scenario: Token without a kid
+- **WHEN** the Go, Python or TypeScript SDK verifies a token whose header has no `kid`, and the JWKS holds one key
+- **THEN** the SDK throws `TokenInvalidError`
 
 #### Scenario: Unknown kid after one re-fetch
 - **WHEN** a token's header `kid` is replaced with a `kid` that the JWKS does not publish
@@ -117,6 +123,18 @@ Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cache
 - **WHEN** the TypeScript SDK gets a JWKS response with `Cache-Control: max-age=60`, and no `jwksTtl` is configured
 - **THEN** the SDK keeps the key set for 5 min
 
+#### Scenario: Regression — unreachable JWKS in TypeScript and PHP
+- **WHEN** the TypeScript or PHP SDK verifies a token, and the JWKS endpoint refuses the connection
+- **THEN** the SDK throws `JWKSFetchError` (PHP `JWKSFetchException`), not a raw fetch error or `NetworkException`
+
+#### Scenario: Many unknown kids
+- **WHEN** the Go, Python or TypeScript SDK holds the key set, and verifies 20 tokens within 10 seconds that each name a different unknown `kid`
+- **THEN** each fails with `TokenInvalidError`, and the SDK re-fetches the JWKS once
+
+#### Scenario: Rotation during a pause
+- **WHEN** a token names a new key less than 10 seconds after a re-fetch for an unknown `kid`
+- **THEN** it can fail with `TokenInvalidError` until the 10 seconds are over, and then verifies
+
 ### Requirement: JWT validation steps
 `verifyToken()` SHALL run these six checks on every token:
 
@@ -124,7 +142,7 @@ Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cache
 |---|---|---|
 | 1 | The signature verifies against the cached JWKS. | `TokenInvalidError` |
 | 2 | `exp` is not in the past. | `TokenExpiredError` |
-| 3 | `iss` equals the configured issuer (TypeScript and PHP `issuerUrl`, Go `baseURL`, Python `base_url` or the `issuer_url` argument). The issuer in the discovery document does not replace it. | `TokenIssuerError` |
+| 3 | `iss` equals the configured issuer (TypeScript and PHP `issuerUrl`, Go `baseURL`, Python `base_url` or the `issuer_url` argument). The issuer in the discovery document does not replace it. TypeScript and Go answer `DiscoveryError` when the discovery document names another issuer than the configured one. | `TokenIssuerError` |
 | 4 | `aud` contains the configured `audience`: the name of the API that verifies the token (RFC 9068 §4). It defaults to `hearth`, the audience Hearth mints when a client names no resource; an API registered as a protected resource sets its resource URI. The check is always on. Server SDKs only. An ID token is checked against the client ID instead (OIDC Core §3.1.3.7). | `TokenAudienceError` |
 | 5 | `iat` is not in the future. | `TokenNotYetValidError` |
 | 6 | When `nbf` is present, `now` is not before `nbf`. | `TokenNotYetValidError` |
@@ -141,15 +159,16 @@ The SDK need not run the checks in this order. A token with two faults (for exam
 
 #### Scenario: Wrong issuer with the same keys
 - **WHEN** the SDK is configured with the realm reached as `localhost`, and verifies a token whose `iss` names `127.0.0.1`
-- **THEN** the SDK throws `TokenIssuerError`, although the signature verifies
+- **THEN** Python throws `TokenIssuerError`, although the signature verifies
+- **AND** TypeScript and Go throw `DiscoveryError`, because the discovery document names another issuer
 
 #### Scenario: Token not yet valid
 - **WHEN** the SDK verifies a token whose `nbf` is 60 s in the future
 - **THEN** the SDK throws `TokenNotYetValidError`
 
 #### Scenario: One fault, same error everywhere
-- **WHEN** the four SDKs verify the same token, which has exactly one fault
-- **THEN** all four throw the same error type
+- **WHEN** the supported SDKs verify the same token, which has exactly one fault, under a correct configuration
+- **THEN** all of them throw the same error type
 
 #### Scenario: TypeScript rejects a future `iat`
 - **WHEN** the TypeScript SDK verifies a token whose `iat` is 60 s in the future
@@ -255,7 +274,6 @@ Every SDK SHALL ship every capability below that applies to it, unless a platfor
 | C-17 | PKCE utilities | TypeScript browser SDK |
 | C-18 | Browser auth flow | TypeScript browser SDK |
 | C-19 | Admin SDK | All SDKs |
-| C-20 | Session-version cache | Optional |
 
 #### Scenario: Server SDK without middleware
 - **WHEN** a server SDK ships without HTTP middleware (C-16), and no platform exception names it
@@ -275,7 +293,7 @@ Every SDK SHALL expose each canonical method under the language-specific name in
 | JWKS | `HearthClient.jwksClient()`, `JwksClient.fetchKeys()` | internal | `HearthClient.jwks()` | `HearthClient::getJwksClient()` |
 | `verifyToken(token)` | `client.verifyToken(token)` | `client.VerifyToken(ctx, token, aud...)` | `client.verify_token(token)` | `$client->verifyToken($token)` |
 | `introspect(token)` | `client.introspect(token)` | `client.Introspect(ctx, req)` | `client.introspect(token, ...)` | `$client->getIntrospectionClient()->introspect(...)` |
-| `exchangeCode(code, redirectUri, codeVerifier?)` | `HearthClient.exchangeCode(code, redirectUri, opts?)`; `beginLogin(redirectUri, scope?)` / `completeLogin(code, verifier, redirectUri)` | `Client.ExchangeCode(ctx, TokenRequest)` | `HearthClient.exchange_code(code, redirect_uri, code_verifier?)` | `HearthClient::exchangeCode($code, $redirectUri, $codeVerifier)` |
+| `exchangeCode(code, redirectUri, codeVerifier?)` | `HearthClient.exchangeCode(code, redirectUri, opts?)`; `beginLogin(redirectUri, scope?, options?)` / `completeLogin(code, verifier, redirectUri)` | `Client.ExchangeCode(ctx, TokenRequest)`; `Client.BeginLogin` / `Client.BeginLoginWith` / `Client.CompleteLogin` | `HearthClient.exchange_code(code, client_id, client_secret, redirect_uri, code_verifier=None)`; `begin_login` / `complete_login` | `HearthClient::exchangeCode($code, $redirectUri, $codeVerifier)` |
 | `refreshTokens(refreshToken)` | `HearthClient.refreshTokens(refreshToken, scope?)` | `Client.RefreshTokens(ctx, clientID, refreshToken)` | `HearthClient.refresh_tokens(refresh_token, ...)` | `HearthClient::refreshToken($refreshToken)` |
 | `clientCredentials(scope?)` | `client.clientCredentials(scope?)` | `client.ClientCredentials(ctx, scope...)` | `client.client_credentials(scope?)` | `$client->clientCredentials($scope)` |
 | `startDeviceFlow(scope?)` | `client.startDeviceFlow(scope?)` | `client.StartDeviceFlow(ctx, scope...)` | `client.start_device_flow(scope?)` | `$client->startDeviceFlow($scope)` |
@@ -286,10 +304,9 @@ Every SDK SHALL expose each canonical method under the language-specific name in
 | `permissions(accessToken)` | `HearthClient.mePermissions(accessToken)` | `Client.Permissions(ctx, token)` | `HearthClient.permissions(access_token?)` | `HearthClient::getMyPermissions($accessToken)` |
 | `checkPermission(token, permission, organizationId?, resource?)` | `HearthClient.authorize(token, permission, opts?)` (platform exception) | `Client.CheckPermission(ctx, token, CheckPermissionRequest)` | `HearthClient.check_permission(token, permission, ...)` | `HearthClient::checkDecision($accessToken, $params)` (platform exception) |
 | middleware | `hearthMiddleware(options)` (Express), `hearthFastifyHook(options)` (Fastify), `authenticateRequest(header, options)`; Next.js `withHearthAuth`, `getHearthClaims` (`@hearth-auth/sdk/nextjs`), `hearthEdgeMiddleware` (`@hearth-auth/sdk/nextjs/edge`) | `RequirePermission(client, permission, cfg)` | `RequirePermissionMiddleware` (ASGI), `WsgiPermissionMiddleware` | `HearthMiddleware` (PSR-15) |
-| PKCE | `generateCodeVerifier()`, `generateCodeChallenge(verifier)`, `buildAuthorizationUrl(params)`, `startLogin(opts)` | `GeneratePKCE()` | `generate_pkce_pair()` | `HearthClient::generatePkce()` |
-| browser auth flow | `createHearthAuth(client, config)` returning `startLogin()`, `handleCallback()`, `logout()`; `getAccessToken()`, `isAuthenticated()`, `clearTokens()` | N/A (server SDK) | N/A (server SDK) | N/A (server SDK) |
-| admin client | `AdminClient` | `Client.Admin(accessToken)` returning `AdminClient` | `AdminClient(base_url, admin_token, realm_id)` | `AdminClient` |
-| session-version cache | `SessionVersionCache` | `WithSessionVersions(cfg)` option; `Client.Stop()` | N/A | N/A |
+| PKCE | `generateCodeVerifier()`, `generateCodeChallenge(verifier)`, `buildAuthorizationUrl(params)`, `startLogin(client, opts)` | `GeneratePKCE()` | `generate_pkce_pair()` | `HearthClient::generatePkce()` |
+| browser auth flow | `createHearthAuth(client, config)` returning `startLogin()`, `handleCallback()`, `logout()`, `refreshAccessToken()`, `restoreSession()`, `onTokenChange(listener)`; `getAccessToken()`, `isAuthenticated()`, `clearTokens()` | N/A (server SDK) | N/A (server SDK) | N/A (server SDK) |
+| admin client | `AdminClient` | `Client.Admin(accessToken, realmID)` returning `AdminClient` | `AdminClient(base_url, admin_token, realm_id)` | `AdminClient` |
 
 These deviations from the canonical shape are intentional and permanent:
 
@@ -459,7 +476,7 @@ Where the checks live differs per SDK:
 - **THEN** all four return `false`, and the SDK makes no network call
 
 ### Requirement: Token getter on the claim-check client
-The TypeScript SDK SHALL build its claim-check facade with `createHearth({ baseUrl, realmId, getToken })`, for example `createHearth({ baseUrl, realmId, getToken: () => currentAccessToken })`. The SDK SHALL call `getToken` synchronously on every check. It MUST NOT cache the token internally: tokens change through the application's auth flow, and the getter is the contract. The facade SHALL use `baseUrl` and `realmId` only for the live permission query and for the optional session-version cache. The Go, Python and PHP SDKs take the token on each call instead.
+The TypeScript SDK SHALL build its claim-check facade with `createHearth({ baseUrl, realmId, issuerUrl, getToken })`, for example `createHearth({ baseUrl, realmId, issuerUrl, getToken: () => currentAccessToken })`. The SDK SHALL call `getToken` on every check, and SHALL wait for its result when it is a Promise. It MUST NOT cache the token internally: tokens change through the application's auth flow, and the getter is the contract. The facade SHALL verify the token against `issuerUrl`, and SHALL use `baseUrl` and `realmId` only for the live permission query. The Go, Python and PHP SDKs take the token on each call instead.
 
 #### Scenario: Token changes between checks
 - **WHEN** the application's token changes from one without `docs.edit` to one with it, and the application calls `hasPermission("docs.edit")` again
@@ -563,7 +580,7 @@ The request is `POST {token_endpoint}` with body `grant_type=client_credentials&
 ### Requirement: Device authorization flow
 Every SDK MUST implement the device authorization flow (RFC 8628) for devices and CLI tools with limited input: `startDeviceFlow(scope?: string) → DeviceAuthorizationResponse`, plus a poll method.
 
-`startDeviceFlow` posts `client_id={clientId}[&scope={scope}]`, form-encoded, to the discovered `device_authorization_endpoint`. Hearth advertises that endpoint as `{issuer}/device_authorization`. `DeviceAuthorizationResponse` SHALL expose:
+`startDeviceFlow` posts `client_id={clientId}[&client_secret={clientSecret}][&scope={scope}]`, form-encoded, to the discovered `device_authorization_endpoint`. Hearth advertises that endpoint as `{issuer}/device_authorization`. `DeviceAuthorizationResponse` SHALL expose:
 
 | Field | Type | Notes |
 |---|---|---|
@@ -574,7 +591,7 @@ Every SDK MUST implement the device authorization flow (RFC 8628) for devices an
 | `expires_in` | int | Seconds until the device code expires |
 | `interval` | int | Minimum polling interval in seconds |
 
-Every poll posts `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={deviceCode}&client_id={clientId}`, form-encoded, to the discovered `token_endpoint`. The poll method has two shapes:
+Every poll posts `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={deviceCode}&client_id={clientId}[&client_secret={clientSecret}]`, form-encoded, to the discovered `token_endpoint`. The TypeScript, Go and Python SDKs send the secret on both calls when one is configured; the PHP SDK sends `client_id` only. The poll method has two shapes:
 
 - **TypeScript and PHP** `pollDeviceToken(deviceCode, interval)` poll until the user decides. They MUST wait `interval` seconds between polls; on `authorization_pending`, keep polling without surfacing an error; on `slow_down`, add 5 s to the interval per occurrence, and keep polling.
 - **Go and Python** `PollDeviceToken(ctx, deviceCode)` and `poll_device_token(device_code, client_id=None)` make one poll per call. They return `nil` or `None` on `authorization_pending` or `slow_down`. The caller waits and calls again.
@@ -598,9 +615,9 @@ On `expired_token`, every SDK MUST raise `TokenExpiredError`.
 - **THEN** the poll raises `TokenExpiredError`
 
 ### Requirement: Magic-link request
-Every SDK MUST expose `requestMagicLink(email: string) → void`, which starts passwordless sign-in.
+Every SDK MUST expose `requestMagicLink(email: string) → void`, which starts passwordless sign-in. Every SDK MUST also offer to send a return target, the authorization URL at which the sign-in goes on: TypeScript `requestMagicLink(email, { returnTo })`, Go `RequestMagicLinkTo(ctx, email, returnTo)`, Python `request_magic_link(email, return_to=...)`, PHP `requestMagicLink($email, $returnTo)`.
 
-- It MUST send `POST` with the JSON body `{"email": "<address>"}` to `/v1/{realm}/auth/magic-link`. The endpoint is Hearth-specific, and is not in the discovery document. The URL differs per SDK: PHP posts to `{base_url}/v1/{realm_slug}/auth/magic-link` and takes the slug from `issuerUrl`; TypeScript posts to `{issuerUrl}/v1/{realmId}/auth/magic-link` and throws `ConfigurationError` without a configured `realmId`; Go posts to `{baseURL}/v1/{realmID}/auth/magic-link`; Python posts to `{base_url}/v1/{realm_id}/auth/magic-link`.
+- It MUST send `POST` with the JSON body `{"email": "<address>"}` to `/v1/{realm}/auth/magic-link`. With a return target, the body is `{"email": "<address>", "return_to": "<authorization URL>"}`. The endpoint is Hearth-specific, and is not in the discovery document. `{realm}` is the name or the ID of the realm; a realm with that name wins. The ID reaches only a realm that its name reaches. TypeScript, Go and Python post to `{root}/v1/{realm}/auth/magic-link`. The root and the realm name come from an address that ends in `/realms/{name}`, or from the root address and the configured realm name. TypeScript throws `ConfigurationError` when neither gives a realm. PHP posts to `{base_url}/v1/{realm_slug}/auth/magic-link` and takes the slug from `issuerUrl`.
 - It MUST treat any `202` answer as success, and surface no further detail.
 - It MUST NOT raise a "user not found" or similar error for an unknown email. The server answers `202 Accepted` whether the email is registered or not (enumeration resistance), and the SDK passes that through unchanged.
 - It MUST surface HTTP `429 Too Many Requests` as a typed error that carries the status: PHP `RateLimitException` (with the `Retry-After` value), TypeScript `OAuthFlowError` with `statusCode: 429`, Go `*APIError` with `StatusCode: 429`, Python `HearthError` with `status_code: 429`.
@@ -611,9 +628,17 @@ When the user opens the link in a browser, Hearth validates it and sets a sessio
 - **WHEN** the application calls `requestMagicLink("nobody@example.com")` for an address with no account
 - **THEN** the server answers `202`, and the method returns without an error
 
+#### Scenario: Return target
+- **WHEN** the application asks for a magic link with an authorization URL as return target
+- **THEN** the body holds that URL in `return_to`
+
 #### Scenario: Rate limited
 - **WHEN** the magic-link endpoint answers `429`
 - **THEN** the SDK raises its typed error, and the error carries status `429`
+
+#### Scenario: Realm named by its ID
+- **WHEN** a client sends the request with the realm ID in the path
+- **THEN** the server answers as it does for the realm name
 
 ### Requirement: Magic-link exchange
 Every SDK SHALL expose `exchangeMagicLink(token: string) → TokenResponse`, which redeems the opaque token from a magic link. It posts `grant_type=urn:hearth:grant-type:magic-link&token={magicToken}&client_id={clientId}`, form-encoded, to the discovered `token_endpoint`. The grant-type wire value is `urn:hearth:grant-type:magic-link`, and the token parameter is `token`.
@@ -663,7 +688,7 @@ Every SDK MUST define and expose these 10 error types. Language-native error han
 | `TokenIssuerError` | `iss` does not match the configured issuer |
 | `TokenAudienceError` | `aud` does not contain the expected audience |
 | `IntrospectionError` | The introspection endpoint is unreachable, or returned an error |
-| `RequiredActionError` | A token with `token_type === "required_action"` is presented as an access token |
+| `RequiredActionError` | Hearth issues no tokens because the user has pending actions; in Go and PHP also when a token with `token_type === "required_action"` is presented as an access token |
 
 TypeScript classes, Go types and Python exceptions use the names in the Error column. PHP classes end in `Exception` instead: `ConfigurationException`, `DiscoveryException`, `JWKSFetchException`, `TokenExpiredException`, `TokenNotYetValidException`, `TokenInvalidException`, `TokenIssuerException`, `TokenAudienceException`, `IntrospectionException`, `RequiredActionException`.
 
@@ -676,11 +701,17 @@ TypeScript classes, Go types and Python exceptions use the names in the Error co
 - **THEN** the SDK throws `DiscoveryError`
 
 ### Requirement: Required-action errors
-`RequiredActionError` SHALL expose the names of the pending actions (for example `["VERIFY_EMAIL", "UPDATE_PASSWORD"]`), filled from the presented token's `required_actions` claim: TypeScript `requiredActions`, Go `RequiredActions`, Python `required_actions`, PHP `getRequiredActions()`. It SHALL carry no redirect URL: the server never supplies one. Hearth issues no required-action token; the check is defensive. In browser and OIDC flows nothing reaches the application: Hearth runs the pending actions itself, at `/required-action/{ACTION}` during `/authorize`, before it issues an authorization code.
+`RequiredActionError` SHALL expose the names of the pending actions (for example `["VERIFY_EMAIL", "UPDATE_PASSWORD"]`), filled in TypeScript, Go and Python from the `actions` of the server's answer, and in Go and PHP from the presented token's `required_actions` claim: TypeScript `requiredActions`, Go `RequiredActions`, Python `required_actions`, PHP `getRequiredActions()`. It SHALL carry no redirect URL: the server never supplies one.
+
+In the TypeScript, Go and Python SDKs, a call that asks for tokens (code exchange, refresh, device flow, magic link) SHALL raise it when the server answers `{"error": "required_actions_pending", "actions": [...]}`. Hearth issues no required-action token; that check is defensive. In browser and OIDC flows nothing reaches the application: Hearth runs the pending actions itself, at `/required-action/{ACTION}` during `/authorize`, before it issues an authorization code.
 
 #### Scenario: Required-action token at the middleware
 - **WHEN** the middleware receives a token with `token_type: "required_action"` and `required_actions: ["VERIFY_EMAIL"]`
-- **THEN** the SDK raises `RequiredActionError` whose pending actions are `["VERIFY_EMAIL"]`, with no redirect URL
+- **THEN** the middleware answers `401` and the handler does not run; in Go, `OnRequiredAction` gets a `RequiredActionError` whose pending actions are `["VERIFY_EMAIL"]`, with no redirect URL
+
+#### Scenario: Pending actions in the answer
+- **WHEN** a token call gets `400` with `{"error": "required_actions_pending", "actions": ["VERIFY_EMAIL"]}`
+- **THEN** the SDK raises `RequiredActionError` whose pending actions are `["VERIFY_EMAIL"]`
 
 ### Requirement: Error messages and causes
 Every SDK error SHALL include a human-readable `message`. An error that wraps a network or parse error SHALL expose the original cause: Go through `Unwrap()`, Python through `__cause__`, TypeScript through the `cause` property. Tokens and secrets MUST NOT appear in error messages or log output.
@@ -717,9 +748,9 @@ Every server-side SDK (TypeScript on Node.js, Go, Python, PHP) MUST provide HTTP
 1. Extracts the bearer token from `Authorization: Bearer <token>`.
 2. Verifies the token locally, through JWKS, by default. Introspection is opt-in.
 3. On success, injects the verified claims into the request context under a well-known key.
-4. On a missing or invalid token, answers `401 Unauthorized` with `WWW-Authenticate: Bearer realm="hearth"`.
+4. On a missing or invalid token, answers `401 Unauthorized` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`. In decision mode the Go and Python middleware MAY answer `403` for a token that Hearth does not accept, because the endpoint does not tell it from a missing permission. When the keys cannot be fetched, the TypeScript, Go and Python middleware answers `503` (see "One token check for every adapter"), and PHP answers `401`.
 5. On insufficient scope or role, answers `403 Forbidden`.
-6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized` and raise `RequiredActionError`, not a generic unauthorized error, with `requiredActions` filled from the token's `required_actions` claim. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
+6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized`. The supported SDKs name the cause: Go hands a `RequiredActionError` with the pending actions to `OnRequiredAction`, TypeScript names it in `error_description`, and Python in the challenge (`error="required_action"`). PHP answers a plain `401`. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
 7. Does not call `next` when authentication fails.
 
 The middleware SHALL follow the configured authorization mode: verify, introspect or decide. The browser code of `@hearth-auth/sdk` is exempt from the middleware requirement, but MUST provide equivalent helpers for SPA route guards.
@@ -738,14 +769,14 @@ The middleware SHALL follow the configured authorization mode: verify, introspec
 
 #### Scenario: Required-action token
 - **WHEN** a request carries a token with `token_type: "required_action"`
-- **THEN** the middleware answers `401`, and raises `RequiredActionError` with the token's `required_actions`
+- **THEN** the middleware answers `401`, and the handler does not run
 
 ### Requirement: Framework adapters
-Every SDK SHALL ship its framework adapters so that the core client does not import a web framework. The adapters live here:
+Every SDK SHALL ship its framework adapters so that the core client works without a web framework or a UI library. The adapters live here:
 
 | SDK | Adapters | Dependency |
 |---|---|---|
-| TypeScript | Express `hearthMiddleware`, Fastify `hearthFastifyHook`, Next.js (`@hearth-auth/sdk/nextjs`, `@hearth-auth/sdk/nextjs/edge`), React hooks | `react` and `next` are optional peer dependencies |
+| TypeScript | Express `hearthMiddleware`, Fastify `hearthFastifyHook`, Next.js (`@hearth-auth/sdk/nextjs`, `@hearth-auth/sdk/nextjs/edge`), React hooks (`@hearth-auth/sdk/react`) | `react` and `next` are optional peer dependencies |
 | Go | `net/http` `RequirePermission`; gin (package `hearth/gin`); echo (package `hearth/echo`) | Subpackages of the one module; its `go.mod` requires gin and echo |
 | Python | ASGI and WSGI middleware in the core; FastAPI (`hearth.fastapi`); Django (`hearth.django`) | The `fastapi` and `django` extras |
 | PHP | PSR-15 `HearthMiddleware`; Laravel (`Hearth\Laravel`) | `illuminate/support` is suggested, not required |
@@ -753,6 +784,10 @@ Every SDK SHALL ship its framework adapters so that the core client does not imp
 #### Scenario: TypeScript core without a framework
 - **WHEN** an application installs `@hearth-auth/sdk` without React or Next.js
 - **THEN** the SDK installs and verifies tokens
+
+#### Scenario: Main entry point in Next.js server code
+- **WHEN** a Next.js Route Handler imports `HearthClient` from `@hearth-auth/sdk`
+- **THEN** the application builds, and the import does not load React
 
 #### Scenario: Go service without gin
 - **WHEN** a Go service imports only package `hearth`
@@ -766,16 +801,18 @@ The TypeScript browser SDK SHALL ship RFC 7636 PKCE utilities: `generateCodeVeri
 - **THEN** it returns the base64url-encoded SHA-256 of the verifier, as RFC 7636 `S256` defines
 
 ### Requirement: Browser login flow
-The TypeScript browser SDK SHALL implement, through `createHearthAuth(config)`:
+The TypeScript browser SDK SHALL implement, through `createHearthAuth(client, config)`:
 
 - **PKCE authorization code flow** (RFC 7636): `startLogin()` redirects; `handleCallback()` exchanges the code for tokens.
-- **Silent refresh**: renew the token through a hidden iframe before expiry. The lead time is configurable; default 60 s before `exp`.
-- **One refresh at a time**: concurrent calls to `refreshAccessToken()` SHALL share one token request and its result. Hearth rotates the refresh token on each use, and it treats a second use of the same token as replay and revokes the whole token family. So two parallel requests with one token sign the user out.
-- **Logout**: clear the local session, and redirect to RP-initiated logout.
+- **Realm endpoints**: login and logout SHALL use the realm's authorization and end-session endpoints, also when the application configures the server root.
+- **Silent refresh**: renew the access token with the refresh token before it expires, 60 s before expiry or at 80% of the lifetime, whichever is later. A scheduled refresh that fails for a temporary reason SHALL be tried again with a growing pause. When the server refuses the refresh token (`invalid_grant`), the SDK SHALL drop every token, and `isAuthenticated()` SHALL return `false`.
+- **One refresh at a time**: concurrent calls to `refreshAccessToken()` SHALL share one token request and its result. Hearth rotates the refresh token on each use, and it treats a second use of the same token as replay and revokes the whole token family. So two parallel requests with one token sign the user out. This holds across browser tabs too: with `sessionStorage` (which the browser copies into a duplicated tab) and `localStorage`, tabs that share a session SHALL take turns and share the new tokens, where the browser has the Web Locks API and `BroadcastChannel`. A copied tab that did not run while another tab refreshed holds a used token: the SDK SHALL NOT send it, and SHALL drop that tab's tokens. For this it MAY keep a digest of the newest refresh token in `localStorage`, never a token. The SDK SHALL send nothing to other tabs with the in-memory or a custom store.
+- **Callback check**: `handleCallback()` SHALL refuse a callback whose `state` is not the stored one, also when no login is running.
+- **Logout**: clear the local session, and redirect to RP-initiated logout. Without an ID token, which Hearth needs to end a session, redirect to the application's origin.
 - **Storage abstraction**: default `sessionStorage`; pluggable (`localStorage`, in-memory, custom). The storage key prefix is configurable.
-- **Cross-tab state sync**: optional. The SDK SHOULD sync login and logout across tabs through a broadcast channel or storage events.
+- **Cross-tab state sync**: `logout()` in one tab SHALL clear the session in the tabs that share it. Syncing a login is optional.
 
-`handleCallback()` needs no required-action detection. Hearth runs pending required actions itself, at `/required-action/{ACTION}` during `/authorize`, before it issues a code. The callback always carries an ordinary `code`, and the exchange yields an ordinary access token. The server never adds a `required_action_redirect_uri` callback parameter, and never issues a `token_type === "required_action"` token from the code exchange.
+`handleCallback()` needs no required-action detection. Hearth runs pending required actions itself, at `/required-action/{ACTION}` during `/authorize`, before it issues a code. The callback carries an ordinary `code`, or an `error` when the login was refused (for example `access_denied` when the user pressed Deny); `handleCallback()` rejects with it. The exchange of a code yields an ordinary access token. The server never adds a `required_action_redirect_uri` callback parameter, and never issues a `token_type === "required_action"` token from the code exchange.
 
 #### Scenario: Login round trip
 - **WHEN** a single-page app calls `startLogin()`, and the user signs in and returns to the callback
@@ -798,21 +835,30 @@ The TypeScript browser SDK SHALL implement, through `createHearthAuth(config)`:
 - **THEN** the SDK sends one refresh-token request, both calls complete with its result, and the rotated refresh token is stored
 - **AND** a call after that request completes sends a new request
 
-### Requirement: Session-version cache
-An SDK MAY ship a session-version cache. One that does SHALL poll `GET /oauth/session-versions/snapshot?realm={realm}` once, then `GET /oauth/session-versions?since={seq}&realm={realm}`, to detect revoked sessions without introspection. It SHALL accept a configurable `pollIntervalMs` and `staleThresholdMs`, and SHALL release its background goroutine or thread on `stop()` or `close()`. The TypeScript `SessionVersionCache` and the Go `WithSessionVersions` option ship one.
+#### Scenario: Logout with the server root configured
+- **WHEN** the app configures the server root and a realm name, and calls `logout()`
+- **THEN** the browser goes to `{root}/realms/{realm}/end_session`, and Hearth ends the session
 
-#### Scenario: Revoked session detected
-- **WHEN** a session is revoked, and the cache's next delta poll runs
-- **THEN** a check on a token of that session fails as revoked, with no introspection call
+#### Scenario: Duplicated tab
+- **WHEN** a signed-in tab is duplicated, and the copy refreshes the session on load
+- **THEN** both tabs hold tokens that Hearth accepts, also after the first tab's own scheduled refresh
 
-#### Scenario: Stop releases the poller
-- **WHEN** the application calls `stop()`
-- **THEN** the background poll ends
+#### Scenario: Copied tab that missed a refresh
+- **WHEN** a tab with a copy of the session did not run while the first tab refreshed, and then refreshes itself
+- **THEN** it sends no request, drops its tokens and `isAuthenticated()` returns `false`, and the first tab stays signed in
+
+#### Scenario: Temporary failure of a scheduled refresh
+- **WHEN** the scheduled refresh gets a `502` or no connection, and the server answers again later
+- **THEN** the SDK refreshes the session without a call from the app
+
+#### Scenario: Refused refresh token
+- **WHEN** Hearth answers a refresh with `invalid_grant`
+- **THEN** the store holds no refresh token or ID token, and `isAuthenticated()` returns `false`
 
 ### Requirement: SDK prohibitions
 An SDK MUST NOT:
 
-- poll any endpoint for permission changes. The optional session-version cache, which polls for revoked sessions, is the one allowed poller;
+- poll any endpoint for permission changes;
 - hold persistent connections (SSE, WebSocket, streaming RPC) for cache coherence;
 - accept a `subject` parameter in any check method: the subject is always the bearer-token user, as the token itself enforces;
 - expose vocabulary from earlier tuple-based authorization models;
@@ -862,27 +908,27 @@ Every SDK SHALL contain:
 - a full API reference, generated from source or written by hand;
 - one runnable example per supported framework;
 - a troubleshooting section that covers the common errors of the error taxonomy;
-- a link to the Hearth server compatibility matrix.
+- one line that says which server the SDK is for: the SDK and the server have the same major version, so SDK 6.x is for Hearth server 6.x.
 
 #### Scenario: Troubleshooting a common error
 - **WHEN** a developer gets `TokenAudienceError` and opens the SDK README
 - **THEN** the troubleshooting section explains the error and how to fix it
 
 ### Requirement: Agent-auth README section
-Every SDK README MUST include an "Agent Authentication" section. The section covers these seven items:
+Every README of a supported SDK MUST include an "Agent Authentication" section. The section covers these seven items, in place or by a link to the TypeScript README:
 
 1. **Prerequisites**: `agent_auth.capabilities.identity = true`, plus `advanced = true` for AATs and transaction tokens.
-2. **Agent CRUD**: `POST /v1/agents`, `POST /v1/agents/{id}/credentials/keys`.
+2. **Agent CRUD**: `POST /v1/agents`, `POST /v1/agents/{id}/login/secret`, and the sign-in with `client_credentials`.
 3. **DPoP-bound tokens (RFC 9449)**: EC P-256 key-pair generation, the JWK thumbprint (RFC 7638), proof JWT construction (`typ: dpop+jwt`, `cnf.jkt` binding), and the nonce flow.
-4. **RFC 8693 token exchange**: `urn:ietf:params:oauth:grant-type:token-exchange`, the `act` claim chain, and the `on_behalf_of` extension.
+4. **RFC 8693 token exchange**: `urn:ietf:params:oauth:grant-type:token-exchange`, and the `act` claim chain.
 5. **AATs**: `POST /v1/aats` (root issuance) and `POST /v1/aats/derive` (scope narrowing; the child is a subset of the parent).
 6. **Transaction tokens**: `POST /v1/transaction-tokens` and `/consume` (single use, 60 s TTL, replay prevention).
 7. **Draft-tracking owner**: the name of the owner who re-checks IETF draft advancement.
 
-The TypeScript, Go and PHP READMEs cover the items in place. The Python README covers the prerequisites, DPoP, AAT issuance and transaction tokens, and links to the TypeScript README's "Agent Authentication" section for the rest, including RFC 8693 token exchange and the draft-tracking owner. The agent-auth surface is REST endpoints. It needs no SDK type beyond the admin client's HTTP methods.
+The TypeScript README covers the items in place. The Go README does too, except that it shows the proof JWT only as a function signature and does not describe the nonce flow. The Python README covers the prerequisites, DPoP, AAT issuance and transaction tokens, and links to the TypeScript README's "Agent Authentication" section for the rest, including RFC 8693 token exchange and the draft-tracking owner. The agent-auth surface is REST endpoints. It needs no SDK type beyond the admin client's HTTP methods.
 
 #### Scenario: README review
-- **WHEN** a reviewer opens the TypeScript, Go or PHP README
+- **WHEN** a reviewer opens the TypeScript README
 - **THEN** it has an "Agent Authentication" section that covers all seven items, including the named draft-tracking owner
 
 #### Scenario: Python README links out
@@ -903,7 +949,7 @@ Every SDK SHALL meet these rules:
 - **THEN** the SDK refuses the connection
 
 ### Requirement: Admin client entry point
-Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken)`, which reuses the client's base URL, realm and HTTP client. `AdminClient` takes:
+Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`), separate from the resource-server `HearthClient`. The TypeScript, Python and PHP SDKs construct it directly. The Go SDK builds it with `Client.Admin(accessToken, realmID)`, which reuses the client's base URL and HTTP client; `realmID` is the UUID of the realm, not the name that the client was built with. `AdminClient` takes:
 
 | Parameter | Type | Required | Meaning |
 |---|---|---|---|
@@ -918,8 +964,8 @@ Every SDK SHALL ship an `AdminClient` type for the Hearth admin API (`/admin/*`)
 - **THEN** the request carries `Authorization: Bearer {access_token}` and `X-Realm-ID: {realm_id}`, and the SDK fetched no discovery document
 
 #### Scenario: Go admin client from the client
-- **WHEN** a Go application calls `Client.Admin(accessToken)`
-- **THEN** it gets an `AdminClient` that sends that token and the client's realm on every call
+- **WHEN** a Go application calls `Client.Admin(accessToken, realmID)`
+- **THEN** it gets an `AdminClient` that sends that token and that `realmID` on every call
 
 ### Requirement: Admin client scope and authorization
 An `AdminClient` operation SHALL apply to the realm named by `realm_id`. The `access_token` must belong to a subject with the `admin` role in that realm. A token of the system realm (`RealmId::nil()`) may administer realm-level metadata through `/admin/realms`: reading realms, or deleting an archived realm. Realms are created in `hearth.yaml`; `POST /admin/realms` answers `405`. A `403 Forbidden` means the token's subject lacks the required admin role. The SDK SHOULD surface it as a distinct error, for example an HTTP error type that carries the status code, and SHALL NOT fail silently.
@@ -942,7 +988,7 @@ Every `AdminClient` SHALL provide at least these operations:
 - Realms are provisioned in `hearth.yaml` and reconciled at startup, not through the admin API. SDKs MUST NOT expose a `createRealm` method: the server answers `405 Method Not Allowed` for `POST /admin/realms` and `PATCH /admin/realms/{id}`.
 - OAuth clients live at `/admin/applications`. The server has never served `/admin/clients`. The update verb is `PATCH`, not `PUT`.
 - `POST /admin/applications` takes the proto `RegisterClientRequest`, the same body as `POST /clients`: `client_name`, and proto enum names for `trust_level` and `access_token_authorization`. An unknown key such as `name` is a `422`.
-- `PATCH /admin/applications/{id}` takes `client_name`, with `trust_level` (`first_party`, `third_party`) and `access_token_authorization` (`embedded`, `introspection`, `decision`) as snake_case strings. It ignores unknown keys, so an SDK that sends `name` gets `200` and the client is not renamed.
+- `PATCH /admin/applications/{id}` takes `client_name`, with `trust_level` (`first_party`, `third_party`) and `access_token_authorization` (`embedded`, `introspection`, `decision`) as snake_case strings. It refuses unknown keys such as `name`.
 - Every client route answers with the proto `OAuthClient`: `client_id`, `client_name`, `redirect_uris`, `grant_types`, `created_at`, and `access_token_authorization` as a proto enum name, omitted when it is `EMBEDDED`.
 - No client route sends or reads `id` or `name`.
 - `sendPasswordEmail(id)` returns the email `kind` that the server reports: `PASSWORD_EMAIL_KIND_SETUP` or `PASSWORD_EMAIL_KIND_RESET`.
@@ -961,7 +1007,7 @@ Every `AdminClient` SHALL provide at least these operations:
 - **THEN** the SDK sends `PATCH /admin/applications/{id}` with `client_name`, and the client is renamed
 
 ### Requirement: Admin organization operations
-Every SDK's `AdminClient` SHALL expose organization CRUD and a member's extra organization roles under these names:
+Every SDK's `AdminClient` SHALL expose organization CRUD, the members, the invitations and a member's extra organization roles under these names:
 
 | HTTP | TypeScript | Go | Python | PHP |
 |---|---|---|---|---|
@@ -970,22 +1016,41 @@ Every SDK's `AdminClient` SHALL expose organization CRUD and a member's extra or
 | `GET /admin/organizations/{id}` | `getOrganization` | `GetOrganization` | `get_organization` | `getOrganization` |
 | `PATCH /admin/organizations/{id}` | `updateOrganization` | `UpdateOrganization` | `update_organization` | `updateOrganization` |
 | `DELETE /admin/organizations/{id}` | `deleteOrganization` | `DeleteOrganization` | `delete_organization` | `deleteOrganization` |
+| `GET /admin/organizations/{id}/members` | `listMembers` | `ListMembers` | `list_members` | none |
+| `POST /admin/organizations/{id}/members` | `addMember` | `AddMember` | `add_member` | none |
+| `PATCH /admin/organizations/{id}/members/{user_id}` | `updateMember` | `UpdateMember` | `update_member` | none |
+| `DELETE /admin/organizations/{id}/members/{user_id}` | `removeMember` | `RemoveMember` | `remove_member` | none |
+| `GET /admin/organizations/{id}/invitations` | `listInvitations` | `ListInvitations` | `list_invitations` | none |
+| `POST /admin/organizations/{id}/invitations` | `createInvitation` | `CreateInvitation` | `create_invitation` | none |
+| `DELETE /admin/organizations/{id}/invitations/{invitation_id}` | `revokeInvitation` | `RevokeInvitation` | `revoke_invitation` | none |
 | `GET /admin/organizations/{id}/members/{user_id}/roles` | `listMemberRoles` | `ListMemberRoles` | `list_member_roles` | `listOrganizationMemberRoles` |
 | `POST /admin/organizations/{id}/members/{user_id}/roles` | `addMemberRole` | `AddMemberRole` | `add_member_role` | `addOrganizationMemberRole` |
 | `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}` | `removeMemberRole` | `RemoveMemberRole` | `remove_member_role` | `removeOrganizationMemberRole` |
 
-The body fields are snake_case. Create takes `slug`, `display_name`, `member_limit`, `mfa_required` and `attributes`. Update takes the same fields without `slug` (immutable; sending it is a `400`), plus `status` (`active` or `suspended`). Adding a role takes `role_name`. Membership itself (adding or removing a member) has no REST route, so an SDK SHALL NOT expose membership methods; membership is administered through the admin console or SCIM.
+The body fields are snake_case. Create takes `slug`, `display_name`, `member_limit`, `mfa_required` and `attributes`. Update takes the same fields without `slug` (immutable; sending it is a `400`), plus `status` (`active` or `suspended`). Adding a role takes `role_name`. Adding a member takes `user_id` and `role` (`owner`, `admin` or `member`), changing one takes `role`, and an invitation takes `email` and `role`. The server sends the link of an invitation by email and never returns it. The PHP SDK is not supported and has no methods for members and invitations.
 
 #### Scenario: Slug is immutable
 - **WHEN** an application updates an organization and sends a new `slug`
 - **THEN** the server answers `400`
 
 #### Scenario: No membership methods
-- **WHEN** a developer looks for an add-member method on any SDK's `AdminClient`
+- **WHEN** a developer looks for an add-member method on the `AdminClient` of the PHP SDK
 - **THEN** no such method exists
 
+#### Scenario: Add and remove a member
+- **WHEN** an application adds a user as a member, changes the member's role to `admin`, and removes the member
+- **THEN** each call succeeds, and the list of members shows each change
+
+#### Scenario: Last owner
+- **WHEN** an application removes the last owner of an organization
+- **THEN** the SDK raises its typed HTTP error with the status `409`
+
+#### Scenario: Invite a person
+- **WHEN** an application creates an invitation, and revokes it
+- **THEN** the answer of the first call holds the invitation's id and `email_sent`, but no link, and the list shows the invitation as `revoked`
+
 ### Requirement: Admin pagination and errors
-Every `AdminClient` list method SHALL accept an optional `limit` (integer; server-defined default) and an optional `cursor` (opaque continuation string). Its response SHALL be a `PageResponse` envelope with the items and an optional `next_cursor`. An absent or null `next_cursor` means there are no more pages. `AdminClient` errors SHALL use the error taxonomy where it applies. An HTTP 4xx or 5xx answer that the taxonomy does not cover (for example `403 Forbidden` on a missing admin role) SHALL NOT be swallowed. TypeScript raises `HearthError` with `status`, Go returns `*APIError` with `StatusCode`, and Python raises `HearthError` with `status_code`. PHP raises a `RuntimeException` whose message names the HTTP status.
+Every `AdminClient` list method of a paginated route SHALL accept an optional `limit` (integer; server-defined default) and an optional `cursor` (opaque continuation string). Its response SHALL be a `PageResponse` envelope with the items and an optional `next_cursor`. An absent or null `next_cursor` means there are no more pages. The lists of a user's roles and of a member's extra organization roles are not paginated: these methods take no `limit` or `cursor` and return a plain list. `AdminClient` errors SHALL use the error taxonomy where it applies. An HTTP 4xx or 5xx answer that the taxonomy does not cover (for example `403 Forbidden` on a missing admin role) SHALL NOT be swallowed. TypeScript raises `HearthError` with `status`, Go returns `*APIError` with `StatusCode`, and Python raises `HearthError` with `status_code`. PHP raises a `RuntimeException` whose message names the HTTP status.
 
 #### Scenario: Last page
 - **WHEN** an application lists users with `limit=2`, and follows `next_cursor` until it is absent
@@ -996,12 +1061,286 @@ Every `AdminClient` list method SHALL accept an optional `limit` (integer; serve
 - **THEN** the TypeScript, Go and Python SDKs raise a typed error whose status is `409`, and the PHP SDK raises a `RuntimeException` whose message names HTTP `409`
 
 ### Requirement: Supported SDK set
-The project SHALL publish and test exactly four SDKs: TypeScript (`@hearth-auth/sdk`), Go, Python and PHP. The Kotlin, Rust and Node (`@hearth-auth/node`) SDKs SHALL NOT be published or tested in CI.
+The project SHALL publish and test exactly three SDKs: TypeScript (`@hearth-auth/sdk`), Go and Python. The Kotlin, Rust and Node (`@hearth-auth/node`) SDKs SHALL NOT be published or tested in CI.
+
+The PHP SDK is not supported. It SHALL NOT be released, and the README, the guides and the docs site SHALL NOT offer it. Its source stays in `sdks/php`, and CI MAY keep testing it. Statements about PHP elsewhere in this specification describe that source; they are not a promise to users.
 
 #### Scenario: CI runs the supported set
-- **WHEN** CI runs on a pull request that touches `sdks/`
-- **THEN** the TypeScript, Go, Python and PHP SDK jobs run, and no Kotlin, Rust or Node SDK job exists
+- **WHEN** CI runs on a pull request that changes the folder of a supported SDK
+- **THEN** the job of that SDK and the shared conformance jobs run
+- **AND** on `main` the TypeScript, Go and Python jobs all run, and no Kotlin, Rust or Node SDK job exists
+
+#### Scenario: Release run
+- **WHEN** the release run finds commits since the last SDK tags
+- **THEN** it cuts TypeScript, Go and Python SDK tags, and no `sdk-php-v*` tag
 
 #### Scenario: Node features live in the TypeScript SDK
 - **WHEN** a developer uses the Express/Fastify middleware, Next.js helpers, or discovery from `@hearth-auth/sdk`
 - **THEN** each of these is available there, with the behaviour the Node SDK had
+
+### Requirement: SDKs validate tokens with a standard JOSE library
+Each SDK SHALL verify token signatures and the standard time, issuer and audience claims through a widely used JOSE library that supports EdDSA/Ed25519. An SDK SHALL NOT contain its own signature-verification code. Decoding a JWKS key, and checks that the library does not offer, MAY be the SDK's own code.
+
+#### Scenario: Ed25519 token validates
+- **WHEN** an SDK validates a Hearth access token signed with Ed25519
+- **THEN** the library verifies the signature, and the SDK returns the claims
+
+#### Scenario: Tampered token fails
+- **WHEN** an SDK validates a token whose payload was changed after signing
+- **THEN** the SDK returns a validation error, and no claims
+
+#### Scenario: Unsigned token fails
+- **WHEN** an SDK validates a token whose header says `alg: none`
+- **THEN** the SDK returns a validation error, and no claims
+
+#### Scenario: No handwritten signature check remains
+- **WHEN** the SDK source is searched for a direct Ed25519 verify call (`ed25519.Verify`, `Ed25519PublicKey.verify`, `sodium_crypto_sign_verify_detached`)
+- **THEN** no call is found outside the JOSE library
+
+### Requirement: Admin clients are generated from OpenAPI
+Each SDK's admin API client SHALL be generated from `docs/api/openapi.json`. Handwritten code SHALL wrap it, not duplicate it.
+
+#### Scenario: OpenAPI change reaches every SDK
+- **WHEN** an admin endpoint is added to `docs/api/openapi.json` and the generators run
+- **THEN** each SDK's generated client contains the new call, and CI fails if a committed client is stale
+
+### Requirement: One shared conformance harness tests every SDK
+One end-to-end harness SHALL run the same scenarios against every supported SDK, against a live Hearth server. A scenario MAY name the SDKs it applies to, with the reason.
+
+#### Scenario: Shared scenario fails in one SDK
+- **WHEN** one SDK gives a different result from the others for a harness scenario
+- **THEN** the harness job fails and names the SDK and the scenario
+
+#### Scenario: Server-issued token in every SDK
+- **WHEN** the harness mints an access token from a live `--dev` server and gives it to each SDK
+- **THEN** every SDK in the harness returns the same subject, scopes and permissions
+
+### Requirement: Admin path values stay in their path segment
+An `AdminClient` method that puts an id or a role name in the URL path SHALL keep it inside its own path segment. It SHALL percent-encode the value, and SHALL refuse an empty value, `.` and `..` before it sends a request: TypeScript throws and Go returns `ConfigurationError`, Python raises `ValueError`. This covers the TypeScript, Python and Go SDKs.
+
+#### Scenario: Dot segments
+- **WHEN** an application calls `removeMemberRole("..", "..", roleId)`
+- **THEN** the call fails, no request is sent, and the role still exists
+
+#### Scenario: Slash in an id
+- **WHEN** an application calls `deleteUser("../roles/r")`
+- **THEN** the request path is `/admin/users/..%2Froles%2Fr`
+
+### Requirement: Client updates use the words of the update route
+Where an SDK's `updateClient` takes `trust_level` and `access_token_authorization` (TypeScript and Python), it SHALL send `trust_level` and `access_token_authorization` as the snake_case words that `PATCH /admin/applications/{id}` reads. Where it also accepts the proto enum names, it SHALL translate them. It SHALL refuse a value it does not know before it sends a request.
+
+#### Scenario: Proto name in an update
+- **WHEN** an application calls the TypeScript `updateClient` with `access_token_authorization: "INTROSPECTION"`
+- **THEN** the SDK sends `introspection`, and the client is stored in introspection mode
+
+### Requirement: Sender-bound tokens are refused
+Until an SDK checks proofs of possession, it SHALL refuse an access token that carries a `cnf` claim (RFC 9449 `cnf.jkt` included). `verifyToken()` SHALL throw `TokenInvalidError`. The middleware SHALL answer `401` in embedded, introspection and decision mode, whatever Hearth answers, and the answer SHALL say that the SDK does not check DPoP proofs. A `DPoP` header on the request SHALL NOT change this. The rule covers the TypeScript, Python and Go SDKs.
+
+#### Scenario: Bound token without a proof
+- **WHEN** a request carries a valid token with `cnf.jkt` in `Authorization: Bearer`, and no `DPoP` header
+- **THEN** the middleware answers `401` in every mode, and the handler does not run
+
+#### Scenario: Bound token with a proof
+- **WHEN** the same request also carries a `DPoP` header
+- **THEN** the middleware answers `401`, because the SDK does not check the proof
+
+#### Scenario: Unbound token
+- **WHEN** a request carries a valid token without `cnf`
+- **THEN** this rule does not apply, and the token is checked as before
+
+### Requirement: Exact reading of a token
+Every supported SDK SHALL match claim names exactly, letter case included, and SHALL read scopes only from the `scope` claim. Server middleware SHALL accept the `Bearer` scheme of the `Authorization` header in any letter case.
+
+#### Scenario: Custom claim with another spelling
+- **WHEN** a verified token has the permissions `docs.view`, and a custom claim `Permissions` with `admin`
+- **THEN** the token has the permission `docs.view`, and not `admin`
+
+#### Scenario: Lower-case scheme
+- **WHEN** a request carries `Authorization: bearer <valid token>`
+- **THEN** the middleware accepts the token
+
+### Requirement: Empty values are not left out
+`completeLogin` SHALL refuse an empty code verifier with `ConfigurationError`, before any request. A permission check SHALL send an empty organization or resource when the language can tell it from an unset one.
+
+#### Scenario: Lost code verifier
+- **WHEN** an application calls `completeLogin` with an empty code verifier
+- **THEN** the SDK throws `ConfigurationError`, and sends nothing
+
+#### Scenario: Empty organization
+- **WHEN** a TypeScript application calls `authorize()` with `organizationId: ""`
+- **THEN** the request carries the empty organization, and Hearth denies it
+
+### Requirement: Only access tokens verify
+When it verifies a token locally, a supported SDK SHALL accept only the header `typ` `at+jwt` or `application/at+jwt`, in any letter case (RFC 9068 §4). It SHALL refuse every other value, and a header without `typ`, with `TokenInvalidError`. The rule covers the TypeScript, Python and Go SDKs.
+
+#### Scenario: Access token
+- **WHEN** `verifyToken()` receives a valid token whose header carries `typ` `at+jwt`
+- **THEN** it returns the claims
+
+#### Scenario: Refresh token as a bearer token
+- **WHEN** a request in embedded mode carries a refresh token, signed by the realm's key, in `Authorization: Bearer`
+- **THEN** the middleware answers `401`, and the handler does not run
+
+#### Scenario: Header without a kind
+- **WHEN** `verifyToken()` receives a token, signed by the realm's key, whose header has no `typ`
+- **THEN** it throws `TokenInvalidError`
+
+### Requirement: A confidential client authenticates on every grant
+When a client secret is configured, the TypeScript, Python and Go SDKs SHALL send it on the authorization code exchange, the refresh, the client credentials grant, the device authorization request and every device poll. An SDK SHALL NOT send its secret in a request that names another `client_id`. A public client's request SHALL carry `client_id` alone. A device call without a `client_id` SHALL raise `ConfigurationError` before any request. An SDK that uses HTTP Basic SHALL form-encode the client ID and the secret before Base64 (RFC 6749 §2.3.1).
+
+#### Scenario: Confidential client in the device flow
+- **WHEN** a client with a secret calls `startDeviceFlow()` and then polls
+- **THEN** both requests carry `client_id` and `client_secret`, and Hearth answers neither with `invalid_client`
+
+#### Scenario: Confidential client in a Go web app
+- **WHEN** an application configures `WithClientCredentials(id, secret)`, and calls `CompleteLogin` and `RefreshTokens`
+- **THEN** both calls return tokens
+
+#### Scenario: Secret with reserved characters
+- **WHEN** the client secret is `a+b%41`, and the TypeScript SDK introspects a token
+- **THEN** Hearth accepts the client
+
+### Requirement: Passkey registration sends the user's token
+The calls that begin and complete a passkey registration SHALL send the access token of the user who registers the passkey as a bearer token. Without a token, the Python SDK SHALL raise `ConfigurationError` before any request.
+
+#### Scenario: Python passkey registration
+- **WHEN** an application calls `webauthn_register_begin` with a user's `access_token` and a step-up proof, and then `webauthn_register_complete`
+- **THEN** both requests carry the token, and the passkey is registered
+
+### Requirement: Lowest runtime versions
+Each SDK SHALL state its lowest supported runtime in its package metadata and in its guide: Python 3.11, Node.js 22, and for Go the version in the `go` line of `sdks/go/go.mod`. CI SHALL run the Python and TypeScript unit tests on that runtime, and the Go unit tests with the `toolchain` that `sdks/go/go.mod` names. The TypeScript SDK SHALL accept as its optional Next.js peer only 14.2.25 and later 14 releases, and 15.2.3 and later.
+
+#### Scenario: Install on an older Python
+- **WHEN** pip on Python 3.10 installs `hearth-sdk`
+- **THEN** pip refuses the version, and names the Python version that it needs
+
+### Requirement: One token check for every adapter
+Within one SDK, every request adapter SHALL give the same answer for the same token, guards and authorization mode. The check SHALL work as follows:
+
+1. The configured audience is checked in every mode, and a `required_action` token is refused. In embedded mode the token is verified locally (`verifyToken()`). In introspection and decision mode the SDK verifies it locally too, or uses its claims only after Hearth accepted that same token.
+2. In introspection mode, roles, groups and permissions come from the introspection answer only, in the guards and in the claims that the handler gets. The answer has no organization groups, so those claims have none. The answer counts as active only when `active` is the JSON boolean `true`, and is refused when `mode` is missing or is not `introspection`.
+3. In decision mode, every accepted request has asked `POST /oauth/authorize`. A guard that the endpoint cannot decide (a role), or a decision-mode setup without a permission, SHALL raise `ConfigurationError` at setup, or on use where the SDK builds the check then (the FastAPI dependency and the Django decorator). Two setups do not raise: Go's `RequirePermission` cannot return an error, and with an empty permission it refuses every request; the Django middleware without `HEARTH_PERMISSION` checks nothing (point 4).
+4. A token that is sent SHALL be valid, also on a route where a token is optional. Only a request without a token is anonymous. The one exception is the Django middleware in decision mode without `HEARTH_PERMISSION`: it has nothing to ask Hearth, so it checks no token and hands none over.
+5. When the token must be verified locally and the discovery document or the JWKS cannot be fetched, the middleware SHALL answer `503 Service Unavailable` without `WWW-Authenticate`. The token was not checked, so the answer SHALL NOT say that it is invalid.
+6. After a refusal, the framework SHALL NOT run the route handler, also when the application registers other hooks, or the client closes the connection early.
+7. The TypeScript middleware SHALL raise `ConfigurationError` at setup for an empty scope, role or permission guard, also one given as `undefined`, and for a guard on a route where a token is optional. The Python ASGI and WSGI middleware and `require_permission` SHALL raise it for an empty permission, `None` included. The Django middleware SHALL raise it at startup when `HEARTH_PERMISSION` is set to an empty value; only an absent setting or `None` means no global check.
+
+#### Scenario: Role removed after issuance, introspection mode
+- **WHEN** the token's `roles` claim holds `editor`, the introspection answer lists no roles, and the route requires the role `editor`
+- **THEN** the middleware answers `403`
+
+#### Scenario: Token for another API, introspection mode
+- **WHEN** the client's audience is `https://api.example.com`, and Hearth reports a token active whose `aud` is only `hearth`
+- **THEN** the middleware answers `401`
+
+#### Scenario: Decision mode without a permission
+- **WHEN** an application sets up a TypeScript, ASGI or WSGI middleware in decision mode without a required permission
+- **THEN** setup fails with `ConfigurationError`
+
+#### Scenario: Bad token on an optional route
+- **WHEN** a request with an expired token reaches a route where a token is optional
+- **THEN** the middleware answers `401`
+
+#### Scenario: Issuer unreachable
+- **WHEN** a request in embedded mode carries a token, no keys are cached, and the issuer does not answer
+- **THEN** the middleware answers `503`, and the handler does not run
+
+#### Scenario: Fastify app with onSend hooks
+- **WHEN** a Fastify app has two async `onSend` hooks, and a request without a token reaches `hearthFastifyHook`
+- **THEN** the client gets `401`, and the route handler does not run
+
+#### Scenario: Client hangs up on a refused request
+- **WHEN** a Fastify 4 or 5 app has an `onSend` hook that waits, and a client sends a request without a token and closes the connection at once
+- **THEN** the route handler does not run
+
+#### Scenario: Guard on an optional route
+- **WHEN** an application sets up a TypeScript middleware with `required: false` and a required role
+- **THEN** setup fails with `ConfigurationError`
+
+#### Scenario: Next.js Route Handler in introspection mode
+- **WHEN** `getHearthClaims` runs with a client whose `expectedMode` is `introspection`, and the token's session was revoked
+- **THEN** it returns `null`
+
+#### Scenario: Empty permission in the Django settings
+- **WHEN** a Django project sets `HEARTH_PERMISSION` to an empty string
+- **THEN** the middleware raises `ConfigurationError` at startup
+
+### Requirement: Malformed claims grant nothing
+Every supported SDK SHALL refuse a token without an `exp` claim with `TokenInvalidError`. A `roles`, `permissions` or `groups` claim that is not a list SHALL grant nothing.
+
+#### Scenario: Token without exp
+- **WHEN** an SDK verifies a correctly signed token that has no `exp` claim
+- **THEN** it answers `TokenInvalidError`
+
+#### Scenario: Permissions as a string
+- **WHEN** a verified token has the string `no-docs.edit-here` as its `permissions`
+- **THEN** a check for the permission `docs.edit` fails
+
+### Requirement: Login options
+The call that starts a login SHALL take the options `organization` (the ID or the slug), `prompt` and `resource`, and SHALL send each one as the `/authorize` parameter of the same name. An option that is not set SHALL NOT appear in the URL. The SDK SHALL NOT offer an option that `/authorize` does not know.
+
+| SDK | Call |
+|---|---|
+| TypeScript | `client.beginLogin(redirectUri, scope?, options?)`, `startLogin(client, options)`, `buildAuthorizationUrl(options)`, and `startLogin(options?)` of `createHearthAuth` |
+| Go | `client.BeginLoginWith(ctx, redirectURI, LoginOptions)` |
+| Python | `client.begin_login(redirect_uri, scopes, organization=, prompt=, resource=)` |
+
+#### Scenario: Sign in to an organization
+- **WHEN** an application starts a login with `organization` set to `acme`, and a member of `acme` signs in
+- **THEN** the access token carries the organization's ID as `oid`, and the SDK's organization check for that ID is true
+
+#### Scenario: No options
+- **WHEN** an application starts a login without these options
+- **THEN** the authorization URL has no `organization`, `prompt` or `resource` parameter
+
+### Requirement: Several scopes in one call
+A call that takes several scopes as separate arguments SHALL request all of them.
+
+#### Scenario: Two scopes in Go
+- **WHEN** a Go application calls `ClientCredentials(ctx, "read:users", "write:reports")`
+- **THEN** the token request has the scope `read:users write:reports`
+
+### Requirement: Browser session after a reload
+The access token lives in memory, so a page load starts without one. `createHearthAuth` SHALL offer `restoreSession()`, which gets a new access token with the stored refresh token.
+
+- It SHALL resolve to `true` when the page holds a usable access token afterwards.
+- It SHALL resolve to `false` when no session is stored, when Hearth refused the refresh token, or when another tab continued the session and this tab holds a used token.
+- It SHALL reject on a network or server failure, and SHALL keep the stored session.
+
+A stored session belongs to one realm and one client ID: `createHearthAuth` for another SHALL NOT send or show its tokens, and SHALL NOT remove them, except that a completed login replaces the session that the store holds under the same prefix.
+
+`createHearthAuth` SHALL offer `onTokenChange(listener)`, which calls the listener after each login, refresh and end of the session, also when another tab caused it. When the app passes `onTokenChange` to `createHearth`, the React hooks SHALL check again when the token changes.
+
+#### Scenario: Reload
+- **WHEN** a signed-in user reloads the page, and the app has passed `onTokenChange` to `createHearth` and calls `restoreSession()`
+- **THEN** it resolves to `true`, `isAuthenticated()` returns `true`, and a mounted `useHasPermission()` shows the permission without another render by the app
+
+#### Scenario: Two applications on one origin
+- **WHEN** an application with the same storage and prefix but another client ID calls `restoreSession()`
+- **THEN** it resolves to `false`, no request is sent, and the stored session stays
+
+#### Scenario: Hearth cannot be reached
+- **WHEN** the app calls `restoreSession()` while Hearth cannot be reached
+- **THEN** the call rejects, the stored refresh token stays, and a later call can succeed
+
+### Requirement: Admin roles of a user
+The `AdminClient` of the TypeScript, Python and Go SDKs SHALL list the roles of a user, give a role and take it away, under these names:
+
+| HTTP | TypeScript | Go | Python |
+|---|---|---|---|
+| `GET /admin/users/{id}/roles` | `listUserRoles` | `ListUserRoles` | `list_user_roles` |
+| `POST /admin/users/{id}/roles` | `assignUserRole` | `AssignUserRole` | `assign_user_role` |
+| `DELETE /admin/assignments/{id}` | `unassignRole` | `UnassignRole` | `unassign_role` |
+
+The assign call takes the role's id, and an organization's id when the role holds only inside that organization. It returns the assignment, whose `id` the unassign call takes. A role with permissions that the caller does not hold is a `403`, which the SDK surfaces as its typed HTTP error.
+
+A role can be assigned only where its scope kind allows. So the calls that create and change a role SHALL take the scope kind (`realm`, `organization` or `any`), and a role SHALL show it.
+
+#### Scenario: Give a role and take it away
+- **WHEN** an application assigns a role to a user, lists the user's roles, and unassigns the assignment that the first call returned
+- **THEN** the list holds that role, and a second list does not
+
+#### Scenario: Role inside one organization
+- **WHEN** an application creates a role with the scope kind `organization`, and assigns it with an organization's id
+- **THEN** the returned assignment has the scope `org` and names that organization
+

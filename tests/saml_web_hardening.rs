@@ -281,6 +281,7 @@ fn seed_saml_state(
             idp_id: idp_id.clone(),
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
+            fresh: None,
         })
         .expect("put saml state");
 }
@@ -1436,6 +1437,7 @@ fn a_cancelled_saml_sign_in_returns_to_the_login_page() {
         location_of(&resp),
         "/ui/realms/demo/login?error=federation_denied&return_to=%2Fui%2Faccount"
     );
+    one_failure(&corp, "refused by the provider", "provider_refused");
 }
 
 fn failures(corp: &Corp) -> Vec<hearth::audit::AuditEvent> {
@@ -1665,7 +1667,7 @@ fn a_saml_account_linked_to_an_existing_account_is_mailed_and_a_new_one_is_not()
                 .expect("session");
             let secret = CookieSecret::from_bytes(COOKIE_SECRET);
             let signed_in =
-                web::auth::issue_auth_cookies(&secret, &corp.realm_id, session.id(), false);
+                web::auth::session_cookies(&secret, &corp.realm_id, session.id(), false);
             let session = signed_in.session_cookie.split(';').next().expect("pair");
             let offered = cookie_pairs(&answer);
             let ticket = offered

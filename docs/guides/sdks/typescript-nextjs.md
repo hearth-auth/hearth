@@ -138,7 +138,8 @@ export const config = { matcher: ["/admin/:path*"] };
 `getHearthClaims(request, client)` runs the same check as the other helpers, in the client's
 `expectedMode`, and returns the verified `Claims`. It returns `null` when there is no bearer
 token, or the token is not valid or no longer active. When the issuer's keys cannot be fetched
-it throws, because the token may be good: do not answer 401 then.
+it throws, because the token may be good: do not answer 401 then. In introspection mode the
+claims hold the live roles, permissions and groups from the server, not those of the token.
 
 ```typescript
 // app/api/profile/route.ts
@@ -176,9 +177,9 @@ export async function POST(request: Request) {
 }
 ```
 
-`claims.hasPermission` reads the `permissions` claim of the verified JWT (embedded mode). In
-introspection and decision mode, pass the permission as a guard instead. The result is `null`
-when the server says no:
+`claims.hasPermission` reads the `permissions` claim of the verified JWT in embedded mode, and
+the live permissions in introspection mode. In decision mode, pass the permission as a guard
+instead. The result is `null` when the server says no:
 
 ```typescript
 const claims = await getHearthClaims(request, hearth, { requiredPermission: "docs.write" });
@@ -271,6 +272,10 @@ export async function GET(request: NextRequest) {
   if (!state || !verifier || searchParams.get("state") !== state) {
     return NextResponse.json({ error: "state mismatch" }, { status: 400 });
   }
+  // The user pressed Deny, or the sign-in was refused: there is no code
+  if (searchParams.get("error")) {
+    return NextResponse.redirect(new URL("/?login=failed", request.url));
+  }
   const tokens = await loginClient.completeLogin(
     searchParams.get("code")!,
     verifier,
@@ -280,7 +285,7 @@ export async function GET(request: NextRequest) {
   response.cookies.set("access_token", tokens.access_token, {
     httpOnly: true,
     secure: true,
-    sameSite: "strict",
+    sameSite: "lax",
     path: "/",
     maxAge: tokens.expires_in,
   });
@@ -289,6 +294,10 @@ export async function GET(request: NextRequest) {
   return response;
 }
 ```
+
+Every cookie here has to be `sameSite: "lax"`, also the one with the access token. The callback is the end of a
+chain of redirects that started on Hearth's site. When your app is on another site, the browser does not send a
+`strict` cookie on the redirect to `/dashboard`: the first page after the login looks signed out.
 
 Refresh with `loginClient.refreshTokens(refreshToken)`. Hearth rotates refresh tokens, so
 store the new one when it is present.

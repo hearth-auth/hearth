@@ -21,8 +21,10 @@ use crate::cluster::snapshot_store::{Part, SnapshotStore, StoredSnapshot};
 use crate::cluster::snapshot_stream::{Record, StreamReader, StreamWriter};
 use crate::cluster::types::{HearthLogResponse, HearthNode, HearthRaftConfig, RaftCommand};
 use crate::cluster::ReplicatedWriteObserver;
-use crate::core::{RealmId, SwapCell, OWED_AUDIT_KEY_PREFIX};
-use crate::storage::{EmbeddedStorageEngine, Precondition, StorageEngine, SEALED_CHUNK_LEN};
+use crate::core::{encode_realm_id, is_node_local_key, RealmId, SwapCell};
+use crate::storage::{
+    EmbeddedStorageEngine, Precondition, StorageDurabilityHandle, StorageEngine, SEALED_CHUNK_LEN,
+};
 
 fn io_write_err(e: impl std::error::Error + Send + Sync + 'static) -> StorageError<u64> {
     StorageError::IO {
@@ -63,6 +65,65 @@ impl NewestMarkers {
             Some(older) if older != marker => Ok(vec![older]),
             _ => engine.scan_keys(realm, SM_CONDITIONAL_PREFIX, marker),
         }
+    }
+}
+
+struct ObservedWrite {
+    realm: RealmId,
+    puts: Vec<Row>,
+    deletes: Vec<Vec<u8>>,
+}
+
+struct Unsynced {
+    engine: Arc<dyn StorageEngine>,
+    written: std::sync::Mutex<UnsyncedWrites>,
+}
+
+#[derive(Default)]
+struct UnsyncedWrites {
+    handles: Vec<StorageDurabilityHandle>,
+    bytes: usize,
+}
+
+impl Unsynced {
+    fn new(engine: Arc<dyn StorageEngine>) -> Self {
+        Self {
+            engine,
+            written: std::sync::Mutex::default(),
+        }
+    }
+
+    fn write(
+        &self,
+        realm: &RealmId,
+        puts: &[Row],
+        deletes: &[Vec<u8>],
+    ) -> Result<(), crate::storage::StorageError> {
+        let handle = self.engine.enqueue_write_batch(realm, puts, deletes)?;
+        let mut written = self.written.lock_unpoisoned();
+        written.handles.push(handle);
+        written.bytes += puts.iter().map(|(k, v)| k.len() + v.len()).sum::<usize>();
+        Ok(())
+    }
+
+    fn is_full(&self) -> bool {
+        let written = self.written.lock_unpoisoned();
+        written.handles.len() >= UNSYNCED_WRITES || written.bytes >= UNSYNCED_BYTES
+    }
+
+    fn sync(&self) -> Result<(), crate::storage::StorageError> {
+        let mut handles = std::mem::take(&mut *self.written.lock_unpoisoned()).handles;
+        if let Some(leads) = handles
+            .iter()
+            .position(StorageDurabilityHandle::leads_commit)
+        {
+            self.engine
+                .await_batch_durable(handles.swap_remove(leads))?;
+        }
+        for handle in handles {
+            self.engine.await_batch_durable(handle)?;
+        }
+        Ok(())
     }
 }
 
@@ -165,7 +226,7 @@ fn write_snapshot(
             let mut started = false;
             let mut failed = None;
             view.visit_entries(&realm, &[], &[0xFF; 256], &mut |key, value| {
-                if is_state_machine_meta_key(key) || key.starts_with(OWED_AUDIT_KEY_PREFIX) {
+                if is_state_machine_meta_key(key) || is_node_local_key(key) {
                     return ControlFlow::Continue(());
                 }
                 let row = if started {
@@ -255,6 +316,8 @@ pub struct HearthStateMachine {
     retired: Arc<RetiredNodes>,
     alive: Arc<()>,
     newest_markers: Arc<NewestMarkers>,
+    unsynced: Arc<Unsynced>,
+    not_observed: Vec<ObservedWrite>,
 }
 
 impl HearthStateMachine {
@@ -272,6 +335,7 @@ impl HearthStateMachine {
         let (last_applied, last_membership) = load_applied_state(engine.as_ref())?;
         let retired = load_retired(engine.as_ref())?;
         let current = store.recover(last_applied).map_err(io_read_err)?;
+        let unsynced = Arc::new(Unsynced::new(Arc::clone(&engine)));
         Ok(Self {
             engine,
             last_applied,
@@ -283,6 +347,8 @@ impl HearthStateMachine {
             retired: Arc::new(RetiredNodes::new(retired)),
             alive: Arc::new(()),
             newest_markers: Arc::default(),
+            unsynced,
+            not_observed: Vec::new(),
         })
     }
 
@@ -351,6 +417,9 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
         let count = entries.len();
 
         for entry in entries {
+            if self.unsynced.is_full() {
+                self.sync().await?;
+            }
             let applied_row = encode_row(&entry.log_id)?;
             let response = match &entry.payload {
                 EntryPayload::Blank => {
@@ -380,13 +449,14 @@ impl RaftStateMachine<HearthRaftConfig> for HearthStateMachine {
 
             responses.push(response);
         }
+        self.sync().await?;
         self.note_applied();
 
         let elapsed = start.elapsed();
         if count > 0 {
             let applied = u128::from(u64::try_from(count).unwrap_or(u64::MAX));
             let entries_per_sec = applied * 1_000_000 / elapsed.as_micros().max(1);
-            info!(
+            debug!(
                 entries = count,
                 elapsed_ms = elapsed.as_millis(),
                 entries_per_sec,
@@ -535,14 +605,39 @@ impl HearthStateMachine {
         &self,
         rows: Vec<(Vec<u8>, Vec<u8>)>,
     ) -> Result<(), StorageError<u64>> {
-        let engine = Arc::clone(&self.engine);
+        let unsynced = Arc::clone(&self.unsynced);
         spawn_blocking(move || {
-            engine
-                .write_batch(&meta_realm(), &rows, &[])
+            unsynced
+                .write(&meta_realm(), &rows, &[])
                 .map_err(to_write_err)
         })
         .await
         .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
+    }
+
+    async fn sync(&mut self) -> Result<(), StorageError<u64>> {
+        let unsynced = Arc::clone(&self.unsynced);
+        spawn_blocking(move || unsynced.sync().map_err(to_write_err))
+            .await
+            .map_err(|e| join_err(&e))??;
+        let written = std::mem::take(&mut self.not_observed);
+        let Some(observer) = self.observer.get() else {
+            return Ok(());
+        };
+        for ObservedWrite {
+            realm,
+            puts,
+            deletes,
+        } in &written
+        {
+            for (key, value) in puts {
+                observer.on_replicated_put(realm, key, value);
+            }
+            for key in deletes {
+                observer.on_replicated_delete(realm, key);
+            }
+        }
+        Ok(())
     }
 
     async fn apply_command(
@@ -551,8 +646,6 @@ impl HearthStateMachine {
         applied_row: Vec<u8>,
         cmd: RaftCommand,
     ) -> Result<HearthLogResponse, StorageError<u64>> {
-        let engine = Arc::clone(&self.engine);
-
         let (realm, conditions, puts, deletes) = match cmd {
             RaftCommand::Put {
                 leader_timestamp: _,
@@ -617,18 +710,18 @@ impl HearthStateMachine {
             puts: puts.clone(),
             deletes: deletes.clone(),
         };
-        let newest_markers = Arc::clone(&self.newest_markers);
-        let success = spawn_blocking(move || batch.store(engine.as_ref(), &newest_markers))
+        let (unsynced, newest_markers) =
+            (Arc::clone(&self.unsynced), Arc::clone(&self.newest_markers));
+        let success = spawn_blocking(move || batch.store(&unsynced, &newest_markers))
             .await
             .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))?
             .map_err(to_write_err)?;
-        if let Some(obs) = self.observer.get().filter(|_| success) {
-            for (key, value) in &puts {
-                obs.on_replicated_put(&realm, key, value);
-            }
-            for key in &deletes {
-                obs.on_replicated_delete(&realm, key);
-            }
+        if success {
+            self.not_observed.push(ObservedWrite {
+                realm,
+                puts,
+                deletes,
+            });
         }
         Ok(HearthLogResponse {
             success,
@@ -660,15 +753,15 @@ impl HearthStateMachine {
         realm: RealmId,
         key: Vec<u8>,
     ) -> Result<HearthLogResponse, StorageError<u64>> {
-        let engine = Arc::clone(&self.engine);
+        let unsynced = Arc::clone(&self.unsynced);
         let (e_realm, e_key) = (realm.clone(), key.clone());
         let outcome = spawn_blocking(move || {
-            increment_once(engine.as_ref(), &e_realm, &e_key, log_index, applied_row)
+            increment_once(&unsynced, &e_realm, &e_key, log_index, applied_row)
                 .map_err(to_write_err)
         })
         .await
         .map_err(|e| io_write_err(std::io::Error::other(e.to_string())))??;
-        let value = match outcome {
+        let (value, written) = match outcome {
             Increment::Repaired { value, reason } => {
                 tracing::error!(
                     realm = %realm,
@@ -676,21 +769,19 @@ impl HearthStateMachine {
                     repaired_to = value,
                     "a replicated counter did not decode; repaired it to the entry's log index"
                 );
-                let bytes = value.to_le_bytes();
-                if let Some(obs) = self.observer.get() {
-                    obs.on_replicated_put(&realm, &key, &bytes);
-                }
-                bytes
+                (value, true)
             }
-            Increment::Applied(next) => {
-                let value = next.to_le_bytes();
-                if let Some(obs) = self.observer.get() {
-                    obs.on_replicated_put(&realm, &key, &value);
-                }
-                value
-            }
-            Increment::Replayed(current) => current.to_le_bytes(),
+            Increment::Applied(next) => (next, true),
+            Increment::Replayed(current) => (current, false),
         };
+        let value = value.to_le_bytes();
+        if written {
+            self.not_observed.push(ObservedWrite {
+                realm,
+                puts: vec![(key, value.to_vec())],
+                deletes: Vec::new(),
+            });
+        }
         Ok(HearthLogResponse {
             success: true,
             payload: value.to_vec(),
@@ -722,9 +813,10 @@ struct AppliedBatch {
 impl AppliedBatch {
     fn store(
         self,
-        engine: &dyn StorageEngine,
+        unsynced: &Unsynced,
         newest_markers: &NewestMarkers,
     ) -> Result<bool, crate::storage::StorageError> {
+        let engine = unsynced.engine.as_ref();
         let realm = &self.realm;
         let conditional = !self.conditions.is_empty();
         let marker = conditional_marker_key(self.log_index);
@@ -732,7 +824,7 @@ impl AppliedBatch {
         let replayed = conditional && engine.get(realm, &marker)?.is_some();
         for condition in self.conditions.iter().filter(|_| !replayed) {
             if !condition.holds(engine.get(realm, &condition.key)?.as_deref()) {
-                engine.write_batch(realm, &[applied], &[])?;
+                unsynced.write(realm, &[applied], &[])?;
                 return Ok(false);
             }
         }
@@ -750,7 +842,7 @@ impl AppliedBatch {
         }
         rows.extend(moved);
         rows.push(applied);
-        engine.write_batch(realm, &rows, &stale)?;
+        unsynced.write(realm, &rows, &stale)?;
         if conditional {
             newest_markers.locked().insert(self.realm, self.log_index);
         }
@@ -842,12 +934,13 @@ enum Increment {
 }
 
 fn increment_once(
-    engine: &dyn StorageEngine,
+    unsynced: &Unsynced,
     realm: &RealmId,
     key: &[u8],
     log_index: u64,
     applied_row: Vec<u8>,
 ) -> Result<Increment, crate::storage::StorageError> {
+    let engine = unsynced.engine.as_ref();
     let marker = applied_index_key(key);
     let applied = (SM_APPLIED_KEY.to_vec(), applied_row);
     let (current, last_index) = match (
@@ -856,7 +949,7 @@ fn increment_once(
     ) {
         (Ok(current), Ok(last_index)) => (current, last_index),
         (Err(e), _) | (_, Err(e)) => {
-            engine.write_batch(
+            unsynced.write(
                 realm,
                 &[
                     (key.to_vec(), log_index.to_le_bytes().to_vec()),
@@ -872,11 +965,11 @@ fn increment_once(
         }
     };
     if last_index >= log_index {
-        engine.write_batch(realm, &[applied], &[])?;
+        unsynced.write(realm, &[applied], &[])?;
         return Ok(Increment::Replayed(current));
     }
     let next = current.saturating_add(1);
-    engine.write_batch(
+    unsynced.write(
         realm,
         &[
             (key.to_vec(), next.to_le_bytes().to_vec()),
@@ -887,6 +980,9 @@ fn increment_once(
     )?;
     Ok(Increment::Applied(next))
 }
+
+const UNSYNCED_WRITES: usize = 512;
+const UNSYNCED_BYTES: usize = 8 * 1024 * 1024;
 
 const RESTORE_BATCH_ROWS: usize = 4096;
 const RESTORE_BATCH_BYTES: usize = 4 * 1024 * 1024;
@@ -899,14 +995,18 @@ fn open_stream(
     StreamReader::new(BufReader::with_capacity(SEALED_CHUNK_LEN, reader)).map_err(to_read_err)
 }
 
-fn clear_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<(), StorageError<u64>> {
+fn clear_realm(
+    engine: &dyn StorageEngine,
+    realm: &RealmId,
+    keeps: fn(&[u8]) -> bool,
+) -> Result<(), StorageError<u64>> {
     let mut start = Vec::new();
     loop {
         let mut keys: Vec<Vec<u8>> = Vec::new();
         let mut bytes = 0;
         engine
             .visit_keys(realm, &start, &[0xFF; 256], &mut |key| {
-                if key.starts_with(OWED_AUDIT_KEY_PREFIX) {
+                if keeps(key) {
                     return ControlFlow::Continue(());
                 }
                 bytes += key.len();
@@ -949,14 +1049,22 @@ fn put_rows(
     Ok(())
 }
 
+fn is_a_realm(engine: &dyn StorageEngine, realm: &RealmId) -> Result<bool, StorageError<u64>> {
+    if *realm == meta_realm() {
+        return Ok(true);
+    }
+    let record = engine.get_uncached(&RealmId::system(), &encode_realm_id(realm));
+    Ok(record.map_err(to_write_err)?.is_some())
+}
+
 fn restore_snapshot_in_place<R: Read>(
     engine: &dyn StorageEngine,
     mut stream: StreamReader<R>,
     meta_rows: &[(Vec<u8>, Vec<u8>)],
 ) -> Result<(), StorageError<u64>> {
-    let on_disk_realms = engine.list_realms().map_err(to_write_err)?;
+    let mut on_disk_realms = engine.list_realms().map_err(to_write_err)?;
     for realm_id in &on_disk_realms {
-        clear_realm(engine, realm_id)?;
+        clear_realm(engine, realm_id, is_node_local_key)?;
     }
 
     let mut realm: Option<RealmId> = None;
@@ -966,8 +1074,10 @@ fn restore_snapshot_in_place<R: Read>(
         match record {
             Record::Realm(next) => {
                 put_rows(engine, realm.as_ref(), &mut rows, &mut bytes)?;
+                on_disk_realms.retain(|on_disk| *on_disk != next);
                 realm = Some(next);
             }
+            Record::Row(key, _) if is_node_local_key(&key) => {}
             Record::Row(key, value) => {
                 bytes += key.len() + value.len();
                 rows.push((key, value));
@@ -978,6 +1088,11 @@ fn restore_snapshot_in_place<R: Read>(
         }
     }
     put_rows(engine, realm.as_ref(), &mut rows, &mut bytes)?;
+    for absent in &on_disk_realms {
+        if !is_a_realm(engine, absent)? {
+            clear_realm(engine, absent, |_| false)?;
+        }
+    }
     engine
         .write_batch(&meta_realm(), meta_rows, &[])
         .map_err(to_write_err)?;

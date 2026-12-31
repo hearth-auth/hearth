@@ -85,6 +85,9 @@ pub struct RegisterClientRequest {
     pub mfa_required: Option<bool>,
     pub cors_origins: Vec<String>,
     pub require_pkce: bool,
+    pub post_logout_redirect_uris: Vec<String>,
+    pub backchannel_logout_uri: Option<String>,
+    pub frontchannel_logout_uri: Option<String>,
 }
 
 impl Default for RegisterClientRequest {
@@ -109,6 +112,9 @@ impl Default for RegisterClientRequest {
             dpop_bound_access_tokens: false,
             mfa_required: None,
             require_pkce: true,
+            post_logout_redirect_uris: Vec::new(),
+            backchannel_logout_uri: None,
+            frontchannel_logout_uri: None,
         }
     }
 }
@@ -937,6 +943,8 @@ pub(crate) struct StoredAuthorizationCode {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) auth_time: Option<Timestamp>,
     #[serde(default)]
+    pub(crate) auth_time_source: crate::identity::AuthTime,
+    #[serde(default)]
     pub(crate) access_generation: uuid::Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) browser_address: Option<String>,
@@ -963,6 +971,8 @@ pub struct OidcDiscoveryDocument {
     pub claims_supported: Vec<String>,
     pub token_endpoint_auth_methods_supported: Vec<String>,
     pub code_challenge_methods_supported: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prompt_values_supported: Vec<String>,
     pub grant_types_supported: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registration_endpoint: Option<String>,
@@ -983,8 +993,6 @@ pub struct OidcDiscoveryDocument {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub introspection_endpoint_auth_signing_alg_values_supported: Vec<String>,
     #[serde(default)]
-    pub resource_indicators_supported: bool,
-    #[serde(default)]
     pub authorization_response_iss_parameter_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_session_endpoint: Option<String>,
@@ -992,6 +1000,10 @@ pub struct OidcDiscoveryDocument {
     pub backchannel_logout_supported: bool,
     #[serde(default)]
     pub backchannel_logout_session_supported: bool,
+    #[serde(default)]
+    pub frontchannel_logout_supported: bool,
+    #[serde(default)]
+    pub frontchannel_logout_session_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pushed_authorization_request_endpoint: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1047,6 +1059,8 @@ pub struct JarClaims {
     pub max_age: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id_token_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login_hint: Option<String>,
 }
 
 impl JarClaims {
@@ -1080,6 +1094,7 @@ impl JarClaims {
             prompt: self.prompt,
             max_age: self.max_age,
             id_token_hint: self.id_token_hint,
+            login_hint: self.login_hint,
         })
     }
 }
@@ -1108,6 +1123,7 @@ pub struct PushedAuthorizationRequest {
     pub prompt: Option<String>,
     pub max_age: Option<u32>,
     pub id_token_hint: Option<String>,
+    pub login_hint: Option<String>,
 }
 
 impl PushedAuthorizationRequest {
@@ -1175,6 +1191,8 @@ pub struct StoredPushedAuthorizationRequest {
     pub(crate) max_age: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) id_token_hint: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) login_hint: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) organization: Option<String>,
     pub(crate) created_at: Timestamp,
@@ -1260,6 +1278,7 @@ pub struct DeviceAuthorizationResponse {
     pub device_code: String,
     pub user_code: String,
     pub verification_uri: String,
+    pub verification_uri_complete: String,
     pub expires_in: i64,
     pub interval: i64,
 }
@@ -1296,6 +1315,8 @@ pub(crate) struct StoredDeviceCode {
     pub(crate) resource: Option<crate::core::Uri>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) signed_in_at: Option<Timestamp>,
+    #[serde(default)]
+    pub(crate) auth_time_source: crate::identity::AuthTime,
     pub(crate) browser_address: Option<String>,
 }
 
@@ -1361,6 +1382,8 @@ pub struct IntrospectionResponse {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cnf: Option<crate::identity::tokens::CnfClaim>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub act: Option<crate::identity::tokens::ActClaim>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<AccessTokenAuthorization>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub permissions: Vec<String>,
@@ -1384,6 +1407,7 @@ impl IntrospectionResponse {
             iss: None,
             aud: None,
             cnf: None,
+            act: None,
             mode: None,
             permissions: Vec::new(),
             roles: Vec::new(),

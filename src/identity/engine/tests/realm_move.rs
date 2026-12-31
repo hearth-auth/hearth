@@ -14,7 +14,8 @@ use crate::identity::{
 };
 use crate::rbac::{
     AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, EmbeddedRbacEngine, GroupId,
-    GroupMember, Permission, RbacEngine, RoleId, Scope, Subject, UserPermissionGrant,
+    GroupMember, Permission, RbacEngine, RoleId, RoleScopeKind, Scope, Subject, UpdateRoleRequest,
+    UserPermissionGrant,
 };
 use crate::storage::{ScanEntry, StorageError};
 
@@ -534,6 +535,7 @@ fn a_move_waits_for_a_restore_that_is_not_finished() {
             archive: "a".to_string(),
             status: RealmStatus::Active,
             suspended_before_archive: false,
+            created_at: None,
         };
         let request = CreateRealmRequest {
             name: "half".to_string(),
@@ -714,6 +716,7 @@ impl Portal {
         let request = CreateRoleRequest {
             name: name.to_string(),
             permissions: vec![permission(gives)],
+            scope_kind: RoleScopeKind::Any,
             ..Default::default()
         };
         self.rbac.create_role(realm, &request).expect("role").id
@@ -892,6 +895,40 @@ fn a_user_stays_in_the_source_until_the_destination_has_the_same_access() {
             assert!(portal.has(&portal.destination, access), "{when}");
             assert!(!portal.in_source(), "{when}");
         }
+    }
+}
+
+#[test]
+fn a_user_stays_when_the_destination_gives_the_role_in_another_place_only() {
+    for (access, kind) in [
+        (Access::RealmRole, RoleScopeKind::Organization),
+        (Access::OrganizationRole, RoleScopeKind::Realm),
+        (Access::AdditionalRole, RoleScopeKind::Realm),
+    ] {
+        let portal = Portal::new();
+        portal.define(&portal.source, access, "docs.read");
+        portal.give(access);
+        let role = portal.role(&portal.destination, access.name(), "docs.read");
+        let other_kind = UpdateRoleRequest {
+            scope_kind: Some(kind),
+            ..UpdateRoleRequest::default()
+        };
+        portal
+            .rbac
+            .update_role(&portal.destination, &role, &other_kind)
+            .expect("another kind");
+        let before = portal.destination_rows();
+
+        let report = portal.move_to(&portal.destination).expect("move");
+
+        assert_eq!((report.migrated, report.failed), (0, 1), "{access:?}");
+        let reason = &report.failed_users[0];
+        assert!(
+            reason.contains("does not give the role"),
+            "{access:?}: {reason}"
+        );
+        assert!(portal.in_source(), "{access:?}");
+        assert_eq!(portal.destination_rows(), before, "{access:?}");
     }
 }
 

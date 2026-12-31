@@ -9,7 +9,9 @@ use tokio::sync::{broadcast, OwnedSemaphorePermit, Semaphore, SemaphorePermit};
 use tracing::{debug, error, info, warn};
 
 use crate::audit::AuditEvent;
-use crate::core::{Clock, LockUnpoisoned, RealmId, Timestamp, WebhookDeliveryId};
+use crate::core::{
+    AuditEventId, Clock, LockUnpoisoned, RealmId, Timestamp, WebhookDeliveryId, WebhookId,
+};
 
 use super::engine::make_delivery;
 use super::types::{
@@ -94,22 +96,79 @@ pub fn audit_event_channel() -> (AuditEventSender, AuditEventReceiver) {
     broadcast::channel(1_024)
 }
 
+const TRY_AGAIN_EVERY: Duration = Duration::from_secs(2);
+const TRIES: u32 = 150;
+const FIRST_SWEEP_WAIT: Duration = Duration::from_millis(250);
+const SWEEP_EVERY: Duration = Duration::from_secs(60);
+const RENEW_AFTER_SECS: i64 = 60;
+const TAKE_OVER_AFTER_SECS: i64 = 180;
+
+#[derive(Clone)]
+pub struct DeliveringNode {
+    id: Option<u64>,
+    leads: Arc<dyn Fn() -> bool + Send + Sync>,
+}
+
+impl DeliveringNode {
+    pub fn only_node() -> Self {
+        Self {
+            id: None,
+            leads: Arc::new(|| true),
+        }
+    }
+
+    pub fn of_cluster(id: Option<u64>, leads: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self {
+            id,
+            leads: Arc::new(leads),
+        }
+    }
+}
+
+type DeliveryId = (WebhookId, AuditEventId);
+
+#[derive(Clone)]
+struct Dispatcher {
+    engine: Arc<dyn WebhookEngine>,
+    clock: Arc<dyn Clock>,
+    node: DeliveringNode,
+    in_flight: Arc<Mutex<HashSet<DeliveryId>>>,
+}
+
+struct InFlight {
+    id: DeliveryId,
+    all: Arc<Mutex<HashSet<DeliveryId>>>,
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        self.all.lock_unpoisoned().remove(&self.id);
+    }
+}
+
 pub async fn run_dispatcher(
     engine: Arc<dyn WebhookEngine>,
     clock: Arc<dyn Clock>,
+    node: DeliveringNode,
     mut rx: AuditEventReceiver,
     mut shutdown: tokio::sync::watch::Receiver<()>,
 ) {
-    resume_pending(&engine, &clock).await;
+    let dispatcher = Dispatcher {
+        engine,
+        clock,
+        node,
+        in_flight: Arc::default(),
+    };
+    tokio::spawn(dispatcher.clone().sweep_until(shutdown.clone()));
     loop {
         tokio::select! {
             result = rx.recv() => {
                 match result {
                     Ok(event) => {
-                        let dispatched = catch_unwind(AssertUnwindSafe(|| {
-                            dispatch_event(&engine, &clock, &event);
+                        let outcome = catch_unwind(AssertUnwindSafe(|| {
+                            dispatcher.dispatch(&event);
                         }));
-                        if dispatched.is_err() {
+                        if outcome.is_err() {
                             error!("webhook dispatch panicked; the event was not delivered");
                         }
                     }
@@ -130,91 +189,223 @@ pub async fn run_dispatcher(
     }
 }
 
-fn dispatch_event(engine: &Arc<dyn WebhookEngine>, clock: &Arc<dyn Clock>, event: &AuditEvent) {
-    let query = WebhookQuery {
-        realm_id: event.realm_id.clone(),
-        enabled_only: true,
-    };
-
-    let subs = match engine.list(&query) {
-        Ok(s) => s,
-        Err(e) => {
-            error!("failed to list webhook subscriptions for dispatch: {e}");
-            return;
+async fn until_ok<T, F: std::future::Future<Output = Result<T, WebhookError>>>(
+    what: &str,
+    mut call: impl FnMut() -> F,
+) -> Option<T> {
+    for n in 1..=TRIES {
+        match call().await {
+            Ok(done) => return Some(done),
+            Err(e) if n == 1 => warn!("failed to {what}; trying again for some minutes: {e}"),
+            Err(e) => debug!("failed to {what}: {e}"),
         }
-    };
+        tokio::time::sleep(TRY_AGAIN_EVERY).await;
+    }
+    error!("failed to {what}; giving up");
+    None
+}
 
-    for sub in subs {
-        if !sub.matches(&event.action) {
-            continue;
-        }
-
-        let pending = PendingDelivery {
-            webhook_id: sub.id.clone(),
-            event: event.clone(),
-            next_attempt: 0,
-            due_at: clock.now(),
+impl Dispatcher {
+    fn dispatch(&self, event: &AuditEvent) {
+        let query = WebhookQuery {
+            realm_id: event.realm_id.clone(),
+            enabled_only: true,
         };
-        let eng = Arc::clone(engine);
-        let clk = Arc::clone(clock);
+        if let Ok(subs) = self.engine.list(&query) {
+            return self.start_deliveries(event, subs);
+        }
+        let (this, event) = (self.clone(), event.clone());
         tokio::spawn(async move {
-            if let Err(e) = super::off_thread::save_pending(&eng, pending.clone()).await {
-                error!("failed to store a webhook delivery; a restart would lose it: {e}");
+            let what = "list the webhooks for an event";
+            let list = || super::off_thread::list(&this.engine, query.clone());
+            if let Some(subs) = until_ok(what, list).await {
+                this.start_deliveries(&event, subs);
             }
-            deliver_with_retry(eng, clk, pending).await;
         });
     }
-}
 
-async fn resume_pending(engine: &Arc<dyn WebhookEngine>, clock: &Arc<dyn Clock>) {
-    let resumed = match super::off_thread::list_pending(engine).await {
-        Ok(resumed) => resumed,
-        Err(e) => {
-            error!("failed to read the webhook deliveries that a restart interrupted: {e}");
-            return;
+    fn start_deliveries(&self, event: &AuditEvent, subs: Vec<WebhookSubscription>) {
+        for sub in subs {
+            if !sub.matches(&event.action) {
+                continue;
+            }
+            let pending = PendingDelivery {
+                webhook_id: sub.id,
+                event: event.clone(),
+                next_attempt: 0,
+                due_at: self.clock.now(),
+                owner: self.node.id,
+            };
+            let Some(in_flight) = self.take(&pending) else {
+                continue;
+            };
+            let this = self.clone();
+            tokio::spawn(async move {
+                let save = || super::off_thread::save_pending(&this.engine, pending.clone());
+                let saved = until_ok("store a webhook delivery", save).await;
+                let stored = saved.map(|()| pending.clone());
+                this.deliver_with_retry(pending, stored, in_flight).await;
+            });
         }
-    };
-    if !resumed.is_empty() {
-        info!(
-            count = resumed.len(),
-            "resuming webhook deliveries that a restart interrupted"
-        );
     }
-    for pending in resumed {
-        tokio::spawn(deliver_with_retry(
-            Arc::clone(engine),
-            Arc::clone(clock),
-            pending,
-        ));
-    }
-}
 
-async fn webhook_now(
-    engine: &Arc<dyn WebhookEngine>,
-    pending: &PendingDelivery,
-) -> Option<WebhookSubscription> {
-    let realm_id = pending.event.realm_id.clone();
-    match super::off_thread::get(engine, realm_id, pending.webhook_id.clone()).await {
-        Ok(sub) if sub.enabled => return Some(sub),
-        Ok(_) | Err(WebhookError::NotFound { .. }) => {}
-        Err(e) => {
-            error!(
-                webhook_id = %pending.webhook_id,
-                event_id = %pending.event.id,
-                "failed to read a webhook; its delivery waits for the next restart: {e}"
+    fn take(&self, pending: &PendingDelivery) -> Option<InFlight> {
+        let id = (pending.webhook_id.clone(), pending.event.id.clone());
+        let new = self.in_flight.lock_unpoisoned().insert(id.clone());
+        new.then(|| InFlight {
+            id,
+            all: Arc::clone(&self.in_flight),
+        })
+    }
+
+    async fn sweep_until(self, mut shutdown: tokio::sync::watch::Receiver<()>) {
+        let mut wait = FIRST_SWEEP_WAIT;
+        loop {
+            wait = if self.sweep().await {
+                SWEEP_EVERY
+            } else {
+                (wait * 2).min(SWEEP_EVERY)
+            };
+            tokio::select! {
+                () = tokio::time::sleep(wait) => {}
+                _ = shutdown.changed() => return,
+            }
+        }
+    }
+
+    async fn sweep(&self) -> bool {
+        let pending = match super::off_thread::list_pending(&self.engine).await {
+            Ok(pending) => pending,
+            Err(e) => {
+                warn!("cannot read the webhook deliveries that wait; trying again soon: {e}");
+                return false;
+            }
+        };
+        let mut resumed = 0_usize;
+        let mut complete = pending.every_realm_read;
+        for seen in pending.rows {
+            match self.resume(seen).await {
+                Ok(true) => resumed += 1,
+                Ok(false) => {}
+                Err(e) => {
+                    warn!("cannot resume a webhook delivery; trying again soon: {e}");
+                    complete = false;
+                }
+            }
+        }
+        if resumed > 0 {
+            info!(
+                count = resumed,
+                "resuming webhook deliveries that a restart or the loss of a node interrupted"
             );
-            return None;
+        }
+        complete
+    }
+
+    async fn resume(&self, seen: PendingDelivery) -> Result<bool, WebhookError> {
+        let now = self.clock.now();
+        let abandoned = seen.owner != self.node.id;
+        if abandoned && !((self.node.leads)() && overdue_secs(&seen, now) > TAKE_OVER_AFTER_SECS) {
+            return Ok(false);
+        }
+        let Some(in_flight) = self.take(&seen) else {
+            return Ok(false);
+        };
+        let claimed = PendingDelivery {
+            owner: self.node.id,
+            due_at: if abandoned { now } else { seen.due_at },
+            ..seen.clone()
+        };
+        if !super::off_thread::claim_pending(&self.engine, seen, claimed.clone()).await? {
+            return Ok(false);
+        }
+        let (this, stored) = (self.clone(), Some(claimed.clone()));
+        tokio::spawn(async move { this.deliver_with_retry(claimed, stored, in_flight).await });
+        Ok(true)
+    }
+
+    async fn webhook_now(&self, pending: &PendingDelivery) -> WebhookNow {
+        let realm_id = pending.event.realm_id.clone();
+        match super::off_thread::get(&self.engine, realm_id, pending.webhook_id.clone()).await {
+            Ok(sub) if sub.enabled => return WebhookNow::Enabled(sub),
+            Ok(_) | Err(WebhookError::NotFound { .. }) => {}
+            Err(e) => {
+                error!(
+                    webhook_id = %pending.webhook_id,
+                    event_id = %pending.event.id,
+                    "failed to read a webhook; its delivery is tried again later: {e}"
+                );
+                return WebhookNow::Unreadable;
+            }
+        }
+        debug!(
+            webhook_id = %pending.webhook_id,
+            event_id = %pending.event.id,
+            "webhook is gone or disabled; its pending delivery is dropped"
+        );
+        if let Err(e) = super::off_thread::drop_pending(&self.engine, pending.clone()).await {
+            error!("failed to drop the delivery of a webhook that is gone: {e}");
+        }
+        WebhookNow::Gone
+    }
+
+    async fn place_and_webhook(
+        &self,
+        pending: &PendingDelivery,
+        is_stored: bool,
+    ) -> Option<(DeliveryPlace, WebhookSubscription)> {
+        for _ in 0..TRIES {
+            let place = delivery_place(&pending.event.realm_id).await;
+            match self.webhook_now(pending).await {
+                WebhookNow::Enabled(sub) => return Some((place, sub)),
+                WebhookNow::Gone => return None,
+                WebhookNow::Unreadable if is_stored => return None,
+                WebhookNow::Unreadable => drop(place),
+            }
+            tokio::time::sleep(TRY_AGAIN_EVERY).await;
+        }
+        None
+    }
+
+    async fn still_owns(
+        &self,
+        pending: &mut PendingDelivery,
+        stored: &mut Option<PendingDelivery>,
+    ) -> bool {
+        let now = self.clock.now();
+        let Some(seen) = stored.clone() else {
+            return true;
+        };
+        if self.node.id.is_none() || overdue_secs(&seen, now) <= RENEW_AFTER_SECS {
+            return true;
+        }
+        let renewed = PendingDelivery {
+            due_at: now,
+            ..seen.clone()
+        };
+        match super::off_thread::claim_pending(&self.engine, seen, renewed.clone()).await {
+            Ok(true) => {
+                pending.due_at = now;
+                *stored = Some(renewed);
+                true
+            }
+            Ok(false) => false,
+            Err(e) => {
+                warn!("cannot renew a webhook delivery; trying again later: {e}");
+                false
+            }
         }
     }
-    debug!(
-        webhook_id = %pending.webhook_id,
-        event_id = %pending.event.id,
-        "webhook is gone or disabled; its pending delivery is dropped"
-    );
-    if let Err(e) = super::off_thread::drop_pending(engine, pending.clone()).await {
-        error!("failed to drop the delivery of a webhook that is gone: {e}");
-    }
-    None
+}
+
+enum WebhookNow {
+    Enabled(WebhookSubscription),
+    Gone,
+    Unreadable,
+}
+
+fn overdue_secs(pending: &PendingDelivery, now: Timestamp) -> i64 {
+    now.as_micros().saturating_sub(pending.due_at.as_micros()) / 1_000_000
 }
 
 fn wait_before_attempt(attempt: u32, due_at: Timestamp, now: Timestamp) -> Duration {
@@ -227,111 +418,123 @@ fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(secs.unwrap_or(0))
 }
 
-async fn deliver_with_retry(
-    engine: Arc<dyn WebhookEngine>,
-    clock: Arc<dyn Clock>,
-    mut pending: PendingDelivery,
-) {
-    let event = pending.event.clone();
-    let body = match serde_json::to_vec(&event) {
-        Ok(b) => b,
-        Err(e) => {
-            error!("failed to serialize audit event for webhook delivery: {e}");
-            return;
-        }
-    };
-
-    for attempt in pending.next_attempt..MAX_DELIVERY_ATTEMPTS {
-        let delay = wait_before_attempt(attempt, pending.due_at, clock.now());
-        if !delay.is_zero() {
-            tokio::time::sleep(delay).await;
-        }
-        let place = delivery_place(&event.realm_id).await;
-        let Some(sub) = webhook_now(&engine, &pending).await else {
-            return;
-        };
-
-        let delivery_id = WebhookDeliveryId::generate();
-        let sent_at_secs = clock.now().as_micros() / 1_000_000;
-        let signature = sign_body(&sub.secret, &body);
-        let timestamped = sign_body_with_timestamp(&sub.secret, sent_at_secs, &body);
+impl Dispatcher {
+    async fn send(
+        &self,
+        event: &AuditEvent,
+        body: &[u8],
+        sub: &WebhookSubscription,
+        place: DeliveryPlace,
+    ) -> Result<u16, String> {
+        let sent_at_secs = self.clock.now().as_micros() / 1_000_000;
+        let signature = sign_body(&sub.secret, body);
+        let timestamped = sign_body_with_timestamp(&sub.secret, sent_at_secs, body);
         let event_type = event.action.as_str().to_string();
-        let delivery_id_str = delivery_id.to_string();
-        let url = sub.url.clone();
-        let body_clone = body.clone();
+        let delivery_id = WebhookDeliveryId::generate().to_string();
+        let (url, body) = (sub.url.clone(), body.to_vec());
+        let result = tokio::task::spawn_blocking(move || {
+            deliver_once(
+                &url,
+                &body,
+                &DeliveryHeaders {
+                    signature: &signature,
+                    timestamped_signature: &timestamped,
+                    sent_at_secs,
+                    event_type: &event_type,
+                    delivery_id: &delivery_id,
+                },
+            )
+        })
+        .await;
+        drop(place);
+        result.unwrap_or_else(|e| Err(format!("spawn_blocking panic: {e}")))
+    }
 
-        let result = {
-            let _place = place;
-            tokio::task::spawn_blocking(move || {
-                deliver_once(
-                    &url,
-                    &body_clone,
-                    &DeliveryHeaders {
-                        signature: &signature,
-                        timestamped_signature: &timestamped,
-                        sent_at_secs,
-                        event_type: &event_type,
-                        delivery_id: &delivery_id_str,
-                    },
-                )
-            })
-            .await
-        };
-
-        let now = clock.now();
-        pending.next_attempt = attempt + 1;
-        pending.due_at = now.add_micros(
-            i64::try_from(backoff(pending.next_attempt).as_micros()).unwrap_or(i64::MAX),
-        );
-        let outcome = match result {
-            Ok(inner) => inner,
-            Err(join_err) => Err(format!("spawn_blocking panic: {join_err}")),
-        };
-
-        let (status, status_code, error) = match &outcome {
-            Ok(code) => (DeliveryStatus::Success, Some(*code), None),
-            Err(message) => (DeliveryStatus::Failed, None, Some(message.clone())),
-        };
-        let delivery = make_delivery(
-            sub.id.clone(),
-            sub.realm_id.clone(),
-            event.id.clone(),
-            attempt + 1,
-            status,
-            status_code,
-            error,
-            now,
-        );
-        if let Err(e) = super::off_thread::record_attempt(&engine, delivery, pending.clone()).await
-        {
-            error!("failed to record a webhook delivery: {e}");
-        }
-
-        match outcome {
-            Ok(_) => {
-                debug!(
-                    webhook_id = %sub.id,
-                    event_id = %event.id,
-                    attempt = attempt + 1,
-                    "webhook delivered successfully"
-                );
+    async fn deliver_with_retry(
+        self,
+        mut pending: PendingDelivery,
+        mut stored: Option<PendingDelivery>,
+        _in_flight: InFlight,
+    ) {
+        let event = pending.event.clone();
+        let body = match serde_json::to_vec(&event) {
+            Ok(b) => b,
+            Err(e) => {
+                error!("failed to serialize audit event for webhook delivery: {e}");
                 return;
             }
-            Err(err_msg) => {
-                if attempt + 1 == MAX_DELIVERY_ATTEMPTS {
-                    warn!(
-                        webhook_id = %sub.id,
-                        event_id = %event.id,
-                        "webhook delivery exhausted all {MAX_DELIVERY_ATTEMPTS} attempts: {err_msg}"
-                    );
-                } else {
+        };
+
+        for attempt in pending.next_attempt..MAX_DELIVERY_ATTEMPTS {
+            let delay = wait_before_attempt(attempt, pending.due_at, self.clock.now());
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let Some((place, sub)) = self.place_and_webhook(&pending, stored.is_some()).await
+            else {
+                return;
+            };
+            if !self.still_owns(&mut pending, &mut stored).await {
+                return;
+            }
+
+            let outcome = self.send(&event, &body, &sub, place).await;
+            let now = self.clock.now();
+            pending.next_attempt = attempt + 1;
+            pending.due_at = now.add_micros(
+                i64::try_from(backoff(pending.next_attempt).as_micros()).unwrap_or(i64::MAX),
+            );
+            let (status, status_code, error) = match &outcome {
+                Ok(code) => (DeliveryStatus::Success, Some(*code), None),
+                Err(message) => (DeliveryStatus::Failed, None, Some(message.clone())),
+            };
+            let delivery = make_delivery(
+                sub.id.clone(),
+                sub.realm_id.clone(),
+                event.id.clone(),
+                attempt + 1,
+                status,
+                status_code,
+                error,
+                now,
+            );
+            let record = || {
+                let (delivery, stored) = (delivery.clone(), stored.clone());
+                super::off_thread::record_attempt(&self.engine, delivery, stored, pending.clone())
+            };
+            let recorded = until_ok("record a webhook delivery", record).await;
+
+            match outcome {
+                Ok(_) => {
                     debug!(
                         webhook_id = %sub.id,
                         event_id = %event.id,
                         attempt = attempt + 1,
-                        "webhook delivery attempt failed, will retry: {err_msg}"
+                        "webhook delivered successfully"
                     );
+                    return;
                 }
+                Err(err_msg) => {
+                    if attempt + 1 == MAX_DELIVERY_ATTEMPTS {
+                        warn!(
+                            webhook_id = %sub.id,
+                            event_id = %event.id,
+                            "webhook delivery exhausted all {MAX_DELIVERY_ATTEMPTS} attempts: {err_msg}"
+                        );
+                    } else {
+                        debug!(
+                            webhook_id = %sub.id,
+                            event_id = %event.id,
+                            attempt = attempt + 1,
+                            "webhook delivery attempt failed, will retry: {err_msg}"
+                        );
+                    }
+                }
+            }
+            match recorded {
+                Some(true) => stored = Some(pending.clone()),
+                Some(false) => return,
+                None => {}
             }
         }
     }
@@ -341,12 +544,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn deliver_once(url: &str, body: &[u8], hdrs: &DeliveryHeaders<'_>) -> Result<u16, String> {
-    super::ssrf::check_webhook_url(url).map_err(|e| format!("SSRF guard blocked delivery: {e}"))?;
-
-    let config = super::outbound::config(CONNECT_TIMEOUT, REQUEST_TIMEOUT)
-        .https_only(true)
-        .build();
-    let agent = super::ssrf::ssrf_agent(config);
+    let policy = super::OutboundPolicy::public_only();
+    policy.check_url(url).map_err(|e| e.to_string())?;
+    let agent = policy.agent(super::outbound::config(CONNECT_TIMEOUT, REQUEST_TIMEOUT));
 
     let response = agent
         .post(url)
@@ -375,7 +575,7 @@ struct DeliveryHeaders<'a> {
     delivery_id: &'a str,
 }
 
-fn sign_body(secret: &str, body: &[u8]) -> String {
+pub(super) fn sign_body(secret: &str, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key length");
     mac.update(body);
@@ -383,7 +583,7 @@ fn sign_body(secret: &str, body: &[u8]) -> String {
     format!("sha256={}", hex::encode(result))
 }
 
-fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> String {
+pub(super) fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> String {
     let mut mac = <HmacSha256 as Mac>::new_from_slice(secret.as_bytes())
         .expect("HMAC accepts any key length");
     mac.update(sent_at_secs.to_string().as_bytes());
@@ -396,6 +596,22 @@ fn sign_body_with_timestamp(secret: &str, sent_at_secs: i64, body: &[u8]) -> Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_named_for_login_providers_stays_closed_to_deliveries() {
+        crate::webhook::OutboundPolicy::new(&["10.0.0.0/8".to_string()], None)
+            .expect("a private network")
+            .install();
+        let headers = DeliveryHeaders {
+            signature: "s",
+            timestamped_signature: "t",
+            sent_at_secs: 1,
+            event_type: "e",
+            delivery_id: "d",
+        };
+        let refused = deliver_once("https://10.0.0.1/hook", b"{}", &headers).expect_err("refused");
+        assert!(refused.starts_with("blocked destination"), "{refused}");
+    }
 
     #[test]
     fn sign_body_format() {
@@ -608,22 +824,41 @@ mod tests {
             let _ = self.recorded.send(std::thread::current().id());
             Ok(())
         }
-        fn list_pending(&self) -> Result<Vec<PendingDelivery>, super::super::WebhookError> {
+        fn list_pending(
+            &self,
+        ) -> Result<super::super::PendingDeliveries, super::super::WebhookError> {
             unimplemented!("not exercised by the permit test")
+        }
+        fn claim_pending(
+            &self,
+            _seen: &PendingDelivery,
+            _claimed: &PendingDelivery,
+        ) -> Result<bool, super::super::WebhookError> {
+            Ok(true)
         }
         fn record_attempt(
             &self,
             _delivery: &super::super::types::WebhookDelivery,
-            _pending: &PendingDelivery,
-        ) -> Result<(), super::super::WebhookError> {
+            _stored: Option<&PendingDelivery>,
+            _next: &PendingDelivery,
+        ) -> Result<bool, super::super::WebhookError> {
             let _ = self.recorded.send(std::thread::current().id());
-            Ok(())
+            Ok(true)
         }
         fn list_deliveries(
             &self,
             _query: &super::super::types::DeliveryQuery,
         ) -> Result<Vec<super::super::types::WebhookDelivery>, super::super::WebhookError> {
             Ok(Vec::new())
+        }
+    }
+
+    fn only_dispatcher(engine: Arc<dyn WebhookEngine>, clock: Arc<dyn Clock>) -> Dispatcher {
+        Dispatcher {
+            engine,
+            clock,
+            node: DeliveringNode::only_node(),
+            in_flight: Arc::default(),
         }
     }
 
@@ -639,6 +874,7 @@ mod tests {
                 recorded,
             }),
             Arc::new(crate::core::SystemClock),
+            DeliveringNode::only_node(),
             rx,
             shutdown_rx,
         ));
@@ -697,12 +933,12 @@ mod tests {
             event: permit_test_event(),
             next_attempt: 0,
             due_at: clock.now(),
+            owner: None,
         };
-        let task = tokio::spawn(deliver_with_retry(
-            Arc::clone(&engine) as Arc<dyn WebhookEngine>,
-            clock,
-            pending,
-        ));
+        let dispatcher = only_dispatcher(engine, clock);
+        let in_flight = dispatcher.take(&pending).expect("not in flight");
+        let stored = Some(pending.clone());
+        let task = tokio::spawn(dispatcher.deliver_with_retry(pending, stored, in_flight));
 
         let blocked = tokio::time::timeout(Duration::from_millis(500), rx.recv()).await;
         assert!(
@@ -737,7 +973,7 @@ mod tests {
         engine.sub.enabled = false;
         let disabled = Arc::new(engine) as Arc<dyn WebhookEngine>;
 
-        dispatch_event(&enabled, &clock, &permit_test_event());
+        only_dispatcher(enabled, Arc::clone(&clock)).dispatch(&permit_test_event());
         assert_ne!(writes.recv().await.expect("save"), this_thread, "save");
         assert_ne!(writes.recv().await.expect("record"), this_thread, "record");
 
@@ -746,8 +982,13 @@ mod tests {
             event: permit_test_event(),
             next_attempt: 0,
             due_at: clock.now(),
+            owner: None,
         };
-        assert!(webhook_now(&disabled, &pending).await.is_none());
+        let dispatcher = only_dispatcher(disabled, clock);
+        assert!(matches!(
+            dispatcher.webhook_now(&pending).await,
+            WebhookNow::Gone
+        ));
         assert_ne!(writes.recv().await.expect("drop"), this_thread, "drop");
     }
 
@@ -773,5 +1014,7 @@ mod tests {
     }
 }
 
+#[cfg(test)]
+mod ownership_tests;
 #[cfg(test)]
 mod restart_tests;

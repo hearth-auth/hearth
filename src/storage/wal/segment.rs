@@ -53,10 +53,6 @@ impl NewSegment {
         Ok(Self { dek, header })
     }
 
-    pub(super) fn kek_id(&self) -> KekId {
-        self.header.kek_id
-    }
-
     pub(super) fn read(data: &[u8], keys: &dyn SegmentKeys) -> Result<Self, StorageError> {
         if data.len() < WAL_VERSION_HEADER_SIZE {
             return Err(StorageError::Crypto {
@@ -183,6 +179,18 @@ pub(super) fn settle(
     manifest.commit(next)
 }
 
+pub(super) fn flushed_records(
+    manifest: Option<&Mutex<Manifest>>,
+    first: u64,
+    count: u64,
+) -> Result<u64, StorageError> {
+    let Some(manifest) = manifest else {
+        return Ok(0);
+    };
+    let flushed = lock(manifest)?.listing().flushed;
+    Ok(flushed.saturating_sub(first).min(count))
+}
+
 pub(super) fn first_after_restart(
     manifest: Option<&Mutex<Manifest>>,
     first: u64,
@@ -213,24 +221,40 @@ pub(super) fn rebuild(
     old_dek: &DataEncryptionKey,
 ) -> Result<(), StorageError> {
     let staging = path.with_extension("wal-recovering");
-    write_again(&staging, fs, segment, records, old_dek)?;
+    write_again(&staging, fs, segment, records, old_dek, 0)?;
     fs.rename(&staging, path)?;
     sync_parent(path, fs)
+}
+
+pub(super) struct KeptRecords<'a> {
+    pub(super) records: &'a [u8],
+    pub(super) old_dek: &'a DataEncryptionKey,
+    pub(super) flushed: u64,
+    pub(super) first: u64,
 }
 
 pub(super) fn rebuild_if_possible(
     path: &Path,
     fs: &dyn Fs,
+    manifest: Option<&Mutex<Manifest>>,
     segment: &NewSegment,
-    records: &[u8],
-    old_dek: &DataEncryptionKey,
+    kept: &KeptRecords<'_>,
 ) -> Result<bool, StorageError> {
     let staging = path.with_extension("wal-recovering");
-    if let Err(error) = write_again(&staging, fs, segment, records, old_dek) {
+    let staged = write_again(
+        &staging,
+        fs,
+        segment,
+        kept.records,
+        kept.old_dek,
+        kept.flushed,
+    )
+    .and_then(|()| announce(manifest, segment, kept.first));
+    if let Err(error) = staged {
         tracing::warn!(
             %error,
-            "hearth.wal could not be written again under the new storage key and stays under the \
-             old one until the log is rotated"
+            "hearth.wal could not be written again under a new key and stays under the old one \
+             until the log is rotated"
         );
         let _ = fs.remove_file(&staging);
         return Ok(false);
@@ -246,12 +270,14 @@ fn write_again(
     segment: &NewSegment,
     records: &[u8],
     old_dek: &DataEncryptionKey,
+    flushed: u64,
 ) -> Result<(), StorageError> {
     const WRITE_BYTES: usize = 1024 * 1024;
 
     let mut staged = fs.create(staging)?;
     let mut buf = segment.header_bytes();
-    scan_records(records, old_dek, 0, &mut |record_num, plaintext, _| {
+    scan_records(records, old_dek, flushed, &mut |old_num, plaintext, _| {
+        let record_num = old_num - flushed;
         let nonce = counter_nonce(record_num);
         let aad = record_num.to_le_bytes();
         let ciphertext = encryption::encrypt_section(plaintext, &segment.dek, &nonce, &aad)?;

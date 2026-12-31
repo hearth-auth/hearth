@@ -39,7 +39,7 @@ class AdminImportUserEntry
      */
     protected $attributes;
     /**
-     * A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the server's ceilings fails the entry. Without it, the user gets no password.
+     * A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the import limit fails the entry. The limit is `m` of 155648 and `m` x `t` of 311296 for Argon2id (or the realm's own cost, when that is higher), cost 13 for bcrypt, the work of `ln=17,r=8,p=1` for scrypt, and 1200000 iterations for PBKDF2 (600000 when the digest is longer than 32 bytes) with a salt and a digest of at most 64 bytes. Import such a user without a hash and send a password email. Without a hash, the user gets no password.
      *
      * @var string|null
      */
@@ -157,7 +157,7 @@ class AdminImportUserEntry
         return $this;
     }
     /**
-     * A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the server's ceilings fails the entry. Without it, the user gets no password.
+     * A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the import limit fails the entry. The limit is `m` of 155648 and `m` x `t` of 311296 for Argon2id (or the realm's own cost, when that is higher), cost 13 for bcrypt, the work of `ln=17,r=8,p=1` for scrypt, and 1200000 iterations for PBKDF2 (600000 when the digest is longer than 32 bytes) with a salt and a digest of at most 64 bytes. Import such a user without a hash and send a password email. Without a hash, the user gets no password.
      *
      * @return string|null
      */
@@ -166,7 +166,7 @@ class AdminImportUserEntry
         return $this->passwordHash;
     }
     /**
-     * A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the server's ceilings fails the entry. Without it, the user gets no password.
+     * A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the import limit fails the entry. The limit is `m` of 155648 and `m` x `t` of 311296 for Argon2id (or the realm's own cost, when that is higher), cost 13 for bcrypt, the work of `ln=17,r=8,p=1` for scrypt, and 1200000 iterations for PBKDF2 (600000 when the digest is longer than 32 bytes) with a salt and a digest of at most 64 bytes. Import such a user without a hash and send a password email. Without a hash, the user gets no password.
      *
      * @param string|null $passwordHash
      *

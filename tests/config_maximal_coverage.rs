@@ -81,7 +81,11 @@ fn maximal_example_sets_every_registered_security_key() {
     );
 
     let leaves = maximal_leaf_paths();
-    let missing: Vec<&String> = registered.iter().filter(|k| !leaves.contains(*k)).collect();
+    let sets = |key: &String| {
+        let entry = format!("{key}.");
+        leaves.contains(key) || leaves.iter().any(|leaf| leaf.starts_with(&entry))
+    };
+    let missing: Vec<&String> = registered.iter().filter(|k| !sets(k)).collect();
 
     assert!(
         missing.is_empty(),

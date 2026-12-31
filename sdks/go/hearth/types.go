@@ -182,8 +182,9 @@ type User struct {
 	Email       string `json:"email"`
 	DisplayName string `json:"display_name"`
 	Status      string `json:"status"`
-	CreatedAt   int64  `json:"created_at,omitempty"`
-	UpdatedAt   int64  `json:"updated_at,omitempty"`
+	// CreatedAt and UpdatedAt are Unix times in microseconds (time.UnixMicro).
+	CreatedAt int64 `json:"created_at,omitempty"`
+	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
 
 // UpdateUserRequest contains parameters for updating a user.
@@ -200,12 +201,13 @@ type UpdateUserRequest struct {
 
 // Realm represents a realm record from the API.
 type Realm struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	Status    string `json:"status"`
-	Config    any    `json:"config"`
-	CreatedAt int64  `json:"created_at,omitempty"`
-	UpdatedAt int64  `json:"updated_at,omitempty"`
+	ID     string `json:"id"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
+	Config any    `json:"config"`
+	// CreatedAt and UpdatedAt are Unix times in microseconds (time.UnixMicro).
+	CreatedAt int64 `json:"created_at,omitempty"`
+	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
 
 // UpdateRealmRequest contains parameters for updating a realm.
@@ -402,8 +404,11 @@ type Role struct {
 	Permissions []string `json:"permissions,omitempty"`
 	// ParentRoles holds the IDs of the roles this role inherits from.
 	ParentRoles []string `json:"parent_roles,omitempty"`
-	CreatedAt   int64    `json:"created_at,omitempty"`
-	UpdatedAt   int64    `json:"updated_at,omitempty"`
+	// ScopeKind says where the role can be assigned: `realm`, `organization` or `any`.
+	ScopeKind string `json:"scope_kind,omitempty"`
+	// CreatedAt and UpdatedAt are Unix times in microseconds (time.UnixMicro).
+	CreatedAt int64 `json:"created_at,omitempty"`
+	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
 
 // CreateRoleRequest contains parameters for creating a role via the admin API.
@@ -413,6 +418,9 @@ type CreateRoleRequest struct {
 	Permissions []string `json:"permissions,omitempty"`
 	// ParentRoles holds the IDs (UUIDs) of the roles to inherit from.
 	ParentRoles []string `json:"parent_roles,omitempty"`
+	// ScopeKind says where the role can be assigned: `realm`, `organization` or
+	// `any`. Empty: `realm`.
+	ScopeKind string `json:"scope_kind,omitempty"`
 }
 
 // UpdateRoleRequest contains parameters for updating a role via the admin API.
@@ -423,6 +431,7 @@ type UpdateRoleRequest struct {
 	Description *string  `json:"description,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
 	ParentRoles []string `json:"parent_roles,omitempty"`
+	ScopeKind   *string  `json:"scope_kind,omitempty"`
 }
 
 // Group represents a realm-level group definition.
@@ -431,8 +440,9 @@ type Group struct {
 	Name        string `json:"name"`
 	Slug        string `json:"slug"`
 	Description string `json:"description,omitempty"`
-	CreatedAt   int64  `json:"created_at,omitempty"`
-	UpdatedAt   int64  `json:"updated_at,omitempty"`
+	// CreatedAt and UpdatedAt are Unix times in microseconds (time.UnixMicro).
+	CreatedAt int64 `json:"created_at,omitempty"`
+	UpdatedAt int64 `json:"updated_at,omitempty"`
 }
 
 // CreateGroupRequest contains parameters for creating a group via the admin
@@ -454,11 +464,28 @@ type UpdateGroupRequest struct {
 // APIError represents an error from the Hearth API.
 type APIError struct {
 	StatusCode int
-	Message    string
+	// Message is the response body after the prefix "HTTP <status>: ".
+	Message string
 }
 
 func (e *APIError) Error() string {
 	return e.Message
+}
+
+// LoginOptions holds the optional parameters of [Client.BeginLoginWith]. An
+// empty field is not sent.
+type LoginOptions struct {
+	// Scopes are joined with a space; the default is "openid".
+	Scopes []string
+	// Organization is the ID or slug of the organization to sign in to. The
+	// tokens then carry its ID as oid. A user who is not a member comes back to
+	// the redirect URI with error=access_denied.
+	Organization string
+	// Prompt is the OpenID Connect prompt parameter, for example "login" or
+	// "none".
+	Prompt string
+	// Resource is the URI of the API that the access token is for (RFC 8707).
+	Resource string
 }
 
 // BeginLoginResult is returned by [Client.BeginLogin].

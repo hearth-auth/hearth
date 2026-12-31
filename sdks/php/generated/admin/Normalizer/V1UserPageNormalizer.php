@@ -57,6 +57,14 @@ class V1UserPageNormalizer implements DenormalizerInterface, NormalizerInterface
             $object->setNextCursor(null);
             unset($data['next_cursor']);
         }
+        if (\array_key_exists('total', $data) && $data['total'] !== null) {
+            $object->setTotal($data['total']);
+            unset($data['total']);
+        }
+        elseif (\array_key_exists('total', $data) && $data['total'] === null) {
+            $object->setTotal(null);
+            unset($data['total']);
+        }
         foreach ($data as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {
                 $object[$key] = $value_1;
@@ -76,6 +84,9 @@ class V1UserPageNormalizer implements DenormalizerInterface, NormalizerInterface
         }
         if ($data->isInitialized('nextCursor') && null !== $data->getNextCursor()) {
             $dataArray['next_cursor'] = $data->getNextCursor();
+        }
+        if ($data->isInitialized('total') && null !== $data->getTotal()) {
+            $dataArray['total'] = $data->getTotal();
         }
         foreach ($data->additionalPropertyEntries() as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {

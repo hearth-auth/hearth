@@ -15,6 +15,7 @@ const NAMED_ENTRY_MAPS: &[&str] = &[
     "realms.*.federation.providers.*.attribute_map",
     "realms.*.federation.providers.*.claim_mappings",
     "realms.*.tool_registry.groups",
+    "security.backup.tokens",
 ];
 
 const APPLIED_OUTSIDE_THE_REALM_RECORD: &[&str] = &[
@@ -68,6 +69,8 @@ auth:
   passkey_requires_mfa: true
   allowed_auth_methods: [password]
   webauthn_required: true
+  passkey_prompt: interval
+  passkey_prompt_interval_days: 3
   webauthn_resident_key: required
   webauthn_user_verification: required
   webauthn_attestation:

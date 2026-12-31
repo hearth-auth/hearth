@@ -24,6 +24,16 @@ impl From<&domain::OAuthClient> for pb::OAuthClient {
             dpop_bound_access_tokens: c.dpop_bound_access_tokens(),
             require_pkce: Some(c.require_pkce()),
             client_secret: None,
+            trust_level: match c.trust_level() {
+                domain::ClientTrustLevel::FirstParty => pb::ClientTrustLevel::FirstParty,
+                domain::ClientTrustLevel::ThirdParty => pb::ClientTrustLevel::ThirdParty,
+            } as i32,
+            require_consent: c.require_consent(),
+            backchannel_logout_uri: c.backchannel_logout_uri().map(str::to_string),
+            frontchannel_logout_uri: c.frontchannel_logout_uri().map(str::to_string),
+            post_logout_redirect_uris: c.post_logout_redirect_uris().to_vec(),
+            slug: c.slug().to_string(),
+            declared_scopes: c.declared_scopes().to_vec(),
         }
     }
 }
@@ -81,6 +91,7 @@ impl From<pb::RegisterClientRequest> for domain::RegisterClientRequest {
             dpop_bound_access_tokens: false,
             mfa_required: None,
             require_pkce: true,
+            ..domain::RegisterClientRequest::default()
         }
     }
 }
@@ -170,6 +181,7 @@ impl From<&domain::DeviceAuthorizationResponse> for pb::DeviceAuthorizationRespo
             device_code: r.device_code.clone(),
             user_code: r.user_code.clone(),
             verification_uri: r.verification_uri.clone(),
+            verification_uri_complete: r.verification_uri_complete.clone(),
             expires_in: r.expires_in,
             interval: r.interval,
         }

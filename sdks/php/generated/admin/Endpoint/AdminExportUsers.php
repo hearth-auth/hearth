@@ -4,18 +4,21 @@ namespace Hearth\Generated\Admin\Endpoint;
 
 class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoint implements \Hearth\Generated\Admin\Runtime\Client\Endpoint
 {
+    protected $accept;
     /**
      * @param array{
-     *    "format"?: string, //`ndjson` for one user per line; JSON without it
+     *    "format"?: string, //`ndjson` for one user per line. Any other value is refused
      *    "email"?: string, //Exact email match
      *    "username"?: string, //Part of the display name
      *    "status"?: string,
      *    "attr"?: string, //An attribute as `key:value`
      * } $queryParameters
+     * @param array $accept Accept content header application/json|application/x-ndjson
      */
-    public function __construct(array $queryParameters = [])
+    public function __construct(array $queryParameters = [], array $accept = [])
     {
         $this->queryParameters = $queryParameters;
+        $this->accept = $accept;
     }
     use \Hearth\Generated\Admin\Runtime\Client\EndpointTrait;
     public function getMethod(): string
@@ -30,12 +33,19 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        if (empty($this->accept)) {
+            return ['Accept' => ['application/json', 'application/x-ndjson']];
+        }
+        return $this->accept;
+    }
     protected function getQueryOptionsResolver(): \Symfony\Component\OptionsResolver\OptionsResolver
     {
         $optionsResolver = parent::getQueryOptionsResolver();
         $optionsResolver->setDefined(['format', 'email', 'username', 'status', 'attr']);
         $optionsResolver->setRequired([]);
-        $optionsResolver->setDefaults([]);
+        $optionsResolver->setDefaults(['format' => 'json']);
         $optionsResolver->addAllowedTypes('format', ['string']);
         $optionsResolver->addAllowedTypes('email', ['string']);
         $optionsResolver->addAllowedTypes('username', ['string']);
@@ -47,22 +57,34 @@ class AdminExportUsers extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpoi
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersForbiddenException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersTooManyRequestsException
+     * @throws \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException
      *
-     * @return null
+     * @return null|\Hearth\Generated\Admin\Model\AdminUserExport
      */
     protected function transformResponseBody(\Psr\Http\Message\ResponseInterface $response, \Symfony\Component\Serializer\SerializerInterface $serializer, ?string $contentType = null)
     {
         $status = $response->getStatusCode();
         $body = (string) $response->getBody();
-        if (200 === $status) {
-            return null;
+        if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminUserExport', 'json');
         }
-        if (400 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException($response);
+        if (is_null($contentType) === false && (400 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersBadRequestException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (429 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersTooManyRequestsException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminExportUsersUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

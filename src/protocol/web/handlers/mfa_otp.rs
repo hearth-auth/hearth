@@ -17,10 +17,11 @@ use super::super::auth::{
     clear_mfa_pending_cookie, cookie_value_from_headers, issue_auth_cookies, live_pending_sign_in,
     MFA_PENDING_COOKIE,
 };
+use super::super::handlers_common;
 use super::super::templates::{render, render_status, Flash};
 use super::super::WebState;
 use super::dashboard::append_cookie;
-use super::mfa::mfa_expired_response;
+use super::mfa::{mfa_expired_response, session_refused, sign_in_again};
 use super::realm_resolution::internal_error_response;
 use super::second_factor::SecondFactorStep;
 
@@ -137,21 +138,22 @@ pub async fn mfa_otp_challenge_form(
     Query(query): Query<MfaOtpChallengeQuery>,
 ) -> Response {
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
     let Some(pending) = live_pending_sign_in(&state, raw) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
 
     let (Ok(Some(realm)), Ok(Some(user))) = (
         state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
-        return Redirect::to("/ui/login").into_response();
+        return sign_in_again(&state, &headers).await;
     };
     let factor = match owed_step(&state, &realm, &user, &pending).await {
         Ok(Some(SecondFactorStep::Otp(factor))) => factor,
-        Ok(step) => return Redirect::to(step.map_or("/ui/login", |s| s.path())).into_response(),
+        Ok(Some(step)) => return Redirect::to(step.path()).into_response(),
+        Ok(None) => return sign_in_again(&state, &headers).await,
         Err(response) => return response,
     };
 
@@ -299,10 +301,10 @@ pub async fn mfa_otp_challenge_submit(
 ) -> Response {
     let session_ctx = super::required_action::client_context(&state, &headers, peer_addr);
     let Some(raw) = cookie_value_from_headers(&headers, MFA_PENDING_COOKIE) else {
-        return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+        return mfa_expired_response(&state, &headers).await;
     };
     let Some(pending) = live_pending_sign_in(&state, raw) else {
-        return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+        return mfa_expired_response(&state, &headers).await;
     };
 
     let Some(challenge) = cookie_value_from_headers(&headers, super::auth::MFA_OTP_COOKIE)
@@ -318,7 +320,7 @@ pub async fn mfa_otp_challenge_submit(
         state.identity.get_realm(&pending.realm_id).await,
         state.identity.get_user(&pending.realm_id, &pending.user_id),
     ) else {
-        return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+        return mfa_expired_response(&state, &headers).await;
     };
     match owed_step(&state, &realm, &user, &pending).await {
         Ok(Some(SecondFactorStep::Otp(owed))) if owed == factor => {}
@@ -362,7 +364,7 @@ pub async fn mfa_otp_challenge_submit(
     {
         Ok(true) => {}
         Ok(false) | Err(_) => {
-            return mfa_expired_response(state.product_name.clone(), state.logo_url.clone());
+            return mfa_expired_response(&state, &headers).await;
         }
     }
 
@@ -458,7 +460,10 @@ async fn verify_otp_attempt(
         return Err(otp_error_page(
             state,
             headers,
-            "Invalid code. Please try again.",
+            match e {
+                IdentityError::EmailOtpSpent => handlers_common::EMAIL_CODE_SPENT,
+                _ => "Invalid code. Please try again.",
+            },
             StatusCode::UNAUTHORIZED,
         ));
     }
@@ -519,12 +524,7 @@ async fn finish_otp_login(
     {
         Ok(session) => {
             let secure = state.is_secure_request(headers);
-            let cookies = issue_auth_cookies(
-                &state.cookie_secret,
-                &pending.realm_id,
-                session.id(),
-                secure,
-            );
+            let cookies = issue_auth_cookies(state, &pending.realm_id, &session, secure);
             let location = pending.return_to.as_deref().unwrap_or("/ui");
             let mut response = Redirect::to(location).into_response();
             cookies.append_to(&mut response, secure);
@@ -541,7 +541,7 @@ async fn finish_otp_login(
         }
         Err(e) => {
             tracing::error!(error = %e, "mfa-otp-challenge: create_session failed");
-            internal_error_response()
+            session_refused(state, &pending.realm_id, &e).await
         }
     }
 }

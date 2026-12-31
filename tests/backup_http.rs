@@ -622,8 +622,50 @@ async fn backup_restore_dry_run_returns_counts() {
     assert!(json["errors"].is_array(), "errors must be an array");
     assert_eq!(json["records_not_restored"], 0, "{json}");
     let counts = &json["counts"][realm_slug(&h, &realm)];
-    assert!(counts["roles"]["created"].as_u64() > Some(0), "{json}");
-    assert_eq!(counts["assignments"]["created"], 1, "{json}");
+    assert!(counts["roles"]["skipped"].as_u64() > Some(0), "{json}");
+    assert_eq!(counts["assignments"]["skipped"], 1, "{json}");
+    assert_eq!(
+        counts["roles"]["created"], 0,
+        "the realm holds them: {json}"
+    );
+}
+
+#[tokio::test]
+async fn a_restore_lists_a_thousand_conflicts_of_one_kind_and_counts_the_rest() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = make_admin_token(&h, &realm);
+    for i in 0..1_002 {
+        h.identity()
+            .create_user(
+                &realm,
+                &hearth::identity::CreateUserRequest {
+                    email: format!("listed{i}@example.com"),
+                    display_name: "Listed".to_string(),
+                    ..Default::default()
+                },
+            )
+            .expect("user");
+    }
+    let archive = export_archive(&h, &realm, &token).await;
+
+    let (status, json) = post_restore(&h, "/admin/backup/restore", &token, &realm, &archive).await;
+
+    assert_eq!(status, StatusCode::OK);
+    let skipped = json["counts"][realm_slug(&h, &realm)]["users"]["skipped"].as_u64();
+    let of_users = |list: &serde_json::Value| -> Vec<serde_json::Value> {
+        let list = list.as_array().expect("a list").iter();
+        list.filter(|e| e["entity_type"] == "user")
+            .cloned()
+            .collect()
+    };
+    assert_eq!(of_users(&json["errors"]).len(), 1_000);
+    let more = of_users(&json["errors_not_listed"]);
+    assert_eq!(more.len(), 1, "{more:?}");
+    assert_eq!(more[0]["count"].as_u64(), skipped.map(|n| n - 1_000));
+    assert!(more[0]["count"].as_u64() >= Some(2), "{more:?}");
 }
 
 #[tokio::test]
@@ -1857,6 +1899,66 @@ fn token_for(h: &common::TestHarness, realm: &RealmId, user: &hearth::core::User
 }
 
 #[tokio::test]
+async fn an_operator_restores_into_a_realm_with_a_limit_only_from_the_server() {
+    set_master_key();
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let tenant = h.create_realm();
+    h.rbac().seed_realm(&tenant).expect("seed");
+    let admin_token = make_admin_token(&h, &tenant);
+    let (former, revoked) = delegate(&h, &tenant, "former@backup-test.example", &["realm.admin"]);
+    let archive = export_archive(&h, &tenant, &admin_token).await;
+    h.rbac()
+        .unassign_role(&tenant, &revoked[0].id)
+        .expect("take the role away");
+    let held = || h.rbac().list_user_assignments(&tenant, &former);
+    let operator = make_system_token(&h, "operator@hearth.test");
+    let operator_id = h
+        .identity()
+        .get_user_by_email(&system_realm(), "operator@hearth.test");
+    let operator_id = operator_id.expect("lookup").expect("operator");
+    let restore = "/admin/backup/restore";
+    let permit = |capabilities: &[&str], expires_in_secs| {
+        let policy = hearth::identity::CreateCrossRealmPolicyRequest {
+            source_realm_id: system_realm(),
+            allowed_capabilities: capabilities.iter().map(ToString::to_string).collect(),
+            expires_in_secs,
+        };
+        h.identity()
+            .create_cross_realm_policy(&tenant, &policy)
+            .expect("policy")
+    };
+
+    for policy in [permit(&[], None), permit(&["hearth.admin"], Some(3600))] {
+        for mode in ["", "?mode=merge", "?dry_run=true"] {
+            let uri = format!("{restore}{mode}");
+            let (status, body) = post_restore(&h, &uri, &operator, &system_realm(), &archive).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{uri}, {policy:?}: {body}");
+            assert_eq!(body["error"], "realm_limits_operators", "{body}");
+        }
+        assert!(held().expect("roles").is_empty(), "the role is still gone");
+    }
+
+    let on_the_server = h
+        .identity()
+        .issue_operator_token(
+            operator_id.id(),
+            std::time::Duration::from_secs(600),
+            &hearth::identity::OperatorTokenIssuer::HostCli,
+        )
+        .expect("token");
+    let on_the_server = on_the_server.access_token();
+    let (status, body) = post_restore(&h, restore, on_the_server, &system_realm(), &archive).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(held().expect("roles").len(), 1);
+    let (status, body) = post_restore(&h, restore, &admin_token, &tenant, &archive).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "the realm's own administrator: {body}"
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn a_tenant_restore_needs_the_realm_admin_not_a_sub_admin() {
     set_master_key();
@@ -2230,6 +2332,7 @@ async fn a_restore_whose_caller_disconnects_is_recorded_with_the_admin() {
         verify_key: Some(test_verify_key()),
         allow_unsigned: false,
         allowed_realm: Some(realm.clone()),
+        obey_operator_limits: false,
         requested_by: hearth::audit::AuditContext {
             actor: hearth::audit::Actor::User(admin.clone()),
             metadata: None,

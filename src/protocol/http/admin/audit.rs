@@ -6,7 +6,9 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 
+use crate::audit::AuditAction;
 use crate::core::UserId;
+use crate::identity::IdentityError;
 
 use super::super::{
     identity_error_to_response, rbac_error_to_response, require_user_admin_ceiling, AppState,
@@ -15,12 +17,17 @@ use super::common::require_user_in_realm;
 use super::gate::{Admin, RealmAdmin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct AuditQueryParams {
     actor: Option<String>,
     action: Option<String>,
     start_time: Option<i64>,
     end_time: Option<i64>,
     limit: Option<usize>,
+    start_date: Option<String>,
+    end_date: Option<String>,
+    agent_id: Option<String>,
+    tool: Option<String>,
 }
 
 pub(super) async fn admin_list_audit(
@@ -40,26 +47,46 @@ pub(super) async fn admin_list_audit(
         }
     }
 
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
+    let refused = |reason: &str| {
+        let body = serde_json::json!({ "error": "invalid_request", "error_description": reason });
+        (StatusCode::BAD_REQUEST, Json(body)).into_response()
+    };
+    if params.start_date.is_some() || params.end_date.is_some() {
+        return refused("use start_time and end_time, in microseconds since the Unix epoch");
+    }
+    let action = params.action.as_deref().filter(|s| !s.is_empty());
+    let action = match action.map(str::parse::<AuditAction>).transpose() {
+        Ok(action) => action,
+        Err(reason) => return refused(&reason),
+    };
+    let agent_id = match crate::protocol::audit_log::agent_filter(params.agent_id.as_deref()) {
+        Ok(agent_id) => agent_id,
+        Err(reason) => return refused(&reason),
+    };
+
+    let actor = params.actor.map(|actor| {
+        crate::protocol::audit_log::actor_named(&state.identity, &[&auth.realm_id], &actor)
+    });
+    let actor = match actor.transpose() {
+        Ok(actor) => actor,
+        Err(reason) => return refused(&reason),
+    };
 
     let query = crate::audit::AuditQuery {
         realm_id: auth.realm_id.clone(),
         start_time: params.start_time.map(crate::core::Timestamp::from_micros),
         end_time: params.end_time.map(crate::core::Timestamp::from_micros),
-        actor: params.actor,
+        actor,
         action,
         limit: Some(params.limit.unwrap_or(50).min(200)),
-        agent_id: None,
-        tool: None,
+        agent_id,
+        tool: crate::protocol::audit_log::tool_filter(params.tool.as_deref()),
     };
 
     let result = if query.start_time.is_none() {
-        state.audit.recent(&query)
+        crate::audit::recent(&state.audit, query).await
     } else {
-        state.audit.query(&query)
+        crate::audit::off_thread::query(&state.audit, query).await
     };
     match result {
         Ok(events) => (
@@ -218,23 +245,23 @@ pub(super) async fn admin_get_user_effective_permissions(
     };
     let scope = params.get("scope").cloned();
 
-    let mut resolved = match state.rbac.resolve_permissions(
+    let realm = match state.identity.get_realm(&auth.realm_id).await {
+        Ok(Some(realm)) => realm,
+        Ok(None) => {
+            return identity_error_to_response(&IdentityError::RealmNotFound).into_response()
+        }
+        Err(e) => return identity_error_to_response(&e).into_response(),
+    };
+    let resolved = match crate::protocol::permission_preview::permissions_of_a_first_party_token(
+        state.rbac.as_ref(),
+        &realm,
         &user_id,
-        &auth.realm_id,
         org_id.as_ref(),
         scope.as_deref(),
     ) {
         Ok(r) => r,
         Err(e) => return rbac_error_to_response(&e).into_response(),
     };
-    match state.identity.get_realm(&auth.realm_id).await {
-        Ok(Some(realm)) => crate::rbac::tool_permissions::remove_denied_tools(
-            &mut resolved.permissions,
-            &realm.config().tool_groups,
-        ),
-        Ok(None) => {}
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    }
 
     (
         StatusCode::OK,

@@ -291,7 +291,7 @@ async fn a_browser_app_on_another_origin_can_sign_in_and_refresh() {
             );
             assert_eq!(
                 reply.header("access-control-expose-headers"),
-                Some("DPoP-Nonce"),
+                Some("DPoP-Nonce, WWW-Authenticate"),
                 "{address:?}"
             );
             assert!(reply.header("dpop-nonce").is_some(), "{address:?}");
@@ -518,4 +518,5 @@ async fn the_realm_in_the_address_decides() {
         .await;
     assert_eq!(reply.status, StatusCode::NOT_FOUND);
     assert_eq!(reply.json["error"], "realm_not_found");
+    assert_eq!(reply.json["error_code"], "HEARTH_NOT_FOUND");
 }

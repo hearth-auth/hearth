@@ -14,10 +14,48 @@ pub fn theme_css(name: &str) -> &'static str {
 
 #[must_use]
 pub fn primary_color_css(color: &str) -> String {
+    let on_brand = text_on(color);
     format!(
         ":root {{ --ht-content-brand: {color}; --ht-brand-from: {color}; \
-         --ht-brand-via: {color}; --ht-brand-deep: {color}; }}"
+         --ht-brand-via: {color}; --ht-brand-deep: {color}; \
+         --ht-content-on-brand: {on_brand}; }}"
     )
+}
+
+const DARK_TEXT: &str = "#0e0e12";
+const LIGHT_TEXT: &str = "#ffffff";
+
+fn text_on(color: &str) -> &'static str {
+    let background = luminance(color);
+    let contrast = |text: &str| {
+        let text = luminance(text);
+        (background.max(text) + 0.05) / (background.min(text) + 0.05)
+    };
+    if contrast(DARK_TEXT) >= contrast(LIGHT_TEXT) {
+        DARK_TEXT
+    } else {
+        LIGHT_TEXT
+    }
+}
+
+fn luminance(color: &str) -> f64 {
+    let hex = color.trim_start_matches('#');
+    let short = hex.len() == 3;
+    let channel = |at: usize| {
+        let digits = if short {
+            hex.get(at..=at).map(|digit| digit.repeat(2))
+        } else {
+            hex.get(at * 2..at * 2 + 2).map(str::to_string)
+        };
+        let value = digits.and_then(|digits| u8::from_str_radix(&digits, 16).ok());
+        let value = f64::from(value.unwrap_or(0)) / 255.0;
+        if value <= 0.040_45 {
+            value / 12.92
+        } else {
+            ((value + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(0) + 0.7152 * channel(1) + 0.0722 * channel(2)
 }
 
 #[must_use]
@@ -149,6 +187,24 @@ mod tests {
                 css.contains(":root {") && css.contains("--ht-"),
                 "theme {name:?} did not emit a :root block with --ht- vars"
             );
+        }
+    }
+
+    #[test]
+    fn the_text_on_a_primary_color_is_the_readable_one() {
+        for (color, text) in [
+            ("#ffee88", DARK_TEXT),
+            ("#FE8", DARK_TEXT),
+            ("#f5b544", DARK_TEXT),
+            ("#2563EB", LIGHT_TEXT),
+            ("#1e4d8c", LIGHT_TEXT),
+            ("#036", LIGHT_TEXT),
+            ("#000000", LIGHT_TEXT),
+            ("#ffffff", DARK_TEXT),
+        ] {
+            let css = primary_color_css(color);
+            let expected = format!("--ht-content-on-brand: {text};");
+            assert!(css.contains(&expected), "{color}: {css}");
         }
     }
 

@@ -51,7 +51,7 @@ impl IdentityError {
             Self::AuthMethodNotAllowed { .. } => Some("HEARTH_AUTH_METHOD_NOT_ALLOWED"),
             Self::MfaMethodNotAllowed { .. } => Some("HEARTH_MFA_METHOD_NOT_ALLOWED"),
             Self::RequiredActionsBlocking { .. } => Some("HEARTH_REQUIRED_ACTIONS_PENDING"),
-            Self::InvalidEmailOtp => Some("HEARTH_INVALID_EMAIL_OTP"),
+            Self::InvalidEmailOtp | Self::EmailOtpSpent => Some("HEARTH_INVALID_EMAIL_OTP"),
 
             Self::RealmNotFound
             | Self::UserNotFound
@@ -117,7 +117,7 @@ impl IdentityError {
             Self::FederationUnknownConnector => Some("HEARTH_FEDERATION_UNKNOWN_CONNECTOR"),
             Self::FederationInvalidState => Some("HEARTH_FEDERATION_INVALID_STATE"),
             Self::FederationUpstreamError { .. } => Some("HEARTH_FEDERATION_UPSTREAM_ERROR"),
-            Self::FederationTokenVerificationFailed => {
+            Self::FederationTokenVerificationFailed { .. } => {
                 Some("HEARTH_FEDERATION_TOKEN_VERIFICATION_FAILED")
             }
             Self::FederationIdpMixup => Some("HEARTH_FEDERATION_IDP_MIXUP"),
@@ -125,6 +125,7 @@ impl IdentityError {
             Self::FederationLinkConfirmationRequired { .. } => {
                 Some("HEARTH_FEDERATION_LINK_CONFIRMATION_REQUIRED")
             }
+            Self::FederationSignInNotFresh => Some("HEARTH_FEDERATION_SIGN_IN_NOT_FRESH"),
             Self::FederationNotLinked => Some("HEARTH_FEDERATION_NOT_LINKED"),
             Self::FederationAlreadyLinked => Some("HEARTH_FEDERATION_ALREADY_LINKED"),
 
@@ -187,6 +188,7 @@ impl IdentityError {
                     Some("HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN")
                 }
                 Some(crate::storage::RetryClass::DiskFull) => Some("HEARTH_DISK_FULL"),
+                Some(crate::storage::RetryClass::Repeated) => Some("HEARTH_REQUEST_REPEATED"),
                 None => None,
             },
 

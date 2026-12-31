@@ -143,20 +143,15 @@ async fn import_users_blocking(
                 continue;
             }
         };
-        let credential = match entry.password_hash.as_deref() {
-            None => None,
-            Some(hash) => match crate::identity::credentials::check_importable_hash(hash) {
-                Ok(()) => Some(crate::identity::RawCredential {
+        let credential =
+            entry
+                .password_hash
+                .as_deref()
+                .map(|hash| crate::identity::RawCredential {
                     phc_string: hash.to_string(),
                     created_at_micros: None,
                     pepper_version: None,
-                }),
-                Err(e) => {
-                    entry_errors.push(Some(format!("password_hash: {e}")));
-                    continue;
-                }
-            },
-        };
+                });
         entry_errors.push(None);
         requests.push(crate::identity::ImportUserRequest {
             id: None,
@@ -237,6 +232,17 @@ pub(super) async fn admin_export_users(
     if let Err(e) = check_export_capability(&auth) {
         return e.into_response();
     }
+    let ndjson = match params.format.as_deref() {
+        None | Some("json") => false,
+        Some("ndjson") => true,
+        Some(other) => {
+            let reason = format!("format must be json or ndjson, not '{other}'");
+            let body = serde_json::json!({
+                "error": "invalid_request", "error_description": reason
+            });
+            return (StatusCode::BAD_REQUEST, Json(body)).into_response();
+        }
+    };
     let filter = match UserFieldFilter::from_params(&PaginationParams {
         email: params.email,
         username: params.username,
@@ -252,9 +258,9 @@ pub(super) async fn admin_export_users(
     }
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
-        &state,
+        state.audit.as_ref(),
         &auth.realm_id,
-        &auth.user_id,
+        &auth.user_id.as_uuid().to_string(),
         "users",
         None,
         &export_id,
@@ -285,7 +291,6 @@ pub(super) async fn admin_export_users(
 
     let user_to_json = |u: &crate::identity::User| proto_to_rest_json(&pb::User::from(u));
 
-    let ndjson = params.format.as_deref() == Some("ndjson");
     if ndjson {
         let mut body = String::new();
         for u in &all_users {

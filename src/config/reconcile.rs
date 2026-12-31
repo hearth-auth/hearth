@@ -17,7 +17,7 @@ use crate::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, DeclaredUser, DemoSeedSpec,
     EmbeddedIdentityEngine, IdentityEngine, Realm, RealmConfig, RealmStatus, UpdateRealmRequest,
 };
-use crate::rbac::{AssignRoleRequest, RbacEngine, Scope, Subject};
+use crate::rbac::{AssignRoleRequest, RbacEngine, RoleScopeKind, Scope, Subject};
 use crate::storage::{existing_or_created, StorageEngine, StorageError};
 
 mod applications;
@@ -76,12 +76,17 @@ pub fn reconcile_realms(
 ) -> Result<ReconcileReport, IdentityError> {
     let mut report = ReconcileReport::default();
 
+    let prompt = config.auth.passkey_prompt();
+    engine.apply_passkey_prompt(&crate::identity::keys::system_realm_id(), prompt)?;
+
     match &config.realms {
         None => {
             let page = engine.list_realms(&crate::core::PageRequest::new(0, 1))?;
             if page.items.is_empty() {
                 let realm_config = default_realm_config(&config.auth, config);
                 store_declared_realm(engine, rbac, "default", realm_config, &mut report)?;
+            } else if let Some(realm) = engine.get_realm_by_name("default")? {
+                engine.apply_passkey_prompt(realm.id(), prompt)?;
             }
         }
         Some(yaml_realms) => {
@@ -184,16 +189,28 @@ pub(super) fn check_seed_users(
                     )
                 }),
         );
-        let declared = |role: &String| {
-            config.roles.iter().any(|r| r.name == *role) || crate::rbac::is_seed_role(role)
-        };
-        if let Some(role) = user.roles.iter().find(|role| !declared(role)) {
-            check(
-                "roles",
-                Err(IdentityError::InvalidInput {
-                    reason: format!("the file declares no role '{role}'"),
-                }),
-            );
+        let definitions = config.attribute_definitions.as_ref();
+        check(
+            "attributes",
+            validation::validate_attributes(
+                &user.attributes,
+                definitions.map(|d| d.users.as_slice()),
+            ),
+        );
+        for role in &user.roles {
+            let declared = config.roles.iter().find(|r| r.name == *role);
+            let reason = match declared
+                .map(|r| r.scope_kind)
+                .or_else(|| crate::rbac::seed_role_scope_kind(role))
+            {
+                None => format!("the file declares no role '{role}'"),
+                Some(RoleScopeKind::Organization) => format!(
+                    "the role '{role}' may only be assigned in an organization, and a seed user \
+                     gets roles for the whole realm"
+                ),
+                Some(RoleScopeKind::Realm | RoleScopeKind::Any) => continue,
+            };
+            check("roles", Err(IdentityError::InvalidInput { reason }));
         }
     }
     issues
@@ -315,6 +332,7 @@ fn reconcile_seed_user(
                 user: CreateUserRequest {
                     email: user_cfg.email.clone(),
                     display_name: user_cfg.display_name.clone(),
+                    attributes: user_cfg.attributes.clone(),
                     ..Default::default()
                 },
                 password: &CleartextPassword::from_string(user_cfg.password.clone()),
@@ -1115,9 +1133,11 @@ fn persist_orphan_records(
                 realm = slug,
                 user_count = record.user_count,
                 org_count = record.org_count,
-                "orphaned realm detected: archived realm still contains users. \
-                 Move them with `hearth realm move-users {slug} --to <realm>`, \
-                 or delete the realm for good with `hearth realm delete {slug}`.",
+                "orphaned realm detected: hearth.yaml does not name this realm, so it is \
+                 archived and its users cannot sign in. To use it, add `realms.{slug}` to \
+                 hearth.yaml and reload. Else move its users with `hearth realm move-users {slug} --to <realm> --url <url> \
+                 --token-env <variable>`, or delete the realm for good with `hearth realm \
+                 delete {slug} --url <url> --token-env <variable>`.",
             );
         }
         match serde_json::to_vec(record) {

@@ -4,11 +4,14 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use crate::core::{ClientId, OrganizationId, RealmId, UserId};
-use crate::identity::migration::auth0_credentials::parse_auth0_credential;
+use crate::identity::migration::auth0_credentials::{
+    parse_auth0_credential, ParsedAuth0Credential,
+};
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, Entries};
 use crate::identity::migration::restrictions::{
-    client_settings_note, first_party_note, pkce_note, realm_mfa_note, third_party_note,
+    client_settings_note, exact_redirect_uris, first_party_note, pkce_note, realm_mfa_note,
+    redirect_uri_notes, service_note, third_party_note,
 };
 use crate::identity::migration::target::{
     finish_realm, renamed_role_notes, role_names, start_realm,
@@ -194,8 +197,10 @@ impl Auth0Importer {
         }
 
         let (mut first_party, mut third_party) = (Vec::new(), Vec::new());
+        let mut clients = Vec::new();
         for (idx, ac) in bundle.clients.iter().enumerate() {
-            match self.import_single_client(&realm_id, ac) {
+            let (callbacks, refused) = exact_redirect_uris("", &ac.callbacks);
+            match self.import_single_client(&realm_id, ac, callbacks) {
                 Ok(client) => {
                     report.clients_imported += 1;
                     let listed = match client.trust_level() {
@@ -207,11 +212,15 @@ impl Auth0Importer {
                         client.client_name(),
                         &settings_left_out(ac),
                     ));
+                    report
+                        .warnings
+                        .extend(redirect_uri_notes(&client, &refused));
                     report.applications.push(ImportedApplication {
                         name: client.client_name().to_string(),
                         source_client_id: ac.client_id.clone(),
                         client_id: client.client_id().clone(),
                     });
+                    clients.push(client);
                 }
                 Err(e) => {
                     report.fail(format!(
@@ -224,6 +233,7 @@ impl Auth0Importer {
 
         report.warnings.extend(third_party_note(&third_party));
         report.warnings.extend(first_party_note(&first_party));
+        report.warnings.extend(service_note(&clients));
         report.warnings.extend(pkce_note(&report.applications));
 
         for (idx, ao) in bundle.organizations.iter().enumerate() {
@@ -241,6 +251,17 @@ impl Auth0Importer {
         finish_realm(self.identity.as_ref(), &realm_id)?;
 
         Ok(report)
+    }
+
+    fn importable_credential(
+        &self,
+        realm_id: &RealmId,
+        credential: &Auth0PasswordHash,
+    ) -> Result<ParsedAuth0Credential, MigrationError> {
+        let parsed = parse_auth0_credential(credential)?;
+        self.identity
+            .check_importable_hash(realm_id, &parsed.phc_string)?;
+        Ok(parsed)
     }
 
     fn import_single_user(
@@ -270,7 +291,7 @@ impl Auth0Importer {
         let mut warnings = Vec::new();
         let mut credential_skipped = false;
         let credential = match au.custom_password_hash.as_ref() {
-            Some(raw) => match parse_auth0_credential(raw) {
+            Some(raw) => match self.importable_credential(realm_id, raw) {
                 Ok(parsed) => Some(RawCredential {
                     phc_string: parsed.phc_string,
                     created_at_micros: None,
@@ -288,6 +309,11 @@ impl Auth0Importer {
                     warnings.push(format!(
                         "user {email}: credential skipped (parse error: {reason})"
                     ));
+                    None
+                }
+                Err(MigrationError::Identity(IdentityError::InvalidInput { reason })) => {
+                    credential_skipped = true;
+                    warnings.push(format!("user {email}: credential skipped ({reason})"));
                     None
                 }
                 Err(e) => return Err(e),
@@ -329,6 +355,7 @@ impl Auth0Importer {
         &self,
         realm_id: &RealmId,
         ac: &Auth0Client,
+        redirect_uris: Vec<String>,
     ) -> Result<OAuthClient, MigrationError> {
         let id: Option<ClientId> = None;
 
@@ -370,7 +397,7 @@ impl Auth0Importer {
         let request = ImportClientRequest {
             id,
             client_name,
-            redirect_uris: ac.callbacks.clone(),
+            redirect_uris,
             client_secret,
             grant_types,
             slug: None,

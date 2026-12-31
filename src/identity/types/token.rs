@@ -4,6 +4,7 @@ use crate::core::{
     AgentId, ClaimValue, ClientId, CustomClaims, OrganizationId, RealmId, ResourceServerId,
     Timestamp, UserId, WebhookId,
 };
+use crate::identity::tokens::CnfClaim;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ConsentRecord {
@@ -91,6 +92,7 @@ pub struct AuthorizationScopes {
     pub scopes: Vec<String>,
     pub consent: ConsentState,
     pub org_id: Option<OrganizationId>,
+    pub scope_narrowed: bool,
 }
 
 pub fn canonicalize_scopes(mut scopes: Vec<String>) -> Vec<String> {
@@ -168,6 +170,9 @@ pub enum RevocationExport {
         hash: String,
         expires_at: i64,
     },
+    TrustPolicy {
+        policy: CrossRealmTrustPolicy,
+    },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -193,6 +198,8 @@ pub struct PendingAuthorizationRequest {
     pub client_id: ClientId,
     pub redirect_uri: String,
     pub requested_scopes: Vec<String>,
+    #[serde(default)]
+    pub scope_narrowed: bool,
     pub state: String,
     pub response_type: String,
     pub code_challenge: Option<String>,
@@ -471,6 +478,7 @@ pub struct ListAgentsQuery {
 pub struct AgentLoginRequest {
     pub scopes: Vec<String>,
     pub jwks: Option<String>,
+    pub dpop_bound_access_tokens: bool,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -478,6 +486,7 @@ pub struct UpdateAgentLoginRequest {
     pub scopes: Option<Vec<String>>,
     pub token_exchange_clients: Option<Vec<ClientId>>,
     pub jwks: Option<String>,
+    pub dpop_bound_access_tokens: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -629,6 +638,10 @@ pub struct AatClaims {
     pub aat_parent: Option<String>,
     #[serde(default)]
     pub aat_chain: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cnf: Option<CnfClaim>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -639,6 +652,30 @@ pub struct IssueAatRequest {
     pub scope: Vec<String>,
     pub aud: Option<String>,
     pub expires_in_secs: Option<i64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAatRequest {
+    #[serde(default)]
+    pub agent_id: Option<AgentId>,
+    pub tools: Vec<AatToolPermission>,
+    pub scope: Vec<String>,
+    pub aud: Option<String>,
+    pub expires_in_secs: Option<i64>,
+}
+
+impl AgentAatRequest {
+    #[must_use]
+    pub fn for_agent(self, agent_id: AgentId) -> IssueAatRequest {
+        IssueAatRequest {
+            agent_id,
+            tools: self.tools,
+            scope: self.scope,
+            aud: self.aud,
+            expires_in_secs: self.expires_in_secs,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -680,13 +717,37 @@ pub struct CreateTransactionTokenRequest {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentTransactionRequest {
+    #[serde(default)]
+    pub requesting_agent_id: Option<AgentId>,
+    pub target_agent_id: AgentId,
+    pub txn_id: String,
+    pub delegation_context: Option<ClaimValue>,
+}
+
+impl AgentTransactionRequest {
+    #[must_use]
+    pub fn from_agent(self, requesting_agent_id: AgentId) -> CreateTransactionTokenRequest {
+        CreateTransactionTokenRequest {
+            requesting_agent_id,
+            target_agent_id: self.target_agent_id,
+            txn_id: self.txn_id,
+            delegation_context: self.delegation_context,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TransactionTokenResponse {
     pub token: String,
     pub txn_id: String,
     pub expires_in_secs: i64,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+pub const CROSS_REALM_ADMIN_CAPABILITY: &str = "hearth.admin";
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CrossRealmTrustPolicy {
     pub policy_id: String,
     pub target_realm_id: RealmId,
@@ -695,6 +756,27 @@ pub struct CrossRealmTrustPolicy {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<Timestamp>,
     pub created_at: Timestamp,
+}
+
+impl CrossRealmTrustPolicy {
+    #[must_use]
+    pub fn allows(&self, capability: &str, now: Timestamp) -> bool {
+        self.expires_at.is_none_or(|end| now < end)
+            && self
+                .allowed_capabilities
+                .iter()
+                .any(|c| c == capability || c == "*")
+    }
+
+    #[must_use]
+    pub fn is_of_operators(&self) -> bool {
+        crate::identity::keys::is_system_realm(&self.source_realm_id)
+    }
+
+    #[must_use]
+    pub fn permits_operators(&self, now: Timestamp) -> bool {
+        self.is_of_operators() && self.allows(CROSS_REALM_ADMIN_CAPABILITY, now)
+    }
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

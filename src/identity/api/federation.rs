@@ -46,6 +46,12 @@ pub trait FederationEngine: Send + Sync {
         ticket: &str,
     ) -> Result<federation::ConfirmLinkTicket, IdentityError>;
 
+    fn get_federation_state(
+        &self,
+        realm_id: &RealmId,
+        state_token: &str,
+    ) -> Result<federation::StateBag, IdentityError>;
+
     fn get_confirm_link_ticket(
         &self,
         realm_id: &RealmId,

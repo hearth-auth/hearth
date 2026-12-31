@@ -53,17 +53,25 @@ class V1ConsentEntryNormalizer implements DenormalizerInterface, NormalizerInter
             $object->setClientName(null);
             unset($data['client_name']);
         }
-        if (\array_key_exists('granted_scopes', $data) && $data['granted_scopes'] !== null) {
+        if (\array_key_exists('client_logo_url', $data) && $data['client_logo_url'] !== null) {
+            $object->setClientLogoUrl($data['client_logo_url']);
+            unset($data['client_logo_url']);
+        }
+        elseif (\array_key_exists('client_logo_url', $data) && $data['client_logo_url'] === null) {
+            $object->setClientLogoUrl(null);
+            unset($data['client_logo_url']);
+        }
+        if (\array_key_exists('scopes', $data) && $data['scopes'] !== null) {
             $values = [];
-            foreach ($data['granted_scopes'] as $value) {
+            foreach ($data['scopes'] as $value) {
                 $values[] = $value;
             }
-            $object->setGrantedScopes($values);
-            unset($data['granted_scopes']);
+            $object->setScopes($values);
+            unset($data['scopes']);
         }
-        elseif (\array_key_exists('granted_scopes', $data) && $data['granted_scopes'] === null) {
-            $object->setGrantedScopes(null);
-            unset($data['granted_scopes']);
+        elseif (\array_key_exists('scopes', $data) && $data['scopes'] === null) {
+            $object->setScopes(null);
+            unset($data['scopes']);
         }
         if (\array_key_exists('granted_at', $data) && $data['granted_at'] !== null) {
             $object->setGrantedAt($data['granted_at']);
@@ -91,25 +99,20 @@ class V1ConsentEntryNormalizer implements DenormalizerInterface, NormalizerInter
     public function normalize(mixed $data, ?string $format = null, array $context = []): array|string|int|float|bool|\ArrayObject|null
     {
         $dataArray = [];
-        if ($data->isInitialized('clientId') && null !== $data->getClientId()) {
-            $dataArray['client_id'] = $data->getClientId();
-        }
+        $dataArray['client_id'] = $data->getClientId();
         if ($data->isInitialized('clientName') && null !== $data->getClientName()) {
             $dataArray['client_name'] = $data->getClientName();
         }
-        if ($data->isInitialized('grantedScopes') && null !== $data->getGrantedScopes()) {
-            $values = [];
-            foreach ($data->getGrantedScopes() as $value) {
-                $values[] = $value;
-            }
-            $dataArray['granted_scopes'] = $values;
+        if ($data->isInitialized('clientLogoUrl') && null !== $data->getClientLogoUrl()) {
+            $dataArray['client_logo_url'] = $data->getClientLogoUrl();
         }
-        if ($data->isInitialized('grantedAt') && null !== $data->getGrantedAt()) {
-            $dataArray['granted_at'] = $data->getGrantedAt();
+        $values = [];
+        foreach ($data->getScopes() as $value) {
+            $values[] = $value;
         }
-        if ($data->isInitialized('updatedAt') && null !== $data->getUpdatedAt()) {
-            $dataArray['updated_at'] = $data->getUpdatedAt();
-        }
+        $dataArray['scopes'] = $values;
+        $dataArray['granted_at'] = $data->getGrantedAt();
+        $dataArray['updated_at'] = $data->getUpdatedAt();
         foreach ($data->additionalPropertyEntries() as $key => $value_1) {
             if (preg_match('/.*/', (string) $key)) {
                 $dataArray[$key] = $value_1;

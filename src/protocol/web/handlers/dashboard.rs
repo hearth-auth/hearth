@@ -7,6 +7,7 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::Form;
 use serde::Deserialize;
 
+use super::super::handlers_common;
 use super::super::templates::{render, Flash};
 use super::super::WebState;
 
@@ -31,77 +32,69 @@ struct DashboardTemplate {
     app_count: usize,
     org_count: usize,
     greeting_name: String,
+    offer_setup: bool,
 }
 
 pub async fn dashboard(
     State(state): State<Arc<WebState>>,
     session: super::auth::UiSession,
 ) -> Response {
-    let is_admin = is_admin(&state, &session);
-    let config_warnings = if is_admin {
-        state.config_warnings.clone()
-    } else {
-        Vec::new()
-    };
+    if !is_admin(&state, &session) {
+        return Redirect::to("/ui/account").into_response();
+    }
 
-    let (user_count, realm_count, app_count, org_count) = if is_admin {
-        let probe = crate::core::PageRequest::new(0, 1);
-        let realm_count = state
-            .identity
-            .list_realms(&probe)
-            .await
-            .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
+    let probe = crate::core::PageRequest::new(0, 1);
+    let realm_count = state
+        .identity
+        .list_realms(&probe)
+        .await
+        .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
 
-        let system_id = crate::identity::keys::system_realm_id();
-        let mut user_count = 0usize;
-        let mut app_count = 0usize;
-        let mut org_count = 0usize;
+    let system_id = crate::identity::keys::system_realm_id();
+    let mut user_count = 0usize;
+    let mut app_count = 0usize;
+    let mut org_count = 0usize;
 
-        user_count += state
-            .identity
-            .list_users(&system_id, &probe)
-            .await
-            .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
+    user_count += state
+        .identity
+        .list_users(&system_id, &probe)
+        .await
+        .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
 
-        if let Ok(realms_page) = state
-            .identity
-            .list_realms(&crate::core::PageRequest::new(
-                0,
-                crate::core::MAX_PAGE_LIMIT,
-            ))
-            .await
-        {
-            for realm in realms_page.items {
-                user_count += state
-                    .identity
-                    .list_users(realm.id(), &probe)
-                    .await
-                    .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
-                app_count += state
-                    .identity
-                    .list_clients(realm.id(), &probe)
-                    .await
-                    .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
-                org_count += state
-                    .identity
-                    .list_organizations(realm.id(), &probe)
-                    .await
-                    .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
-            }
+    if let Ok(realms_page) = state
+        .identity
+        .list_realms(&crate::core::PageRequest::new(
+            0,
+            crate::core::MAX_PAGE_LIMIT,
+        ))
+        .await
+    {
+        for realm in realms_page.items {
+            user_count += state
+                .identity
+                .list_users(realm.id(), &probe)
+                .await
+                .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
+            app_count += state
+                .identity
+                .list_clients(realm.id(), &probe)
+                .await
+                .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
+            org_count += state
+                .identity
+                .list_organizations(realm.id(), &probe)
+                .await
+                .map_or(0, |p| usize::try_from(p.total).unwrap_or(usize::MAX));
         }
-
-        (user_count, realm_count, app_count, org_count)
-    } else {
-        (0, 0, 0, 0)
-    };
+    }
 
     let greeting_name = greeting_name_for(&session);
 
     render(&DashboardTemplate {
         chrome: true,
         active: "dashboard",
-        user_email: Some(session.user_email.clone()),
-        is_admin,
+        user_email: session.own_email(),
+        is_admin: true,
         flash: None,
         csrf: session.csrf.clone(),
         narrow: false,
@@ -109,17 +102,14 @@ pub async fn dashboard(
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
-        config_warnings,
-        orphaned_realms: if is_admin {
-            state.orphaned_realms.clone()
-        } else {
-            Vec::new()
-        },
+        config_warnings: state.config_warnings.clone(),
+        orphaned_realms: state.orphaned_realms.clone(),
         user_count,
         realm_count,
         app_count,
         org_count,
         greeting_name,
+        offer_setup: state.onboarding.is_wizard_needed().unwrap_or(false),
     })
 }
 
@@ -185,6 +175,9 @@ pub async fn logout_submit(
         Ok(frames) => frames,
         Err(e) => {
             tracing::warn!(error = %e, "logout: sign_out failed");
+            if !e.change_is_done() {
+                return handlers_common::lookup_failed(&e);
+            }
             Vec::new()
         }
     };

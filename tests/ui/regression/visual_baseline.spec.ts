@@ -18,7 +18,7 @@
  *   - Admin users list
  *   - OAuth consent interstitial
  *   - Device authorization approval page
- *   - User account consents page
+ *   - User account applications page
  */
 
 import * as fs from 'fs';
@@ -189,13 +189,13 @@ test.describe('Visual — user account pages', () => {
     'realm-user.json not found — run globalSetup with user auth enabled',
   );
 
-  test('account consents page matches baseline', async ({ browser }) => {
+  test('account applications page matches baseline', async ({ browser }) => {
     const ctx = await browser.newContext({ storageState: path.join(AUTH_DIR, 'realm-user.json') });
     const page = await ctx.newPage();
 
-    await page.goto(`${BASE_URL}/ui/account/consents`, { waitUntil: 'domcontentloaded' });
+    await page.goto(`${BASE_URL}/ui/account/applications`, { waitUntil: 'domcontentloaded' });
 
-    await expect(page).toHaveScreenshot('user-account-consents.png', screenshotOpts);
+    await expect(page).toHaveScreenshot('user-account-applications.png', screenshotOpts);
 
     await ctx.close();
   });

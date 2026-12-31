@@ -161,15 +161,15 @@ fn new_user(email: &str) -> CreateUserRequest {
     }
 }
 
-struct Source {
-    rig: TestRig,
-    realm: RealmId,
-    ada: UserId,
+pub(super) struct Source {
+    pub(super) rig: TestRig,
+    pub(super) realm: RealmId,
+    pub(super) ada: UserId,
     dir: TempDir,
 }
 
 impl Source {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let rig = make_rig();
         let (realm, ada) = realm_with_user(&rig);
         rig.rbac.seed_realm(&realm).expect("seed");
@@ -197,6 +197,7 @@ impl Source {
                 &CreateRoleRequest {
                     name: "billing".to_string(),
                     permissions: vec![Permission::new("invoice.read").expect("permission")],
+                    scope_kind: RoleScopeKind::Any,
                     ..CreateRoleRequest::default()
                 },
             )
@@ -235,7 +236,7 @@ impl Source {
         }
     }
 
-    fn archive(&self, name: &str) -> PathBuf {
+    pub(super) fn archive(&self, name: &str) -> PathBuf {
         let path = self.dir.path().join(name);
         write_archive(&self.rig, &self.realm, &path);
         path
@@ -266,7 +267,7 @@ impl Source {
     }
 }
 
-fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
+pub(super) fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
     let dek = BackupExporter::generate_dek().expect("dek");
     let mut writer = BackupArchive::create(path).expect("create");
     let realm = BackupExporter::new(
@@ -288,12 +289,14 @@ fn write_archive(rig: &TestRig, realm: &RealmId, path: &Path) {
     writer.finish(manifest).expect("finish");
 }
 
-fn restore(rig: &TestRig, path: &Path, mode: RestoreMode) -> Result<ImportReport, BackupError> {
-    let reader = BackupArchive::open(path).expect("open");
-    let slug = reader.realms()[0].slug.clone();
-    importer(rig).import_realm(
-        &slug,
-        &reader,
+pub(super) fn restore(
+    rig: &TestRig,
+    path: &Path,
+    mode: RestoreMode,
+) -> Result<ImportReport, BackupError> {
+    restore_with(
+        rig,
+        path,
         &ImportOptions {
             mode,
             ..opts_with_passphrase()
@@ -301,7 +304,17 @@ fn restore(rig: &TestRig, path: &Path, mode: RestoreMode) -> Result<ImportReport
     )
 }
 
-fn rows(rig: &TestRig, realm: &RealmId) -> BTreeMap<String, Vec<u8>> {
+pub(super) fn restore_with(
+    rig: &TestRig,
+    path: &Path,
+    opts: &ImportOptions,
+) -> Result<ImportReport, BackupError> {
+    let reader = BackupArchive::open(path).expect("open");
+    let slug = reader.realms()[0].slug.clone();
+    importer(rig).import_realm(&slug, &reader, opts)
+}
+
+pub(super) fn rows(rig: &TestRig, realm: &RealmId) -> BTreeMap<String, Vec<u8>> {
     rig.storage
         .scan(realm, &[], &[0xFF; 64])
         .expect("scan")
@@ -408,6 +421,45 @@ fn a_restore_that_stopped_anywhere_can_be_repeated() {
             );
         }
     }
+}
+
+#[test]
+fn a_continued_restore_brings_back_the_saml_key_of_the_archive() {
+    let source = Source::new();
+    let sp = "https://sp.example.com";
+    let key_of = |rig: &TestRig| {
+        let key = rig.identity.export_realm_saml_key(&source.realm);
+        key.expect("export").map(|key| key.to_vec())
+    };
+    let made = |rig: &TestRig| {
+        let made = rig
+            .identity
+            .get_or_create_saml_signing_key(&source.realm, sp);
+        made.expect("saml key");
+    };
+    made(&source.rig);
+    let archive = source.archive("a.bak");
+    let (_, writes) = complete_restore(&archive, &source.realm);
+    let mut continued = 0;
+    for write in 0..writes {
+        let (rig, faults) = failing_rig();
+        faults.fail(write, NEVER);
+        let _ = restore(&rig, &archive, RestoreMode::Skip);
+        faults.fail(NEVER, NEVER);
+        if status(&rig, &source.realm) != Some(RealmStatus::Suspended) {
+            continue;
+        }
+        made(&rig);
+
+        restore(&rig, &archive, RestoreMode::Skip).expect("continue");
+
+        continued += 1;
+        assert!(
+            key_of(&rig) == key_of(&source.rig),
+            "after write {write}: the providers trust the certificate of the archive"
+        );
+    }
+    assert!(continued > 10, "{continued} restores were continued");
 }
 
 #[test]

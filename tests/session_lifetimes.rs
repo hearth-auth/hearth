@@ -136,6 +136,7 @@ impl Rig {
                 MfaProof::None,
                 Some(browser),
                 None,
+                false,
             )?
             .code()
             .to_string();
@@ -210,7 +211,7 @@ impl Rig {
     }
 
     async fn page(&self, app: &axum::Router, browser: &SessionId) -> StatusCode {
-        let issued = web::auth::issue_auth_cookies(
+        let issued = web::auth::session_cookies(
             &CookieSecret::from_bytes(COOKIE_SECRET),
             &self.realm,
             browser,

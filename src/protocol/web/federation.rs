@@ -9,13 +9,15 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{IdpId, RealmId, UserId};
+use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::identity::federation::http::provider_text;
 use crate::identity::federation::{
-    compute_federation_state_mac, verify_federation_state_mac, ExternalIdentity, FederatedAddress,
-    FederationOutcome, FederationService, IdpKind, LinkMode,
+    compute_federation_state_mac, placeholder_address, verify_federation_state_mac,
+    ExternalIdentity, FederatedAddress, FederationOutcome, FederationService, FreshSignIn, IdpKind,
+    LinkMode,
 };
 use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
-use crate::identity::{ProviderSignIn, SessionContext};
+use crate::identity::{ProviderSignIn, SessionContext, SignedIn};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
 use super::auth;
@@ -64,6 +66,8 @@ pub struct CallbackQuery {
     #[serde(default)]
     pub error: Option<String>,
     #[serde(default)]
+    pub error_description: Option<String>,
+    #[serde(default)]
     pub iss: Option<String>,
 }
 
@@ -74,6 +78,8 @@ pub struct CallbackForm {
     pub code: Option<String>,
     #[serde(default)]
     pub error: Option<String>,
+    #[serde(default)]
+    pub error_description: Option<String>,
     #[serde(default)]
     pub iss: Option<String>,
     #[serde(default)]
@@ -122,23 +128,29 @@ async fn begin_impl(
     q: BeginQuery,
 ) -> Response {
     if !providers_allowed(&state, &realm_id).await {
-        return login_error(realm_name, "federation_not_allowed", None);
+        return login_error(realm_name, "federation_not_allowed", q.return_to.as_deref());
     }
+    let now = state.clock.now();
+    let mut github = false;
     if let Ok(Some(cfg)) = state.identity.get_idp_by_name(&realm_id, &q.idp).await {
         if cfg.kind == IdpKind::Saml {
             let return_to = q.return_to.as_deref();
-            return super::saml::begin_sign_in(
-                &state, headers, &realm_id, realm_name, &cfg, return_to,
-            )
-            .await;
+            let answer =
+                super::saml::begin_sign_in(&state, headers, &realm_id, realm_name, &cfg, return_to)
+                    .await;
+            return super::saml::for_browser(headers, realm_name, return_to, answer);
         }
+        github = cfg.kind == IdpKind::GitHub;
     }
     let service = build_service(&state, realm_name);
     let return_to_raw = q.return_to.as_deref().unwrap_or("/ui/account");
     let return_to = validate_return_to(return_to_raw, state.allowed_return_to_origins())
         .unwrap_or_else(|| "/ui/account".to_string());
-    let now = state.clock.now();
-    match service.begin(&realm_id, &q.idp, &return_to, now) {
+    let fresh = fresh_sign_in(&state, headers, &realm_id, q.return_to.as_deref(), now);
+    if github && fresh.is_some_and(|fresh| fresh.required) {
+        return login_error(realm_name, "federation_cannot_confirm", Some(&return_to));
+    }
+    match service.begin(&realm_id, &q.idp, &return_to, fresh, now) {
         Ok((url, state_token)) => {
             audit_federation_started(&state, &realm_id, &q.idp).await;
             let secure = state.is_secure_request(headers);
@@ -159,6 +171,34 @@ async fn begin_impl(
             handlers_common::server_error()
         }
     }
+}
+
+pub(super) fn fresh_sign_in(
+    state: &WebState,
+    headers: &HeaderMap,
+    realm_id: &RealmId,
+    return_to: Option<&str>,
+    now: Timestamp,
+) -> Option<FreshSignIn> {
+    let demand = |max_age_secs, required| FreshSignIn {
+        max_age_secs,
+        asked_at: now,
+        required,
+    };
+    let return_to = return_to?;
+    let set_up = super::reauthentication::waits_for_set_up(return_to);
+    if let Some(max_age) = super::reauthentication::demanded_by(return_to) {
+        return Some(demand(if set_up { 0 } else { max_age }, true));
+    }
+    if set_up {
+        return Some(demand(0, false));
+    }
+    if !return_to.starts_with("/ui/") || return_to.contains("/oauth/authorize") {
+        return None;
+    }
+    auth::open_session_in_cookie(state, headers, realm_id)
+        .filter(|session| !SignedIn::from(session).is_recent(now))
+        .map(|_| demand(0, false))
 }
 
 pub(super) async fn providers_allowed(state: &WebState, realm_id: &RealmId) -> bool {
@@ -216,7 +256,7 @@ pub async fn callback_scoped(
         &idp_name,
         q.state,
         q.code,
-        q.error,
+        q.error.map(|error| (error, q.error_description)),
         q.iss,
         None,
     )
@@ -249,7 +289,7 @@ pub async fn callback_scoped_post(
         &idp_name,
         f.state,
         f.code,
-        f.error,
+        f.error.map(|error| (error, f.error_description)),
         f.iss,
         f.user,
     )
@@ -266,13 +306,19 @@ async fn callback_impl(
     idp_name: &str,
     state_token: String,
     code: Option<String>,
-    error: Option<String>,
+    error: Option<(String, Option<String>)>,
     iss: Option<String>,
     user_json: Option<String>,
 ) -> Response {
     let begun_here = began_in_this_browser(&state, headers, &state_token);
-    if error.is_some() {
+    if let Some((error, description)) = error {
         let begun = if begun_here {
+            tracing::warn!(
+                realm = realm_name,
+                idp = idp_name,
+                error = %provider_text(&error, description.as_deref()),
+                "the provider sent the user back without a sign-in"
+            );
             state
                 .identity
                 .take_federation_state(&realm_id, &state_token)
@@ -283,7 +329,12 @@ async fn callback_impl(
         };
         let return_to = begun.as_ref().map(|bag| bag.return_to.as_str());
         let answer = login_error(realm_name, "federation_denied", return_to);
-        return refused(&realm_id, "denied", answer);
+        let reason = if error == "access_denied" {
+            "denied"
+        } else {
+            "provider_refused"
+        };
+        return refused(&realm_id, reason, answer);
     }
 
     let secure = state.is_secure_request(headers);
@@ -306,6 +357,15 @@ async fn callback_impl(
         Err(answer) => return answer,
     };
     let now = state.clock.now();
+    let begun = state
+        .identity
+        .get_federation_state(&realm_id, &state_token)
+        .await
+        .ok();
+    let login_error = |realm_name: &str, code: &str, return_to: Option<&str>| {
+        let begun = begun.as_ref().map(|bag| bag.return_to.as_str());
+        login_error(realm_name, code, return_to.or(begun))
+    };
     let (bag, outcome) = match service
         .callback(
             &realm_id,
@@ -321,9 +381,20 @@ async fn callback_impl(
     {
         Ok(v) => v,
         Err(e) => {
-            tracing::warn!(error = %e, "federation callback failed");
+            tracing::warn!(
+                realm = realm_name,
+                idp = idp_name,
+                error = %e,
+                "federation callback failed"
+            );
             let answer = login_error(realm_name, link_error_code(&e), None);
-            return refused_by(&e, &realm_id, "rejected", answer);
+            let reason = match &e {
+                IdentityError::FederationTokenVerificationFailed { reason, .. } => reason,
+                IdentityError::FederationUpstreamError { .. } => "provider_error",
+                IdentityError::FederationSignInNotFresh => "not_fresh",
+                _ => "rejected",
+            };
+            return refused_by(&e, &realm_id, reason, answer);
         }
     };
 
@@ -418,8 +489,8 @@ pub(super) async fn link_mode(state: &WebState, realm_id: &RealmId) -> Result<Li
 pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>) -> Response {
     let mut query = form_urlencoded::Serializer::new(String::new());
     query.append_pair("error", code);
-    if let Some(return_to) = return_to {
-        query.append_pair("return_to", return_to);
+    if let Some(return_to) = return_to.and_then(auth::sanitize_return_to) {
+        query.append_pair("return_to", &return_to);
     }
     let query = query.finish();
     Redirect::to(&format!("/ui/realms/{realm_name}/login?{query}")).into_response()
@@ -428,6 +499,7 @@ pub(super) fn login_error(realm_name: &str, code: &str, return_to: Option<&str>)
 pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
     match error {
         IdentityError::FederationAlreadyLinked => "fed_already_linked",
+        IdentityError::FederationSignInNotFresh => "federation_not_fresh",
         IdentityError::AuthMethodNotAllowed { .. } => "federation_not_allowed",
         IdentityError::Unauthorized
         | IdentityError::RealmSuspended
@@ -454,7 +526,7 @@ pub(super) async fn complete_federation_outcome(
         .await
     {
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
-        return login_error(realm_name, "fed_link_failed", None);
+        return login_error(realm_name, "fed_link_failed", Some(return_to));
     }
     if let Some(answer) = inactive_realm(state, realm_id, realm_name).await {
         return answer;
@@ -493,6 +565,11 @@ pub(super) async fn complete_federation_outcome(
     }
 }
 
+pub(super) fn provider_sign_in(identity: &ExternalIdentity) -> ProviderSignIn {
+    ProviderSignIn::new(&identity.idp_id, identity.session_until)
+        .authenticated(identity.authenticated_at)
+}
+
 async fn sign_in_linked_user(
     state: &Arc<WebState>,
     headers: &HeaderMap,
@@ -524,8 +601,7 @@ async fn sign_in_linked_user(
     if first_time {
         mail_link_made(state, realm_id, user_id).await;
     }
-    let provider = ProviderSignIn::new(&identity.idp_id, identity.session_until);
-    let link = (provider, first_time);
+    let link = (provider_sign_in(identity), first_time);
     complete_login(
         state, headers, peer_addr, realm_id, user_id, link, return_to,
     )
@@ -556,7 +632,7 @@ async fn provision_jit_user_and_login(
         };
     let synthetic = identity.email.is_empty() || email_taken;
     let email = if synthetic {
-        synthetic_federation_email(bag_idp_id)
+        placeholder_address(bag_idp_id)
     } else {
         identity.email.clone()
     };
@@ -615,10 +691,7 @@ async fn provision_jit_user_and_login(
         peer_addr,
         realm_id,
         new_user.id(),
-        (
-            ProviderSignIn::new(&identity.idp_id, identity.session_until),
-            true,
-        ),
+        (provider_sign_in(identity), true),
         return_to,
     )
     .await
@@ -770,7 +843,7 @@ fn jit_display_name(identity: &ExternalIdentity) -> String {
 
 pub(super) fn build_service(state: &WebState, realm_name: &str) -> FederationService {
     let redirect_uri = state.federation_callback_url(realm_name);
-    FederationService::new(&state.identity.clone(), state.outgoing_http(), redirect_uri)
+    FederationService::new(&state.identity.clone(), state.provider_http(), redirect_uri)
 }
 
 async fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name: &str) -> bool {
@@ -824,7 +897,7 @@ async fn sign_in_or_next_step(
         return handlers_common::server_error();
     };
     if user.status() == UserStatus::Disabled || realm.status() != RealmStatus::Active {
-        let answer = login_error(realm.name(), "federation_account_blocked", None);
+        let answer = login_error(realm.name(), "federation_account_blocked", Some(return_to));
         return refused(realm_id, "session", answer);
     }
 
@@ -885,13 +958,13 @@ async fn sign_in_or_next_step(
             return match e {
                 IdentityError::Storage { .. } => handlers_common::server_error(),
                 e => {
-                    let answer = login_error(realm.name(), link_error_code(&e), None);
+                    let answer = login_error(realm.name(), link_error_code(&e), Some(return_to));
                     refused_by(&e, realm_id, "session", answer)
                 }
             };
         }
     };
-    let cookies = auth::issue_auth_cookies(&state.cookie_secret, realm_id, session.id(), secure);
+    let cookies = auth::issue_auth_cookies(state, realm_id, &session, secure);
     state.set_current_realm(realm_id.clone());
     let mut response = Redirect::to(return_to).into_response();
     cookies.append_to(&mut response, secure);
@@ -1026,10 +1099,6 @@ async fn await_email_verification(
         &super::link_token::return_cookie(return_to, state.is_secure_request(headers)),
     );
     response
-}
-
-fn synthetic_federation_email(idp_id: &IdpId) -> String {
-    format!("{}@fed.{}.local", uuid::Uuid::new_v4(), idp_id.as_uuid())
 }
 
 async fn audit_federation_started(state: &WebState, realm: &RealmId, idp_name: &str) {

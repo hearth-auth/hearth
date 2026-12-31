@@ -3,6 +3,7 @@ use crate::core::{FakeClock, RealmId, Timestamp};
 use crate::storage::{EmbeddedStorageEngine, StorageConfig};
 use std::sync::Arc;
 
+mod break_place;
 mod import;
 
 fn fixture_event(realm_id: RealmId) -> AuditEvent {
@@ -143,6 +144,21 @@ fn known_realms_only_refuses_an_event_for_an_unknown_realm() {
             .is_none(),
         "no HMAC key may be stored for an unknown realm"
     );
+}
+
+#[test]
+fn a_realm_that_a_snapshot_deleted_takes_no_more_events() {
+    let (_dir, engine, storage) = known_realms_engine();
+    let realm = RealmId::generate();
+    let (system, row) = (RealmId::system(), crate::core::encode_realm_id(&realm));
+    storage.put(&system, &row, b"{}").expect("a realm");
+    engine.append(&event_for(&realm)).expect("a known realm");
+    storage.delete(&system, &row).expect("the realm goes");
+
+    engine.on_replicated_snapshot();
+
+    let refused = engine.append(&event_for(&realm));
+    assert!(matches!(refused, Err(AuditError::UnknownRealm)));
 }
 
 #[test]

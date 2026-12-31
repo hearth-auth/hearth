@@ -182,11 +182,11 @@ async fn prm_recommended_fields_present() {
 }
 
 #[tokio::test]
-async fn prm_mcp_scopes_all_present_in_scopes_supported() {
+async fn prm_offers_only_scopes_that_hearth_grants() {
     let doc: Value = serde_json::from_str(VECTORS).expect("parse fixture");
-    let expected_scopes: Vec<&str> = doc["mcp_scopes_required_in_response"]
+    let expected_scopes: Vec<&str> = doc["scopes_of_hearth"]
         .as_array()
-        .expect("mcp_scopes_required_in_response")
+        .expect("scopes_of_hearth")
         .iter()
         .map(|v| v.as_str().unwrap())
         .collect();
@@ -213,12 +213,7 @@ async fn prm_mcp_scopes_all_present_in_scopes_supported() {
         .map(|v| v.as_str().unwrap())
         .collect();
 
-    for scope in expected_scopes {
-        assert!(
-            scopes_supported.contains(&scope),
-            "MCP scope '{scope}' must be in scopes_supported; got: {scopes_supported:?}"
-        );
-    }
+    assert_eq!(scopes_supported, expected_scopes);
 }
 
 #[tokio::test]

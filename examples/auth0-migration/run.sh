@@ -6,7 +6,7 @@
 # 3. Runs verify.mjs to confirm migrated users, permissions, and JWKS.
 # 4. Tears down the server and temp directory on exit (pass or fail).
 #
-# Prerequisites: cargo, node (≥18), curl, jq
+# Prerequisites: cargo, node (≥22), curl, jq
 #
 # Usage:
 #   cd examples/auth0-migration
@@ -30,8 +30,8 @@ for bin in cargo node curl jq; do
 done
 
 NODE_MAJOR="$(node -e 'process.stdout.write(process.version.replace(/^v/, "").split(".")[0])')"
-if (( NODE_MAJOR < 18 )); then
-  echo "Node.js 18+ required (found $(node --version))" >&2
+if (( NODE_MAJOR < 22 )); then
+  echo "Node.js 22+ required (found $(node --version))" >&2
   exit 1
 fi
 

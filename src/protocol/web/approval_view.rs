@@ -1,5 +1,8 @@
+use crate::core::RealmId;
 use crate::core::Timestamp;
-use crate::identity::{Agent, ApprovalRequest, ApprovalRequestStatus};
+use crate::identity::{
+    ApprovalRequest, ApprovalRequestStatus, IdentityError, IdentityFacade, ToolCaller,
+};
 
 use super::{format_ts, format_ts_iso, format_ts_relative};
 
@@ -20,7 +23,9 @@ pub struct ApprovalDetail {
     pub request_id: String,
     pub agent_id: String,
     pub agent_name: Option<String>,
+    pub agent_href: Option<String>,
     pub user_id: Option<String>,
+    pub user_email: Option<String>,
     pub tool: String,
     pub action: String,
     pub parameters: Vec<ParameterRow>,
@@ -58,20 +63,10 @@ pub fn status_badge_class(s: ApprovalRequestStatus) -> &'static str {
     }
 }
 
-fn is_invisible(c: char) -> bool {
-    (c.is_whitespace() && c != ' ')
-        || c.is_control()
-        || matches!(c,
-            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
-            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
-            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
-            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
-}
-
 pub fn visible(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if is_invisible(c) {
+        if crate::identity::validation::is_invisible(c) {
             out.extend(c.escape_unicode());
         } else {
             out.push(c);
@@ -93,12 +88,38 @@ fn parameter_row(name: &str, value: String) -> ParameterRow {
     }
 }
 
-pub fn detail(req: &ApprovalRequest, agent: Option<&Agent>, now: Timestamp) -> ApprovalDetail {
+pub async fn caller_name(
+    identity: &IdentityFacade,
+    realm_id: &RealmId,
+    req: &ApprovalRequest,
+) -> Result<Option<String>, IdentityError> {
+    Ok(match req.asked_by() {
+        ToolCaller::Agent(id) => identity
+            .get_agent(realm_id, &id)
+            .await?
+            .map(|agent| visible(agent.display_name())),
+        ToolCaller::App(id) => identity
+            .get_client(realm_id, &id)
+            .await?
+            .map(|client| visible(client.client_name())),
+    })
+}
+
+pub fn caller_id(req: &ApprovalRequest) -> String {
+    match req.asked_by() {
+        ToolCaller::Agent(id) => id.to_string(),
+        ToolCaller::App(id) => id.as_uuid().to_string(),
+    }
+}
+
+pub fn detail(req: &ApprovalRequest, agent_name: Option<String>, now: Timestamp) -> ApprovalDetail {
     ApprovalDetail {
         request_id: req.request_id.clone(),
-        agent_id: req.agent_id.to_string(),
-        agent_name: agent.map(|a| visible(a.display_name())),
+        agent_id: caller_id(req),
+        agent_name,
+        agent_href: None,
         user_id: req.user_id.as_ref().map(ToString::to_string),
+        user_email: None,
         tool: visible(&req.tool),
         action: visible(&req.action),
         parameters: req

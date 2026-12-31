@@ -269,6 +269,15 @@ pub struct JwtAssertionClaims {
     pub jti: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iat: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nbf: Option<i64>,
+}
+
+impl JwtAssertionClaims {
+    pub(super) fn starts_after(&self, now_secs: i64) -> bool {
+        self.nbf
+            .is_some_and(|nbf| nbf > now_secs.saturating_add(CLOCK_SKEW_SECS))
+    }
 }
 
 #[derive(Clone)]

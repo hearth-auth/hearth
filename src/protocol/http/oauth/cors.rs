@@ -54,7 +54,7 @@ pub(super) async fn apply_cors_to_response(
         h.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, allow_origin);
         h.insert(
             header::ACCESS_CONTROL_EXPOSE_HEADERS,
-            HeaderValue::from_static("DPoP-Nonce"),
+            HeaderValue::from_static("DPoP-Nonce, WWW-Authenticate"),
         );
         h.append(header::VARY, HeaderValue::from_static("Origin"));
     }
@@ -65,7 +65,7 @@ pub(super) async fn preflight(headers: HeaderMap) -> Response {
     let h = resp.headers_mut();
     h.insert(
         header::ACCESS_CONTROL_ALLOW_METHODS,
-        HeaderValue::from_static("POST, OPTIONS"),
+        HeaderValue::from_static("GET, POST, OPTIONS"),
     );
     h.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,

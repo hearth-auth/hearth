@@ -60,6 +60,9 @@ for unit in "${units[@]}"; do
         if [[ "$section" != "Unit" ]] && [[ "$key" =~ ^($UNIT_ONLY)$ ]]; then
             fail "${unit}:${lineno}: '${key}' is in [${section}]. systemd reads it in [Unit] only and ignores it here, so the setting has no effect."
         fi
+        if [[ "$key" == "ProcSubset" ]] && [[ "${line#*=}" == *pid* ]]; then
+            fail "${unit}:${lineno}: 'ProcSubset=pid' hides /proc/meminfo, so Hearth cannot size its in-memory cache and starts with the smallest one. Use ProtectProc=invisible."
+        fi
     done < "$unit"
 
     # A restart policy without a limiter is a runaway crash loop.

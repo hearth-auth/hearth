@@ -31,14 +31,15 @@
 
 ## 5. `rbac-admin-api`
 
-- [ ] 5.1 the effective-permissions preview narrows with `narrow_by_scope` (an OIDC scope cancels narrowing, an unmapped scope empties the set) instead of the granted-scope rule issuance uses, so it does not show what a token would carry (`src/protocol/http/admin.rs:3094`). Test: Regression — the preview matches the issued token
+- [x] 5.1 the effective-permissions preview narrows with `narrow_by_scope` (an OIDC scope cancels narrowing, an unmapped scope empties the set) instead of the granted-scope rule issuance uses, so it does not show what a token would carry (`src/protocol/http/admin.rs:3094`). Test: Regression — the preview matches the issued token
 
 ## 6. `custom-permissions`
 
 - [x] 6.1 HTTPS-namespaced claim names are accepted without the character-class check (`src/rbac/registry.rs:524-535`). Test: Regression — an HTTPS claim name with a space — done in `2ce306cc` (#721)
 - [x] 6.2 Adding or removing an additional organization role writes no audit event (`src/protocol/http/admin/orgs.rs:370-425`, `src/rbac/engine.rs:875-922`). Test: Regression — adding an additional role is not audited — done in `779438f8` (#659)
 - [x] 6.3 `hearth rbac orphans list`/`purge` never detect orphans: they scan the system realm's `rba:user_perm:` keys only, ignore `--realm`, and purge deletes every grant found, with no audit event (`src/main.rs:5814-5880`). Test: Regression — purge does not find orphans — done in `93252ebd` (#655)
-- [ ] 6.4 an undeclared scope raises `IdentityError::InvalidInput`, which answers `400 "invalid input"` instead of `invalid_scope` (`src/identity/engine/mod.rs:1349`, `src/protocol/http/auth.rs:719`). Test: Regression — an undeclared scope answers with the `invalid_scope` wire code
+- [x] 6.4 an undeclared scope raises `IdentityError::InvalidInput`, which answers `400 "invalid input"` instead of `invalid_scope` (`src/identity/engine/mod.rs:1349`, `src/protocol/http/auth.rs:719`). Test: Regression — an undeclared scope answers with the `invalid_scope` wire code
+  - `IdentityError::InvalidScope` answers `400` with `invalid_scope`; `tests/oauth_client_answers.rs` asks `/token` and `/device_authorization`.
 
 ## 7. `dpop`
 

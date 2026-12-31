@@ -258,7 +258,7 @@ impl Rig {
             .identity()
             .create_session(realm, user, &SessionContext::default())
             .expect("session");
-        let issued = web::auth::issue_auth_cookies(
+        let issued = web::auth::session_cookies(
             &CookieSecret::from_bytes(COOKIE_SECRET),
             realm,
             session.id(),
@@ -314,6 +314,10 @@ impl Rig {
 
     async fn redeem(&self, client: &OAuthClient, callback: &str) -> Value {
         assert!(callback.starts_with(CALLBACK), "a code: {callback}");
+        self.redeem_at(client, callback, CALLBACK).await
+    }
+
+    async fn redeem_at(&self, client: &OAuthClient, callback: &str, address: &str) -> Value {
         let code = query_param(callback, "code").expect("code");
         let (status, body) = self
             .token(
@@ -321,7 +325,7 @@ impl Rig {
                 &[
                     ("grant_type", "authorization_code"),
                     ("code", &code),
-                    ("redirect_uri", CALLBACK),
+                    ("redirect_uri", address),
                     ("code_verifier", VERIFIER),
                 ],
             )
@@ -705,15 +709,22 @@ async fn a_device_sign_in_gives_the_same_id_token_claims_as_a_browser_one() {
     let device = body_json(resp).await;
     assert_eq!(status, StatusCode::OK, "{device}");
 
-    let page = device["verification_uri"].as_str().expect("page");
-    let path = &page[page.find("/ui/").expect("a UI page")..];
+    let address = device["verification_uri"].as_str().expect("page");
+    let user_code = device["user_code"].as_str().expect("user code");
+    let complete = format!("{address}?user_code={user_code}");
+    assert_eq!(device["verification_uri_complete"], complete, "{device}");
+    let path = &complete[complete.find("/ui/").expect("a UI page")..];
     let mut browser = Browser::new(rig.ui.clone());
     let other = add_other_realm(&rig);
     let stranger = add_user(&rig.h, &other);
     rig.plant_session(&mut browser, &other, &stranger);
     let back = rig.sent_to_sign_in(&mut browser, path).await;
     rig.sign_in(&mut browser);
-    assert_eq!(browser.get(&back).await.status(), StatusCode::OK);
+    let shown = browser.get(&back).await;
+    assert_eq!(shown.status(), StatusCode::OK);
+    let grouped = format!("{}-{}", &user_code[..4], &user_code[4..]);
+    let shown = page(shown).await;
+    assert!(shown.contains(&format!("value=\"{grouped}\"")), "{shown}");
 
     let approving = rig
         .h
@@ -941,9 +952,12 @@ async fn a_signed_in_user_can_sign_in_again_for_a_pushed_request() {
     let mut browser = Browser::new(rig.ui.clone());
     rig.sign_in(&mut browser);
     rig.clock.advance(5_000_000);
-    let pushed = rig.push(&client, &[("prompt", "login")]).await;
+    let hinted = [("prompt", "login"), ("login_hint", "ada@example.com")];
+    let pushed = rig.push(&client, &hinted).await;
 
     let back = rig.sent_to_sign_in(&mut browser, &pushed).await;
+    let hint = query_param(&back, "login_hint");
+    assert_eq!(hint.as_deref(), Some("ada@example.com"), "{back}");
     rig.clock.advance(5_000_000);
     rig.sign_in(&mut browser);
     let callback = location(&browser.get(&back).await).expect("a redirect");
@@ -1203,8 +1217,11 @@ async fn native_app_redirect_addresses_are_accepted() {
             &query(&[("redirect_uri", address)]),
         );
         let resp = browser.get(&uri).await;
-        let sent = location(&resp).is_some_and(|to| to.starts_with(&format!("{address}?code=")));
-        assert_eq!(sent, accepted, "{address}: {}", resp.status());
+        let callback = location(&resp).filter(|to| to.starts_with(&format!("{address}?code=")));
+        assert_eq!(callback.is_some(), accepted, "{address}: {}", resp.status());
+        if let Some(callback) = callback {
+            rig.redeem_at(&client, &callback, address).await;
+        }
     }
 }
 
@@ -1675,4 +1692,52 @@ async fn a_document_client_asks_for_consent_at_every_sign_in() {
         query_param(&silent, "error").as_deref(),
         Some("consent_required")
     );
+}
+
+#[tokio::test]
+async fn a_scope_that_the_client_did_not_declare_is_an_invalid_scope() {
+    const SECRET: &str = "undeclared-scope-secret-0123456789";
+    let rig = rig().await;
+    rig.h
+        .declare_scopes(&rig.realm, &["read:docs", "write:docs"]);
+    let client = rig
+        .h
+        .identity()
+        .register_client(
+            &rig.realm,
+            &RegisterClientRequest {
+                client_name: "declares".to_string(),
+                client_secret: Some(SECRET.to_string()),
+                grant_types: vec!["client_credentials".to_string(), DEVICE_GRANT.to_string()],
+                declared_scopes: vec!["read:docs".to_string()],
+                trust_level: ClientTrustLevel::FirstParty,
+                require_consent: false,
+                ..RegisterClientRequest::default()
+            },
+        )
+        .expect("client")
+        .client_id()
+        .as_uuid()
+        .to_string();
+    for path in ["/token", "/device_authorization"] {
+        let ask = |scope: &'static str| {
+            let params = [
+                ("grant_type", "client_credentials"),
+                ("client_id", client.as_str()),
+                ("client_secret", SECRET),
+                ("scope", scope),
+            ];
+            let form = params[usize::from(path != "/token")..].to_vec();
+            let rig = &rig;
+            async move {
+                let resp = rig.post(path, &form).await;
+                (resp.status(), body_json(resp).await)
+            }
+        };
+        let (status, body) = ask("read:docs").await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        let (status, body) = ask("write:docs").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["error"], "invalid_scope", "{path}: {body}");
+    }
 }

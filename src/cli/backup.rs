@@ -5,7 +5,7 @@ use tracing::warn;
 use hearth::config::Config;
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{CredentialConfig, IdentityConfig, PepperConfig};
-use hearth::storage::{EmbeddedStorageEngine, StorageEngine};
+use hearth::storage::{EmbeddedStorageEngine, Fs as _, RealFs, StorageEngine};
 
 use crate::cli::engines::build_all_engines;
 use crate::cli::engines::build_all_engines_with;
@@ -518,6 +518,7 @@ pub(crate) fn run_backup_restore(
         allow_missing_signing_key,
         accept_broken_audit_chain,
         allowed_realm: None,
+        obey_operator_limits: false,
         replace_live_system_signing_key: replace_system_signing_key,
     };
 
@@ -532,8 +533,8 @@ pub(crate) fn run_backup_restore(
 
     let scratch = scratch_without_store(data_dir, dry_run)?;
     let data_dir = scratch.as_ref().map_or(data_dir, |dir| dir.path());
-    std::fs::create_dir_all(data_dir)?;
     if !dry_run && !data_dir.join("hearth.wal").exists() {
+        RealFs.create_dir_all(data_dir)?;
         restore_marker::begin(data_dir, &slugs)?;
     }
     let storage = Arc::new(open_store(cli_storage_config(data_dir))?);
@@ -598,9 +599,8 @@ fn announce_dry_run(holds_no_realm: bool) {
     tracing::info!("(dry-run: no data will be written)");
     if !holds_no_realm {
         tracing::warn!(
-            "dry run: the counts are those of the archive. Records that the data directory \
-             already holds were not compared; the real run keeps them and counts them as \
-             skipped"
+            "dry run: the counts compare the archive with this data directory, except the audit \
+             events: they are counted, and the real run skips those the realm already holds"
         );
     }
 }
@@ -813,12 +813,12 @@ pub(crate) fn run_backup_sign(
     Ok(())
 }
 
-pub(crate) fn run_backup_keygen(
-    output: &std::path::Path,
+fn write_new_private_file(
+    path: &std::path::Path,
+    contents: &[u8],
 ) -> Result<(), Box<dyn std::error::Error>> {
     use std::io::Write as _;
 
-    let (key, pem) = hearth::backup::BackupSigningKey::generate()?;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -827,10 +827,41 @@ pub(crate) fn run_backup_keygen(
         options.mode(0o600);
     }
     let mut file = options
-        .open(output)
-        .map_err(|e| format!("cannot create '{}': {e}", output.display()))?;
-    file.write_all(pem.as_bytes())?;
+        .open(path)
+        .map_err(|e| format!("cannot create '{}': {e}", path.display()))?;
+    file.write_all(contents)?;
     file.sync_all()?;
+    Ok(())
+}
+
+pub(crate) fn run_backup_token(
+    name: &str,
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    use std::io::Write as _;
+
+    let (token, sha256) = hearth::backup::new_backup_token();
+    hearth::config::BackupSecurityYaml::token_hash(name, &sha256)
+        .map_err(|e| format!("--name: {e}"))?;
+    write_new_private_file(output, token.as_bytes())?;
+    let mut out = std::io::stdout().lock();
+    writeln!(
+        out,
+        "Backup token written to: {}\n\nAdd its SHA-256 to hearth.yaml on every node, then run \
+         `hearth config reload` on every node:\n\nsecurity:\n  backup:\n    tokens:\n      \
+         {name}: \"{sha256}\"\n\nThe token can only make backups, through `POST /admin/backup`. It \
+         has no end date. To revoke it, remove that line on every node and reload every node. A \
+         node takes the token until its reload answers that hearth.yaml is applied.",
+        output.display()
+    )?;
+    Ok(())
+}
+
+pub(crate) fn run_backup_keygen(
+    output: &std::path::Path,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let (key, pem) = hearth::backup::BackupSigningKey::generate()?;
+    write_new_private_file(output, pem.as_bytes())?;
     tracing::info!("Private signing key written to: {}", output.display());
     tracing::info!("verify_key: {}", key.verify_key_b64());
     tracing::info!(
@@ -891,37 +922,10 @@ pub(crate) fn run_backup_inspect(
 fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std::io::Result<()> {
     use std::io::Write as _;
 
-    let buckets: [(&str, &hearth::backup::EntityCounts); 25] = [
-        ("realms", &report.realms),
-        ("users", &report.users),
-        ("mfa", &report.mfa_factors),
-        ("clients", &report.clients),
-        ("roles", &report.roles),
-        ("permissions", &report.permissions),
-        ("groups", &report.groups),
-        ("group members", &report.group_memberships),
-        ("assignments", &report.assignments),
-        ("user grants", &report.user_permissions),
-        ("org roles", &report.organization_roles),
-        ("scopes", &report.scopes),
-        ("orgs", &report.organizations),
-        ("org members", &report.organization_memberships),
-        ("consents", &report.consents),
-        ("agents", &report.agents),
-        ("idps", &report.identity_providers),
-        ("federation links", &report.federation_links),
-        ("webhooks", &report.webhook_subscriptions),
-        ("old webhooks", &report.webhooks),
-        ("scim mappings", &report.scim_mappings),
-        ("invitations", &report.invitations),
-        ("revocations", &report.revocations),
-        ("retiring keys", &report.retiring_signing_keys),
-        ("audit", &report.audit_events),
-    ];
     tracing::info!("Realm '{slug}':");
-    for (name, counts) in buckets {
+    for (name, counts) in report.families() {
         tracing::info!(
-            "  {name:<12} — created: {}, skipped: {}, overwritten: {}, errored: {}",
+            "  {name:<30} — created: {}, skipped: {}, overwritten: {}, errored: {}",
             counts.created,
             counts.skipped,
             counts.overwritten,
@@ -930,7 +934,7 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std
     }
     tracing::info!(
         returned = report.returned.as_ref().map_or(0, Vec::len),
-        conflicts = report.conflicts.len(),
+        conflicts = report.conflicts.total(),
         "Realm '{slug}': the lists are in the output of the command"
     );
     let mut stdout = std::io::stdout().lock();
@@ -949,7 +953,7 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std
         writeln!(
             stdout,
             "Realm '{slug}': conflicts ({}):",
-            report.conflicts.len()
+            report.conflicts.total()
         )?;
         for c in &report.conflicts {
             writeln!(
@@ -957,6 +961,9 @@ fn print_import_report(slug: &str, report: &hearth::backup::ImportReport) -> std
                 "  [{}] {:?} — {}",
                 c.entity_type, c.identifier, c.reason
             )?;
+        }
+        for (entity_type, more) in report.conflicts.not_listed() {
+            writeln!(stdout, "  [{entity_type}] and {more} more, not listed")?;
         }
     }
     Ok(())

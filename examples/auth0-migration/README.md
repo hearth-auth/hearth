@@ -31,7 +31,7 @@ cd examples/auth0-migration
 ./run.sh
 ```
 
-Prerequisites: `cargo`, `node` ≥ 18, `curl`, `jq`, and `openssl` (used to generate a
+Prerequisites: `cargo`, `node` ≥ 22, `curl`, `jq`, and `openssl` (used to generate a
 throwaway `HEARTH_MASTER_KEY` when none is exported — `hearth migrate` refuses to open a data
 directory without one).
 
@@ -165,9 +165,10 @@ Operators should send reset emails immediately after migration:
 
 ```bash
 # Via the Admin UI: Users → select user → Send password reset email
-# Via the Admin API (per user):
-curl -X POST http://localhost:8420/admin/realms/<realm>/users/<user-id>/reset-password \
-  -H "Authorization: Bearer <admin-token>"
+# Via the Admin API (per user), with an admin token of the migrated realm:
+curl -X POST http://localhost:8420/admin/users/<user-id>/password-email \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "X-Realm-ID: <realm-id>"
 ```
 
 Hearth's reset flow is identical to Auth0's "Change Password" email flow:

@@ -32,6 +32,7 @@ pub struct Assertion {
     pub in_response_to: Option<String>,
     pub session_index: Option<String>,
     pub session_until: Option<Timestamp>,
+    pub authenticated_at: Option<Timestamp>,
     pub destination: Option<String>,
     pub bearer_confirmations: Vec<BearerConfirmation>,
 }
@@ -303,6 +304,7 @@ impl ResponseParser {
                         in_response_to: self.in_response_to.clone(),
                         session_index: None,
                         session_until: None,
+                        authenticated_at: None,
                         destination: self.destination.clone(),
                         bearer_confirmations: Vec::new(),
                     },
@@ -338,6 +340,13 @@ impl ResponseParser {
             }
             Some(Node::Assertion) if e.is(ns::SAML, "AuthnStatement") => {
                 a.session_index = e.attr("SessionIndex");
+                if let Some(at) = e
+                    .attr("AuthnInstant")
+                    .and_then(|at| parse_xsd_datetime(&at))
+                {
+                    let oldest = a.authenticated_at.map_or(at, |other| other.min(at));
+                    a.authenticated_at = Some(oldest);
+                }
                 if let Some(end) = e.attr("SessionNotOnOrAfter") {
                     let end = parse_xsd_datetime(&end)
                         .ok_or_else(|| parse_err("SessionNotOnOrAfter is not a date and time"))?;
@@ -463,17 +472,25 @@ impl SamlResponse {
         self.status_code.ends_with("status:Success")
     }
 
+    #[must_use]
+    pub fn refusal(&self) -> Option<SamlError> {
+        if self.is_success() {
+            return None;
+        }
+        let codes = [Some(&self.status_code), self.status_detail.as_ref()];
+        let names: Vec<&str> = codes
+            .into_iter()
+            .flatten()
+            .map(|c| status_name(c))
+            .collect();
+        Some(SamlError::ProviderRefused {
+            status: names.join(", "),
+        })
+    }
+
     pub(super) fn assertions_of_success(&self) -> Result<&[Assertion], IdentityError> {
-        if !self.is_success() {
-            let codes = [Some(&self.status_code), self.status_detail.as_ref()];
-            let names: Vec<&str> = codes
-                .into_iter()
-                .flatten()
-                .map(|c| status_name(c))
-                .collect();
-            return Err(IdentityError::Saml(SamlError::ProviderRefused {
-                status: names.join(", "),
-            }));
+        if let Some(refusal) = self.refusal() {
+            return Err(IdentityError::Saml(refusal));
         }
         if self.assertions.is_empty() {
             return Err(parse_err("no assertion in Response"));

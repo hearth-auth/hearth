@@ -24,14 +24,22 @@ class V1ConsentEntry implements AdditionalPropertiesInterface
      */
     protected $clientName;
     /**
+     * @var string|null
+     */
+    protected $clientLogoUrl;
+    /**
      * @var list<string>|null
      */
-    protected $grantedScopes;
+    protected $scopes;
     /**
+     * Microseconds since the Unix epoch.
+     *
      * @var int|null
      */
     protected $grantedAt;
     /**
+     * Microseconds since the Unix epoch.
+     *
      * @var int|null
      */
     protected $updatedAt;
@@ -72,24 +80,44 @@ class V1ConsentEntry implements AdditionalPropertiesInterface
         return $this;
     }
     /**
-     * @return list<string>|null
+     * @return string|null
      */
-    public function getGrantedScopes(): ?array
+    public function getClientLogoUrl(): ?string
     {
-        return $this->grantedScopes;
+        return $this->clientLogoUrl;
     }
     /**
-     * @param list<string>|null $grantedScopes
+     * @param string|null $clientLogoUrl
      *
      * @return self
      */
-    public function setGrantedScopes(?array $grantedScopes): self
+    public function setClientLogoUrl(?string $clientLogoUrl): self
     {
-        $this->initialized['grantedScopes'] = true;
-        $this->grantedScopes = $grantedScopes;
+        $this->initialized['clientLogoUrl'] = true;
+        $this->clientLogoUrl = $clientLogoUrl;
         return $this;
     }
     /**
+     * @return list<string>|null
+     */
+    public function getScopes(): ?array
+    {
+        return $this->scopes;
+    }
+    /**
+     * @param list<string>|null $scopes
+     *
+     * @return self
+     */
+    public function setScopes(?array $scopes): self
+    {
+        $this->initialized['scopes'] = true;
+        $this->scopes = $scopes;
+        return $this;
+    }
+    /**
+     * Microseconds since the Unix epoch.
+     *
      * @return int|null
      */
     public function getGrantedAt(): ?int
@@ -97,6 +125,8 @@ class V1ConsentEntry implements AdditionalPropertiesInterface
         return $this->grantedAt;
     }
     /**
+     * Microseconds since the Unix epoch.
+     *
      * @param int|null $grantedAt
      *
      * @return self
@@ -108,6 +138,8 @@ class V1ConsentEntry implements AdditionalPropertiesInterface
         return $this;
     }
     /**
+     * Microseconds since the Unix epoch.
+     *
      * @return int|null
      */
     public function getUpdatedAt(): ?int
@@ -115,6 +147,8 @@ class V1ConsentEntry implements AdditionalPropertiesInterface
         return $this->updatedAt;
     }
     /**
+     * Microseconds since the Unix epoch.
+     *
      * @param int|null $updatedAt
      *
      * @return self
@@ -127,6 +161,6 @@ class V1ConsentEntry implements AdditionalPropertiesInterface
     }
     public function definedProperties(): array
     {
-        return ['clientId' => ['client_id', 'getClientId', 'setClientId'], 'clientName' => ['client_name', 'getClientName', 'setClientName'], 'grantedScopes' => ['granted_scopes', 'getGrantedScopes', 'setGrantedScopes'], 'grantedAt' => ['granted_at', 'getGrantedAt', 'setGrantedAt'], 'updatedAt' => ['updated_at', 'getUpdatedAt', 'setUpdatedAt']];
+        return ['clientId' => ['client_id', 'getClientId', 'setClientId'], 'clientName' => ['client_name', 'getClientName', 'setClientName'], 'clientLogoUrl' => ['client_logo_url', 'getClientLogoUrl', 'setClientLogoUrl'], 'scopes' => ['scopes', 'getScopes', 'setScopes'], 'grantedAt' => ['granted_at', 'getGrantedAt', 'setGrantedAt'], 'updatedAt' => ['updated_at', 'getUpdatedAt', 'setUpdatedAt']];
     }
 }

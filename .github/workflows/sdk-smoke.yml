@@ -248,6 +248,84 @@ jobs:
           kill $GIN_PID 2>/dev/null || true
           kill $HEARTH_PID 2>/dev/null || true
 
+  # ── API examples ───────────────────────────────────────────────────────────
+  # Starts each small API server in examples/ and checks which tokens it accepts.
+  api-examples:
+    name: smoke / api-examples
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build-hearth
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: |
+            sdks/typescript/package-lock.json
+            examples/typescript-express/package-lock.json
+            examples/typescript-fastify/package-lock.json
+
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: examples/go-echo/go.mod
+          cache-dependency-path: examples/go-echo/go.sum
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        run: pip install --require-hashes -r .github/requirements/ci-tools.txt
+
+      - name: Download Hearth binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hearth-binary
+          path: /tmp/hearth-bin
+
+      - name: Make binary executable
+        run: chmod +x /tmp/hearth-bin/hearth
+
+      - name: Build TypeScript SDK
+        working-directory: sdks/typescript
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run the examples
+        run: HEARTH_BIN=/tmp/hearth-bin/hearth bash scripts/api-examples-smoke.sh
+
+  # ── SAML example ───────────────────────────────────────────────────────────
+  # Runs the example's own run.sh, so that what its README says stays true.
+  saml-flow:
+    name: smoke / saml-flow
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: build-hearth
+    steps:
+      - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: examples/saml-flow/package-lock.json
+
+      - name: Download Hearth binary
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: hearth-binary
+          path: /tmp/hearth-bin
+
+      - name: Make binary executable
+        run: chmod +x /tmp/hearth-bin/hearth
+
+      - name: Run the example
+        run: HEARTH_BIN=/tmp/hearth-bin/hearth examples/saml-flow/run.sh
+
   # ── PHP SDK integration suite ──────────────────────────────────────────────
   # sdks/php/tests/Integration needs a live `serve --dev`, and the sdk-php job
   # in ci.yml runs only the unit suite. Nothing ran it, so all three tests
@@ -390,13 +468,15 @@ jobs:
   sdk-smoke-ok:
     name: sdk-smoke-ok
     runs-on: ubuntu-latest
-    needs: [typescript-nextjs, go-gin, php-integration, conformance-harness]
+    needs: [typescript-nextjs, go-gin, api-examples, saml-flow, php-integration, conformance-harness]
     if: always()
     steps:
       - name: All smoke jobs passed
         run: |
           if [ "${{ needs.typescript-nextjs.result }}" != "success" ] || \
              [ "${{ needs.go-gin.result }}" != "success" ] || \
+             [ "${{ needs.api-examples.result }}" != "success" ] || \
+             [ "${{ needs.saml-flow.result }}" != "success" ] || \
              [ "${{ needs.php-integration.result }}" != "success" ] || \
              [ "${{ needs.conformance-harness.result }}" != "success" ]; then
             echo "One or more SDK smoke jobs failed"

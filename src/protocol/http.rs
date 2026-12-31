@@ -7,6 +7,7 @@ use axum::extract::{ConnectInfo, DefaultBodyLimit, MatchedPath, RawPathParams, R
 use axum::http::StatusCode;
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use axum::routing::any;
 use axum::Router;
 use tower_http::catch_panic::CatchPanicLayer;
 use tower_http::trace::{DefaultOnResponse, MakeSpan, TraceLayer};
@@ -19,6 +20,7 @@ mod admin;
 mod advanced;
 mod agents;
 mod approval;
+mod approval_mail;
 mod auth;
 pub(crate) mod conn_guard;
 mod health;
@@ -48,10 +50,11 @@ pub(crate) use auth::{
 };
 
 pub(crate) use auth::{
-    check_export_capability, check_export_rate_limit, credential_unavailable_response,
-    emit_export_watermark, extract_access_token, extract_realm_id, identity_error_to_response,
-    make_ip_rate_limit_response, proto_to_rest_json, rbac_error_to_response, resolve_realm_by_name,
-    token_rate_limit_outcome, validate_resource_token_with_dpop, validate_user_token_with_dpop,
+    check_admin_dpop, check_export_capability, check_export_rate_limit,
+    credential_unavailable_response, emit_export_watermark, extract_access_token, extract_realm_id,
+    identity_error_to_response, make_ip_rate_limit_response, proto_to_rest_json,
+    rbac_error_to_response, resolve_realm_by_name, token_rate_limit_outcome, token_refusal,
+    validate_resource_token_with_dpop, validate_user_token_with_dpop,
 };
 
 const FALLBACK_PEER: std::net::SocketAddr =
@@ -486,16 +489,16 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
     let admin_dpop =
         || axum::middleware::from_fn_with_state(Arc::clone(&state), auth::enforce_admin_dpop);
     let admin_routes = admin::admin_api_routes().route_layer(admin_dpop());
-    let scim_routes = crate::protocol::scim::router().route_layer(admin_dpop());
-    let realm_scim_routes = crate::protocol::scim::router()
-        .route_layer(admin_dpop())
-        .route_layer(axum::middleware::from_fn_with_state(
+    let scim_routes = crate::protocol::scim::router(&state);
+    let realm_scim_routes =
+        crate::protocol::scim::router(&state).route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             crate::protocol::scim::mount::bind_path_realm,
         ));
     let realm_routes = oauth::realm_routes(&state, oauth::admin_routes().route_layer(admin_dpop()))
         .merge(session::realm_routes())
         .nest("/scim/v2", realm_scim_routes)
+        .route("/scim/v2/", any(crate::protocol::scim::unknown_address))
         .route_layer(axum::middleware::from_fn_with_state(
             Arc::clone(&state),
             realm_path_header_agreement,
@@ -510,6 +513,7 @@ pub fn router_with(state: Arc<AppState>, extra: Router) -> Router {
         .merge(session::routes())
         .nest("/admin", admin_routes)
         .nest("/scim/v2", scim_routes)
+        .route("/scim/v2/", any(crate::protocol::scim::unknown_address))
         .merge(crate::protocol::web::openapi::openapi_router())
         .nest("/realms/{realm_name}", realm_routes);
 

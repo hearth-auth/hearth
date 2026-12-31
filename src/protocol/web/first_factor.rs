@@ -64,7 +64,11 @@ impl FirstFactor {
                 let connector = provider.connector();
                 let until = provider.until().map(|at| at.as_micros());
                 let until = until.map(|micros| micros.to_string()).unwrap_or_default();
-                format!("f~{}~{until}", connector.as_uuid())
+                let at = provider
+                    .authenticated_at()
+                    .map(|at| format!("~{}", at.as_micros()))
+                    .unwrap_or_default();
+                format!("f~{}~{until}{at}", connector.as_uuid())
             }
             Self::Inbox => "i".to_string(),
             Self::VerifiedPasskey => "v".to_string(),
@@ -81,11 +85,13 @@ impl FirstFactor {
             provider => {
                 let (connector, until) = provider.strip_prefix("f~")?.split_once('~')?;
                 let connector = IdpId::new(connector.parse().ok()?);
-                let until = match until {
-                    "" => None,
-                    micros => Some(Timestamp::from_micros(micros.parse().ok()?)),
+                let (until, at) = until.split_once('~').unwrap_or((until, ""));
+                let time = |micros: &str| match micros {
+                    "" => Some(None),
+                    micros => Some(Some(Timestamp::from_micros(micros.parse().ok()?))),
                 };
-                let provider = ProviderSignIn::new(&connector, until);
+                let provider =
+                    ProviderSignIn::new(&connector, time(until)?).authenticated(time(at)?);
                 Some(Self::Federated(Some(provider)))
             }
         }

@@ -15,8 +15,8 @@
 # Demo users (viewer, editor, admin) are seeded by Hearth at startup via
 # the seed_users block in hearth.yaml — no shell-side user creation needed.
 #
-# Idempotent: safe to re-run. Bootstrap is a no-op if Hearth is already up;
-# user creation skips on 409; env files are overwritten with fresh values.
+# Safe to run again after it stopped: the env files get fresh values. It does
+# not start while another program uses one of its ports.
 #
 # Prerequisites: cargo, go, node, npm, curl, jq
 #
@@ -42,24 +42,20 @@ FRONTEND_PORT="${FRONTEND_PORT:-5173}"
 export HEARTH_PORT BACKEND_PORT FRONTEND_PORT
 BASE="http://127.0.0.1:${HEARTH_PORT}"
 
-HEARTH_PID=""
-BACKEND_PID=""
-FRONTEND_PID=""
-_cfg_tmp=""
+_tmp_dir=""
 
 # ── Cleanup ───────────────────────────────────────────────────────────────────
 
 cleanup() {
   echo
   echo "▸ shutting down…"
-  for pid_var in FRONTEND_PID BACKEND_PID HEARTH_PID; do
-    local pid="${!pid_var:-}"
-    if [[ -n "$pid" ]]; then
-      kill "$pid" 2>/dev/null || true
-      wait "$pid" 2>/dev/null || true
-    fi
+  # Only children that still run: the id of a stopped one can belong to another program by now.
+  local pid
+  for pid in $(jobs -pr); do
+    kill "$pid" 2>/dev/null || true
+    wait "$pid" 2>/dev/null || true
   done
-  [[ -n "$_cfg_tmp" ]] && rm -f "$_cfg_tmp"
+  [[ -n "$_tmp_dir" ]] && rm -rf "$_tmp_dir"
   echo "  ✓ stopped"
 }
 trap cleanup EXIT
@@ -73,27 +69,58 @@ for bin in cargo go node npm curl jq; do
   fi
 done
 
-# ── Free demo ports ───────────────────────────────────────────────────────────
-# Kill any leftover backend/frontend processes from a previous demo run so
-# their ports are free before we start new services.  The Hearth port (8420)
-# is handled separately below — its existing-instance logic may reuse it.
+# ── Ports ─────────────────────────────────────────────────────────────────────
+# Stop here when a port of the demo is in use. The program on it may belong to
+# somebody else, so this script never kills it.
 
-for _port in "${BACKEND_PORT}" "${FRONTEND_PORT}"; do
-  if _pids=$(lsof -ti tcp:"$_port" 2>/dev/null); then
-    echo "  → freeing port $_port (pid $_pids)"
-    # shellcheck disable=SC2086
-    kill $_pids 2>/dev/null || true
+port_in_use() {
+  (exec 3<>"/dev/tcp/127.0.0.1/$1") 2>/dev/null || (exec 3<>"/dev/tcp/localhost/$1") 2>/dev/null
+}
+
+# require_free_port <name of the port variable>
+require_free_port() {
+  local port="${!1}"
+  if port_in_use "$port"; then
+    echo "✗ port $port is already in use" >&2
+    echo "  Stop the program on it (maybe an earlier demo), or choose another port:" >&2
+    echo "    $1=$((port + 100)) ./demo.sh" >&2
+    exit 1
   fi
+}
+
+# wait_until_up <name> <pid> <url> <log file> [text that the log has once it listens] — for at most 30 s
+wait_until_up() {
+  echo -n "  waiting for $1"
+  for _ in {1..150}; do
+    # Another program can take the port meanwhile; its answer does not count.
+    kill -0 "$2" 2>/dev/null || break
+    if grep -q "${5:-.}" "$HERE/$4" && curl -sf "$3" >/dev/null 2>&1; then
+      echo
+      echo "  ✓ $1 is up"
+      return
+    fi
+    echo -n "."
+    sleep 0.2
+  done
+  echo
+  echo "✗ $1 did not start — check $4" >&2
+  exit 1
+}
+
+for _port_var in HEARTH_PORT BACKEND_PORT FRONTEND_PORT; do
+  require_free_port "$_port_var"
 done
 
 # ── Port-specific config ──────────────────────────────────────────────────────
-# hearth.yaml hard-codes localhost:5173 as the registered redirect_uri/origin.
-# Generate a temp copy with the actual FRONTEND_PORT so the OIDC redirect
-# validation accepts the real callback URL when a different port is chosen.
-_cfg_tmp="$(mktemp /tmp/hearth-demo-XXXXXX.yaml)"
-sed -e "s|http://localhost:5173|http://localhost:${FRONTEND_PORT}|g" \
-    "$CONFIG" > "$_cfg_tmp"
-CONFIG="$_cfg_tmp"
+# hearth.yaml hard-codes localhost:5173 as the registered redirect_uri/origin,
+# and localhost:8420 as the issuer, where the browser goes to sign in.
+# Generate a temp copy with the ports that are used.
+_tmp_dir="$(mktemp -d /tmp/hearth-demo-XXXXXX)"
+sed -e "s|http://localhost:5173|http://localhost:@FRONTEND@|g" \
+    -e "s|http://localhost:8420|http://localhost:${HEARTH_PORT}|g" \
+    -e "s|@FRONTEND@|${FRONTEND_PORT}|g" \
+    "$CONFIG" > "$_tmp_dir/hearth.yaml"
+CONFIG="$_tmp_dir/hearth.yaml"
 
 # ── Build ─────────────────────────────────────────────────────────────────────
 
@@ -110,65 +137,17 @@ fi
 echo "  ✓ build complete"
 
 # ── Start Hearth ──────────────────────────────────────────────────────────────
-# If a Hearth instance is already running, verify it was started with the demo
-# config (i.e. the "demo" realm exists). If not — e.g. a leftover dev server
-# from another session — kill it and restart with hearth.yaml.
 
-start_hearth() {
-  echo "▸ starting hearth on $BASE"
-  "$HEARTH_BIN" serve \
-    --dev \
-    --config "$CONFIG" \
-    --bind 127.0.0.1 \
-    --port "$HEARTH_PORT" \
-    >"$HERE/.hearth.log" 2>&1 &
-  HEARTH_PID=$!
-
-  echo -n "  waiting for server"
-  for _ in {1..300}; do
-    if curl -sf "$BASE/health" >/dev/null 2>&1; then break; fi
-    echo -n "."
-    sleep 0.1
-  done
-  echo
-  if ! curl -sf "$BASE/health" >/dev/null 2>&1; then
-    echo "✗ hearth did not become healthy in 30 s — check .hearth.log" >&2
-    exit 1
-  fi
-  echo "  ✓ server is healthy"
-}
-
-if curl -sf "$BASE/health" >/dev/null 2>&1; then
-  # Running — check whether it has the demo realm (config-defined realms only
-  # exist when started with the right hearth.yaml).
-  _tmp=$(curl -sf -X POST "$BASE/admin/bootstrap" 2>/dev/null || echo '{}')
-  _tok=$(echo "$_tmp" | jq -r '.access_token // empty' 2>/dev/null || true)
-  _sys=$(echo "$_tmp" | jq -r '.realm_id // empty' 2>/dev/null || true)
-  _has_demo=""
-  if [[ -n "$_tok" && -n "$_sys" ]]; then
-    _has_demo=$(
-      curl -sf -H "Authorization: Bearer $_tok" -H "X-Realm-ID: $_sys" \
-        "$BASE/admin/realms" 2>/dev/null \
-      | jq -r '.items[]? | select(.name == "demo") | .id' \
-      2>/dev/null || true
-    )
-  fi
-
-  if [[ -n "$_has_demo" && "$_has_demo" != "null" ]]; then
-    echo "▸ hearth already running on $BASE (demo realm present)"
-  else
-    echo "▸ hearth running without demo realm — restarting with demo config…"
-    pkill -x hearth 2>/dev/null || pkill -f "hearth serve" 2>/dev/null || true
-    # Wait for the port to free up.
-    for _ in {1..40}; do
-      curl -sf "$BASE/health" >/dev/null 2>&1 || break
-      sleep 0.25
-    done
-    start_hearth
-  fi
-else
-  start_hearth
-fi
+echo "▸ starting hearth on $BASE"
+require_free_port HEARTH_PORT # the build can take minutes
+# Without RUST_LOG, which can hide the line that wait_until_up looks for.
+env -u RUST_LOG "$HEARTH_BIN" serve \
+  --dev \
+  --config "$CONFIG" \
+  --bind 127.0.0.1 \
+  --port "$HEARTH_PORT" \
+  >"$HERE/.hearth.log" 2>&1 &
+wait_until_up hearth $! "$BASE/health" .hearth.log "HTTP server listening"
 
 # ── Bootstrap ─────────────────────────────────────────────────────────────────
 
@@ -289,44 +268,21 @@ done
 # ── Start Go backend ──────────────────────────────────────────────────────────
 
 echo "▸ building the Go backend…"
-(cd "$HERE/backend" && go build -o /dev/null .)
+(cd "$HERE/backend" && go build -o "$_tmp_dir/backend" .)
 echo "  ✓ build complete"
 echo "▸ starting Go backend on :${BACKEND_PORT}…"
+require_free_port BACKEND_PORT
 # shellcheck disable=SC1091  # .env sourced at runtime, not present at lint time
-(cd "$HERE/backend" && set -a && source .env && set +a && exec go run . >"$HERE/.backend.log" 2>&1) &
-BACKEND_PID=$!
-
-echo -n "  waiting for backend"
-for _ in {1..100}; do
-  if curl -sf "http://127.0.0.1:${BACKEND_PORT}/health" >/dev/null 2>&1; then break; fi
-  echo -n "."
-  sleep 0.2
-done
-echo
-if ! curl -sf "http://127.0.0.1:${BACKEND_PORT}/health" >/dev/null 2>&1; then
-  echo "✗ backend did not start — check .backend.log" >&2
-  exit 1
-fi
-echo "  ✓ backend is healthy"
+(cd "$HERE/backend" && set -a && source .env && set +a && exec "$_tmp_dir/backend" >"$HERE/.backend.log" 2>&1) &
+wait_until_up backend $! "http://127.0.0.1:${BACKEND_PORT}/health" .backend.log
 
 # ── Start Vite dev server ─────────────────────────────────────────────────────
 
 echo "▸ starting frontend on :${FRONTEND_PORT}…"
-(cd "$HERE/frontend" && npm run dev -- --port "${FRONTEND_PORT}" --strictPort --host 127.0.0.1 >"$HERE/.frontend.log" 2>&1) &
-FRONTEND_PID=$!
-
-echo -n "  waiting for frontend"
-for _ in {1..100}; do
-  if curl -sf "http://127.0.0.1:${FRONTEND_PORT}" >/dev/null 2>&1; then break; fi
-  echo -n "."
-  sleep 0.2
-done
-echo
-if ! curl -sf "http://127.0.0.1:${FRONTEND_PORT}" >/dev/null 2>&1; then
-  echo "✗ frontend did not start — check .frontend.log" >&2
-  exit 1
-fi
-echo "  ✓ frontend is up"
+require_free_port FRONTEND_PORT
+# Vite itself, not `npm run dev`: npm does not pass a stop signal on to it.
+(cd "$HERE/frontend" && exec node_modules/.bin/vite --port "${FRONTEND_PORT}" --strictPort --host 127.0.0.1 >"$HERE/.frontend.log" 2>&1) &
+wait_until_up frontend $! "http://127.0.0.1:${FRONTEND_PORT}" .frontend.log
 
 # ── Ready ─────────────────────────────────────────────────────────────────────
 

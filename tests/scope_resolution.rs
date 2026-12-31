@@ -5,8 +5,11 @@ use hearth::config::Config;
 use hearth::core::{ClientId, RealmId, UserId};
 use hearth::identity::{
     decode_claims_unverified, AuthorizationRequest, ClientCredentialsRequest, CodeChallengeMethod,
-    CreateUserRequest, IdentityError, TokenExchangeRequest, TokenIntrospectionRequest,
+    CreateOrganizationRequest, CreateUserRequest, IdentityError, OrganizationRole,
+    TokenExchangeRequest, TokenIntrospectionRequest,
 };
+use hearth::protocol::web::auth::session_cookies;
+use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{AssignRoleRequest, CreateRoleRequest, Permission, Scope, Subject};
 
 const REALM: &str = "scoperes";
@@ -35,6 +38,7 @@ fn realm_yaml(with_view_bundle: bool) -> String {
          \x20   protected_resources:\n\
          \x20     - resource_uri: \"{MCP}\"\n        display_name: MCP\n        scopes:\n\
          \x20         - name: \"mcp:tools:invoke\"\n            display_name: Invoke\n            permissions: [docs.view]\n\
+         \x20         - name: \"mcp:tools:share\"\n            display_name: Share\n            permissions: [docs.share]\n\
          \x20   claims:\n      mappings:\n\
          \x20       - claim: docs_flag\n          source:\n            source: constant\n            value: on\n\
          \x20         first_party_only: false\n          required_scopes: [\"read:docs\"]\n\
@@ -170,6 +174,84 @@ impl Fixture {
             .map(|r| r.code().to_string())
     }
 
+    async fn authorize_in_browser(
+        &self,
+        client_key: &str,
+        scope: &str,
+        extra: Option<(&str, &str)>,
+    ) -> String {
+        use tower::ServiceExt as _;
+        let session = self
+            .h
+            .identity()
+            .create_session(
+                &self.realm,
+                &self.user,
+                &hearth::identity::SessionContext::default(),
+            )
+            .expect("session");
+        let email = hearth::identity::email::EmailService::new(
+            std::sync::Arc::new(hearth::identity::email::LoggingEmailSender::new()),
+            "Hearth".to_string(),
+            None,
+            hearth::identity::email::EmailBranding::default(),
+            String::new(),
+            None,
+        )
+        .expect("email");
+        let onboarding = hearth::identity::onboarding::OnboardingService::new(
+            self.h.identity_arc(),
+            self.h.rbac_arc(),
+            std::sync::Arc::new(email),
+            std::env::temp_dir(),
+        );
+        let secret = CookieSecret::random();
+        let cookies = session_cookies(&secret, &self.realm, session.id(), false);
+        let app = web::router(
+            WebState::new(
+                self.h.identity_arc(),
+                self.h.rbac_arc(),
+                self.h.audit_arc(),
+                std::sync::Arc::new(onboarding),
+                secret,
+                None,
+                self.h.clock_arc(),
+            )
+            .with_dev_mode(true),
+        );
+        let query = form_urlencoded::Serializer::new(String::new())
+            .append_pair("client_id", &client(client_key).as_uuid().to_string())
+            .append_pair("redirect_uri", REDIRECT_URI)
+            .append_pair("response_type", "code")
+            .append_pair("scope", scope)
+            .append_pair("state", "s")
+            .append_pair("code_challenge", PKCE_CHALLENGE)
+            .append_pair("code_challenge_method", "S256")
+            .extend_pairs(extra)
+            .finish();
+        let response = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri(format!("/ui/realms/{REALM}/oauth/authorize?{query}"))
+                    .header("cookie", cookies.session_cookie.split(';').next().unwrap())
+                    .body(axum::body::Body::empty())
+                    .expect("request"),
+            )
+            .await
+            .expect("authorize");
+        let location = response
+            .headers()
+            .get("location")
+            .and_then(|v| v.to_str().ok())
+            .expect("a redirect to the app")
+            .to_string();
+        let (_, query) = location.split_once('?').expect("a query");
+        form_urlencoded::parse(query.as_bytes())
+            .find(|(k, _)| k == "code")
+            .map(|(_, v)| v.into_owned())
+            .expect("a code for the app")
+    }
+
     fn exchange(
         &self,
         client_key: &str,
@@ -258,6 +340,76 @@ async fn gates_run_on_granted_scopes_only() {
         claims.permissions.is_empty(),
         "every requested bundle was dropped, so no permission is granted"
     );
+}
+
+#[tokio::test]
+async fn the_browser_grants_the_same_permissions_as_the_engine() {
+    let f = setup().await;
+    for (scope, granted, permissions) in [
+        ("openid read:docs", vec!["openid"], vec![]),
+        (
+            "openid read:docs docs.view",
+            vec!["docs.view", "openid"],
+            vec!["docs.view"],
+        ),
+        (
+            "openid view:docs",
+            vec!["openid", "view:docs"],
+            vec!["docs.view"],
+        ),
+        ("openid", vec!["openid"], vec!["docs.delete", "docs.view"]),
+    ] {
+        let code = f.authorize_in_browser("fp", scope, None).await;
+        let (access, refresh) = f.exchange("fp", code, None).expect("exchange");
+        let (engine, _) = f.code_flow("fp", scope, None);
+        let refreshed =
+            f.h.identity()
+                .refresh_tokens(&f.realm, &refresh, None, None)
+                .expect("refresh");
+        for (token, from) in [
+            (access.as_str(), "the browser"),
+            (engine.as_str(), "the engine"),
+            (refreshed.access_token(), "a refresh"),
+        ] {
+            let mut scopes = scope_of(token);
+            scopes.sort();
+            assert_eq!(scopes, granted, "{scope}: scope from {from}");
+            assert_eq!(
+                permissions_of(token),
+                permissions,
+                "{scope}: permissions from {from}"
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_dropped_scope_leaves_no_permissions_in_any_browser_request() {
+    let f = setup().await;
+    let org =
+        f.h.identity()
+            .create_organization(
+                &f.realm,
+                &CreateOrganizationRequest {
+                    name: "Acme".into(),
+                    slug: "acme".into(),
+                    ..Default::default()
+                },
+            )
+            .expect("organization");
+    f.h.identity()
+        .add_member(&f.realm, org.id(), &f.user, OrganizationRole::Member)
+        .expect("member");
+    for (scope, extra) in [
+        ("openid read:docs", ("prompt", "none")),
+        ("openid read:docs", ("organization", "acme")),
+        ("openid mcp:tools:share", ("resource", MCP)),
+    ] {
+        let code = f.authorize_in_browser("fp", scope, Some(extra)).await;
+        let (access, _) = f.exchange("fp", code, None).expect("exchange");
+        assert_eq!(scope_of(&access), ["openid"], "{extra:?}: scope");
+        assert!(permissions_of(&access).is_empty(), "{extra:?}: permissions");
+    }
 }
 
 #[tokio::test]

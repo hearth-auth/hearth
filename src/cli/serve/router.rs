@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use hearth::backup::BackupTokens;
 use hearth::config::reconcile::ConfigStatus;
 use hearth::config::{Config, EmailTransport};
 use hearth::core::TrustedProxies;
@@ -29,6 +30,7 @@ pub(super) struct Protocol {
     pub(super) reload_notify: Arc<Notify>,
     pub(super) config_status: Arc<ConfigStatus>,
     pub(super) reload_config_path: Option<PathBuf>,
+    pub(super) backup_tokens: Arc<BackupTokens>,
 }
 
 pub(super) fn build_router(
@@ -48,7 +50,8 @@ pub(super) fn build_router(
             Arc::clone(&onboarding.email_service),
             onboarding.data_dir.clone(),
         )
-        .with_dev_mode(config.dev_mode),
+        .with_dev_mode(config.dev_mode)
+        .with_enabled(config.onboarding.enabled),
     );
     let app_state = app_state(config, node, engines, audit_chain, &guards, onboarding);
 
@@ -76,6 +79,8 @@ pub(super) fn build_router(
     .with_config(Arc::new(config.clone()))
     .with_webhook(Arc::clone(&audit_chain.webhook_engine))
     .with_abuse_guards(Arc::clone(&guards.abuse_guards))
+    .with_device_cookies(&config.security.device_cookies)
+    .with_export_rate_limiter(Arc::clone(&app_state.export_rate_limiter))
     .with_device_approval_guard(Arc::new(hearth::config::build_device_approval_guard(
         &config.security,
     )))
@@ -87,7 +92,7 @@ pub(super) fn build_router(
             "loaded trusted_proxies"
         );
     }
-    web_state = web_state.with_trusted_proxies(guards.trusted_proxies);
+    web_state = with_agent_pages(web_state, config).with_trusted_proxies(guards.trusted_proxies);
 
     if let Some((bytes, content_type)) = custom_logo {
         web_state = web_state.with_custom_logo(bytes, content_type);
@@ -102,14 +107,9 @@ pub(super) fn build_router(
 
     let reload_notify = Arc::new(Notify::new());
 
-    let reload_config_path: Option<PathBuf> = config_path.map(PathBuf::from).or_else(|| {
-        let default = PathBuf::from("hearth.yaml");
-        if default.exists() {
-            Some(default)
-        } else {
-            None
-        }
-    });
+    let reload_config_path: Option<PathBuf> = config_path
+        .map(PathBuf::from)
+        .or_else(|| Some(PathBuf::from("hearth.yaml")).filter(|path| path.exists()));
 
     web_state = web_state
         .with_theme_css(global_theme_css)
@@ -154,6 +154,7 @@ pub(super) fn build_router(
         reload_notify,
         config_status: Arc::clone(&node.config_status),
         reload_config_path,
+        backup_tokens: guards.backup_tokens,
     })
 }
 
@@ -193,6 +194,7 @@ fn app_state(
         )
         .with_rate_limiters_disabled(guards.load_test_unthrottled)
         .with_backup_verify_key(guards.backup_verify_key)
+        .with_backup_tokens(Arc::clone(&guards.backup_tokens))
         .with_config_status(Arc::clone(&node.config_status))
         .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(agents.identity)
@@ -206,6 +208,13 @@ fn app_state(
     } else {
         app_state
     })
+}
+
+fn with_agent_pages(web_state: WebState, config: &Config) -> WebState {
+    let agents = config.agent_auth.capabilities.switches(config.dev_mode);
+    web_state
+        .with_agent_identity(agents.identity)
+        .with_agent_approval(agents.approval)
 }
 
 fn with_assets_css(web_state: WebState, assets_dir: &Path) -> WebState {

@@ -20,11 +20,10 @@ impl EmbeddedIdentityEngine {
         started_under: uuid::Uuid,
     ) -> Result<(), IdentityError> {
         let cred_key = keys::encode_webauthn_credential(user_id, &stored.credential_id_b64);
-        let mut unregistered = vec![cred_key.clone()];
+        let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
+        let unregistered = [cred_key.clone(), disc_key.clone()];
         let mut rows = vec![(cred_key, Self::serialize_passkey(stored)?)];
         if stored.discoverable {
-            let disc_key = keys::encode_webauthn_discoverable(&stored.credential_id_b64);
-            unregistered.push(disc_key.clone());
             rows.push((disc_key, index_owner(user_id)));
         }
         loop {

@@ -799,6 +799,7 @@ async fn a_pushed_request_from_a_refused_address_gets_the_same_answers() {
                     prompt: prompt.map(str::to_string),
                     max_age: None,
                     id_token_hint: None,
+                    login_hint: None,
                     dpop_jkt: None,
                 },
             )

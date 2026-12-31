@@ -58,6 +58,71 @@ async fn the_default_realm_follows_the_auth_block_of_a_file_without_realms() {
 }
 
 #[tokio::test]
+async fn the_admin_console_follows_the_global_passkey_prompt() {
+    use hearth::identity::PasskeyPrompt;
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let console = || {
+        let id = hearth::core::RealmId::new(uuid::Uuid::nil());
+        let realm = harness.identity().get_realm(&id).expect("get_realm");
+        realm.expect("system realm").config().passkey_prompt
+    };
+    let mut config = config_with_realms(None);
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+    assert_eq!(console(), Some(PasskeyPrompt::EveryLogin));
+
+    config.auth = serde_norway::from_str("passkey_prompt: off").expect("auth");
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+    assert_eq!(console(), Some(PasskeyPrompt::Off));
+}
+
+#[tokio::test]
+async fn the_admin_console_follows_the_file_when_a_realm_in_it_fails() {
+    use hearth::identity::PasskeyPrompt;
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let user = hearth::config::SeedUserYamlConfig {
+        email: "not an address".to_string(),
+        display_name: "Clerk".to_string(),
+        password: "correct horse battery staple".to_string(),
+        email_verified: true,
+        roles: vec!["viewer".to_string()],
+        attributes: std::collections::BTreeMap::default(),
+    };
+    let realm = RealmYamlConfig {
+        seed_users: Some(vec![user]),
+        ..RealmYamlConfig::default()
+    };
+    let realms = HashMap::from([("portal".to_string(), realm)]);
+    let mut config = config_with_realms(Some(realms));
+    config.auth = serde_norway::from_str("passkey_prompt: off").expect("auth");
+    let applied = reconcile_realms(harness.identity(), harness.authz(), &config);
+    let failure = applied.expect_err("a bad address").to_string();
+    assert!(failure.contains("portal"), "{failure}");
+
+    let console = hearth::core::RealmId::new(uuid::Uuid::nil());
+    let realm = harness.identity().get_realm(&console).expect("get_realm");
+    let prompt = realm.expect("system realm").config().passkey_prompt;
+    assert_eq!(prompt, Some(PasskeyPrompt::Off));
+}
+
+#[tokio::test]
+async fn the_default_realm_follows_the_global_passkey_prompt() {
+    use hearth::identity::PasskeyPrompt;
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let prompt = || {
+        let realm = harness.identity().get_realm_by_name("default");
+        let realm = realm.expect("lookup").expect("default realm");
+        realm.config().passkey_prompt
+    };
+    let mut config = config_with_realms(None);
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+    assert_eq!(prompt(), Some(PasskeyPrompt::EveryLogin));
+
+    config.auth = serde_norway::from_str("passkey_prompt: off").expect("auth");
+    reconcile_realms(harness.identity(), harness.authz(), &config).expect("reconcile");
+    assert_eq!(prompt(), Some(PasskeyPrompt::Off));
+}
+
+#[tokio::test]
 async fn skips_reconciliation_when_realms_exist_and_no_yaml_key() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
@@ -955,6 +1020,7 @@ async fn nothing_in_the_file_uses_a_role_of_the_same_name_that_was_made_by_hand(
             display_name: "Clerk".to_string(),
             password: "correct horse battery staple".to_string(),
             email_verified: true,
+            attributes: std::collections::BTreeMap::default(),
             roles: vec!["viewer".to_string()],
         };
         let realm = RealmYamlConfig {

@@ -7,6 +7,7 @@ fn admin_with(permissions: &[&str]) -> auth::AdminAuth {
     auth::AdminAuth {
         realm_id: RealmId::generate(),
         user_id: crate::core::UserId::generate(),
+        session_id: None,
         permissions: permissions.iter().map(ToString::to_string).collect(),
     }
 }

@@ -187,7 +187,7 @@ cargo nextest run --test openapi
 Several route groups are registered only when the corresponding `agent_auth.capabilities`
 flag is `true` in `hearth.yaml`. When a capability is disabled, **all routes in that group
 return `404 Not Found`** regardless of authentication — this prevents API fingerprinting by
-scanners or unauthorized callers ([HEA-1138](/HEA/issues/HEA-1138)).
+scanners or unauthorized callers.
 
 | Capability flag | Routes registered | Phase |
 |-----------------|-------------------|-------|
@@ -204,7 +204,9 @@ before importing the spec into a client that requires them.
 A user or a role that holds `tool.<name>.invoke_with_approval` (or the `toolgroup.` form) may use the
 tool only after a person approves each call.
 
-1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it:
+1. The agent gets a delegated token by token exchange and sends `POST /v1/approval-requests` with it.
+   A third-party application that a user signed in to can ask in the same way, with the access token of
+   that user. The token may be issued for Hearth or for a registered resource, such as an MCP server:
 
    ```json
    {"tool": "delete_email", "action": "invoke", "parameters": {"id": 42}, "context": "Clean-up you asked for"}
@@ -212,19 +214,57 @@ tool only after a person approves each call.
 
    `action` is `invoke` unless given. `expires_in_secs` is at most 3600, the default. Hearth takes the
    agent and the user from the token; a body that names them is refused.
+   Hearth sends the user a mail that a request waits, at most one in five minutes. The mail does not
+   name the agent, the application or the tool. The page **Account** shows how many requests wait.
 2. The user decides under **Account → Approvals**, or with `POST /v1/approval-requests/{id}/approve` or
    `/deny` and an own token. A holder of `hearth.agents.admin` can decide every request. A delegated
    token and an agent's own token cannot decide.
-3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). After the
-   approval the answer carries `capability_token`, valid for `capability_ttl_secs` after the decision
+3. The agent reads `GET /v1/approval-requests/{id}` with its own token (`client_credentials`). An
+   application reads it with the access token of the user that it asked with. After the
+   approval the answer carries the capability token in `capability_token.token`, valid for `capability_ttl_secs` after the decision
    (300 by default, at most 3600).
-4. The agent sends `POST /v1/tools/invoke` with the delegated token, the capability token in
+4. The caller sends `POST /v1/tools/invoke` with the same kind of token as in step 1, the capability token in
    `X-Capability-Token`, and the same `tool`, `action` and `parameters`.
 
 One approval covers one call with exactly these parameters. Hearth compares them by value: the order of
 keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers beyond ±(2^53 − 1), more
-than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
-when the agent was suspended after the approval.
+than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool,
+when the agent was suspended after the approval, or when the user withdrew the consent for the
+application, or the application was switched off. That also holds when the user consents again later: the application must ask again.
+
+One application can ask one user 100 times in 24 hours. After that it gets `429`. A service that is no agent cannot ask with a token from a token exchange.
+
+### Short-lived tokens for agents
+
+With `capabilities.advanced`, an agent makes two kinds of short-lived tokens with its own login. It
+needs no administrator. A holder of `hearth.agents.admin` can make them for an agent too, and then
+names the agent (`agent_id`, `requesting_agent_id`).
+
+**AATs** let an agent give a smaller part of its rights to another program.
+
+- `POST /v1/aats` with the agent's own token gives an AAT for scopes of that token. With a delegated
+  token, it gives an AAT for scopes and tools that the user delegated. A scope or a tool that the token
+  does not hold is refused, and so is a tool that needs an approval. An AAT made from a token for one
+  resource is only for that resource. The claims of an AAT can have at most 16 KiB.
+- `POST /v1/aats/derive` narrows an AAT further. When the AAT has an `aud`, the new one has the same.
+  Whoever holds the AAT can do this with the own token of
+  an agent; an AAT bound to a DPoP key needs a token with the same key.
+- `POST /v1/aats/validate` checks an AAT. An agent or a service calls it with its own token.
+- `DELETE /v1/aats/{jti}` ends an AAT and everything derived from it. An agent can end only its own.
+
+An AAT that an agent made ends with the token it came from: when the user revokes the delegation, loses
+the tool, or signs out, or when the agent is suspended.
+
+**Transaction tokens** are valid for one call from one agent to another, within 60 seconds. The agent
+that calls sends `POST /v1/transaction-tokens` with its own token, or with a delegated token to act for
+the user. `txn_id` has 1 to 256 bytes. Only the agent named in `target_agent_id` can use it, with its own token at
+`POST /v1/transaction-tokens/consume`.
+
+### Agents in the console
+
+**Realm → Agents** lists the agents of a realm with their owner and status. There an operator creates
+an agent, suspends, reactivates, revokes or deletes it, and makes a new client secret. The secret is
+shown once. A change of the name, the owner, the scopes or the keys goes through the API.
 
 ### The owner of an agent
 
@@ -251,6 +291,26 @@ To give an agent a new owner, send `owner_type` and `owner_id` together to `PATC
 The new owner must be active, and the agent must not be revoked (`403` if not). Deleting an owner still deletes its agents, so change
 the owner first.
 
+### Make an agent prove its key
+
+Send `dpop_bound_access_tokens: true` to `POST /v1/agents`, or to `PATCH /v1/agents/{id}/login`. The
+agent then gets a token only with a DPoP proof (RFC 9449), at its sign-in and at a token exchange, and
+each of its tokens works only with its key. The default is `false`: an agent may use DPoP, and need not.
+Tokens that the agent already has do not change.
+
+### The request limit of an agent
+
+Hearth counts the requests of each agent: sign-ins, token exchanges, tool calls, approval requests, and
+AATs and transaction tokens that it gets, checks or uses. When another agent or a service checks an AAT,
+that does not count for the agent of the AAT. One agent may send 1,000 in 60 seconds on one
+node. The setting `agent_auth.requests_per_minute` changes this number for all agents.
+
+The request above the limit answers `429` with `agent_rate_limit_exceeded`, and Hearth **suspends the
+agent**. It does not start again by itself. Its tokens and the tokens that users delegated to it end,
+and the audit log has an `agent_suspended` event. An administrator reactivates it in the console, under
+**Realm → Agents**, or with `POST /v1/agents/{id}/reactivate`. The count then starts at zero. A request
+with a wrong secret does not count, so a stranger cannot get an agent suspended.
+
 ### Let an outside agent use tools
 
 An outside app that acts for a user gets the scopes that the user agrees to on the consent page.
@@ -262,8 +322,15 @@ An outside app that acts for a user gets the scopes that the user agrees to on t
 3. Your API or MCP server checks the `scope` or the `permissions` of the token, or asks
    `POST /oauth/authorize` or `POST /v1/tools/invoke`.
 
-The consent page lists the tools of each scope. The token carries exactly these tool permissions, as
-far as the user holds them, and no role, group or other permission. What a later change does:
+The consent page lists the tools of each scope. The token carries exactly these tool permissions, and
+no role, group or other permission.
+
+The user must hold **every** permission of a scope that the app asks for. If one is missing, the sign-in
+ends at the app with `invalid_scope` ("a requested scope is not available"), and the message does not name
+the scope. Many MCP clients ask for every scope that the server names, so one missing permission then keeps
+the user out of the whole server. If your users hold different tools, declare one scope per tool or per role.
+
+What a later change does:
 
 - **You add a tool to a scope.** The app keeps the tools that the user agreed to. Its next token
   renewal answers `consent_required`: send the user to the authorization endpoint again.
@@ -286,10 +353,54 @@ there answers `403 tool_access_denied`, and `error_description` names the missin
 
 ### Trust policies
 
-A policy at `/v1/cross-realm-policies` limits what administrators of the system realm may do in your
-realm, so `source_realm_id` must be the system realm; another source answers `400`. After
-`expires_in_secs` the policy permits nothing. Delete it to return to the default, which permits
-the system realm.
+By default, the operators of the server (administrators of the system realm) can administer every
+realm. A trust policy limits that for one realm, in the API and in the console. An administrator
+of the realm (`hearth.realm.admin`) makes it; `hearth.agents.admin` alone can only read policies:
+
+```bash
+curl -s -X POST https://auth.example.com/v1/cross-realm-policies \
+  -H "Authorization: Bearer $REALM_ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"source_realm_id": "00000000-0000-0000-0000-000000000000", "allowed_capabilities": []}'
+```
+
+- `source_realm_id` must be the system realm; another source answers `400`.
+- With `hearth.admin` in `allowed_capabilities`, the operators may administer the realm. Without it, the
+  admin API and the console answer `403` to them.
+- `expires_in_secs` ends what the policy permits. It does not end the limit: an expired policy permits
+  nothing.
+- As soon as the realm has a policy, only the realm's own administrators can add or delete one. An
+  operator gets `403 realm_limits_operators`.
+- Delete the last policy to return to the default: `DELETE /v1/cross-realm-policies/{id}`.
+- A backup contains the policies, and a restore brings them back. An operator can restore an archive into
+  a realm that has a policy only with a token made on the server, or with `hearth backup restore` while
+  the server is stopped. Such a restore adds no permission for the operators to a realm that has a policy.
+
+A policy limits the administration of the realm. It does not limit what a person does with the server
+itself: the configuration file, backups, the cluster and the files on the disk. Operators still see the
+realm and its settings in `GET /admin/realms`.
+
+**When the realm has locked itself out**, for example because its last administrator left, a person with
+access to the server lifts the limit. Give the realm a second administrator first, so that you never
+need this. `hearth admin token` opens the data directory itself, so the server must be stopped while it
+runs:
+
+```bash
+systemctl stop hearth
+SYSTEM_TOKEN=$(hearth admin token --config /etc/hearth/hearth.yaml --user ops@example.com)
+systemctl start hearth
+POLICIES=https://auth.example.com/admin/realms/$REALM_ID/cross-realm-policies
+SYSTEM_REALM_ID=00000000-0000-0000-0000-000000000000
+curl -s "$POLICIES" -H "Authorization: Bearer $SYSTEM_TOKEN" -H "X-Realm-ID: $SYSTEM_REALM_ID"
+curl -s -X DELETE "$POLICIES/$POLICY_ID" \
+  -H "Authorization: Bearer $SYSTEM_TOKEN" -H "X-Realm-ID: $SYSTEM_REALM_ID"
+```
+
+A token from the console's **API Tokens** page does not work here. In a cluster, `hearth admin token`
+refuses the data directory of a member. There, restore a backup into a new data directory, make the
+token in it, and start the cluster from copies of it: see
+[System-realm tokens](./clustering.md#system-realm-tokens). For a node that is the cluster's only
+member, `--sole-cluster-node` works.
 
 All `Phase A` routes require a Bearer token in the `Authorization` header. Requests without
 a valid token receive `401 Unauthorized`, not `404`.
@@ -307,20 +418,21 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 | Discovery | `GET` | `/.well-known/openid-configuration` | OIDC Discovery 1.0 metadata |
 | Discovery | `GET` | `/.well-known/oauth-authorization-server/realms/{realm}` | The realm's metadata at its RFC 8414 address (also `/.well-known/openid-configuration/realms/{realm}`) |
 | Discovery | `GET` | `/.well-known/oauth-protected-resource`, `…/realms/{realm}` | RFC 9728 metadata: which issuer to use |
-| Discovery | `GET` | `/jwks` | Per-realm public signing keys (aliases: `/certs`, `/.well-known/jwks.json`) |
+| Discovery | `GET` | `/realms/{realm}/.well-known/jwks.json` | The realm's public signing keys: verify the realm's tokens with these |
+| Discovery | `GET` | `/jwks` | Keys of the server itself, not of a realm, also with `X-Realm-ID` (aliases: `/certs`, `/.well-known/jwks.json`) |
 | OAuth/OIDC | `GET`/`POST` | `/authorize` | Authorization request — `GET` is the browser redirect entry point, `POST` the form-post variant |
 | OAuth/OIDC | `POST` | `/token` | Token exchange (code / refresh / client_credentials / device_code). The answer states the real `expires_in` and the granted `scope`; a refresh can send a smaller `scope` |
 | OAuth/OIDC | `POST` | `/revoke` | RFC 7009 revocation |
 | OAuth/OIDC | `POST` | `/introspect` | RFC 7662 introspection |
 | OAuth/OIDC | `GET` | `/userinfo` | OIDC UserInfo |
-| OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start |
+| OAuth/OIDC | `POST` | `/device_authorization` | RFC 8628 device code start. `verification_uri_complete` is the page with the code filled in, for a link or a QR code |
 | OAuth/OIDC | `POST` | `/register` | RFC 7591 dynamic client registration |
 | OAuth/OIDC | `POST` | `/clients` | Static client registration (used by `hearth app create`) |
 | OAuth/OIDC | `GET`/`POST` | `/end_session` | OIDC RP-initiated logout; `POST` reads query or form parameters. Ends the browser session and the sessions of every client signed in from it, and notifies their back-channel and front-channel URIs |
 | Admin | `GET`/`POST` | `/admin/users` | List / create users |
-| Admin | `POST` | `/admin/users/bulk` | Bulk user creation (max 10,000 users per request) |
+| Admin | `POST` | `/admin/users/bulk` | Create or disable many users in one request, see [below](#create-or-disable-many-users) |
 | Admin | `POST` | `/admin/users/import` | Import users from JSON (max 10,000 users per request) |
-| Admin | `GET` | `/admin/users/export` | Export users as JSON |
+| Admin | `GET` | `/admin/users/export` | Export users as one JSON object, or one user per line with `?format=ndjson` |
 | Admin | `GET`/`PATCH`/`DELETE` | `/admin/users/{id}` | Read / partially update / delete a user |
 | Admin | `GET`/`POST` | `/admin/users/{id}/roles` | List / assign roles to a user |
 | Admin | `GET` | `/admin/users/{id}/consents` | List a user's active OAuth consents |
@@ -364,11 +476,138 @@ The main endpoint groups. The OpenAPI spec is the full list: a running server se
 
 All `/admin/*` routes require a bearer token whose `permissions` claim contains `hearth.admin` for the target realm (typically via the seed `realm.admin` role). SCIM routes use a realm-scoped bearer token. The path names the realm, so an IdP needs only the base URL `/realms/{realm_name}/scim/v2` and the token. The same SCIM routes are also served under `/scim/v2`, where the `X-Realm-ID` header selects the realm (see the [SCIM Provisioning guide](scim-provisioning.md)).
 
-Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
+Without a realm in the path, the OAuth endpoints need the header `X-Realm-ID` with the realm's UUID, and answer `400` when it is missing. Only `GET /authorize` differs: it sends the browser to a sign-in page. Every OAuth endpoint also answers under the realm's own address, `/realms/{realm_name}/{endpoint}`, without `X-Realm-ID` and with the same behaviour: `/authorize`, `/as/par`, `/token`, `/revoke`, `/introspect`, `/device_authorization`, `/userinfo`, `/end_session`, `/register`, `/clients`, `/v1/me/permissions`, `/oauth/authorize` and `/oauth/consents`.
 
-The six `/webauthn/*` routes answer under the realm's address too, `/realms/{realm_name}/webauthn/...`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
+The six `/webauthn/*` routes answer under the realm's address too, for example `/realms/{realm_name}/webauthn/register/begin`, without `X-Realm-ID` and with the same behaviour. A client built from the realm's address reaches passkeys with no second identifier; a header that names a different realm still answers `realm_mismatch`.
 
-`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins.
+`POST /v1/{realm}/auth/magic-link` mails a sign-in link. `{realm}` is the name or the ID of the realm; if a realm has that name, it wins. With the optional `return_to`, the sign-in ends in your application: send the authorization URL that you would open in the browser (`https://<host>/realms/{realm}/authorize?...`), and the browser continues there after the person opens the link. Keep `state` and PKCE, and check `state` on the way back: the link can be opened in a different browser than the one that asked for it. Any other address is refused with `400`.
+
+An app redeems the token of the link at `/token` with
+`grant_type=urn:hearth:grant-type:magic-link` and `token`. It sends its `client_id`, and its secret
+if it has one, as for a code. The tokens belong to that app: `scope` and `mfa_required` count, and a
+DPoP proof binds them. The answer holds a refresh token only if the app may use the `refresh_token`
+grant. A link that does not work any more, and a user who needs a second factor, answer
+`400 invalid_grant`. Only a first-party app can use this grant, because no consent page is shown.
+
+---
+
+## Browser sign-in requests
+
+What `GET /authorize` does with some of the standard parameters. They work the same in the query, in a
+signed request object (JAR) and in a pushed request (PAR).
+
+| Parameter | What Hearth does |
+|---|---|
+| `login_hint` | Fills in the e-mail field of the sign-in page. The person can change it |
+| `prompt=login`, `prompt=select_account` | Shows the sign-in page to a signed-in user too, where they can also pick another account |
+| `prompt=consent` | Shows the consent page every time. A first-party app gets it too, but its decision is not stored |
+| `prompt=none` | Shows no page. The app gets a code, or `login_required`, `consent_required` or `interaction_required` |
+| `nonce` | Puts it in the ID token unchanged. Your app compares it with the one it sent. Hearth does not refuse a `nonce` that it saw before, so a sign-in link can be opened again; each code works once |
+
+A wrong request goes back to your app with `error`, and an `error_description` that says what to
+change: `unsupported_response_type` when `response_type` is not `code`, for example. Hearth shows its
+own error page when it cannot trust the address: an unknown `client_id`, or a `redirect_uri` that the
+client did not register. It also shows it for a request without `state`, `nonce` and PKCE, for a
+`resource` that the realm does not know, and for a signed or pushed request that is not valid, for
+example with a wrong `response_mode` or without a PKCE challenge that the client needs.
+
+---
+
+## Get an admin token for a realm
+
+The admin API works on one realm per request, and it accepts only a token of that realm: a user of the
+realm who holds `hearth.admin` signs in and gets it. The token of the console page **API Tokens** and of
+`hearth admin token` belongs to the system realm, and answers `401` for any other. A
+`client_credentials` token carries no permissions, so it is refused too.
+
+Do steps 1 and 2 once per realm. The examples use the realm `acme`.
+
+**1. Declare an app for the sign-in** in `hearth.yaml`, then run
+`hearth config reload -c /etc/hearth/hearth.yaml` on the host, or restart the server. The device flow needs only `curl` and a browser, which may run on another computer:
+
+```yaml
+realms:
+  acme:
+    applications:
+      admin-cli:
+        name: Admin CLI
+        trust_level: first_party   # a third-party app gets no permissions
+        grant_types: ["urn:ietf:params:oauth:grant-type:device_code"]
+```
+
+**2. Give a user of the realm the role `realm.admin`.** Sign in to the console at `/ui/admin/login`. Under
+**Realms → acme → Users**, create the user or open one, and assign the role `realm.admin` with the scope
+**Realm-wide**. Under **Realms → acme → Applications**, copy the client ID of Admin CLI.
+
+**3. Get the token.** Start the flow:
+
+```bash
+HEARTH=https://auth.example.com
+CLIENT_ID="<client ID of Admin CLI>"
+
+DEVICE=$(curl -fsS "$HEARTH/realms/acme/device_authorization" -d client_id="$CLIENT_ID" -d scope=openid)
+echo "$DEVICE" | jq -r '"Open \(.verification_uri) and enter \(.user_code)"'
+```
+
+Open the address, sign in as the user of step 2, enter the code and approve. Then fetch the token:
+
+```bash
+ADMIN_TOKEN=$(curl -fsS "$HEARTH/realms/acme/token" \
+  -d grant_type=urn:ietf:params:oauth:grant-type:device_code \
+  -d device_code="$(echo "$DEVICE" | jq -r .device_code)" \
+  -d client_id="$CLIENT_ID" | jq -r .access_token)
+
+# The realm's UUID, for X-Realm-ID, is the claim `tid` of the token
+REALM_ID=$(echo "$ADMIN_TOKEN" | jq -rR 'split(".")[1] | gsub("-";"+") | gsub("_";"/") | @base64d | fromjson.tid')
+
+curl -fsS "$HEARTH/admin/users" -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID"
+```
+
+The code is valid for 10 minutes, and the token for 15 (`token.access_token_ttl`). Repeat step 3 for a new
+token. For a script that runs longer, add `refresh_token` to `grant_types`: the answer then also holds a
+`refresh_token`. An administrator who loses the role is refused from the next call on.
+
+On a `serve --dev` server of a `dev-endpoints` build, `POST /admin/bootstrap` answers with such a token for
+the realm `dev-realm`.
+
+---
+
+## Create or disable many users
+
+`POST /admin/users/bulk` needs `hearth.users.admin`. The request body can be up to 1 MiB; a larger one answers `413`.
+`operation` says what it does:
+
+```bash
+curl -s -X POST http://127.0.0.1:8420/admin/users/bulk \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"operation":"create","users":[
+        {"email":"ada@example.com","display_name":"Ada"},
+        {"email":"bob@example.com","display_name":"Bob","first_name":"Bob","last_name":"Ray","attributes":{"team":"ops"}}]}'
+
+curl -s -X POST http://127.0.0.1:8420/admin/users/bulk \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"operation":"disable","user_ids":["<user-uuid>","<user-uuid>"]}'
+```
+
+An entry of `users` takes `email`, `display_name`, `first_name`, `last_name` and `attributes`. It takes no
+password: use `/admin/users/import` for users with a password hash.
+
+The answer is `200` also when single entries failed, so read `results`:
+
+```json
+{
+  "results": [
+    {"success": true, "user": {"id": "e7ee0a71-db5d-49d4-a56a-a8aa61e61d00", "email": "ada@example.com"}},
+    {"index": 1, "error": "a user with this email already exists"}
+  ]
+}
+```
+
+Fields with the value `0` or `false` are left out: an entry without `index` is the first one, and an entry
+without `success` failed. `user` is the whole user record and comes only with `create`. An unknown
+`operation`, or a `user_ids` entry that is not a UUID, answers `400` and changes nothing.
 
 ---
 
@@ -390,25 +629,28 @@ scripts/
 
 **Who this affects:** integrators or scripts that call `POST /clients` to create OAuth clients programmatically.
 
-`POST /clients` is an admin operation. As of [HEA-1750](/HEA/issues/HEA-1750), the
+`POST /clients` is an admin operation. The
 endpoint requires a Bearer token carrying
 `hearth.clients.admin` (or the umbrella `hearth.admin`). Unauthenticated calls receive
 `401 Unauthorized`.
 
-### Required header
+### Required headers
 
 ```http
 Authorization: Bearer <admin-token>
+X-Realm-ID: <realm-uuid>
 ```
 
 ### Example
 
 ```bash
-# Obtain an admin token first (dev: use the bootstrap token)
+# See "Get an admin token for a realm" above
 ADMIN_TOKEN="<your-admin-token>"
+REALM_ID="<realm-uuid>"
 
 curl -s -X POST http://127.0.0.1:8420/clients \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
   -H "Content-Type: application/json" \
   -d '{
     "client_name": "My App",
@@ -416,6 +658,14 @@ curl -s -X POST http://127.0.0.1:8420/clients \
     "grant_types": ["authorization_code"]
   }'
 ```
+
+Without `X-Realm-ID` the answer is `400`; `POST /realms/<realm-name>/clients` does the same without the header.
+For the token, see [Get an admin token for a realm](#get-an-admin-token-for-a-realm). A browser app also needs
+its origins in [`cors_origins`](browser-spa-tokens.md#allow-the-origin-of-your-app).
+
+The client JSON of the admin API does not show every setting. You can set `trust_level`, `cors_origins`,
+`mfa_required`, `token_exchange_clients` and the logout addresses, but no answer shows them: keep your own
+record, or declare the application in `hearth.yaml`.
 
 A token without `hearth.clients.admin` receives `403 Forbidden`. Creating, changing or deleting a
 first-party app (`trust_level`) needs `hearth.admin`; `hearth.clients.admin` alone receives `403`.
@@ -468,7 +718,7 @@ Regenerate secret**. A public client answers `400`, an unknown one `404`.
 `POST /admin/applications`, `POST /clients` and `PATCH /admin/applications/{id}` accept the
 RFC 9449 §5.2 client metadata `dpop_bound_access_tokens` (boolean, default `false`); so do
 `POST /register` and `POST /realms/<realm-name>/register`, which echo it in the registration
-response when it is `true`. The client JSON returned by the admin routes always carries it.
+response when it is `true`. The client JSON returned by the admin routes carries it only when it is `true`.
 When `true`, every token request from that client — `authorization_code`, `refresh_token`,
 `client_credentials`, `jwt-bearer`, `device_code` and token exchange — must carry a `DPoP` proof
 header, or it is refused with `400 invalid_dpop_proof`. The issued tokens are bound to the proof key
@@ -524,7 +774,9 @@ curl -s -X POST http://127.0.0.1:8420/register \
 `POST /realms/<realm-name>/register` does the same without `X-Realm-ID`. The answer holds a
 `client_secret`, shown once: without `token_endpoint_auth_method` a client is registered as
 `client_secret_basic`. An app that cannot keep a secret, such as a browser or native app, sends
-`"token_endpoint_auth_method": "none"`. Metadata that Hearth does not know is ignored.
+`"token_endpoint_auth_method": "none"`. The logout addresses `post_logout_redirect_uris`,
+`backchannel_logout_uri` and `frontchannel_logout_uri` are kept and returned. Metadata that Hearth
+does not know is ignored.
 The settings of an administrator (`require_pkce`, `trust_level`, `require_consent`,
 `access_token_authorization`, `declared_scopes`, `consent_spans_orgs`, `mfa_required`,
 `cors_origins`) are refused with `400 invalid_client_metadata`.
@@ -588,7 +840,7 @@ affects ID tokens and back-channel logout tokens only — access and refresh tok
 **Who this affects:** integrators using confidential clients (clients with a
 `client_secret`) on the `authorization_code` or `refresh_token` grant types.
 
-As of [HEA-1755](/HEA/issues/HEA-1755), the token endpoint (`POST /token` and
+The token endpoint (`POST /token` and
 `POST /realms/<realm-name>/token`) enforces client authentication for confidential
 clients on both grant arms. Public clients (PKCE-only, no `client_secret`) are
 **unaffected**.
@@ -605,24 +857,27 @@ Hearth accepts credentials in two forms (RFC 6749 §2.3.1). HTTP Basic Auth is p
 ### `grant_type=authorization_code` — code exchange
 
 Confidential clients must authenticate when redeeming an authorization code. The server
-returns `401 invalid_client` if the secret is missing or wrong.
+returns `401 invalid_client` if the secret is missing or wrong. The secret does not replace PKCE: with the
+default `require_pkce: true`, an exchange without the `code_verifier` answers `400 invalid_grant`.
 
 ```bash
 # HTTP Basic Auth (preferred)
-curl -s -X POST http://127.0.0.1:8420/token \
+curl -s -X POST http://127.0.0.1:8420/realms/<realm-name>/token \
   -u "<client-id>:<client-secret>" \
   -d "grant_type=authorization_code" \
   -d "code=<auth-code>" \
+  -d "code_verifier=<pkce-verifier>" \
   -d "redirect_uri=https://myapp.example.com/callback"
 ```
 
 ```bash
 # Body parameters (alternative)
-curl -s -X POST http://127.0.0.1:8420/token \
+curl -s -X POST http://127.0.0.1:8420/realms/<realm-name>/token \
   -d "grant_type=authorization_code" \
   -d "client_id=<client-id>" \
   -d "client_secret=<client-secret>" \
   -d "code=<auth-code>" \
+  -d "code_verifier=<pkce-verifier>" \
   -d "redirect_uri=https://myapp.example.com/callback"
 ```
 
@@ -637,7 +892,7 @@ bound to the client that originally received it. A refresh token issued to clien
 cannot be redeemed by client B or by an unauthenticated request.
 
 ```bash
-curl -s -X POST http://127.0.0.1:8420/token \
+curl -s -X POST http://127.0.0.1:8420/realms/<realm-name>/token \
   -u "<client-id>:<client-secret>" \
   -d "grant_type=refresh_token" \
   -d "refresh_token=<refresh-token>"
@@ -674,10 +929,10 @@ confidential client authenticates with its secret, or — for a `private_key_jwt
 client presenting only its `client_id` receives `401 invalid_client`. `/revoke` revokes
 only a token **issued to the calling client**: for a token-exchange token, the client that
 performed the exchange (its `act.sub`); otherwise the client in the token's `azp`, the client
-that owns its grant family (access and refresh tokens from the `authorization_code` and `device_code`
-grants), or — for a `client_credentials` or `jwt-bearer` token — the client itself. Any
+that owns its grant family (access and refresh tokens from the `authorization_code`, `device_code` and
+magic-link grants), or — for a `client_credentials` or `jwt-bearer` token — the client itself. Any
 other token, including a Hearth first-party session token issued to no OAuth client
-(magic-link grants, console logins), is left untouched and the
+(console logins), is left untouched and the
 endpoint still answers `200` (RFC 7009 §2.2), so the response reveals nothing about the
 token. Revoking a token-exchange token blocklists that token alone; the subject's
 session stays live. Being named in a token's `aud` does not make a resource server its owner. To end
@@ -696,24 +951,29 @@ A service or an agent exchanges a user's access token (`subject_token`) for a de
   `PATCH /v1/agents/{id}/login`.
 - `permissions` holds only the tool permissions (`tool.*`, `toolgroup.*`) that the scopes of the
   delegated token name and that the user has now. A tool deny of the user stays.
-  Ask for a scope that names a tool: with `openid` alone, the list is empty. By default a token of a
-  third-party application carries no permissions, and neither does a token delegated from it.
+  Ask for a scope that names a tool: with `openid` alone, the list is empty. The token of a third-party
+  application carries only tool permissions, so a token delegated from it carries only these too (see
+  [Let an outside agent use tools](#let-an-outside-agent-use-tools)).
 - With `resource` or `audience` for another target, each scope is resolved again there. A scope that
   the target does not define is left out; if none is left, the answer is `invalid_scope`. For a
   third-party application, the user must have agreed to the scopes for that target, or the answer is
   `invalid_grant`.
-- After the user revokes the delegation, the same caller cannot exchange the same subject token
-  again (`invalid_grant`).
+- After the user revokes the caller under **Account → Manage delegations**, the caller cannot act for
+  this user (`invalid_grant`) until the user signs in to the application again. A refresh is not a new
+  sign-in. `POST /ui/consent/delegations/{delegation_id}/revoke` ends one delegation only: after it, the
+  caller cannot exchange the same subject token again.
 
 ### Realm-scoped token endpoint
 
-The realm-scoped endpoint (`POST /realms/<realm-name>/token`) enforces the same rules:
+The examples above use the realm-scoped endpoint, `POST /realms/<realm-name>/token`. `POST /token` enforces the same rules and needs the header `X-Realm-ID`:
 
 ```bash
-curl -s -X POST http://127.0.0.1:8420/realms/myrealm/token \
+curl -s -X POST http://127.0.0.1:8420/token \
+  -H "X-Realm-ID: <realm-uuid>" \
   -u "<client-id>:<client-secret>" \
   -d "grant_type=authorization_code" \
   -d "code=<auth-code>" \
+  -d "code_verifier=<pkce-verifier>" \
   -d "redirect_uri=https://myapp.example.com/callback"
 ```
 
@@ -833,6 +1093,8 @@ verification. Retry; this is not a credential failure.
 
 Pass `challenge`, `rp_id`, `user_id`, and `attestation` to the browser's
 `navigator.credentials.create()` call as `PublicKeyCredentialCreationOptions`.
+`attestation` is `"direct"` when the realm sets `webauthn_attestation.allow_none: false`, and
+`"none"` otherwise.
 
 ---
 

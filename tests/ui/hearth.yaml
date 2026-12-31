@@ -4,8 +4,20 @@
 # all tests together come from one address and pass the default of 64.
 operational:
   max_connections_per_ip: 0
+# Tests that sign in go straight on. `ui-passkey` shows the passkey prompt.
+auth:
+  passkey_prompt: "off"
 realms:
   ui-empty: {}
+  # For flows/passkey_prompt.spec.ts.
+  ui-passkey:
+    auth:
+      mfa_required: false
+      passkey_prompt: "every_login"
+    seed_users:
+      - email: prompted@ui-passkey.example
+        display_name: Prompted Person
+        password: Correct-Horse-Battery-9
   # For flows of an outside sign-in. The provider is tests/ui/fixtures/saml-idp.ts,
   # and the key next to it belongs to this certificate. Test use only.
   ui-federation:

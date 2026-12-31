@@ -37,9 +37,9 @@
       <h2 class="text-base font-semibold text-ht-content-primary">Send a test message</h2>
       <p class="mt-0.5 text-sm text-ht-content-muted">
         {% if configured_transport == "log" %}
-          The <strong class="text-ht-content-secondary">log</strong> transport writes email to stdout instead of sending it. Switch to a real transport in settings for production use.
+          The <strong class="text-ht-content-secondary">log</strong> transport delivers nothing. It only writes a line to the server log. Switch to a real transport in settings for production use.
         {% else %}
-          A verification email will be sent immediately. Check your inbox and spam folder.
+          A test email will be sent immediately. Check your inbox and spam folder.
         {% endif %}
       </p>
     </div>
@@ -82,7 +82,7 @@
         </button>
 
         {# Primary forward action — always reachable even if test skipped #}
-        <a href="/ui/admin/onboarding/complete"
+        <a href="{{ finish_url }}"
            class="btn-ember rounded px-5 py-2 text-sm font-semibold">
           Finish setup
           <svg class="ml-1.5 inline-block h-4 w-4 align-[-2px]" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="5" y1="12" x2="19" y2="12"/><polyline points="12 5 19 12 12 19"/></svg>

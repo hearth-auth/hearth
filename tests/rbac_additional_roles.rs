@@ -23,7 +23,7 @@ fn make_role(
                 description: None,
                 permissions: perms(perm_names),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create role")

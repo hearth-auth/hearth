@@ -72,10 +72,12 @@ impl Inner {
     fn read_entries_range<RB>(
         &self,
         range: RB,
+        most_bytes: usize,
     ) -> Result<Vec<Entry<HearthRaftConfig>>, StorageError<u64>>
     where
         RB: RangeBounds<u64> + Clone + Debug,
     {
+        let mut bytes = 0;
         let txn = self
             .db
             .begin_read()
@@ -93,6 +95,10 @@ impl Inner {
             })?;
             let entry = self.read_entry(index.value(), v.value())?;
             entries.push(entry);
+            bytes += v.value().len();
+            if bytes >= most_bytes {
+                break;
+            }
         }
         trace!(count = entries.len(), range = ?range, "read log entries");
         Ok(entries)
@@ -402,6 +408,8 @@ pub struct HearthLogReader {
     inner: Arc<Mutex<Inner>>,
 }
 
+const REPLICATED_AT_ONCE_BYTES: usize = 8 * 1024 * 1024;
+
 impl RaftLogReader<HearthRaftConfig> for HearthLogReader {
     async fn try_get_log_entries<RB>(
         &mut self,
@@ -411,7 +419,16 @@ impl RaftLogReader<HearthRaftConfig> for HearthLogReader {
         RB: RangeBounds<u64> + Clone + Debug + Send,
     {
         let inner = self.inner.lock_or_refuse().map_err(read_err)?;
-        inner.read_entries_range(range)
+        inner.read_entries_range(range, usize::MAX)
+    }
+
+    async fn limited_get_log_entries(
+        &mut self,
+        start: u64,
+        end: u64,
+    ) -> Result<Vec<Entry<HearthRaftConfig>>, StorageError<u64>> {
+        let inner = self.inner.lock_or_refuse().map_err(read_err)?;
+        inner.read_entries_range(start..end, REPLICATED_AT_ONCE_BYTES)
     }
 }
 
@@ -424,7 +441,7 @@ impl RaftLogReader<HearthRaftConfig> for HearthLogStore {
         RB: RangeBounds<u64> + Clone + Debug + Send,
     {
         let inner = self.inner.lock_or_refuse().map_err(read_err)?;
-        inner.read_entries_range(range)
+        inner.read_entries_range(range, usize::MAX)
     }
 }
 
@@ -618,7 +635,8 @@ mod tests {
     use openraft::{Entry, EntryPayload, LogId, Vote};
     use tempfile::tempdir;
 
-    use crate::cluster::types::HearthRaftConfig;
+    use crate::cluster::types::{HearthRaftConfig, RaftCommand};
+    use crate::core::RealmId;
 
     fn make_entry(term: u64, index: u64) -> Entry<HearthRaftConfig> {
         Entry {
@@ -645,6 +663,33 @@ mod tests {
         assert_eq!(got[0].log_id.index, 1);
         assert_eq!(got[1].log_id.index, 2);
         assert_eq!(got[2].log_id.index, 3);
+    }
+
+    #[tokio::test]
+    async fn a_follower_is_sent_large_entries_without_a_read_of_the_whole_backlog() {
+        let dir = tempdir().unwrap();
+        let mut store = open_store(dir.path().join("raft.db").as_path());
+        let large = |index| Entry {
+            payload: EntryPayload::Normal(RaftCommand::Put {
+                leader_timestamp: 0,
+                realm: RealmId::new(uuid::Uuid::nil()),
+                key: vec![1],
+                value: vec![200; 1024 * 1024],
+            }),
+            ..make_entry(1, index)
+        };
+        let mut entries: Vec<_> = (1..=4).map(|index| make_entry(1, index)).collect();
+        entries.extend((5..=20).map(large));
+        append_entries_with_signal(&mut store, &entries);
+
+        let mut reader = store.get_log_reader().await;
+        let sent = |read: Vec<Entry<_>>| read.iter().map(|e| e.log_id.index).collect::<Vec<_>>();
+        let small = reader.limited_get_log_entries(1, 5).await.unwrap();
+        assert_eq!(sent(small), [1, 2, 3, 4]);
+        let some = sent(reader.limited_get_log_entries(5, 21).await.unwrap());
+        assert!((1..8).contains(&some.len()), "read {some:?} of 16 entries");
+        assert_eq!(some[0], 5);
+        assert_eq!(reader.try_get_log_entries(5..21).await.unwrap().len(), 16);
     }
 
     #[test]

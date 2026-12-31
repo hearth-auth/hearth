@@ -53,7 +53,7 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) registration_email_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
     pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
@@ -117,7 +117,24 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
             }
             return;
         }
+        if key.starts_with(&keys::blocked_dpop_jkt_scan_prefix()) {
+            self.control.expect_a_bump_for_this_row();
+            return;
+        }
+        if key.starts_with(&keys::user_email_scan_prefix()) {
+            self.scim_page_memo.forget_realm(realm_id);
+            return;
+        }
         if keys::is_system_realm(realm_id) {
+            if keys::parse_realm_id(key).is_some() {
+                self.control.expect_a_bump_for_this_row();
+                return;
+            }
+            if let Some(restored) = keys::parse_realm_of_retiring_key(key) {
+                self.realm_retiring_keys.remove(&restored);
+                self.realm_id_token_rsa_retiring_keys.remove(&restored);
+                return;
+            }
             if let Some(rotated) = keys::parse_realm_key_epoch_realm(key) {
                 if let Ok(epoch) = <[u8; 8]>::try_from(value).map(u64::from_le_bytes) {
                     self.observe_realm_key_epoch(&rotated, epoch);
@@ -142,6 +159,22 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
         self.rbac.on_replicated_row(realm_id, key);
         self.audit.on_replicated_row(realm_id, key);
         self.forget_replaced_secret(realm_id, key);
+        if keys::is_system_realm(realm_id) {
+            if let Some(deleted) = keys::parse_realm_id(key) {
+                self.forget_deleted_realm(&deleted);
+                return;
+            }
+        }
+        if [
+            keys::live_session_scan_prefix(),
+            keys::blocked_dpop_jkt_scan_prefix(),
+        ]
+        .iter()
+        .any(|prefix| key.starts_with(prefix))
+        {
+            self.control.expect_a_bump_for_this_row();
+            return;
+        }
         let prefix = keys::revoked_jti_scan_prefix();
         if let Some(jti_bytes) = key.strip_prefix(prefix.as_slice()) {
             let jti = String::from_utf8_lossy(jti_bytes);
@@ -165,6 +198,7 @@ impl crate::cluster::ReplicatedWriteObserver for EmbeddedIdentityEngine {
         self.rbac.on_replicated_snapshot();
         self.audit.on_replicated_snapshot();
         self.forget_all_secrets();
+        self.scim_page_memo.forget_all();
         self.control.reload_after_reset(store).map_err(|e| {
             tracing::error!(
                 error = %e,
@@ -196,5 +230,10 @@ impl EmbeddedIdentityEngine {
     fn forget_all_secrets(&self) {
         self.mfa_dek_cache.lock_unpoisoned().clear();
         self.dpop_nonce_cache.lock_unpoisoned().clear();
+        self.realm_key_epoch.clear();
+        self.realm_signing_keys.clear();
+        self.realm_retiring_keys.clear();
+        self.realm_id_token_rsa_keys.clear();
+        self.realm_id_token_rsa_retiring_keys.clear();
     }
 }

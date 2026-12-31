@@ -199,6 +199,8 @@ pub enum PeerRpc {
     ForwardAuditedWrite,
     GetNodeInfo,
     ForwardMembershipChange,
+    GetLeaderContact,
+    TakeLeadership,
 }
 
 impl PeerRpc {
@@ -209,7 +211,7 @@ impl PeerRpc {
     const fn is_raft(self) -> bool {
         matches!(
             self,
-            Self::AppendEntries | Self::InstallSnapshot | Self::Vote
+            Self::AppendEntries | Self::InstallSnapshot | Self::Vote | Self::GetLeaderContact
         )
     }
 }
@@ -621,16 +623,18 @@ mod tests {
         assert_eq!(got, Err(PeerRefusal::WrongCluster));
     }
 
-    const RAFT_RPCS: [PeerRpc; 3] = [
+    const RAFT_RPCS: [PeerRpc; 4] = [
         PeerRpc::AppendEntries,
         PeerRpc::InstallSnapshot,
         PeerRpc::Vote,
+        PeerRpc::GetLeaderContact,
     ];
-    const FORWARDED_RPCS: [PeerRpc; 4] = [
+    const FORWARDED_RPCS: [PeerRpc; 5] = [
         PeerRpc::ForwardWrite,
         PeerRpc::ForwardAuditedWrite,
         PeerRpc::ForwardMembershipChange,
         PeerRpc::GetNodeInfo,
+        PeerRpc::TakeLeadership,
     ];
 
     #[test]
@@ -734,6 +738,8 @@ mod tests {
             PeerRpc::ForwardAuditedWrite,
             PeerRpc::GetNodeInfo,
             PeerRpc::ForwardMembershipChange,
+            PeerRpc::GetLeaderContact,
+            PeerRpc::TakeLeadership,
         ] {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, pristine);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
@@ -762,6 +768,8 @@ mod tests {
             PeerRpc::ForwardAuditedWrite,
             PeerRpc::GetNodeInfo,
             PeerRpc::ForwardMembershipChange,
+            PeerRpc::GetLeaderContact,
+            PeerRpc::TakeLeadership,
         ] {
             let got = admit(local(None), &claim(Some(A), 1, 2), Some(1), rpc, member);
             assert_eq!(got, Ok(Admission::Serve), "{rpc:?}");
@@ -779,6 +787,8 @@ mod tests {
             PeerRpc::ForwardAuditedWrite,
             PeerRpc::GetNodeInfo,
             PeerRpc::ForwardMembershipChange,
+            PeerRpc::GetLeaderContact,
+            PeerRpc::TakeLeadership,
         ];
         let cases = [
             (Some(A), Ok(Admission::Serve)),

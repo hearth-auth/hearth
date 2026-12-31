@@ -101,6 +101,7 @@ fn make_id_token_claims(
         exp,
         nbf,
         iat: Some(exp - 60),
+        auth_time: None,
         nonce: Some("nonce123".to_string()),
         name: None,
         given_name: None,
@@ -122,6 +123,7 @@ fn make_state_bag() -> hearth::identity::federation::StateBag {
         return_to: String::new(),
         expires_at: Timestamp::from_micros(9_999_999_999_999_999),
         apple_user_json: None,
+        fresh: None,
     }
 }
 
@@ -311,6 +313,7 @@ fn make_pending(realm_id: RealmId, engine: &dyn IdentityEngine) -> (String, Real
     use hearth::core::{ClientId, UserId};
     let now = Timestamp::from_micros(1_700_000_000_000_000);
     let pending = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm_id.clone(),
@@ -341,6 +344,7 @@ fn a34_pending_auth_carries_realm_id_serde_roundtrip() {
     use hearth::core::{ClientId, UserId};
     let now = Timestamp::from_micros(1_700_000_000_000_000);
     let pending = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),

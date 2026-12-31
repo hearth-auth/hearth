@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::core::{ClaimValue, CustomClaims};
 
 pub use crate::core::{CanonicalUserField, ClaimMapping, ClaimProfile, ClaimSource};
+use crate::identity::federation::is_placeholder_address;
 use crate::identity::oidc::{ClientTrustLevel, OAuthClient};
 use crate::identity::User;
 
@@ -98,11 +99,12 @@ fn text_claim(value: &str) -> Option<ClaimValue> {
 
 fn canonical_field_value(user: &User, field: &CanonicalUserField) -> Option<ClaimValue> {
     match field {
-        CanonicalUserField::Email => text_claim(user.email()),
+        CanonicalUserField::Email | CanonicalUserField::PreferredUsername => {
+            text_claim(user.email()).filter(|_| !is_placeholder_address(user.email()))
+        }
         CanonicalUserField::DisplayName => text_claim(user.display_name()),
         CanonicalUserField::FirstName => text_claim(user.first_name()),
         CanonicalUserField::LastName => text_claim(user.last_name()),
-        CanonicalUserField::PreferredUsername => text_claim(user.email()),
         CanonicalUserField::Nickname => None,
         CanonicalUserField::Picture => None,
         CanonicalUserField::Website => None,

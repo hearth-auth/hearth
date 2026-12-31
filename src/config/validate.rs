@@ -12,6 +12,7 @@ use super::types::{
     TokenYamlConfig, ValidationIssue,
 };
 use crate::cluster::ClusterConfig;
+use crate::core::hide_backup_tokens;
 use crate::identity::credentials::{CredentialConfig, PepperConfig, PepperKey};
 use crate::identity::email::transport::{EmailConfig, EmailTransport};
 use crate::identity::mfa_can_be_met;
@@ -126,8 +127,7 @@ impl Config {
         {
             return Err(err);
         }
-        serde_norway::from_str::<serde_norway::Value>(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
+        serde_norway::from_str::<serde_norway::Value>(&substituted)?;
         if yaml_declares_dev_mode(&substituted) {
             return Err(ConfigError::ValidationError {
                 field: "dev_mode".to_string(),
@@ -135,8 +135,7 @@ impl Config {
                     .to_string(),
             });
         }
-        let mut config: Self = serde_norway::from_str(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
+        let mut config: Self = serde_norway::from_str(&substituted)?;
         config.config_warnings = warnings;
         config.key_liveness_issues = security_key_issues(&substituted);
         config.validate()?;
@@ -229,10 +228,8 @@ impl Config {
         {
             return Err(err);
         }
-        serde_norway::from_str::<serde_norway::Value>(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
-        let mut config: Self = serde_norway::from_str(&substituted)
-            .map_err(|e| ConfigError::ParseError(e.to_string()))?;
+        serde_norway::from_str::<serde_norway::Value>(&substituted)?;
+        let mut config: Self = serde_norway::from_str(&substituted)?;
         config.config_warnings = warnings;
         config.key_liveness_issues = security_key_issues(&substituted);
         if let Ok(dm) = serde_norway::from_str::<DevModeYaml>(&substituted) {
@@ -320,6 +317,10 @@ impl Config {
             });
         }
 
+        for issue in &mut issues {
+            issue.field = hide_backup_tokens(&issue.field, "***");
+            issue.reason = hide_backup_tokens(&issue.reason, "***");
+        }
         issues
     }
 
@@ -376,10 +377,10 @@ impl SecurityYaml {
             ("max_in_flight", self.password.kdf.max_in_flight),
             ("admin_max_in_flight", self.password.kdf.admin_max_in_flight),
         ] {
-            if bound.is_some_and(|bound| bound > tokio::sync::Semaphore::MAX_PERMITS) {
+            if bound.is_some_and(|bound| bound > crate::identity::MAX_KDF_IN_FLIGHT) {
                 return Err(invalid(
                     &format!("security.password.kdf.{field}"),
-                    "is larger than the server can count",
+                    "must be <= 1024: each of them is one thread",
                 ));
             }
         }
@@ -388,6 +389,25 @@ impl SecurityYaml {
                 "security.password.kdf.max_queue_wait_ms",
                 "must be >= 1 (a 0 ms wait would shed every contended login with 503); \
                  omit the key to default to 250 ms",
+            ));
+        }
+        if self.password.kdf.trusted_max_queue_wait_ms == 0 {
+            return Err(invalid(
+                "security.password.kdf.trusted_max_queue_wait_ms",
+                "must be >= 1 (a 0 ms wait would shed every queued sign-in from a known \
+                 device); omit the key to default to 2500 ms",
+            ));
+        }
+        if self.password.kdf.pressure_window_secs == 0 {
+            return Err(invalid(
+                "security.password.kdf.pressure_window_secs",
+                "must be >= 1; omit the key to default to 10 seconds",
+            ));
+        }
+        if self.password.kdf.nice > crate::identity::MAX_KDF_NICE {
+            return Err(invalid(
+                "security.password.kdf.nice",
+                "must be from 0 to 19; 0 gives password hashing the normal CPU priority",
             ));
         }
         if self.password.kdf.admin_max_queue_wait_ms == Some(0) {
@@ -400,6 +420,32 @@ impl SecurityYaml {
         Ok(())
     }
 
+    pub fn validate_device_cookies(&self) -> Result<(), ConfigError> {
+        let max_days = crate::identity::realm_limits::MAX_DAYS;
+        let yaml = &self.device_cookies;
+        if !(1..=max_days).contains(&yaml.ttl_days) {
+            return Err(invalid(
+                "security.device_cookies.ttl_days",
+                format!(
+                    "must be from 1 to {max_days}; set security.device_cookies.enabled: false \
+                     to turn device cookies off"
+                ),
+            ));
+        }
+        for (field, is_zero) in [
+            ("max_failures", yaml.max_failures == 0),
+            ("deny_list_capacity", yaml.deny_list_capacity == 0),
+        ] {
+            if is_zero {
+                return Err(invalid(
+                    &format!("security.device_cookies.{field}"),
+                    "must be >= 1",
+                ));
+            }
+        }
+        Ok(())
+    }
+
     #[must_use]
     pub fn resolve_kdf_gate(&self) -> crate::identity::KdfGateConfig {
         let yaml = &self.password.kdf;
@@ -407,7 +453,12 @@ impl SecurityYaml {
         crate::identity::KdfGateConfig {
             max_in_flight: yaml.max_in_flight.unwrap_or(default.max_in_flight),
             max_queue_wait: std::time::Duration::from_millis(yaml.max_queue_wait_ms),
+            trusted_max_queue_wait: std::time::Duration::from_millis(
+                yaml.trusted_max_queue_wait_ms,
+            ),
             retry_after: std::time::Duration::from_secs(yaml.retry_after_seconds),
+            pressure_window: std::time::Duration::from_secs(yaml.pressure_window_secs),
+            nice: yaml.nice,
         }
     }
 
@@ -423,6 +474,8 @@ impl SecurityYaml {
                     .unwrap_or(crate::identity::DEFAULT_ADMIN_MAX_QUEUE_WAIT_MS),
             ),
             retry_after: std::time::Duration::from_secs(yaml.retry_after_seconds),
+            nice: yaml.nice,
+            ..crate::identity::KdfGateConfig::default()
         }
     }
 
@@ -520,6 +573,19 @@ fn validate_webauthn_preference(
     }
 }
 
+fn validate_passkey_prompt_interval(
+    field: &str,
+    days: Option<u32>,
+    issues: &mut Vec<ValidationIssue>,
+) {
+    if days == Some(0) {
+        issues.push(ValidationIssue {
+            field: field.to_string(),
+            reason: "must be >= 1".to_string(),
+        });
+    }
+}
+
 fn validate_auth_password_costs(auth: &AuthConfig, issues: &mut Vec<ValidationIssue>) {
     if let Some(memory_cost) = auth.password_memory_cost {
         if memory_cost < argon2::Params::MIN_M_COST {
@@ -590,6 +656,47 @@ pub fn cluster_join_existing_warning(cluster: &ClusterConfig) -> Option<String> 
          cluster.peers naming the cluster's voters"
             .to_string()
     })
+}
+
+#[must_use]
+pub fn registration_warnings(config: &Config) -> Vec<String> {
+    let mut warnings = Vec::new();
+    for (name, realm) in config.realms.iter().flatten() {
+        let Ok(realm) = realm.to_realm_config(name, &config.auth, None) else {
+            continue;
+        };
+        let allowed = |list: &Option<Vec<String>>, name: &str| {
+            list.as_ref()
+                .is_none_or(|all| all.iter().any(|m| m == name))
+        };
+        let ways = &realm.allowed_auth_methods;
+        if allowed(ways, "passkey")
+            && !allowed(ways, "password")
+            && !allowed(ways, "magic_link")
+            && !allowed(&realm.mfa_methods, "webauthn")
+        {
+            warnings.push(format!(
+                "realms.{name}.auth lets people sign in with a passkey only, and its `mfa_methods` \
+                 has no `webauthn`. So nobody can set up a passkey, and new people cannot join. Add \
+                 `webauthn`"
+            ));
+        }
+        let open = !matches!(
+            realm.registration_policy,
+            None | Some(crate::identity::RegistrationPolicy::Disabled)
+        );
+        if open && realm.requires_a_user_attribute() {
+            warnings.push(format!(
+                "realms.{name}.auth.registration lets people register, and \
+                 realms.{name}.attribute_definitions.users has a required attribute without `ask_user`. The \
+                 registration page cannot ask for it, so the realm offers no registration, and a \
+                 first sign-in with a mail link or a provider creates no account. Set \
+                 `ask_user: true` on it, or set `registration` to `disabled` and create the accounts yourself"
+            ));
+        }
+    }
+    warnings.sort_unstable();
+    warnings
 }
 
 fn validate_argon2_costs_all(
@@ -1179,6 +1286,12 @@ fn validate_agent_auth_all(
     dev_mode: bool,
     issues: &mut Vec<ValidationIssue>,
 ) {
+    if agent_auth.requests_per_minute == 0 {
+        issues.push(ValidationIssue {
+            field: "agent_auth.requests_per_minute".to_string(),
+            reason: "must be at least 1; an agent over this limit is suspended".to_string(),
+        });
+    }
     let on = agent_auth.capabilities.switches(dev_mode);
     for (name, enabled) in [("approval", on.approval), ("advanced", on.advanced)] {
         if enabled && !on.identity {
@@ -1195,8 +1308,8 @@ fn validate_mfa_is_satisfiable(
     realms: Option<&HashMap<String, RealmYamlConfig>>,
     issues: &mut Vec<ValidationIssue>,
 ) {
-    let Some(realms) = realms else { return };
-    for (name, cfg) in realms {
+    let default_realm = HashMap::from([("default".to_string(), RealmYamlConfig::default())]);
+    for (name, cfg) in realms.unwrap_or(&default_realm) {
         let auth = cfg.auth.as_ref();
         let required = auth
             .and_then(|a| a.mfa_required)
@@ -1240,10 +1353,15 @@ fn validate_mfa_is_satisfiable(
                 strong,
             );
         }
-        for (key, app) in cfg.applications.iter().flatten() {
-            if app.mfa_required == Some(true) {
-                let field = format!("applications.{key}.mfa_required");
-                refuse(field, "this application requires MFA", strong);
+        for (block, apps) in [
+            ("applications", &cfg.applications),
+            ("oauth_clients", &cfg.oauth_clients),
+        ] {
+            for (key, app) in apps.iter().flatten() {
+                if app.mfa_required == Some(true) {
+                    let field = format!("{block}.{key}.mfa_required");
+                    refuse(field, "this application requires MFA", strong);
+                }
             }
         }
     }

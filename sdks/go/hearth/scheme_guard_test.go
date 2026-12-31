@@ -69,9 +69,16 @@ func TestEveryCallRefusesPlaintextBaseURL(t *testing.T) {
 		"StartDeviceFlow":   func() error { _, e := c.StartDeviceFlow(ctx); return e },
 		"PollDeviceToken":   func() error { _, e := c.PollDeviceToken(ctx, "d"); return e },
 		"RequestMagicLink":  func() error { return c.RequestMagicLink(ctx, "user@example.com") },
+		"RequestMagicLinkTo": func() error {
+			return c.RequestMagicLinkTo(ctx, "user@example.com", "https://auth.example.com/realms/acme/authorize?client_id=app")
+		},
 		"ExchangeMagicLink": func() error { _, e := c.ExchangeMagicLink(ctx, "t"); return e },
 		"BeginLogin":        func() error { _, e := c.BeginLogin(ctx, "https://app.example.com/cb"); return e },
-		"CompleteLogin":     func() error { _, e := c.CompleteLogin(ctx, "code", "ver", "https://app.example.com/cb"); return e },
+		"BeginLoginWith": func() error {
+			_, e := c.BeginLoginWith(ctx, "https://app.example.com/cb", LoginOptions{})
+			return e
+		},
+		"CompleteLogin": func() error { _, e := c.CompleteLogin(ctx, "code", "ver", "https://app.example.com/cb"); return e },
 
 		"StartWebAuthnRegistration": func() error { _, e := c.StartWebAuthnRegistration(ctx, token, StepUpProof{}); return e },
 		"FinishWebAuthnRegistration": func() error {

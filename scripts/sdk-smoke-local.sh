@@ -181,6 +181,10 @@ STATUS=$(curl -s -o /dev/null -w "%{http_code}" \
 kill "$GIN_PID" 2>/dev/null || true
 GIN_PID=""
 
+# ── 6b. The other API examples ───────────────────────────────────────────────
+echo "==> SDK smoke — API examples"
+HEARTH_BIN="$HEARTH_BIN" bash "$REPO_ROOT/scripts/api-examples-smoke.sh"
+
 # ── 7. Full-stack demo — backend smoke + integration tests ────────────────────
 # Mirrors the reference-integration CI job (HEA-2058) so local and nightly paths
 # stay in sync.

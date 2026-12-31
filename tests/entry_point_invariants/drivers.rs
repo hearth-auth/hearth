@@ -15,8 +15,9 @@ use hearth::identity::federation::{
 use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::tokens::{Audience, JwtAssertionClaims};
 use hearth::identity::{
-    AgentOwner, AuthorizationRequest, CodeChallengeMethod, CreateAgentRequest,
-    DeviceAuthorizationRequest, MfaProof, RegistrationOptions, RequiredAction, SessionContext,
+    AgentOwner, AttributeDefinition, AttributeDefinitions, AttributeType, AuthorizationRequest,
+    CodeChallengeMethod, CreateAgentRequest, CreateInvitationRequest, DeviceAuthorizationRequest,
+    MfaProof, OrganizationRole, RegistrationOptions, RequiredAction, SessionContext,
     TokenExchangeRequest, TokenIssuanceContext, UpdateUserRequest,
 };
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -90,6 +91,10 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
         "passkey-login-admin" => admin_passkey_login(fx, v).await,
         "magic-link" => magic_link(fx, "/ui/magic-link", v).await,
         "magic-link-realm" => magic_link(fx, &format!("{realm_ui}/magic-link"), v).await,
+        "accept-invitation" => accept_invitation(fx, "/ui/accept-invitation", v).await,
+        "accept-invitation-realm" => {
+            accept_invitation(fx, &format!("{realm_ui}/accept-invitation"), v).await
+        }
         "totp-step" => totp_step(fx, v).await,
         "email-otp-step" => email_otp_step(fx, v).await,
         "passkey-step" => passkey_step(fx, v).await,
@@ -97,6 +102,8 @@ pub async fn run(fx: &Fx, case: Case, v: Option<Violation>) -> bool {
         "ra-verify-email-page" => ra_verify_email_page(fx, v).await,
         "ra-verify-email-confirm" => ra_verify_email_confirm(fx, v).await,
         "ra-update-password" => ra_update_password(fx, v).await,
+        "ra-complete-profile-page" => ra_complete_profile_page(fx, v).await,
+        "ra-complete-profile" => ra_complete_profile(fx, v).await,
         "ra-email-otp-page" => ra_email_otp_page(fx, v).await,
         "ra-email-otp-verify" => ra_email_otp_verify(fx, v).await,
         "ra-enroll-mfa-page" => ra_enroll_mfa_page(fx, v).await,
@@ -365,6 +372,27 @@ async fn magic_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
     sets_session(&resp)
 }
 
+async fn accept_invitation(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
+    fx.edit_realm(|c| c.allowed_auth_methods = Some(vec!["magic_link".to_string()]));
+    let request = CreateInvitationRequest {
+        org_id: fx.org.clone(),
+        email: "invited@example.com".to_string(),
+        role: OrganizationRole::Member,
+        invited_by: fx.uid().clone(),
+    };
+    let created = fx.h.identity().create_invitation(&fx.realm, &request);
+    let mut b = fx.browser(None);
+    let link = format!("{path}?token={}", created.expect("invitation").1);
+    let first = b.get(&link).await;
+    let (_, html) = follow(&mut b, first, link).await;
+    let mut fields = hidden_fields(&html, path);
+    fields.push(("first_name".to_string(), "Invited".to_string()));
+    fields.push(("last_name".to_string(), "Person".to_string()));
+    fx.violate(v, None, fx.uid());
+    let resp = b.post_form(path, &fields).await;
+    sets_session(&resp)
+}
+
 async fn totp_step(fx: &Fx, v: Option<Violation>) -> bool {
     let secret = enrol_totp(fx);
     let mut b = fx.browser(None);
@@ -587,6 +615,40 @@ async fn ra_update_password(fx: &Fx, v: Option<Violation>) -> bool {
     b.has_cookie("hearth_ui_session")
 }
 
+async fn ra_complete_profile_page(fx: &Fx, v: Option<Violation>) -> bool {
+    let (mut b, page) = login_with_actions(fx, vec![RequiredAction::CompleteProfile], None).await;
+    assert_eq!(page, "/required-action/COMPLETE_PROFILE");
+    fx.violate(v, None, fx.uid());
+    b.get(&page).await;
+    b.has_cookie("hearth_ui_session")
+}
+
+async fn ra_complete_profile(fx: &Fx, v: Option<Violation>) -> bool {
+    fx.edit_realm(|c| {
+        let phone = AttributeDefinition {
+            key: "phone".to_string(),
+            label: None,
+            type_: AttributeType::String,
+            required: true,
+            ask_user: true,
+            description: None,
+            enum_values: Vec::new(),
+        };
+        c.attribute_definitions = Some(AttributeDefinitions {
+            users: vec![phone],
+            ..Default::default()
+        });
+    });
+    let (mut b, page) = login_with_actions(fx, vec![RequiredAction::CompleteProfile], None).await;
+    assert_eq!(page, "/required-action/COMPLETE_PROFILE");
+    let html = open(&mut b, &page).await;
+    let mut fields = hidden_fields(&html, &page);
+    fields.push(("attr.phone".to_string(), "555 0100".to_string()));
+    fx.violate(v, None, fx.uid());
+    b.post_form(&page, &fields).await;
+    b.has_cookie("hearth_ui_session")
+}
+
 async fn ra_email_otp_page(fx: &Fx, v: Option<Violation>) -> bool {
     fx.edit_realm(|c| c.mfa_methods = Some(vec!["totp".to_string(), "email_otp".to_string()]));
     fx.h.identity()
@@ -798,6 +860,7 @@ fn upstream_login(fx: &Fx, idp: &IdpId) -> Browser {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(i64::MAX),
             apple_user_json: None,
+            fresh: None,
         })
         .expect("seed federation state");
     let key = upstream_key();
@@ -910,6 +973,7 @@ async fn saml_acs(fx: &Fx, v: Option<Violation>) -> bool {
             idp_id: idp.clone(),
             return_to: Some("/ui/account".to_string()),
             created_at: SystemClock.now(),
+            fresh: None,
         })
         .expect("seed SAML state");
     let sp = format!("http://localhost:8420/ui/realms/{}", fx.realm_name);
@@ -1241,6 +1305,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     exp: now + 60,
                     jti: Some(uuid::Uuid::new_v4().to_string()),
                     iat: Some(now),
+                    nbf: None,
                 })
                 .expect("sign assertion");
             (
@@ -1290,8 +1355,13 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                 .request_magic_link(&fx.realm, fx.user.email())
                 .expect("mint magic link");
             (
-                None,
-                serde_json::json!({ "grant_type": grant, "token": minted.token() }),
+                Some(fx.app_id()),
+                serde_json::json!({
+                    "grant_type": grant,
+                    "token": minted.token(),
+                    "client_id": app,
+                    "client_secret": CLIENT_SECRET,
+                }),
             )
         }
         other => panic!("no token driver for grant {other}"),

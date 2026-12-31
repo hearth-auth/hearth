@@ -56,6 +56,8 @@ Open an organization's detail page and use the **Members** panel to:
 - Change a member's role.
 - Remove a member.
 
+With the admin REST API, use the member routes of the [Admin API guide](admin-api.md#organization-members-and-invitations).
+
 An organization must always have at least one owner. Removing the last owner is rejected.
 
 ### Invite users by email
@@ -65,7 +67,7 @@ From the organization detail page, click **Invite Member** and enter an email ad
 - Invitations expire after 7 days. An expired invitation does not block a new one. Hearth deletes the record 90 days after the expiry.
 - Pending invitations can be revoked or resent from the **Invitations** panel.
 - When a user accepts an invitation, Hearth finds or creates the user account for that email address and adds them to the organization.
-- Inviting an email address that already has a pending invitation for the same org returns a `DuplicateInvitation` error.
+- Inviting an email address that already has a pending invitation for the same org is refused, and the message says so.
 - An expired, already-accepted, or non-existent invitation token all return the same `InvitationInvalid` error (enumeration resistance — callers cannot distinguish the three cases).
 
 ## Org-scoped RBAC
@@ -113,7 +115,7 @@ await fetch('https://hearth.example.com/admin/users/<user-id>/roles', {
 </TabItem>
 </Tabs>
 
-The same body assigns a role to a group through `POST /admin/groups/<group-id>/roles`. The `org_id` value is the organization ID, with or without the `org_` prefix (e.g., `org_550e8400-e29b-41d4-a716-446655440000`). The organization must exist.
+The same body assigns a role to a group through `POST /admin/groups/<group-id>/roles`. The `org_id` value is the organization ID, with or without the `org_` prefix (e.g., `org_550e8400-e29b-41d4-a716-446655440000`). The organization must exist, and the role must have the `scope_kind` `organization` or `any`.
 
 A role or permission for one organization works only while the user is a member of it. Add the user to the organization first: for a user who is not a member, the request is refused with `400`. Removing a member deletes the roles and permissions that the user holds in that organization.
 
@@ -205,7 +207,9 @@ Consent is stored per organization. A user who consented to a third-party applic
 
 ## Listing an organization's members
 
-Use the Admin UI: open the organization's detail page and select the **Members** tab. The member list shows each user's organization role and any additional RBAC roles scoped to the org.
+In the Admin UI, open the organization's detail page and select the **Members** tab. The member list shows each user's organization role and any additional RBAC roles scoped to the org.
+
+With the admin REST API, call `GET /admin/organizations/{id}/members`. See [Organization members and invitations](admin-api.md#organization-members-and-invitations).
 
 ## Slug constraints
 
@@ -226,7 +230,7 @@ Slugs must also be unique within the realm. Once set, a slug cannot be changed v
 
 | Field | Default | Description |
 |-------|---------|-------------|
-| `max_members` | unlimited | Maximum number of active members. Invitation acceptance fails when the limit would be exceeded. |
+| `member_limit` | unlimited | Maximum number of active members. Invitation acceptance fails when the limit would be exceeded. |
 | `mfa_required` | `false` | When `true`, every member must use MFA, even where the realm does not require it. It can only tighten the realm policy. Set it with `mfa_required` on the admin REST API, or with the **Members need MFA** checkbox in the Admin console. Organizations created through SCIM start with `false`. |
 
 ## Cascading deletes
@@ -296,6 +300,6 @@ Attributes are included in every organization response:
 
 ### Schema enforcement
 
-When `attribute_definitions.organizations` is declared in the realm YAML, only listed keys are accepted (unknown keys → 400), required keys must be present on create, and enum-typed attributes validate their value against `enum_values`.
+When `attribute_definitions.organizations` is declared in the realm YAML, only listed keys are accepted (unknown keys → 400), required keys must be present on create and in each new map, and enum-typed attributes validate their value against `enum_values`.
 
 See the [Admin API guide](admin-api.md#custom-attributes) for the full schema reference and configuration example.

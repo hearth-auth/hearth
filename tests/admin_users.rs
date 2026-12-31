@@ -729,49 +729,93 @@ async fn import_users_refuses_a_password_hash_it_cannot_verify() {
     }
 }
 
+async fn import_hashes(
+    h: &common::TestHarness,
+    realm: &RealmId,
+    hashes: &[(&str, String)],
+) -> serde_json::Value {
+    let users: Vec<serde_json::Value> = hashes
+        .iter()
+        .map(|(email, hash)| {
+            serde_json::json!({"email": email, "display_name": "Imported", "password_hash": hash})
+        })
+        .collect();
+    let payload = serde_json::json!({ "users": users });
+    let (status, text) = post_import(h, realm, &admin_token(h, realm), &payload).await;
+    assert_eq!(status, StatusCode::OK, "{text}");
+    serde_json::from_str(&text).expect("JSON")
+}
+
+fn argon2_import_hash(memory_kib: u32, time: u32) -> String {
+    let digest = "A".repeat(43);
+    format!("$argon2id$v=19$m={memory_kib},t={time},p=1$c2FsdHNhbHQ${digest}")
+}
+
 #[tokio::test]
-async fn import_users_refuses_a_password_hash_above_the_work_factor_ceiling() {
+async fn import_users_limits_the_work_factor_of_a_password_hash() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let realm = h.create_realm();
     h.rbac().seed_realm(&realm).expect("seed");
-    let token = admin_token(&h, &realm);
 
     let digest = "A".repeat(43);
-    let bcrypt_cost_18 = bcrypt::hash("Ceiling-1", 4)
-        .expect("bcrypt hash")
-        .replacen("$04$", "$18$", 1);
-    let refused = [
-        ("bcrypt@example.com", bcrypt_cost_18),
-        (
-            "argon2@example.com",
-            format!("$argon2id$v=19$m=2097152,t=2,p=1$c2FsdHNhbHQ${digest}"),
-        ),
-        (
-            "pbkdf2@example.com",
-            format!("$pbkdf2-sha256$i=2000001$c2FsdHNhbHQ${digest}"),
-        ),
+    let bcrypt_of_cost = |cost: u32| {
+        let hash = bcrypt::hash("Limit-1", 4).expect("bcrypt hash");
+        hash.replacen("$04$", &format!("${cost}$"), 1)
+    };
+    let scrypt = |log_n: u32| format!("$scrypt$ln={log_n},r=8,p=1$c2FsdHNhbHQ${digest}");
+    let pbkdf2 = |rounds: u32| format!("$pbkdf2-sha256$i={rounds}$c2FsdHNhbHQ${digest}");
+    let accepted = [
+        ("bcrypt-13@example.com", bcrypt_of_cost(13)),
+        ("argon2-at@example.com", argon2_import_hash(19_456, 16)),
+        ("scrypt-17@example.com", scrypt(17)),
+        ("pbkdf2-at@example.com", pbkdf2(1_200_000)),
     ];
-    let users: Vec<serde_json::Value> = refused
-        .iter()
-        .map(|(email, hash)| {
-            serde_json::json!({"email": email, "display_name": "Costly", "password_hash": hash})
-        })
-        .collect();
+    let refused = [
+        ("bcrypt-14@example.com", bcrypt_of_cost(14)),
+        ("argon2-over@example.com", argon2_import_hash(19_456, 17)),
+        ("scrypt-18@example.com", scrypt(18)),
+        ("pbkdf2-over@example.com", pbkdf2(1_200_001)),
+    ];
+    let body = import_hashes(&h, &realm, &[accepted.clone(), refused.clone()].concat()).await;
 
-    let payload = serde_json::json!({ "users": users });
-    let (status, text) = post_import(&h, &realm, &token, &payload).await;
-    assert_eq!(status, StatusCode::OK, "{text}");
-    let body: serde_json::Value = serde_json::from_str(&text).expect("JSON");
-    assert_eq!(body["imported"], 0, "{body}");
+    assert_eq!(body["imported"], accepted.len(), "{body}");
     assert_eq!(body["failed"], refused.len(), "{body}");
-
     for (email, _) in &refused {
         let error = assert_entry_refused(&h, &realm, &body, email);
-        assert!(
-            error.contains("exceeds the maximum"),
-            "{email}: the error must name the work-factor ceiling: {error}"
-        );
+        for part in ["password_hash", "above the import limit", "password email"] {
+            assert!(error.contains(part), "{email}: no '{part}' in: {error}");
+        }
     }
+}
+
+#[tokio::test]
+async fn import_users_accepts_argon2_hashes_up_to_the_cost_of_the_realm() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let config = hearth::identity::RealmConfig {
+        password_memory_cost: Some(131_072),
+        password_time_cost: Some(4),
+        ..hearth::identity::RealmConfig::default()
+    };
+    let realm = h
+        .identity()
+        .create_realm(&hearth::identity::CreateRealmRequest {
+            name: "costly".to_string(),
+            config: Some(config),
+        })
+        .expect("create realm")
+        .id()
+        .clone();
+    h.rbac().seed_realm(&realm).expect("seed");
+
+    let hashes = [
+        ("same@example.com", argon2_import_hash(131_072, 4)),
+        ("over@example.com", argon2_import_hash(131_072, 5)),
+    ];
+    let body = import_hashes(&h, &realm, &hashes).await;
+
+    assert_eq!(body["imported"], 1, "{body}");
+    let error = assert_entry_refused(&h, &realm, &body, "over@example.com");
+    assert!(error.contains("limit of 524288"), "{error}");
 }
 
 #[tokio::test]
@@ -1655,6 +1699,7 @@ async fn create_user_does_not_wait_for_a_kdf_permit() {
             max_in_flight: 1,
             max_queue_wait: std::time::Duration::from_millis(20),
             retry_after: std::time::Duration::from_secs(1),
+            ..hearth::identity::KdfGateConfig::default()
         }
     ));
     let h = common::TestHarness::in_process().await.expect("harness");
@@ -1978,4 +2023,32 @@ async fn an_imported_user_follows_the_rules_of_the_realm_like_a_created_one() {
         .expect("imported");
     assert_eq!(one.required_actions(), [RequiredAction::VerifyEmail]);
     assert_import_is_audited(&h, &realm, &one);
+}
+
+#[tokio::test]
+async fn an_export_format_that_does_not_exist_is_refused() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let realm = h.create_realm();
+    h.rbac().seed_realm(&realm).expect("seed");
+    let token = admin_token(&h, &realm);
+    let app = build_app(&h);
+    for (format, expected) in [
+        ("json", StatusCode::OK),
+        ("ndjson", StatusCode::OK),
+        ("csv", StatusCode::BAD_REQUEST),
+        ("", StatusCode::BAD_REQUEST),
+    ] {
+        let request = Request::get(format!("/admin/users/export?format={format}"))
+            .header("Authorization", format!("Bearer {token}"))
+            .header("X-Realm-ID", realm.as_uuid().to_string())
+            .body(Body::empty())
+            .expect("request");
+        let answer = app.clone().oneshot(request).await.expect("answer");
+        assert_eq!(answer.status(), expected, "{format}");
+        if expected == StatusCode::BAD_REQUEST {
+            let body: serde_json::Value =
+                serde_json::from_str(&resp_text(answer).await).expect("a JSON body");
+            assert_eq!(body["error"], "invalid_request", "{format}");
+        }
+    }
 }

@@ -22,16 +22,16 @@ Thirteen numbered scenarios run in order:
 6. **Pagination** — `?startIndex=1&count=1` demonstrates the `ListResponse` envelope (`totalResults`, `itemsPerPage`, `startIndex`).
 7. **PATCH deactivate** — `{op: "replace", path: "active", value: false}` disables Alice's account without deleting it.
 8. **PUT full replace** — re-enables Alice and sets a new `displayName` in one call.
-9. **Filter boundary** — bracketed filter paths like `emails[type eq "work"].value` are rejected with `400 invalidFilter`. Real IdPs never send them; the demo surfaces the error envelope so the boundary is explicit.
+9. **Filter boundary** — bracketed filter paths like `emails[type eq "work"].value` are rejected with `400 invalidFilter`. The demo shows the error envelope. (In the `path` of a PATCH, `emails[type eq "work"].value` and `members[value eq "<id>"]` do work.)
 10. **Create a Group** — `POST /scim/v2/Groups` with Alice and Bob as members. SCIM Groups map onto Hearth `Organization` + `OrganizationMembership` rows with role `Member`.
 11. **PATCH group members** — remove Bob via `{op: "remove", path: "members"}`.
 12. **DELETE + reprovision** — deleting Alice cascades her `externalId` mapping, so a fresh `POST` that reuses `"okta-alice"` succeeds.
-13. **Audit trail** — `GET /admin/audit?action=scim_user_created` etc. surfaces the six new `Scim*` audit actions, each tagged with `metadata = {"via": "scim", "external_id": ...}`.
+13. **Audit trail** — `GET /admin/audit?action=scim_user_created` etc. surfaces the six new `Scim*` audit actions, each tagged with `metadata = {"via": "scim", "external_id": ...}`; an update also names the attributes that changed.
 
 ## Prerequisites
 
 - Rust toolchain (for `cargo build`) — the script builds `hearth` in release mode on first run.
-- Node.js 18 or later. No `npm install` is required: the demo uses the built-in `fetch` global and has zero runtime dependencies.
+- Node.js 22 or later. No `npm install` is required: the demo uses the built-in `fetch` global and has zero runtime dependencies.
 - `curl` on `PATH` (used by `run.sh` to wait for Hearth's `/health` endpoint).
 
 ## Run it
@@ -61,14 +61,13 @@ prints the offending HTTP status and body before exiting non-zero.
 
 ## What the demo does NOT do
 
-Deliberate omissions that match the deferred-hardening list for
-[gap #7 in `docs/gaps/FEATURE_GAPS.md`](../../docs/gaps/FEATURE_GAPS.md#7-scim-20-provisioning--completed--phase-1--requires-hardening):
+Left out on purpose:
 
-- **No production auth.** The demo uses `/admin/bootstrap` (only available under `--dev`) to mint an admin Bearer. Production deployments should issue a scope-limited SCIM token — that work is called out as hardening in `src/protocol/scim/mod.rs`.
-- **No `If-Match` enforcement.** Hearth emits weak ETags on every response, but inbound `If-Match` headers are accepted and ignored. Two racing PUTs both win-last.
+- **No production auth.** The demo uses `/admin/bootstrap` (only available under `--dev`) to mint an admin Bearer. In production, set a provisioning token for the realm in `hearth.yaml` (`realms.<name>.scim.bearer_token`); see the [SCIM guide](../../docs/guides/scim-provisioning.md).
+- **No `If-Match`.** Hearth sends an `ETag` with every resource and answers `412` when an `If-Match` header names an old one. The demo does not send the header.
 - **No `/Bulk`.** Okta and Azure provision without it; adding the endpoint is straightforward follow-up work.
 - **No sorting or attribute projection.** List responses always return the full resource representation.
-- **No bracketed filter paths.** The demo exercises the rejection path so you can see where the boundary lives.
+- **No bracketed value filters in `?filter=`.** The demo sends one so that you can see the refusal.
 
 ## Troubleshooting
 
@@ -90,7 +89,7 @@ Deliberate omissions that match the deferred-hardening list for
 | File | Purpose |
 |---|---|
 | `run.sh` | Builds Hearth, wipes data, starts the server, runs the demo, tears down. |
-| `demo.mjs` | The 13-scenario SCIM walkthrough. Plain Node 18+ `fetch`; no deps. |
+| `demo.mjs` | The 13-scenario SCIM walkthrough. Plain Node 22+ `fetch`; no deps. |
 | `hearth.yaml` | Minimal server config: HTTP 8422, ephemeral data dir, dev-friendly logging. |
 | `package.json` | `type: module`, `scripts.start`, zero runtime dependencies. |
 | `.gitignore` | Keeps `data/`, logs, and pidfiles out of version control. |

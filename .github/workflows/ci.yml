@@ -75,6 +75,7 @@ jobs:
       sdks-typescript: ${{ steps.filter.outputs.sdks-typescript }}
       sdks-any: ${{ steps.filter.outputs.sdks-any }}
       sdk-admin: ${{ steps.filter.outputs.sdk-admin }}
+      guides: ${{ steps.filter.outputs.guides }}
       proto: ${{ steps.filter.outputs.proto }}
       loadtest: ${{ steps.filter.outputs.loadtest }}
       comparison: ${{ steps.filter.outputs.comparison }}
@@ -197,10 +198,16 @@ jobs:
               - 'openspec/specs/sdk-support-contract/spec.md'
               - '.github/workflows/ci.yml'
               # sdk-smoke gates on this filter: its own workflow file and the
-              # two quickstart examples it runs must re-run it when edited.
+              # examples it runs must re-run it when edited.
               - '.github/workflows/sdk-smoke.yml'
+              - 'examples/saml-flow/**'
               - 'examples/typescript-nextjs/**'
               - 'examples/go-gin/**'
+              - 'examples/go-echo/**'
+              - 'examples/python-*/**'
+              - 'examples/typescript-express/**'
+              - 'examples/typescript-fastify/**'
+              - 'scripts/api-examples-smoke.sh'
             # Gates the proto-freshness job. Audit §4.8#8: generated SDK types
             # could drift from proto/ past the PR gate, because the only
             # freshness check lived in `quality` — gated on the `rust` filter,
@@ -217,6 +224,19 @@ jobs:
               - 'sdks/go/generated/**'
               - 'docs/api/openapi_proto_derived.swagger.json'
               - 'Makefile'
+              - '.github/workflows/ci.yml'
+            # Gates the `guides` job: the pages it reads and the SDKs that
+            # their samples call.
+            guides:
+              - 'docs/guides/**'
+              - 'docs/STATUS.md'
+              - 'README.md'
+              - 'deploy/README.md'
+              - 'hearth.example.yaml'
+              - 'hearth.maximal.yaml'
+              - 'sdks/**'
+              - 'scripts/check-doc-samples.py'
+              - 'scripts/tests/check-doc-samples.test.sh'
               - '.github/workflows/ci.yml'
             # Reproduces loadtest-smoke.yml's old pull_request paths exactly,
             # now that its PR entry point is ci.yml's `loadtest-smoke` job
@@ -946,7 +966,7 @@ jobs:
           install-buf: "true"
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest
 
@@ -1208,6 +1228,61 @@ jobs:
           tools: composer:v2
       - name: make sdk-admin-check
         run: make sdk-admin-check
+
+  # What the guides show must work: the code samples compile against the SDKs
+  # of this commit, every YAML block is a valid hearth.yaml, and every route
+  # and command exists. The last three are Rust tests; when Rust changed,
+  # `leak-check` runs them with the whole suite.
+  guides:
+    name: guides (samples, YAML, routes and commands)
+    needs: filter
+    if: (needs.filter.result == 'success' && needs.filter.outputs.guides == 'true') || github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: sdks/typescript/package-lock.json
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: sdks/go/go.mod
+          cache-dependency-path: sdks/go/go.sum
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Install uv
+        run: pip install --require-hashes -r .github/requirements/ci-tools.txt
+      - name: Install the TypeScript SDK's dependencies
+        working-directory: sdks/typescript
+        run: npm ci
+      - name: Samples compile (check-doc-samples.py)
+        run: python3 scripts/check-doc-samples.py
+      - name: Samples compile, guard self-test
+        run: bash scripts/tests/check-doc-samples.test.sh
+      - name: Setup Rust toolchain
+        if: needs.filter.outputs.rust != 'true'
+        uses: ./.github/actions/setup-rust
+        with:
+          toolchain: stable
+      - name: Install cargo-nextest
+        if: needs.filter.outputs.rust != 'true'
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
+        with:
+          tool: cargo-nextest
+      - name: YAML, routes and commands of the guides
+        if: needs.filter.outputs.rust != 'true'
+        env:
+          NEXTEST_PROFILE: ci
+        run: cargo nextest run --features hearth/dev-endpoints --test docs_config_snippets --test docs_routes --test docs_cli_invocations
 
   # ── Per-SDK test suites (HEA-2171) ───────────────────────────────────────────
   #
@@ -1485,7 +1560,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest
 
@@ -1553,7 +1628,7 @@ jobs:
           toolchain: stable
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest
 
@@ -1600,7 +1675,7 @@ jobs:
           persist-credentials: false
 
       - name: Install cargo-deny + cargo-audit
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-deny,cargo-audit
 
@@ -1692,7 +1767,7 @@ jobs:
         run: rustup toolchain install
 
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest
 
@@ -1741,7 +1816,7 @@ jobs:
         working-directory: unsafe-check
         run: rustup toolchain install
       - name: Install cargo-nextest
-        uses: taiki-e/install-action@f3a5dec8ce3745cc672898b7480dc5425573cb87 # v2.91.8
+        uses: taiki-e/install-action@b36b4e6350e00acc48a8ae693c5e5a637a0b4786 # v2.91.11
         with:
           tool: cargo-nextest
       - name: make leak-check
@@ -1904,7 +1979,7 @@ jobs:
   required-summary:
     name: required-summary
     if: always()
-    needs: [filter, lint, quality, proto-freshness, ui, sdk-python, sdk-php, sdk-go, sdk-typescript, sdk-conformance, sdk-admin-freshness, abuse-coverage, cluster-chaos, no-dev-endpoints, cargo-deny, msrv, unsafe-code, leak-check, kani, commit-lint, proto-governance, sdk-smoke, security, loadtest-smoke, comparison-session]
+    needs: [filter, lint, quality, proto-freshness, ui, sdk-python, sdk-php, sdk-go, sdk-typescript, sdk-conformance, sdk-admin-freshness, guides, abuse-coverage, cluster-chaos, no-dev-endpoints, cargo-deny, msrv, unsafe-code, leak-check, kani, commit-lint, proto-governance, sdk-smoke, security, loadtest-smoke, comparison-session]
     runs-on: ubuntu-latest
     timeout-minutes: 1
 
@@ -1922,6 +1997,7 @@ jobs:
           SDK_TYPESCRIPT: ${{ needs.sdk-typescript.result }}
           SDK_CONFORMANCE: ${{ needs.sdk-conformance.result }}
           SDK_ADMIN_FRESHNESS: ${{ needs.sdk-admin-freshness.result }}
+          GUIDES: ${{ needs.guides.result }}
           ABUSE_COVERAGE: ${{ needs.abuse-coverage.result }}
           CLUSTER_CHAOS: ${{ needs.cluster-chaos.result }}
           NO_DEV_ENDPOINTS: ${{ needs.no-dev-endpoints.result }}
@@ -1938,14 +2014,14 @@ jobs:
           COMPARISON_SESSION: ${{ needs.comparison-session.result }}
           COMPARISON_DUE: ${{ needs.filter.outputs.comparison == 'true' || github.ref == 'refs/heads/main' }}
         run: |
-          echo "filter=$FILTER lint=$LINT quality=$QUALITY proto-freshness=$PROTO_FRESHNESS ui=$UI sdk-python=$SDK_PYTHON sdk-php=$SDK_PHP sdk-go=$SDK_GO sdk-typescript=$SDK_TYPESCRIPT sdk-conformance=$SDK_CONFORMANCE sdk-admin-freshness=$SDK_ADMIN_FRESHNESS abuse-coverage=$ABUSE_COVERAGE cluster-chaos=$CLUSTER_CHAOS no-dev-endpoints=$NO_DEV_ENDPOINTS cargo-deny=$CARGO_DENY msrv=$MSRV unsafe-code=$UNSAFE_CODE leak-check=$LEAK_CHECK kani=$KANI commit-lint=$COMMIT_LINT proto-governance=$PROTO_GOVERNANCE sdk-smoke=$SDK_SMOKE security=$SECURITY loadtest-smoke=$LOADTEST_SMOKE comparison-session=$COMPARISON_SESSION"
+          echo "filter=$FILTER lint=$LINT quality=$QUALITY proto-freshness=$PROTO_FRESHNESS ui=$UI sdk-python=$SDK_PYTHON sdk-php=$SDK_PHP sdk-go=$SDK_GO sdk-typescript=$SDK_TYPESCRIPT sdk-conformance=$SDK_CONFORMANCE sdk-admin-freshness=$SDK_ADMIN_FRESHNESS guides=$GUIDES abuse-coverage=$ABUSE_COVERAGE cluster-chaos=$CLUSTER_CHAOS no-dev-endpoints=$NO_DEV_ENDPOINTS cargo-deny=$CARGO_DENY msrv=$MSRV unsafe-code=$UNSAFE_CODE leak-check=$LEAK_CHECK kani=$KANI commit-lint=$COMMIT_LINT proto-governance=$PROTO_GOVERNANCE sdk-smoke=$SDK_SMOKE security=$SECURITY loadtest-smoke=$LOADTEST_SMOKE comparison-session=$COMPARISON_SESSION"
           # ALLOWLIST, not a denylist (production-readiness task 24.4). This
           # loop used to fail only on "failure" or "cancelled". That is
           # fail-open by construction: any result GitHub adds, and any empty
           # string from an expression that did not evaluate, would have been
           # read as "fine". `success` and `skipped` are the only two results
           # that may pass; everything else — including "" — blocks the merge.
-          for result in "$FILTER" "$LINT" "$QUALITY" "$PROTO_FRESHNESS" "$UI" "$SDK_PYTHON" "$SDK_PHP" "$SDK_GO" "$SDK_TYPESCRIPT" "$SDK_CONFORMANCE" "$SDK_ADMIN_FRESHNESS" "$ABUSE_COVERAGE" "$CLUSTER_CHAOS" "$NO_DEV_ENDPOINTS" "$CARGO_DENY" "$MSRV" "$UNSAFE_CODE" "$LEAK_CHECK" "$KANI" "$COMMIT_LINT" "$PROTO_GOVERNANCE" "$SDK_SMOKE" "$SECURITY" "$LOADTEST_SMOKE" "$COMPARISON_SESSION"; do
+          for result in "$FILTER" "$LINT" "$QUALITY" "$PROTO_FRESHNESS" "$UI" "$SDK_PYTHON" "$SDK_PHP" "$SDK_GO" "$SDK_TYPESCRIPT" "$SDK_CONFORMANCE" "$SDK_ADMIN_FRESHNESS" "$GUIDES" "$ABUSE_COVERAGE" "$CLUSTER_CHAOS" "$NO_DEV_ENDPOINTS" "$CARGO_DENY" "$MSRV" "$UNSAFE_CODE" "$LEAK_CHECK" "$KANI" "$COMMIT_LINT" "$PROTO_GOVERNANCE" "$SDK_SMOKE" "$SECURITY" "$LOADTEST_SMOKE" "$COMPARISON_SESSION"; do
             case "$result" in
               success|skipped) ;;
               *)

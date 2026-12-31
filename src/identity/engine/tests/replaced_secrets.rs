@@ -1,4 +1,5 @@
 use super::*;
+use crate::audit::CreateAuditEvent;
 use crate::cluster::ReplicatedWriteObserver;
 use crate::identity::SamlKeyStep;
 
@@ -81,4 +82,55 @@ fn a_node_signs_with_the_saml_key_that_another_node_replaced() {
 
     assert_ne!(new, old);
     assert_eq!(signs_with(&here), new);
+}
+
+#[test]
+fn a_node_that_installs_a_snapshot_reads_the_signing_keys_again() {
+    let (_dir, here, _clock) = setup_engine();
+    let realm = create_test_realm(&here);
+    here.get_or_load_realm_signing_key(&realm).unwrap();
+    assert!(here.realm_signing_keys.get(&realm).is_some());
+
+    here.on_replicated_reset(here.storage.as_ref()).unwrap();
+
+    assert!(here.realm_signing_keys.get(&realm).is_none());
+    here.get_or_load_realm_signing_key(&realm).unwrap();
+}
+
+#[test]
+fn a_node_forgets_a_realm_that_another_node_deleted() {
+    let (_dir, here, _clock) = setup_engine();
+    let there = node_over(&here.storage);
+    let realm = create_test_realm(&here);
+    let record = |node: &EmbeddedIdentityEngine| {
+        let event = CreateAuditEvent {
+            realm_id: realm.clone(),
+            actor: "admin".to_string(),
+            action: AuditAction::UserCreated,
+            resource_type: "user".to_string(),
+            resource_id: "u1".to_string(),
+            metadata: None,
+        };
+        node.audit.append(&event).unwrap();
+    };
+    here.get_or_load_realm_signing_key(&realm).unwrap();
+    assert!(here.realm_signing_keys.get(&realm).is_some());
+    record(&here);
+
+    let archive = UpdateRealmRequest {
+        status: Some(RealmStatus::Archived),
+        ..Default::default()
+    };
+    there.update_realm(&realm, &archive).unwrap();
+    there.delete_realm(&realm).unwrap();
+    here.on_replicated_delete(&keys::system_realm_id(), &keys::encode_realm_id(&realm));
+
+    assert!(here.realm_signing_keys.get(&realm).is_none());
+    record(&there);
+    record(&here);
+    let fresh = node_over(&here.storage);
+    assert!(
+        fresh.audit.verify_integrity(&realm, None, None).unwrap(),
+        "a node that kept the old audit key breaks the chain of the realm that came back"
+    );
 }

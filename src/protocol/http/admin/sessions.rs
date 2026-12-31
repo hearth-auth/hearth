@@ -14,7 +14,8 @@ async fn require_session_owner_ceiling(
     auth: &AdminAuth,
     session_id: &crate::core::SessionId,
 ) -> Result<(), (StatusCode, Json<serde_json::Value>)> {
-    match state.identity.get_session(&auth.realm_id, session_id) {
+    let session = state.identity.session_to_end(&auth.realm_id, session_id);
+    match session.await {
         Ok(Some(session)) => {
             require_user_admin_ceiling(state, auth, &auth.realm_id, session.user_id()).await
         }

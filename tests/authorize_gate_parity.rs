@@ -538,6 +538,7 @@ fn par_request(client: &OAuthClient) -> hearth::identity::PushedAuthorizationReq
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     }
 }
 
@@ -769,6 +770,15 @@ async fn a_parameter_missing_from_the_request_object_is_missing() {
             let loc = location(&resp);
             assert!(redirect_param(&loc, "code", false).is_some(), "got {loc}");
             assert_eq!(redirect_param(&loc, "state", false), None, "got {loc}");
+            continue;
+        }
+        if name == "response_type" {
+            let loc = location(&resp);
+            assert_eq!(
+                redirect_param(&loc, "error", false).as_deref(),
+                Some("invalid_request"),
+                "got {loc}"
+            );
             continue;
         }
         assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{name}");
@@ -2187,13 +2197,15 @@ async fn a_sign_in_whose_access_ended_starts_and_finishes_no_required_action() {
     )
     .await;
 
-    for (step, response) in [
-        ("session", after_the_session),
-        ("start", started),
-        ("browser", finished),
-        ("app", finished_for_an_app),
+    let realm = rig.identity.get_realm(&rig.realm_id).expect("lookup");
+    let its_login = format!("/ui/realms/{}/login", realm.expect("realm").name());
+    for (step, response, login) in [
+        ("session", after_the_session, "/ui/login"),
+        ("start", started, &its_login),
+        ("browser", finished, &its_login),
+        ("app", finished_for_an_app, &its_login),
     ] {
-        assert_eq!(location_of(&response), "/ui/login", "{step}");
+        assert_eq!(location_of(&response), login, "{step}");
     }
     assert_eq!(open_sessions(&rig), 0);
 }
@@ -2281,4 +2293,203 @@ async fn jar_authorize_refuses_an_unregistered_resource() {
         (StatusCode::BAD_REQUEST, String::new()),
         "a request object naming an undeclared resource must be refused"
     );
+}
+
+fn without(uri: &str, name: &str) -> String {
+    let (path, query) = uri.split_once('?').expect("a query");
+    let kept: Vec<&str> = query
+        .split('&')
+        .filter(|pair| !pair.starts_with(&format!("{name}=")))
+        .collect();
+    format!("{path}?{}", kept.join("&"))
+}
+
+#[tokio::test]
+async fn the_same_link_opened_twice_gives_two_codes() {
+    let rig = rig().await;
+    let client = register(&rig, false, None);
+    let uri = plain_uri(&client, "&nonce=one-link");
+    let cookies = session_cookie(&rig);
+    let mut codes = Vec::new();
+    for visit in ["first", "second"] {
+        let loc = location(&get(&rig, &uri, &cookies).await);
+        codes.push(
+            redirect_param(&loc, "code", false)
+                .unwrap_or_else(|| panic!("the {visit} visit gives a code; got {loc}")),
+        );
+    }
+    assert_ne!(codes[0], codes[1]);
+}
+
+#[tokio::test]
+async fn a_refused_request_says_what_is_wrong_with_it() {
+    let rig = rig().await;
+    let client = register(&rig, false, None);
+    let uri = without(
+        &plain_uri(&client, "&nonce=unused"),
+        "code_challenge_method",
+    );
+    let loc = location(&get(&rig, &uri, &session_cookie(&rig)).await);
+    assert_eq!(
+        redirect_param(&loc, "error", false).as_deref(),
+        Some("invalid_request"),
+        "got {loc}"
+    );
+    assert_eq!(
+        redirect_param(&loc, "error_description", false).as_deref(),
+        Some("code_challenge requires code_challenge_method=S256"),
+        "got {loc}"
+    );
+}
+
+#[tokio::test]
+async fn a_wrong_response_type_goes_back_to_the_app() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let right = plain_uri(&client, "&response_mode=fragment");
+    let missing = without(&right, "response_type");
+    let token = format!("{missing}&response_type=token");
+    let signed = |response_type: serde_json::Value| {
+        let claims = serde_json::json!({
+            "response_type": response_type, "response_mode": "fragment", "state": "plain-state",
+        });
+        jar_uri(&rig, &client, &pair, &claims, "")
+    };
+    for (uri, error) in [
+        (token, "unsupported_response_type"),
+        (missing, "invalid_request"),
+        (signed("token".into()), "unsupported_response_type"),
+        (signed(serde_json::Value::Null), "invalid_request"),
+    ] {
+        let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+        assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{uri}");
+        assert_fragment_error(&location(&resp), error, "plain-state");
+    }
+
+    let signed_out = scoped_plain_uri(&rig, &client, "&response_mode=fragment");
+    let signed_out = signed_out.replace("response_type=code", "response_type=token");
+    let resp = get(&rig, &signed_out, "").await;
+    assert_fragment_error(&location(&resp), "unsupported_response_type", "plain-state");
+}
+
+#[tokio::test]
+async fn an_unregistered_address_gets_a_bad_request_page_and_no_redirect() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let elsewhere = "https://other.example.net/cb";
+    let plain = plain_uri(&client, "").replace(
+        "redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb",
+        "redirect_uri=https%3A%2F%2Fother.example.net%2Fcb",
+    );
+    let wrong_type = plain.replace("response_type=code", "response_type=token");
+    let claims = serde_json::json!({ "redirect_uri": elsewhere, "response_type": "token" });
+    for uri in [
+        plain,
+        wrong_type,
+        jar_uri(&rig, &client, &pair, &claims, ""),
+    ] {
+        let resp = get(&rig, &uri, &session_cookie(&rig)).await;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "{uri}");
+        assert_eq!(location(&resp), "", "{uri}");
+        let page = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .expect("page");
+        let page = String::from_utf8_lossy(&page);
+        assert!(!page.contains("Not Found"), "{page}");
+        assert!(page.contains("<title>Bad request</title>"), "{page}");
+        assert!(page.contains("invalid redirect_uri"), "{page}");
+    }
+}
+
+#[tokio::test]
+async fn a_login_hint_reaches_the_sign_in_page() {
+    let rig = rig().await;
+    let (client, pair) = jar_client(&rig, false);
+    let hint = "ada+1@example.com";
+    let hinted = |resp: &Response<Body>, what: &str| {
+        let loc = location(resp);
+        assert_eq!(
+            redirect_param(&loc, "login_hint", false).as_deref(),
+            Some(hint),
+            "{what}: {loc}"
+        );
+        let back = redirect_param(&loc, "return_to", false).expect("return_to");
+        assert_eq!(
+            redirect_param(&back, "login_hint", false).as_deref(),
+            Some(hint),
+            "{what}: {back}"
+        );
+    };
+    let extra = "&login_hint=ada%2B1%40example.com";
+    let signed_out = scoped_plain_uri(&rig, &client, extra);
+    hinted(&get(&rig, &signed_out, "").await, "plain, signed out");
+    let again = plain_uri(&client, &format!("{extra}&prompt=login"));
+    hinted(
+        &get(&rig, &again, &session_cookie(&rig)).await,
+        "plain, prompt=login",
+    );
+    let claims = serde_json::json!({ "login_hint": hint, "prompt": "login" });
+    let signed = jar_uri(
+        &rig,
+        &client,
+        &pair,
+        &claims,
+        "&login_hint=eve%40example.com",
+    );
+    hinted(&get(&rig, &signed, &session_cookie(&rig)).await, "signed");
+    let mut request = par_request(&client);
+    request.login_hint = Some(hint.to_string());
+    request.prompt = Some("login".to_string());
+    let pushed = push(&rig, &request);
+    hinted(&get(&rig, &pushed, &session_cookie(&rig)).await, "pushed");
+    let without_hint = location(&get(&rig, &scoped_plain_uri(&rig, &client, ""), "").await);
+    assert_eq!(redirect_param(&without_hint, "login_hint", false), None);
+}
+
+#[tokio::test]
+async fn prompt_select_account_offers_the_sign_in_page_again() {
+    let rig = rig().await;
+    let client = register(&rig, false, None);
+    let uri = plain_uri(&client, "&prompt=select_account");
+    let loc = location(&get(&rig, &uri, &session_cookie(&rig)).await);
+    assert!(
+        loc.contains("/login?return_to="),
+        "a signed-in user can pick another account; got {loc}"
+    );
+    let back = redirect_param(&loc, "return_to", false).expect("return_to");
+    let loc = location(&get(&rig, &back, &session_cookie(&rig)).await);
+    assert!(
+        redirect_param(&loc, "code", false).is_some(),
+        "one new sign-in is enough; got {loc}"
+    );
+}
+
+#[tokio::test]
+async fn prompt_consent_asks_also_for_a_first_party_app_and_stores_no_consent() {
+    let rig = rig().await;
+    let client = register(&rig, false, None);
+    let cookies = session_cookie(&rig);
+    let uri = plain_uri(&client, "&prompt=consent");
+    let resp = get(&rig, &uri, &cookies).await;
+    assert_consent_prompt(&resp, "first-party prompt=consent");
+
+    let denied = decide_consent(&rig, &cookies, &resp, "deny").await;
+    let loc = location(&denied);
+    assert_eq!(
+        redirect_param(&loc, "error", false).as_deref(),
+        Some("access_denied"),
+        "got {loc}"
+    );
+
+    let resp = get(&rig, &uri, &cookies).await;
+    let loc = location(&approve_consent(&rig, &cookies, &resp).await);
+    assert!(redirect_param(&loc, "code", false).is_some(), "got {loc}");
+    let stored = rig
+        .identity
+        .list_consents_by_user(&rig.realm_id, &rig.user_id)
+        .expect("consents");
+    assert_eq!(stored.len(), 0, "a first-party app has no consent record");
+
+    let loc = location(&get(&rig, &plain_uri(&client, ""), &cookies).await);
+    assert!(redirect_param(&loc, "code", false).is_some(), "got {loc}");
 }

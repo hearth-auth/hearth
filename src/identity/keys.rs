@@ -76,6 +76,7 @@ const PASSWORD_RESET_PREFIX: &str = "rst:token:";
 const PASSWORD_RESET_WATERMARK_PREFIX: &str = "rst:wm:";
 const LEFT_WAITING_PREFIX: &str = "usr:lw:";
 const LINK_MARK_PREFIX: &str = "usr:link_mark:";
+const PASSKEY_PROMPT_PREFIX: &str = "usr:passkey_prompt:";
 const SIGN_IN_REMOVAL_PREFIX: &str = "usr:sign_in_removal:";
 
 const ORG_ID_PREFIX: &str = "org:id:";
@@ -185,7 +186,7 @@ pub(crate) fn user_id_scan_prefix() -> Vec<u8> {
     USER_ID_PREFIX.as_bytes().to_vec()
 }
 
-pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 11] {
+pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 13] {
     [
         encode_credential_key(user_id),
         encode_credential_history_key(user_id),
@@ -193,11 +194,13 @@ pub(crate) fn rows_of_user(user_id: &UserId) -> [Vec<u8>; 11] {
         encode_left_waiting(user_id),
         encode_access_generation(user_id),
         encode_link_mark(user_id),
+        encode_passkey_prompt_dismissal(user_id),
         encode_sign_in_removal(user_id),
         encode_latest_session(user_id),
         encode_client_metadata_reads(user_id),
         encode_prompt_none_tracker(user_id),
         encode_mfa_guesses(user_id),
+        encode_approval_notice(user_id),
     ]
 }
 
@@ -352,6 +355,11 @@ pub(crate) fn realm_id_scan_prefix() -> Vec<u8> {
     crate::core::REALM_ID_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn parse_realm_id(key: &[u8]) -> Option<RealmId> {
+    let uuid = std::str::from_utf8(key.strip_prefix(crate::core::REALM_ID_PREFIX.as_bytes())?);
+    uuid::Uuid::parse_str(uuid.ok()?).ok().map(RealmId::new)
+}
+
 pub(crate) fn encode_realm_name(name: &str) -> Vec<u8> {
     format!("{REALM_NAME_PREFIX}{name}").into_bytes()
 }
@@ -432,6 +440,15 @@ pub(crate) fn parse_retiring_key_id(key_bytes: &[u8]) -> Option<String> {
 
 pub(crate) fn parse_retiring_key_deadline(key_bytes: &[u8]) -> Option<u64> {
     parse_retiring_deadline_after(key_bytes, REALM_RETIRING_KEY_PREFIX)
+}
+
+pub(crate) fn parse_realm_of_retiring_key(key: &[u8]) -> Option<RealmId> {
+    let key = std::str::from_utf8(key).ok()?;
+    let rest = key
+        .strip_prefix(REALM_RETIRING_KEY_PREFIX)
+        .or_else(|| key.strip_prefix(REALM_ID_TOKEN_RSA_RETIRING_PREFIX))?;
+    let realm = uuid::Uuid::parse_str(rest.split_once(':')?.0);
+    realm.ok().map(RealmId::new)
 }
 
 fn parse_retiring_kid_after(key_bytes: &[u8], prefix: &str) -> Option<String> {
@@ -628,6 +645,10 @@ pub(crate) fn encode_link_mark(user_id: &UserId) -> Vec<u8> {
     format!("{LINK_MARK_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
 
+pub(crate) fn encode_passkey_prompt_dismissal(user_id: &UserId) -> Vec<u8> {
+    format!("{PASSKEY_PROMPT_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+
 pub(crate) fn encode_sign_in_removal(user_id: &UserId) -> Vec<u8> {
     format!("{SIGN_IN_REMOVAL_PREFIX}{}", user_id.as_uuid()).into_bytes()
 }
@@ -658,16 +679,6 @@ pub(crate) fn encode_jar_jti(jti: &str) -> Vec<u8> {
 
 pub(crate) fn jar_jti_scan_prefix() -> Vec<u8> {
     JAR_JTI_PREFIX.as_bytes().to_vec()
-}
-
-pub(crate) fn encode_oidc_nonce(client_id: &ClientId, nonce: &str) -> Vec<u8> {
-    use sha2::{Digest, Sha256};
-    format!(
-        "{OIDC_NONCE_PREFIX}{}:{}",
-        client_id.as_uuid(),
-        hex::encode(Sha256::digest(nonce.as_bytes()))
-    )
-    .into_bytes()
 }
 
 pub(crate) fn oidc_nonce_scan_prefix() -> Vec<u8> {
@@ -1040,8 +1051,8 @@ pub(crate) fn config_migration_destination_key(source_slug: &str) -> Vec<u8> {
 
 const CONFIG_MIGRATION_HISTORY_PREFIX: &str = "config:migration:hist:";
 
-pub(crate) fn config_migration_history_key(source_slug: &str) -> Vec<u8> {
-    format!("{CONFIG_MIGRATION_HISTORY_PREFIX}{source_slug}").into_bytes()
+pub(crate) fn config_migration_history_key(run: &str) -> Vec<u8> {
+    format!("{CONFIG_MIGRATION_HISTORY_PREFIX}{run}").into_bytes()
 }
 
 pub(crate) fn config_migration_history_scan_prefix() -> Vec<u8> {
@@ -1252,6 +1263,7 @@ pub(crate) fn actor_jti_scan_prefix() -> Vec<u8> {
 const DELEGATION_GRANT_PREFIX: &str = "dgrant:id:";
 const DELEGATION_GRANT_USER_PREFIX: &str = "dgrant:user:";
 const DELEGATION_GRANT_PARENT_PREFIX: &str = "dgrant:parent:";
+const REVOKED_ACTOR_PREFIX: &str = "dgrant:stopped:";
 
 pub(crate) fn encode_delegation_grant(delegation_id: &str) -> Vec<u8> {
     format!("{DELEGATION_GRANT_PREFIX}{delegation_id}").into_bytes()
@@ -1280,6 +1292,14 @@ pub(crate) fn delegation_grant_parent_scan_prefix() -> Vec<u8> {
     DELEGATION_GRANT_PARENT_PREFIX.as_bytes().to_vec()
 }
 
+pub(crate) fn encode_revoked_actor(user_sub: &str, actor: &ClientId) -> Vec<u8> {
+    format!("{REVOKED_ACTOR_PREFIX}{user_sub}:{}", actor.as_uuid()).into_bytes()
+}
+
+pub(crate) fn revoked_actor_user_prefix(user_sub: &str) -> Vec<u8> {
+    format!("{REVOKED_ACTOR_PREFIX}{user_sub}:").into_bytes()
+}
+
 const APPROVAL_REQUEST_ID_PREFIX: &str = "appreq:id:";
 const APPROVAL_REQUEST_LIST_PREFIX: &str = "appreq:list:";
 const APPROVAL_REQUEST_PENDING_PREFIX: &str = "appreq:pending:";
@@ -1298,6 +1318,42 @@ pub(crate) fn encode_approval_request_pending(request_id: &str) -> Vec<u8> {
 }
 pub(crate) fn approval_request_pending_scan_prefix() -> Vec<u8> {
     APPROVAL_REQUEST_PENDING_PREFIX.as_bytes().to_vec()
+}
+
+const APPROVAL_REQUEST_USER_PREFIX: &str = "appreq:user:";
+
+pub(crate) const APPROVAL_REQUESTS_INDEXED_BY_USER: &[u8] = b"appreq:indexed-by-user";
+
+pub(crate) fn approval_requests_of_user_scan_prefix(user_id: &UserId) -> Vec<u8> {
+    format!("{APPROVAL_REQUEST_USER_PREFIX}{}:", user_id.as_uuid()).into_bytes()
+}
+pub(crate) fn encode_approval_request_of_user(user_id: &UserId, request_id: &str) -> Vec<u8> {
+    let mut key = approval_requests_of_user_scan_prefix(user_id);
+    key.extend_from_slice(request_id.as_bytes());
+    key
+}
+
+const APPROVAL_NOTICE_PREFIX: &str = "appreq:notice:";
+
+pub(crate) fn encode_approval_notice(user_id: &UserId) -> Vec<u8> {
+    format!("{APPROVAL_NOTICE_PREFIX}{}", user_id.as_uuid()).into_bytes()
+}
+pub(crate) fn approval_notice_scan_prefix() -> Vec<u8> {
+    APPROVAL_NOTICE_PREFIX.as_bytes().to_vec()
+}
+
+const APPROVALS_ASKED_PREFIX: &str = "appreq:asked:";
+
+pub(crate) fn encode_approvals_asked(user_id: &UserId, app: &ClientId) -> Vec<u8> {
+    format!(
+        "{APPROVALS_ASKED_PREFIX}{}:{}",
+        user_id.as_uuid(),
+        app.as_uuid()
+    )
+    .into_bytes()
+}
+pub(crate) fn approvals_asked_scan_prefix() -> Vec<u8> {
+    APPROVALS_ASKED_PREFIX.as_bytes().to_vec()
 }
 
 const CAPABILITY_JTI_PREFIX: &str = "appreq:cap-jti:";

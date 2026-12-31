@@ -2,21 +2,21 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use tracing::Instrument as _;
 
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::Json;
-use serde::Deserialize;
+use serde::Serialize;
 use serde_json::json;
 
 use crate::abuse::{MAX_SCIM_OPERATIONS, SCIM_FILTER_SCAN_LIMIT};
-use crate::audit::{AuditAction, CreateAuditEvent};
+use crate::audit::{AuditAction, AuditContext};
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    CreateScimUserRequest, CreateUserRequest, ExternalIdChange, UpdateScimUserRequest,
-    UpdateUserRequest, User, UserStatus,
+    CreateScimUserRequest, CreateUserRequest, ExternalIdChange, ScimUserChange,
+    UpdateScimUserRequest, UpdateUserRequest, User, UserStatus,
 };
 use crate::protocol::admin_auth::{check_user_admin_ceiling, is_own_operator_account, OWN_ADMIN};
+use crate::protocol::audit_log::record_change;
 use crate::protocol::http::AppState;
 use crate::protocol::operator_turn::Operators;
 use crate::protocol::scim::auth::{ScimAuth, UsersCaller};
@@ -27,7 +27,8 @@ use crate::protocol::scim::filter::{self, FilterExpr};
 use crate::protocol::scim::mount::{ResourceIdPath, ScimBase};
 use crate::protocol::scim::patch_apply::{UserPatch, ONE_ADDRESS};
 use crate::protocol::scim::types::{
-    ListResponse, Meta, PatchRequest, ScimEmail, ScimName, ScimUser, USER_SCHEMA,
+    scim_json, ListQuery, ListResponse, Meta, PatchRequest, ScimEmail, ScimName, ScimUser,
+    USER_SCHEMA,
 };
 
 fn user_location(base: &ScimBase, user: &User) -> String {
@@ -72,7 +73,7 @@ fn user_to_scim(user: &User, external_id: Option<String>, base: &ScimBase) -> Sc
         emails: vec![ScimEmail {
             value: user.email().to_string(),
             primary: Some(true),
-            r#type: None,
+            r#type: Some("work".to_string()),
         }],
         active: Some(user.status() == UserStatus::Active),
         meta: Some(Meta {
@@ -135,40 +136,48 @@ const fn status_of(active: bool) -> UserStatus {
 
 fn audit(
     state: &AppState,
-    realm_id: &RealmId,
-    actor: &str,
+    auth: &ScimAuth,
     action: AuditAction,
     user_id: &UserId,
-    external_id: Option<&str>,
+    fields: &impl Serialize,
 ) {
-    let metadata = json!({
-        "via": "scim",
-        "external_id": external_id,
-    });
-    crate::protocol::audit_log::record(
+    record_change(
         state.audit.as_ref(),
-        &CreateAuditEvent {
-            realm_id: realm_id.clone(),
-            actor: actor.to_string(),
-            action,
-            resource_type: "user".to_string(),
-            resource_id: user_id.as_uuid().to_string(),
-            metadata: Some(crate::audit::AuditMetadata::of(&metadata)),
-        },
+        auth.audit_context(),
+        &auth.realm_id,
+        action,
+        ("user", user_id.as_uuid()),
+        fields,
     );
+}
+
+fn changed_attributes(change: &ScimUserChange) -> Vec<&'static str> {
+    let (before, after) = (&change.before, &change.after);
+    let name = |user: &User| (user.first_name().to_string(), user.last_name().to_string());
+    [
+        ("userName", before.email() != after.email()),
+        ("externalId", change.external_id_changed),
+        ("displayName", before.display_name() != after.display_name()),
+        ("name", name(before) != name(after)),
+        ("active", before.status() != after.status()),
+    ]
+    .into_iter()
+    .filter_map(|(attribute, differs)| differs.then_some(attribute))
+    .collect()
 }
 
 fn operators<'a>(
     state: &'a AppState,
     auth: &'a ScimAuth,
     actor: Option<&'a UserId>,
+    audit: &'a AuditContext,
 ) -> Operators<'a> {
     Operators {
         identity: &state.identity,
         rbac: state.rbac.as_ref(),
         realm_id: &auth.realm_id,
         actor,
-        audit: None,
+        audit: Some(audit),
     }
 }
 
@@ -263,6 +272,7 @@ async fn create_user_admitted(
             status: status_of(body.active.unwrap_or(true)),
             external_id: body.external_id.clone(),
             reuse_reserved_email: auth.provisioning_token,
+            audit: Some(auth.audit_context()),
         };
         let user = match state.identity.create_scim_user(&auth.realm_id, &req).await {
             Ok(u) => u,
@@ -271,15 +281,15 @@ async fn create_user_admitted(
 
         audit(
             state,
-            &auth.realm_id,
-            &auth.actor,
+            auth,
             AuditAction::ScimUserCreated,
             user.id(),
-            body.external_id.as_deref(),
+            &json!({"external_id": body.external_id}),
         );
 
         let scim = user_to_scim(&user, body.external_id.clone(), base);
-        let mut resp = (StatusCode::CREATED, Json(scim.clone())).into_response();
+        let mut resp = scim_json(&scim);
+        *resp.status_mut() = StatusCode::CREATED;
         if let Ok(location) = HeaderValue::from_str(&user_location(base, &user)) {
             resp.headers_mut()
                 .insert(axum::http::header::LOCATION, location);
@@ -289,10 +299,6 @@ async fn create_user_admitted(
                 resp.headers_mut().insert(axum::http::header::ETAG, v);
             }
         }
-        resp.headers_mut().insert(
-            axum::http::header::CONTENT_TYPE,
-            HeaderValue::from_static("application/scim+json"),
-        );
         resp
     }
     .instrument(span)
@@ -303,7 +309,7 @@ pub async fn get_user(
     UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     let span = tracing::info_span!(
         "hearth.scim.users.get",
@@ -336,32 +342,24 @@ pub async fn get_user(
     .await
 }
 
-#[derive(Debug, Deserialize)]
-pub struct ListQuery {
-    #[serde(default)]
-    pub filter: Option<String>,
-    #[serde(default, rename = "startIndex")]
-    pub start_index: Option<usize>,
-    #[serde(default)]
-    pub count: Option<usize>,
-}
-
 pub async fn list_users(
     UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     base: ScimBase,
-    Query(q): Query<ListQuery>,
+    asked: ListQuery,
 ) -> Response {
-    let filter_expr: Option<FilterExpr> = match q.filter.as_deref() {
-        Some(f) => match filter::parse(f) {
+    let ListQuery {
+        filter,
+        start,
+        count,
+    } = asked;
+    let filter_expr: Option<FilterExpr> = match filter.as_deref() {
+        Some(f) => match filter::parse(f, filter::USER_ATTRIBUTES) {
             Ok(e) => Some(e),
             Err(e) => return e.into_response(),
         },
         None => None,
     };
-
-    let start = q.start_index.unwrap_or(1).max(1);
-    let count = q.count.unwrap_or(100).min(200);
 
     let Some(expr) = filter_expr else {
         let position = u64::try_from(start - 1).unwrap_or(u64::MAX);
@@ -379,7 +377,7 @@ pub async fn list_users(
             resources.push(scim_user_with_external_id(&state, &auth.realm_id, user, &base).await);
         }
         let total = usize::try_from(page.total).unwrap_or(usize::MAX);
-        return Json(ListResponse::new(total, start, resources)).into_response();
+        return ListResponse::new(total, start, resources).into_response();
     };
 
     let matches = match filtered_users(&state, &auth.realm_id, &expr, &base).await {
@@ -388,7 +386,7 @@ pub async fn list_users(
     };
     let total = matches.len();
     let slice: Vec<ScimUser> = matches.into_iter().skip(start - 1).take(count).collect();
-    Json(ListResponse::new(total, start, slice)).into_response()
+    ListResponse::new(total, start, slice).into_response()
 }
 
 async fn scim_user_with_external_id(
@@ -414,14 +412,12 @@ enum IndexedEq<'a> {
 
 fn indexed_eq(expr: &FilterExpr) -> Option<IndexedEq<'_>> {
     match expr {
-        FilterExpr::Eq(attr, filter::Value::Str(value)) => {
-            match attr.to_ascii_lowercase().as_str() {
-                "username" | "emails.value" => Some(IndexedEq::Email(value)),
-                "externalid" => Some(IndexedEq::ExternalId(value)),
-                "id" => Some(IndexedEq::Id(value)),
-                _ => None,
-            }
-        }
+        FilterExpr::Eq(attr, filter::Value::Str(value)) => match *attr {
+            "userName" | "emails" | "emails.value" => Some(IndexedEq::Email(value)),
+            "externalId" => Some(IndexedEq::ExternalId(value)),
+            "id" => Some(IndexedEq::Id(value)),
+            _ => None,
+        },
         FilterExpr::And(a, b) => indexed_eq(a).or_else(|| indexed_eq(b)),
         _ => None,
     }
@@ -515,7 +511,7 @@ pub async fn replace_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
     ScimBody(body): ScimBody<ScimUser>,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
@@ -570,17 +566,19 @@ pub async fn replace_user(
             _ => ExternalIdChange::Clear,
         },
         expected_updated_at,
+        audit: Some(auth.audit_context()),
     };
     let actor = auth.user();
-    let user = match operators(&state, &auth, actor.as_ref())
+    let audit_ctx = auth.audit_context();
+    let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
         .update_scim_user(&user_id, &req)
         .await
     {
-        Ok(u) => u,
+        Ok(change) => change,
         Err(e) => return from_identity_error(&e).into_response(),
     };
 
-    updated_user_response(&state, &auth, &user, &base).await
+    updated_user_response(&state, &auth, &change, &base).await
 }
 
 pub async fn patch_user(
@@ -588,7 +586,7 @@ pub async fn patch_user(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     base: ScimBase,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
     ScimBody(body): ScimBody<PatchRequest>,
 ) -> Response {
     if body.operations.len() > MAX_SCIM_OPERATIONS {
@@ -642,16 +640,18 @@ pub async fn patch_user(
         user,
         external_id: patch.external_id,
         expected_updated_at,
+        audit: Some(auth.audit_context()),
     };
     let actor = auth.user();
-    let user = match operators(&state, &auth, actor.as_ref())
+    let audit_ctx = auth.audit_context();
+    let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
         .update_scim_user(&user_id, &req)
         .await
     {
-        Ok(u) => u,
+        Ok(change) => change,
         Err(e) => return from_identity_error(&e).into_response(),
     };
-    updated_user_response(&state, &auth, &user, &base).await
+    updated_user_response(&state, &auth, &change, &base).await
 }
 
 fn patched_user_update(patch: &UserPatch, existing: &User) -> Result<UpdateUserRequest, ScimError> {
@@ -677,17 +677,21 @@ fn patched_user_update(patch: &UserPatch, existing: &User) -> Result<UpdateUserR
 async fn updated_user_response(
     state: &AppState,
     auth: &ScimAuth,
-    user: &User,
+    change: &ScimUserChange,
     base: &ScimBase,
 ) -> Response {
+    let user = &change.after;
     let scim = scim_user_with_external_id(state, &auth.realm_id, user, base).await;
     audit(
         state,
-        &auth.realm_id,
-        &auth.actor,
+        auth,
         AuditAction::ScimUserUpdated,
         user.id(),
-        scim.external_id.as_deref(),
+        &json!({
+            "external_id": scim.external_id,
+            "changed": changed_attributes(change),
+            "active": scim.active,
+        }),
     );
     resource_response(&scim, &user_version(user))
 }
@@ -696,7 +700,7 @@ pub async fn delete_user(
     UsersCaller(auth): UsersCaller,
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Path(ResourceIdPath { id }): Path<ResourceIdPath>,
+    ResourceIdPath { id }: ResourceIdPath,
 ) -> Response {
     let Ok(uuid) = id.parse::<uuid::Uuid>() else {
         return ScimError::not_found("user not found").into_response();
@@ -730,18 +734,18 @@ pub async fn delete_user(
         return resp;
     }
     let actor = auth.user();
-    match operators(&state, &auth, actor.as_ref())
+    let audit_ctx = auth.audit_context();
+    match operators(&state, &auth, actor.as_ref(), &audit_ctx)
         .delete_user(&user_id)
         .await
     {
         Ok(()) => {
             audit(
                 &state,
-                &auth.realm_id,
-                &auth.actor,
+                &auth,
                 AuditAction::ScimUserDeleted,
                 &user_id,
-                None,
+                &json!({}),
             );
             StatusCode::NO_CONTENT.into_response()
         }

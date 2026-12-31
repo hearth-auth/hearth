@@ -183,14 +183,19 @@ pub enum IdentityError {
     FederationInvalidState,
     #[error("federation upstream error ({provider}): {reason}")]
     FederationUpstreamError { provider: String, reason: String },
-    #[error("federation token verification failed")]
-    FederationTokenVerificationFailed,
+    #[error("federation token verification failed ({reason}): {detail}")]
+    FederationTokenVerificationFailed {
+        reason: &'static str,
+        detail: String,
+    },
     #[error("federation IdP-mixup: iss parameter mismatch")]
     FederationIdpMixup,
     #[error("upstream email is not verified")]
     FederationEmailNotVerified,
     #[error("federation login requires confirm-to-link")]
     FederationLinkConfirmationRequired { ticket: String },
+    #[error("the provider did not confirm a new sign-in")]
+    FederationSignInNotFresh,
     #[error("external identity is not linked")]
     FederationNotLinked,
     #[error("external identity is already linked")]
@@ -253,6 +258,8 @@ pub enum IdentityError {
     },
     #[error("invalid or expired email OTP")]
     InvalidEmailOtp,
+    #[error("invalid or expired email OTP")]
+    EmailOtpSpent,
     #[error("invalid, expired, or already used request_uri")]
     InvalidPushedAuthorizationRequest,
     #[error("invalid DPoP proof: {reason}")]

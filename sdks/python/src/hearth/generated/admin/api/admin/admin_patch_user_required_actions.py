@@ -11,6 +11,8 @@ from ... import errors
 from ...models.admin_patch_user_required_actions_body import (
     AdminPatchUserRequiredActionsBody,
 )
+from ...models.rpc_status import RpcStatus
+from ...models.v1_user import V1User
 from typing import cast
 
 
@@ -40,9 +42,21 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Any | None:
+) -> RpcStatus | V1User | None:
     if response.status_code == 200:
-        return None
+        response_200 = V1User.from_dict(response.json())
+
+        return response_200
+
+    if response.status_code == 400:
+        response_400 = RpcStatus.from_dict(response.json())
+
+        return response_400
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -52,7 +66,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[Any]:
+) -> Response[RpcStatus | V1User]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -65,9 +79,9 @@ def sync_detailed(
     realm_id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminPatchUserRequiredActionsBody,
-) -> Response[Any]:
+) -> Response[RpcStatus | V1User]:
     """Patch required actions for a user
 
     Args:
@@ -80,7 +94,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        Response[RpcStatus | V1User]
     """
 
     kwargs = _get_kwargs(
@@ -96,13 +110,13 @@ def sync_detailed(
     return _build_response(client=client, response=response)
 
 
-async def asyncio_detailed(
+def sync(
     realm_id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminPatchUserRequiredActionsBody,
-) -> Response[Any]:
+) -> RpcStatus | V1User | None:
     """Patch required actions for a user
 
     Args:
@@ -115,7 +129,37 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[Any]
+        RpcStatus | V1User
+    """
+
+    return sync_detailed(
+        realm_id=realm_id,
+        user_id=user_id,
+        client=client,
+        body=body,
+    ).parsed
+
+
+async def asyncio_detailed(
+    realm_id: str,
+    user_id: str,
+    *,
+    client: AuthenticatedClient,
+    body: AdminPatchUserRequiredActionsBody,
+) -> Response[RpcStatus | V1User]:
+    """Patch required actions for a user
+
+    Args:
+        realm_id (str):
+        user_id (str):
+        body (AdminPatchUserRequiredActionsBody):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        Response[RpcStatus | V1User]
     """
 
     kwargs = _get_kwargs(
@@ -127,3 +171,35 @@ async def asyncio_detailed(
     response = await client.get_async_httpx_client().request(**kwargs)
 
     return _build_response(client=client, response=response)
+
+
+async def asyncio(
+    realm_id: str,
+    user_id: str,
+    *,
+    client: AuthenticatedClient,
+    body: AdminPatchUserRequiredActionsBody,
+) -> RpcStatus | V1User | None:
+    """Patch required actions for a user
+
+    Args:
+        realm_id (str):
+        user_id (str):
+        body (AdminPatchUserRequiredActionsBody):
+
+    Raises:
+        errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
+        httpx.TimeoutException: If the request takes longer than Client.timeout.
+
+    Returns:
+        RpcStatus | V1User
+    """
+
+    return (
+        await asyncio_detailed(
+            realm_id=realm_id,
+            user_id=user_id,
+            client=client,
+            body=body,
+        )
+    ).parsed

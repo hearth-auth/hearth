@@ -1,10 +1,8 @@
 # rbac-token-claims Specification
 
 ## Purpose
-The authorization claims in issued tokens: the claim schema, scope narrowing, permission-delivery modes, session-version (`sv`) revocation, and the permissions of delegated (`act`) tokens.
-
+The authorization claims in issued tokens: the claim schema, scope narrowing, permission-delivery modes, and the permissions of delegated (`act`) tokens.
 ## Requirements
-
 ### Requirement: Access tokens carry identity and RBAC claims
 An access token SHALL carry the claims `sub`, `iss`, `aud`, `exp`, `iat`, `sid`, `tid`, `token_type`, `jti` and `scope`, and, in `embedded` mode, `roles`, `groups` and `permissions`. Refresh tokens carry them where applicable. `tid` (the realm ID) SHALL always be present; every permission check is implicitly bound to it. `oid` (the organization ID) SHALL be present only when the token was issued in an organization context; its presence MAY enable organization-scoped role assignments. `roles` and `groups` SHALL carry names (role names and group slugs), not IDs; they are informational. `permissions` SHALL carry the resolved flat set, and it is the authoritative claim: client-side permission checks read exclusively from it. A `client_credentials` token has no user: it SHALL carry no `roles`, `groups` or `permissions`.
 
@@ -47,7 +45,7 @@ For every grant that issues a user token, the identity layer SHALL resolve the u
 - **THEN** the token's `permissions` claim grants the role's permissions
 
 ### Requirement: The granted scope narrows embedded permissions
-`POST /token` SHALL accept the standard OAuth 2.0 `scope` parameter and pass it to resolution as the requested scope. A missing `scope` parameter SHALL mean no narrowing: the full resolved set is embedded. Every permission-bearing scope of the grant SHALL narrow: the effective set is intersected with the union of what the scopes admit. A raw permission scope (`docs.view`) admits that permission. A scope registered in the realm's scope registry with a permission list admits those permissions. OIDC standard scopes, and scopes the realm registry does not know (such as a protected resource's MCP scope), admit nothing and narrow nothing. A grant with no permission-bearing scope resolves to the full effective set, so an extra scope never buys more authority: `openid docs:read` resolves exactly as `docs:read`. The authorization-code exchange, every refresh rotation and the device grant SHALL apply this rule to an `embedded` token's `permissions`. The refresh token SHALL carry the grant's `scope`, so a token narrowed to a bundle stays narrowed after refresh.
+`POST /token` SHALL accept the standard OAuth 2.0 `scope` parameter and pass it to resolution as the requested scope. Every permission-bearing scope of the grant SHALL narrow: the effective set is intersected with the union of what the granted scopes admit. A raw permission scope (`docs.view`) admits that permission. A scope of the token's audience (the realm's scopes, or those of the protected resource when a `resource` is named) admits its permission list, and is granted only when the user holds all of it (see `custom-permissions`). OIDC standard scopes admit nothing and narrow nothing. A scope that the audience does not know SHALL be refused with `invalid_scope`. A tool deny (`tool.{name}.deny`, `toolgroup.{name}.deny`) that the user holds is a restriction, not a grant: narrowing SHALL keep it. For a first-party client, a grant whose request named no permission-bearing scope SHALL NOT be narrowed: the full resolved set is embedded. When the request named one and none was granted, the token SHALL hold no permissions except tool denies, also after the code exchange and after each refresh. A third-party client MUST request a scope, and a grant with no permission-bearing scope SHALL give it no permissions. An extra scope never buys more authority: `openid docs:read` resolves exactly as `docs:read`. The authorization-code exchange, every refresh rotation and the device grant SHALL apply this rule to an `embedded` token's `permissions`. The refresh token SHALL carry the grant's `scope`, so a token narrowed to a bundle stays narrowed after refresh.
 
 #### Scenario: A scope narrows the token
 - **WHEN** a user holds `docs.view`, `docs.edit` and `hearth.admin`, the realm registers the scope `docs:edit` with `docs.view` and `docs.edit`, and a token is requested with `scope=docs:edit`
@@ -61,6 +59,15 @@ For every grant that issues a user token, the identity layer SHALL resolve the u
 - **WHEN** a token narrowed to a bundle is refreshed
 - **THEN** the new access token carries the same narrowed permissions
 
+#### Scenario: Narrowing keeps a tool deny
+- **WHEN** a user holds `tool.send_email.invoke` and `tool.send_email.deny`, and a token is requested with `scope=tool.send_email.invoke`
+- **THEN** the token's `permissions` hold `tool.send_email.deny` and not `tool.send_email.invoke`
+- **AND** the tool check denies `send_email`
+
+#### Scenario: A deny granted after sign-in
+- **WHEN** an admin gives a user `tool.send_email.deny` after a narrowed grant was made, and the grant is refreshed
+- **THEN** the new access token carries the deny
+
 ### Requirement: Every OAuth client has an access-token authorization mode
 Every OAuth client SHALL carry an `access_token_authorization` field that decides which RBAC claims the issued token embeds and how resource servers obtain RBAC data:
 
@@ -72,7 +79,7 @@ Every OAuth client SHALL carry an `access_token_authorization` field that decide
 
 `embedded` MUST be the mode of every client whose `access_token_authorization` is omitted. An admin SHALL set the mode of a client registered at runtime through the admin API, at registration (`POST /admin/applications`) or later (`PATCH /admin/applications/{id}`).
 
-An operator SHALL set the mode of an application declared in `hearth.yaml` with the application's `access_token_authorization` key: `embedded`, `introspection` or `decision`. `hearth.yaml` SHALL own that mode. Every reconcile SHALL apply the declared mode, and SHALL apply `embedded` when the key is omitted. Config load SHALL refuse any other value. The admin API SHALL refuse a request that changes the mode of a `hearth.yaml`-declared application with `409`, and SHALL leave the client unchanged. A request that names the mode the client already has SHALL NOT be refused for that field.
+An operator SHALL set the mode of an application declared in `hearth.yaml` with the application's `access_token_authorization` key: `embedded`, `introspection` or `decision`. `hearth.yaml` SHALL own that mode. Every reconcile SHALL apply the declared mode, except for an application that Hearth leaves unchanged because the file takes its last credential away (see `rbac-admin-api`), and SHALL apply `embedded` when the key is omitted. Config load SHALL refuse any other value. The admin API SHALL refuse a request that changes the mode of a `hearth.yaml`-declared application with `409`, and SHALL leave the client unchanged. A request that names the mode the client already has SHALL NOT be refused for that field.
 
 #### Scenario: A client registered without the field
 - **WHEN** an admin registers a client and omits `access_token_authorization`
@@ -150,7 +157,7 @@ Every other case SHALL return `{ "active": false }`.
 - **THEN** the token is reported according to its state
 
 ### Requirement: The decision endpoint answers one permission per call
-In `decision` mode, resource servers MUST call `POST /oauth/authorize` once per protected request. The request SHALL carry `Authorization: Bearer <access_token>`, `X-Realm-ID: <realm_uuid>`, `Content-Type: application/json`, and a JSON body with `permission` (required), `organization_id` (optional) and `resource` (optional, an RFC 8707 resource URI). The organization context SHALL be the token's own `oid`; without `oid`, only realm scope applies. `organization_id` MAY restate the token's `oid`; naming any other organization, or naming any organization for a token minted without `oid`, SHALL answer `{"allowed": false}`. When `resource` is present it MUST be named by the token's `aud`, compared in canonical form; otherwise the answer SHALL be `{"allowed": false}`. The token MUST pass every check that token validation applies, and the decision SHALL be taken against the token's live authority. Client-credential tokens have no user and SHALL always be denied. Every valid request SHALL get HTTP `200` with `{ "allowed": true }` or `{ "allowed": false }`. A request with no `permission` field SHALL get HTTP `400`.
+In `decision` mode, resource servers MUST call `POST /oauth/authorize` once per protected request. The request SHALL carry `Authorization: Bearer <access_token>` (for a DPoP-bound token `Authorization: DPoP <access_token>` and a proof), `X-Realm-ID: <realm_uuid>`, `Content-Type: application/json`, and a JSON body with `permission` (required), `organization_id` (optional) and `resource` (optional, an RFC 8707 resource URI). The organization context SHALL be the token's own `oid`; without `oid`, only realm scope applies. `organization_id` MAY restate the token's `oid`; naming any other organization, or naming any organization for a token minted without `oid`, SHALL answer `{"allowed": false}`. When `resource` is present it MUST be named by the token's `aud`, compared in canonical form; otherwise the answer SHALL be `{"allowed": false}`. The token MUST pass every check that token validation applies, and the decision SHALL be taken against the token's live authority. For a `tool.<name>.invoke` permission, the answer SHALL follow the same rule as `/v1/tools/invoke`: a permission through a tool group counts, and a deny of the tool or of its group wins. Client-credential tokens have no user and SHALL always be denied. Every valid request SHALL get HTTP `200` with `{ "allowed": true }` or `{ "allowed": false }`. A request with no `permission` field SHALL get HTTP `400`.
 
 #### Scenario: A held permission
 - **WHEN** a valid user token whose live authority includes `docs.edit` asks for `docs.edit`
@@ -167,6 +174,14 @@ In `decision` mode, resource servers MUST call `POST /oauth/authorize` once per 
 #### Scenario: The permission field is missing
 - **WHEN** the body has no `permission`
 - **THEN** the response is `400`
+
+#### Scenario: A tool held through a group
+- **WHEN** the user holds `toolgroup.mail.invoke`, the group `mail` contains `read_mail`, and the token asks for `tool.read_mail.invoke`
+- **THEN** the response is `200` with `{ "allowed": true }`
+
+#### Scenario: A denied tool
+- **WHEN** the user holds `tool.read_mail.invoke` and `tool.read_mail.deny`, and the token asks for `tool.read_mail.invoke`
+- **THEN** the response is `200` with `{ "allowed": false }`
 
 ### Requirement: The decision endpoint fails closed
 Hearth MUST answer `{"allowed": false}`, never `{"allowed": true}`, when the signature is invalid, the token is expired, the session is revoked, the token is on the JTI blocklist, the token's `aud` names a removed protected resource, the token's `cnf.jkt` is blocked, `resource` is not in the token's `aud`, or the requested permission is not in the token's live authority. An internal resolution error SHALL also answer `200` with `{"allowed": false}`. The answer SHALL NOT distinguish between an invalid token, an expired session, a missing permission and an internal error.
@@ -193,7 +208,7 @@ Introspection, decision and `GET /v1/me/permissions` SHALL resolve RBAC live, an
 2. Every permission-bearing scope of the token SHALL narrow, by the same rule that issuance applies.
 3. A token that carries `act` (RFC 8693) SHALL be capped at the `permissions` it carries, and SHALL carry no roles or groups.
 
-A client-credentials token has no user and SHALL resolve to nothing. Introspection, decision and `GET /v1/me/permissions` SHALL use the token's own `oid` as the organization context.
+A client-credentials token has no user and SHALL resolve to nothing. Introspection, decision and `GET /v1/me/permissions` SHALL use the token's own `oid` as the organization context, while the organization is active and the user is a member of it. Removing a member SHALL delete the roles and permissions that the user holds in that organization. Assigning a role or granting a permission in an organization to a user who is not a member of it SHALL be refused with `400` (an extra organization role: `409` with `not_a_member`).
 
 #### Scenario: A third-party client's token is introspected
 - **WHEN** a token issued to a third-party client under the default claim profile is introspected by an `introspection`-mode client
@@ -203,6 +218,18 @@ A client-credentials token has no user and SHALL resolve to nothing. Introspecti
 #### Scenario: A delegated token is checked live
 - **WHEN** a delegated token carrying `permissions: ["docs.view"]` asks the decision endpoint for `docs.edit`, which the subject user holds
 - **THEN** the answer is `{ "allowed": false }`
+
+#### Scenario: A member is removed from the organization
+- **WHEN** a user is removed from an organization and presents a token that names it
+- **THEN** introspection, decision and `GET /v1/me/permissions` answer without the authority held in the organization
+
+#### Scenario: A removed member comes back
+- **WHEN** a user who held a role in an organization is removed and added again
+- **THEN** the user holds only what the new membership gives
+
+#### Scenario: A role or permission in an organization for a user who is not a member
+- **WHEN** an administrator assigns a role, or grants a permission, in an organization to a user who is not a member of it
+- **THEN** the answer is `400` and nothing is stored
 
 ### Requirement: Resource-server obligations per mode
 A resource server MUST follow the contract of the client's mode:
@@ -221,48 +248,12 @@ A resource server MUST follow the contract of the client's mode:
 - **THEN** it refreshes the realm's JWKS before it decides
 
 ### Requirement: Revocation propagation depends on the mode
-Revoking a refresh token or a session SHALL NOT immediately invalidate access tokens already issued in `embedded` mode: their permissions persist until `access_token_ttl` expires (default 15 minutes). In `introspection` and `decision` modes, a revocation SHALL be reflected by the next `/introspect` or `/oauth/authorize` call, which re-checks session liveness. Operators who need tighter bounds in `embedded` mode configure a shorter `access_token_ttl` or enable session-version revocation.
+Revoking a refresh token or a session SHALL NOT immediately invalidate access tokens already issued in `embedded` mode: their permissions persist until `access_token_ttl` expires (default 15 minutes). In `introspection` and `decision` modes, a revocation SHALL be reflected by the next `/introspect` or `/oauth/authorize` call, which re-checks session liveness. Operators who need tighter bounds in `embedded` mode configure a shorter `access_token_ttl`.
 
 #### Scenario: A session is revoked under each mode
 - **WHEN** a user's session is revoked while an access token is outstanding
 - **THEN** an `embedded` resource server keeps accepting the token until it expires
 - **AND** the next introspection or decision call for that token denies it
-
-### Requirement: Session-version claim and delta feed
-Session-version (`sv`) revocation SHALL be opt-in per realm with `session_version.enabled: true`. While it is enabled, Hearth SHALL keep a monotonically increasing `u64` version per session and SHALL embed it in issued JWTs as the `sv` claim. Logout, admin revoke, password change and role or group change SHALL increment the version. Hearth SHALL publish changes as a compact delta feed at `GET /oauth/session-versions?since=<seq>`. A token without `sv` (issued before the feature was enabled, or while it is disabled) SHALL be validated by the existing path unchanged.
-
-#### Scenario: A password change bumps the version
-- **WHEN** a realm has `session_version.enabled: true` and a user changes password
-- **THEN** the version of each of the user's sessions increases
-- **AND** the change appears in `GET /oauth/session-versions?since=<seq>` for a `seq` before the change
-
-#### Scenario: The feature is disabled
-- **WHEN** a realm leaves `session_version.enabled` unset
-- **THEN** issued tokens carry no `sv` claim and validate as before
-
-### Requirement: Session-version freshness at resource servers
-A resource server that uses `sv` SHALL keep a local `min_version[session_id]` cache, refreshed in the background by polling the delta feed, so validation adds one map lookup and no per-request network hop. The freshness window equals the poll interval: default 5 s, operator-configurable. When the cache is staler than `stale_threshold`, the resource server SHALL reject `sv`-bearing tokens rather than accept them silently; it MAY fall back to per-request introspection instead.
-
-#### Scenario: The delta feed is unreachable
-- **WHEN** a resource server's `sv` cache is older than `stale_threshold`
-- **THEN** it rejects tokens that carry `sv`, or introspects them, and never accepts them unchecked
-
-### Requirement: A delegated token carries the intersection of subject and actor permissions
-When Hearth issues a delegated token by RFC 8693 token exchange (`urn:ietf:params:oauth:grant-type:token-exchange`), the token's `permissions` SHALL be the intersection of the subject token's `permissions` and the actor's `permissions`, as its scope is the intersection of subject, actor and requested scope. The delegated token's `roles` and `groups` SHALL be empty. An actor with no RBAC grants SHALL yield zero delegated permissions; operators grant the actor the permissions it legitimately needs. Resource servers keep reading the `permissions` claim.
-
-#### Scenario: An agent exchanges an admin's token
-- **WHEN** user Alice holds `{hearth.admin, docs.delete, billing.admin}`, agent Foo holds only `{tool.search_emails.invoke}`, and Foo exchanges Alice's access token
-- **THEN** the delegated token carries `sub: alice` and `act: {sub: foo}`
-- **AND** its `permissions` hold none of `hearth.admin`, `docs.delete` or `billing.admin`
-
-#### Scenario: Permissions outside the actor's set
-- **WHEN** an actor with permission set A exchanges a subject token with permission set B
-- **THEN** no permission in B \ A is exercisable with the delegated token
-
-#### Scenario: An exchange without an actor token is attenuated
-- **WHEN** a client with no RBAC grants exchanges Alice's access token, which carries `docs.delete`, and sends no `actor_token`
-- **THEN** the delegated token carries `act` naming that client
-- **AND** its `permissions` are empty, because the acting client holds none of Alice's permissions
 
 ### Requirement: The organization context comes from the authorization request
 `/authorize` SHALL accept an optional `organization` parameter that holds an organization ID or slug of the realm, on every authorization surface: the browser query, JAR, PAR, and `/authorize` over JSON through a pushed `request_uri`. The server SHALL accept it only when the organization is `Active` and the signed-in user holds an active membership in it. Any other case SHALL be refused with one error, `access_denied`, with one fixed `error_description`, so the response does not tell an unknown organization from a missing membership. The authorization code SHALL store the organization ID, and the access token, the refresh token and the ID token SHALL carry it as `oid`. Permission resolution for the token SHALL use that organization. A `refresh_token` grant SHALL keep `oid`, SHALL resolve permissions in that organization, and SHALL fail with `invalid_grant` when the organization is no longer `Active` or the user is no longer a member. Without the parameter, the flow SHALL stay in realm context and the token SHALL carry no `oid`.
@@ -285,8 +276,8 @@ Every entity ID that Hearth issues SHALL be the bare, lowercase, hyphenated UUID
 | Subject | `sub` |
 |---|---|
 | A user | the user's bare UUID, equal to the user's `id` in the admin API and SCIM |
-| An OAuth client (a sessionless `client_credentials` or JWT-bearer token) | `client_<uuid>` |
-| An agent | `agt_<uuid>` |
+| An OAuth client, also the login of an agent (a sessionless `client_credentials` or JWT-bearer token) | `client_<uuid>` |
+| An agent, in an AAT, a capability token or a transaction token | `agt_<uuid>` |
 
 A `sub` with the `client_` or `agt_` prefix SHALL NOT be read as a user. When Hearth parses an ID or a claim, it SHALL also accept the prefixed forms earlier releases issued (`user_`, `session_`, `realm_`, `org_` and the others), so a token issued before an upgrade stays valid until it expires.
 
@@ -302,3 +293,63 @@ A `sub` with the `client_` or `agt_` prefix SHALL NOT be read as a user. When He
 #### Scenario: A token issued before the upgrade
 - **WHEN** a request presents an unexpired access token whose `sub` is `user_<uuid>` and whose `sid` is `session_<uuid>`
 - **THEN** Hearth accepts it as it accepts a token with bare IDs
+
+### Requirement: A code over JSON keeps the organization of its token
+`/authorize` over JSON SHALL issue a code in the organization context of the Bearer token, and SHALL refuse a pushed request that names another organization with `403` and `access_denied`. The JSON body itself has no member for an organization or a resource. A user changes the organization in the browser flow.
+
+#### Scenario: A realm token names an organization
+- **WHEN** a token without `oid` asks `/authorize` over JSON with a pushed request that names `organization=acme`
+- **THEN** the response is `access_denied`
+
+#### Scenario: An organization token names none
+- **WHEN** a token with `oid` for `acme` asks for a code and names no organization
+- **THEN** the tokens from that code carry `oid` for `acme`
+
+### Requirement: A delegated token carries only the user's tool permissions
+When Hearth issues a delegated token by RFC 8693 token exchange (`urn:ietf:params:oauth:grant-type:token-exchange`), the token's `permissions` SHALL be the `tool.*` and `toolgroup.*` permissions that all of these allow: the subject token, the user's permissions at that moment, and the scopes of the delegated token, resolved at its target. A scope that names no permission SHALL give none. Every other permission, `hearth.*` included, SHALL be left out. A tool deny of the user SHALL stay in the token, and SHALL remove the permission that it denies. The actor's own permissions SHALL add nothing. The delegated token's `roles` and `groups` SHALL be empty.
+
+#### Scenario: An agent exchanges an admin's token
+- **WHEN** user Alice holds `{hearth.admin, docs.delete, tool.mail.invoke}`, and agent Foo exchanges Alice's access token with a scope that names all three
+- **THEN** the delegated token carries `sub: alice` and `act: {sub: foo}`
+- **AND** its `permissions` are `tool.mail.invoke`
+
+#### Scenario: The scope names no permission
+- **WHEN** a client exchanges Alice's access token, and the scope of the delegated token is `openid`
+- **THEN** its `permissions` are empty
+
+#### Scenario: The user lost a permission
+- **WHEN** Alice loses `tool.mail.invoke` after her token was issued, and a client then exchanges the token
+- **THEN** the delegated token does not hold `tool.mail.invoke`
+
+#### Scenario: The user has a deny
+- **WHEN** Alice holds `tool.mail.deny`
+- **THEN** the delegated token holds `tool.mail.deny` and not `tool.mail.invoke`
+
+#### Scenario: An exchange without an actor token
+- **WHEN** a client exchanges Alice's access token and sends no `actor_token`
+- **THEN** the delegated token carries `act` naming that client
+- **AND** its `permissions` follow the same rule as with an `actor_token`
+
+### Requirement: The token header names the kind of token
+The JOSE header of every access token Hearth issues SHALL carry `typ` `at+jwt` (RFC 9068 §2.1), for every grant, token exchange included. A refresh token's header SHALL carry `rt+jwt`, an ID token's `JWT`, and a capability token's `cap+jwt`. An API that verifies tokens locally SHOULD accept only `at+jwt` (RFC 9068 §4), so a refresh token never works as an access token. Hearth SHALL refuse a token whose header `typ` is not the one for its `token_type` claim.
+
+#### Scenario: A code exchange
+- **WHEN** a client exchanges an authorization code with the scope `openid`
+- **THEN** the access token's header carries `typ` `at+jwt`, the refresh token's `rt+jwt` and the ID token's `JWT`
+
+#### Scenario: A client-credentials token
+- **WHEN** a machine client obtains a token with the `client_credentials` grant
+- **THEN** its header carries `typ` `at+jwt`
+
+#### Scenario: The header contradicts the claim
+- **WHEN** a token signed by the realm's key carries `typ` `at+jwt` and `token_type` `refresh`
+- **THEN** Hearth refuses it
+
+#### Scenario: An access token without a kind
+- **WHEN** a token signed by the realm's key carries `typ` `JWT` and `token_type` `access`
+- **THEN** Hearth refuses it
+
+#### Scenario: Another kind of token as a bearer token
+- **WHEN** a refresh token or an ID token is sent as the bearer token of any endpoint
+- **THEN** Hearth refuses it
+

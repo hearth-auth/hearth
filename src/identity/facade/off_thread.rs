@@ -46,7 +46,7 @@ fn too_many_calls() -> IdentityError {
     )))
 }
 
-pub(super) async fn off_thread<T: Send + 'static>(
+pub(in crate::identity) async fn off_thread<T: Send + 'static>(
     method: &'static str,
     acting: Option<AuditContext>,
     call: impl FnOnce() -> Result<T, IdentityError> + Send + 'static,

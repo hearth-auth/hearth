@@ -1,10 +1,11 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
+use hearth::backup::BackupTokens;
 use hearth::config::reconcile::{
     failed_parts, reconcile_realms, AppReconcileAction, Applied, ConfigStatus, ReloadAnswer,
 };
@@ -74,6 +75,7 @@ pub(crate) struct Reloader {
     pub(crate) running: RestartSettings,
     pub(crate) cluster: Option<ClusterFile>,
     pub(crate) status: Arc<ConfigStatus>,
+    pub(crate) backup_tokens: Arc<BackupTokens>,
     pub(crate) answer_file: PathBuf,
 }
 
@@ -134,8 +136,11 @@ impl Reloader {
     }
 
     fn checked(&self) -> Result<Config, String> {
-        load_config(self.dev, self.config_path.as_deref())
-            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))
+        let config = load_config(self.dev, self.config_path.as_deref())
+            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))?;
+        self.backup_tokens
+            .replace(config.security.backup.token_hashes());
+        Ok(config)
     }
 
     fn adopt(&self) -> bool {
@@ -162,6 +167,9 @@ impl Reloader {
             "configuration reconciliation complete"
         );
         crate::cli::serve::reconcile::warn_about_unmet_mfa(self.engine.as_ref());
+        for warning in hearth::config::provider_warnings(config) {
+            tracing::warn!("{warning}");
+        }
         if report.left_out.is_empty() {
             Ok(())
         } else {
@@ -295,6 +303,14 @@ pub(crate) fn config_validation_report(
     let mut issues = config.validate_all();
 
     config_validate_tls_files(&config, &mut issues);
+    if let Some(dir) = config.email.templates_dir.as_ref() {
+        if let Err(e) = hearth::identity::email::load_custom_templates(std::path::Path::new(dir)) {
+            issues.push(ValidationIssue {
+                field: "email.templates_dir".to_string(),
+                reason: e.to_string(),
+            });
+        }
+    }
 
     if issues.is_empty() {
         return Ok(config);
@@ -375,21 +391,40 @@ fn config_validate_cluster_master_key_warning(config: &Config) -> Option<String>
 }
 
 fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>) {
-    for (field, path_opt) in [
-        ("server.tls_cert_path", &config.server.tls_cert_path),
-        ("server.tls_key_path", &config.server.tls_key_path),
-        (
-            "server.tls_client_ca_path",
-            &config.server.tls_client_ca_path,
-        ),
+    let mut missing = |field: &str, path: &Path| {
+        if !path.exists() {
+            issues.push(ValidationIssue {
+                field: field.to_string(),
+                reason: format!("file not found at path '{}'", path.display()),
+            });
+        }
+    };
+    if let Some(cluster) = &config.cluster {
+        for (field, path) in cluster.tls_files() {
+            missing(field, path);
+        }
+    }
+    let server = &config.server;
+    let mut all_found = true;
+    for (field, path) in [
+        ("server.tls_cert_path", &server.tls_cert_path),
+        ("server.tls_key_path", &server.tls_key_path),
+        ("server.tls_client_ca_path", &server.tls_client_ca_path),
     ] {
-        if let Some(path) = path_opt {
-            if !path.exists() {
-                issues.push(ValidationIssue {
-                    field: field.to_string(),
-                    reason: format!("file not found at path '{}'", path.display()),
-                });
-            }
+        if let Some(path) = path {
+            missing(field, path);
+            all_found &= path.exists();
+        }
+    }
+    let (Some(cert), Some(key)) = (&server.tls_cert_path, &server.tls_key_path) else {
+        return;
+    };
+    if all_found {
+        if let Err(e) = crate::cli::tls::build_tls_acceptor(config, cert, key) {
+            issues.push(ValidationIssue {
+                field: "server.tls_cert_path".to_string(),
+                reason: format!("{e} ('{}' and '{}')", cert.display(), key.display()),
+            });
         }
     }
 }
@@ -434,6 +469,15 @@ fn config_validate_print_summary(
     {
         writeln!(out)?;
         writeln!(out, "  ! cluster.join_existing: {warning}")?;
+    }
+
+    for warning in hearth::config::registration_warnings(config) {
+        writeln!(out)?;
+        writeln!(out, "  ! registration: {warning}")?;
+    }
+    for warning in hearth::config::provider_warnings(config) {
+        writeln!(out)?;
+        writeln!(out, "  ! {warning}")?;
     }
     Ok(())
 }
@@ -492,7 +536,8 @@ pub(crate) fn run_config_example(
     const EXAMPLE_YAML: &str = include_str!("../../hearth.example.yaml");
 
     if let Some(path) = output {
-        std::fs::write(path, EXAMPLE_YAML)
+        std::fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(EXAMPLE_YAML.as_bytes()))
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         writeln!(
             std::io::stdout().lock(),
@@ -653,6 +698,38 @@ pub(crate) mod tests {
         assert!(
             config_validate_cluster_master_key_warning(&config).is_none(),
             "a cluster section with no peers replicates to nobody"
+        );
+    }
+
+    #[test]
+    fn config_validate_names_each_peer_tls_file_that_is_missing() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let present = dir.path().join("node.crt");
+        std::fs::write(&present, "certificate").expect("write the certificate");
+        let mut cluster = cluster_config_with_peers(2);
+        cluster.tls_cert_path = present;
+        let mut config = Config::dev();
+        config.cluster = Some(cluster);
+
+        let mut issues = Vec::new();
+        config_validate_tls_files(&config, &mut issues);
+
+        let found: Vec<(&str, &str)> = issues
+            .iter()
+            .map(|i| (i.field.as_str(), i.reason.as_str()))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                (
+                    "cluster.tls_key_path",
+                    "file not found at path '/etc/hearth/node.key'"
+                ),
+                (
+                    "cluster.tls_ca_cert_path",
+                    "file not found at path '/etc/hearth/ca.crt'"
+                ),
+            ]
         );
     }
 

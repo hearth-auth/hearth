@@ -9,7 +9,7 @@ use serde::Deserialize;
 
 use crate::core::FormSecret;
 use crate::identity::Realm;
-use crate::identity::{gate, CleartextPassword, IdentityError, KdfGateError};
+use crate::identity::{gate_for_realm, CleartextPassword, IdentityError, KdfGateError};
 use crate::protocol::client_info::PeerAddr;
 
 use super::super::link_token;
@@ -22,6 +22,7 @@ use super::register::captcha_check;
 #[derive(Template)]
 #[template(path = "ui/forgot_password.html")]
 struct ForgotPasswordTemplate {
+    closed: bool,
     error: Option<String>,
     form_action: String,
     login_url: String,
@@ -48,6 +49,7 @@ impl ForgotPasswordTemplate {
         captcha_widget_html: String,
     ) -> Self {
         Self {
+            closed: false,
             error,
             form_action: format!("{action_prefix}/forgot-password"),
             login_url: format!("{action_prefix}/login"),
@@ -70,6 +72,7 @@ impl ForgotPasswordTemplate {
 #[derive(Template)]
 #[template(path = "ui/forgot_password_sent.html")]
 struct ForgotPasswordSentTemplate {
+    message: String,
     login_url: String,
     chrome: bool,
     active: &'static str,
@@ -85,8 +88,9 @@ struct ForgotPasswordSentTemplate {
 }
 
 impl ForgotPasswordSentTemplate {
-    fn new(login_url: String, product_name: String, logo_url: String) -> Self {
+    fn new(message: String, login_url: String, product_name: String, logo_url: String) -> Self {
         Self {
+            message,
             login_url,
             chrome: false,
             active: "",
@@ -103,9 +107,43 @@ impl ForgotPasswordSentTemplate {
     }
 }
 
+pub(super) fn sign_in_link_sent(state: &WebState, realm: &Realm, login_url: String) -> Response {
+    let mut tmpl = ForgotPasswordSentTemplate::new(
+        "If this address has an account, a link is on its way. Open it to sign in.".to_string(),
+        login_url,
+        state.product_name.clone(),
+        state.logo_url.clone(),
+    );
+    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+    tmpl.inline_theme_css = state.inline_theme_css();
+    render(&tmpl)
+}
+
+fn passwords_not_used(state: &WebState, realm: &Realm, action_prefix: &str) -> Option<Response> {
+    if realm.config().allows_auth_method("password")
+        || crate::identity::keys::is_system_realm(realm.id())
+    {
+        return None;
+    }
+    let mut tmpl = ForgotPasswordTemplate::new(
+        Some("Passwords are not used here. Go back to sign in another way.".to_string()),
+        action_prefix,
+        state.product_name.clone(),
+        state.logo_url.clone(),
+        String::new(),
+    );
+    tmpl.closed = true;
+    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+    tmpl.inline_theme_css = state.inline_theme_css();
+    Some(render_status(&tmpl, StatusCode::FORBIDDEN))
+}
+
 #[derive(Template)]
 #[template(path = "ui/reset_password.html")]
 struct ResetPasswordTemplate {
+    dead: bool,
+    forgot_url: Option<String>,
+    login_url: String,
     link_binding: String,
     setup: bool,
     error: Option<String>,
@@ -132,6 +170,9 @@ impl ResetPasswordTemplate {
         logo_url: String,
     ) -> Self {
         Self {
+            dead: false,
+            forgot_url: None,
+            login_url: format!("{action_prefix}/login"),
             link_binding,
             setup: false,
             error,
@@ -210,6 +251,9 @@ async fn forgot_password_form_impl(state: Arc<WebState>, source: RealmSource) ->
         }) => (realm, action_prefix),
         Err(resp) => return resp,
     };
+    if let Some(closed) = passwords_not_used(&state, &realm, &action_prefix) {
+        return closed;
+    }
     let mut tmpl = ForgotPasswordTemplate::new(
         None,
         &action_prefix,
@@ -277,6 +321,9 @@ async fn forgot_password_submit_impl(
         Err(resp) => return resp,
     };
 
+    if let Some(closed) = passwords_not_used(&state, &realm, &action_prefix) {
+        return closed;
+    }
     if !captcha_ok {
         let mut tmpl = ForgotPasswordTemplate::new(
             Some("CAPTCHA verification failed. Please try again.".to_string()),
@@ -321,6 +368,7 @@ async fn forgot_password_submit_impl(
                         branding: realm_branding,
                         stored,
                     },
+                    realm.config().password_reset_lifetime(),
                 );
             } else {
                 tracing::warn!(
@@ -354,15 +402,26 @@ pub async fn admin_forgot_password_sent(State(state): State<Arc<WebState>>) -> R
 }
 
 async fn forgot_password_sent_impl(state: Arc<WebState>, source: RealmSource) -> Response {
-    let action_prefix = match resolve_for_source(&state, source, false).await {
-        Ok(PreAuthRealm { action_prefix, .. }) => action_prefix,
+    let (realm, action_prefix) = match resolve_for_source(&state, source, false).await {
+        Ok(PreAuthRealm {
+            realm,
+            action_prefix,
+        }) => (realm, action_prefix),
         Err(resp) => return resp,
     };
-    let tmpl = ForgotPasswordSentTemplate::new(
+    let lifetime = realm.config().password_reset_lifetime();
+    let mut tmpl = ForgotPasswordSentTemplate::new(
+        format!(
+            "If an account exists with that email address, we've sent a link to reset your \
+             password. The link expires in {}.",
+            crate::identity::email::duration_in_words(lifetime)
+        ),
         format!("{action_prefix}/login"),
         state.product_name.clone(),
         state.logo_url.clone(),
     );
+    tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
+    tmpl.inline_theme_css = state.inline_theme_css();
     render(&tmpl)
 }
 
@@ -403,9 +462,12 @@ async fn reset_password_form_impl(
     match link_token::read(headers) {
         Some(token) => {
             let binding = link_token::link_binding(&state.cookie_secret, &token);
-            render(
-                &reset_template(&state, &realm, &action_prefix, Some(&token), binding, None).await,
-            )
+            let page =
+                reset_template(&state, &realm, &action_prefix, Some(&token), binding, None).await;
+            if page.dead {
+                return link_token::mark_spent(render_status(&page, StatusCode::BAD_REQUEST));
+            }
+            render(&page)
         }
         None => render_status(
             &reset_template(
@@ -437,13 +499,18 @@ async fn reset_template(
         state.product_name.clone(),
         state.logo_url.clone(),
     );
-    tmpl.setup = match token {
-        Some(t) => matches!(
-            state.identity.password_link_kind(realm.id(), t).await,
-            Ok(Some(crate::identity::PasswordEmailKind::Setup))
-        ),
-        None => false,
+    let kind = match token {
+        Some(t) => state.identity.password_link_kind(realm.id(), t).await,
+        None => Ok(None),
     };
+    tmpl.setup = matches!(kind, Ok(Some(crate::identity::PasswordEmailKind::Setup)));
+    tmpl.dead = matches!(kind, Ok(None));
+    if tmpl.dead && token.is_some() {
+        tmpl.error = Some(RESET_LINK_INVALID.to_string());
+    }
+    if passwords_not_used(state, realm, action_prefix).is_none() {
+        tmpl.forgot_url = Some(format!("{action_prefix}/forgot-password"));
+    }
     tmpl.realm_theme_url = state.realm_theme_url_for(realm.id());
     tmpl.inline_theme_css = state.inline_theme_css();
     tmpl
@@ -470,7 +537,7 @@ impl std::fmt::Debug for ResetPasswordFormData {
 pub(super) const MIN_BROWSER_PASSWORD_LENGTH: usize = 12;
 
 const RESET_LINK_INVALID: &str =
-    "This reset link is invalid or has expired. Please request a new one.";
+    "This reset link is invalid or has expired, or it was used already.";
 
 struct PreparedReset {
     realm: Realm,
@@ -573,8 +640,8 @@ async fn reset_password_submit_gated(
     };
     let shed_state = Arc::clone(&state);
     let retry_url = format!("{}/reset-password", prepared.action_prefix);
-    match gate()
-        .admitted(reset_password_submit_impl(state, form, prepared))
+    match gate_for_realm(prepared.realm.id())
+        .admitted(Box::pin(reset_password_submit_impl(state, form, prepared)))
         .await
     {
         Ok(resp) => resp,

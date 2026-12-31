@@ -4,11 +4,13 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, HeaderMap, Request, StatusCode};
+use hearth::audit::{AuditAction, AuditQuery};
 use hearth::core::{OrganizationId, RealmId, UserId};
 use hearth::identity::{
-    CreateRealmRequest, CreateUserRequest, ImportUserRequest, OrganizationConfig, OrganizationRole,
-    OrganizationStatus, RealmConfig, SessionContext, TokenIssuanceContext,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
+    AttributeDefinition, AttributeDefinitions, AttributeType, CreateRealmRequest,
+    CreateUserRequest, ImportUserRequest, OrganizationConfig, OrganizationRole, OrganizationStatus,
+    RealmConfig, RealmQuotaConfig, SessionContext, TokenIssuanceContext, UpdateOrganizationRequest,
+    UpdateRealmRequest, UpdateUserRequest, User, UserStatus,
 };
 use hearth::protocol::http::{router, AppState};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
@@ -110,9 +112,20 @@ impl Directory {
     }
 
     async fn send(&self, method: &str, path: &str, extra: &[(&str, &str)], body: Body) -> Answer {
+        self.send_to("/scim/v2", method, path, extra, body).await
+    }
+
+    async fn send_to(
+        &self,
+        base: &str,
+        method: &str,
+        path: &str,
+        extra: &[(&str, &str)],
+        body: Body,
+    ) -> Answer {
         let mut request = Request::builder()
             .method(method)
-            .uri(format!("/scim/v2{path}"))
+            .uri(format!("{base}{path}"))
             .header("content-type", "application/scim+json")
             .header("x-realm-id", self.realm.as_uuid().to_string())
             .header("authorization", format!("Bearer {TOKEN}"));
@@ -156,11 +169,7 @@ impl Directory {
     }
 
     async fn found(&self, collection: &str, filter: &str) -> u64 {
-        let encoded = filter.bytes().fold(String::new(), |mut out, byte| {
-            write!(out, "%{byte:02X}").expect("write to a string");
-            out
-        });
-        self.get(&format!("/{collection}?filter={encoded}"))
+        self.get(&format!("/{collection}?filter={}", encoded(filter)))
             .await
             .body["totalResults"]
             .as_u64()
@@ -1014,5 +1023,438 @@ async fn of_several_replacements_at_once_one_wins_as_a_whole() {
             lists.iter().any(|list| members == ids(list)),
             "round {round}: the lists are mixed: {members:?}"
         );
+    }
+}
+
+const ENTERPRISE: &str = "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User";
+
+fn encoded(filter: &str) -> String {
+    filter.bytes().fold(String::new(), |mut out, byte| {
+        write!(out, "%{byte:02X}").expect("write to a string");
+        out
+    })
+}
+
+#[tokio::test]
+async fn a_leaver_whose_profile_changed_too_is_switched_off() {
+    let d = Directory::new().await;
+    let id = d.user("leaver@example.com").await;
+    let department = format!("{ENTERPRISE}:department");
+    let answer = d
+        .patch(
+            &format!("/Users/{id}"),
+            json!([
+                {"op": "Replace", "path": "title", "value": "Former employee"},
+                {"op": "Add", "path": "phoneNumbers[type eq \"mobile\"].value", "value": "+49 1"},
+                {"op": "Add", "path": department, "value": "Sales"},
+                {"op": "Replace", "path": "name.formatted", "value": "A B"},
+                {"op": "Add", "path": format!("{ENTERPRISE}:manager.$ref"), "value": "../Users/1"},
+                {"op": "Remove", "path": "preferredLanguage"},
+                {"op": "Add", "value": {"nickName": "Al", ENTERPRISE: {"division": "North"}}},
+                {"op": "Replace", "path": "active", "value": "False"}
+            ]),
+        )
+        .await
+        .ok();
+    assert_eq!(answer.body["active"], false);
+    let stored = d.stored(&id);
+    assert_eq!(stored.status(), UserStatus::Disabled);
+    assert_eq!(
+        (stored.first_name(), stored.last_name()),
+        ("Alice", "Example")
+    );
+}
+
+#[tokio::test]
+async fn a_change_hearth_would_have_to_store_is_still_refused() {
+    let d = Directory::new().await;
+    let id = d.user("strict@example.com").await;
+    for path in [
+        "password",
+        "titel",
+        "groups",
+        "roles",
+        "emails[type eq \"home\"].value",
+        "title.foo",
+        "title.foo[",
+        "phoneNumbers[",
+        "phoneNumbers[]",
+        "phoneNumbers[type eq \"work\"]value",
+        "addresses.",
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:active",
+        "urn:ietf:params:scim:schemas:extension:enterprise:2.0:User:",
+    ] {
+        d.patch(
+            &format!("/Users/{id}"),
+            json!([
+                {"op": "replace", "path": path, "value": "x"},
+                {"op": "replace", "path": "active", "value": false}
+            ]),
+        )
+        .await
+        .refused(StatusCode::BAD_REQUEST, Some("invalidPath"));
+        assert_eq!(d.stored(&id).status(), UserStatus::Active, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn the_address_of_a_user_is_the_work_address() {
+    let d = Directory::new().await;
+    let id = d.user("typed@example.com").await;
+    let user = d.get(&format!("/Users/{id}")).await;
+    assert_eq!(
+        user.body["emails"],
+        json!([{"value": "typed@example.com", "primary": true, "type": "work"}])
+    );
+}
+
+#[tokio::test]
+async fn a_filter_on_members_finds_the_groups_of_a_user() {
+    let d = Directory::new().await;
+    let (a, b) = (d.user("a@example.com").await, d.user("b@example.com").await);
+    let both = d.group("Both", &[&a, &b]).await;
+    let only_a = d.group("Only A", &[&a]).await;
+    d.group("Nobody", &[]).await;
+    for (filter, expected) in [
+        (format!("members eq \"{a}\""), 2),
+        (format!("members.value eq \"{b}\""), 1),
+        (format!("members eq \"{}\"", b.to_uppercase()), 1),
+        (format!("id eq \"{both}\" and members eq \"{b}\""), 1),
+        (format!("id eq \"{only_a}\" and members eq \"{b}\""), 0),
+        (format!("members eq \"{b}\" and id eq \"{only_a}\""), 0),
+        (format!("members eq \"{a}\" and members eq \"{b}\""), 1),
+        (
+            format!("members eq \"{b}\" or displayName eq \"Nobody\""),
+            2,
+        ),
+        (format!("members ne \"{b}\""), 2),
+        ("members eq \"not-an-id\"".to_string(), 0),
+        (format!("displayName sw \"Only\" and members eq \"{a}\""), 1),
+    ] {
+        assert_eq!(d.found("Groups", &filter).await, expected, "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn a_filter_finds_a_group_by_its_external_id() {
+    let d = Directory::new().await;
+    d.call(
+        "POST",
+        "/Groups",
+        json!({"displayName": "Ext", "externalId": "Dir-7"}),
+    )
+    .await
+    .ok();
+    d.group("Other", &[]).await;
+    assert_eq!(d.found("Groups", "externalId eq \"Dir-7\"").await, 1);
+    assert_eq!(d.found("Groups", "externalId eq \"Dir-8\"").await, 0);
+}
+
+#[tokio::test]
+async fn a_filter_reads_every_attribute_the_answer_shows() {
+    let d = Directory::new().await;
+    d.user("shown@example.com").await;
+    for filter in [
+        "emails eq \"shown@example.com\"",
+        "emails.value sw \"shown\"",
+        "emails.primary eq true",
+        "emails.type eq \"work\"",
+        "meta.resourceType eq \"User\"",
+        "name.formatted eq \"Alice Example\"",
+        "urn:ietf:params:scim:schemas:core:2.0:User:userName eq \"shown@example.com\"",
+        "URN:ietf:params:scim:schemas:core:2.0:User:name.givenName eq \"alice\"",
+    ] {
+        assert_eq!(d.found("Users", filter).await, 1, "{filter}");
+    }
+    d.group("Shown", &[]).await;
+    assert_eq!(d.found("Groups", "meta.resourceType eq \"Group\"").await, 1);
+}
+
+#[tokio::test]
+async fn a_filter_that_cannot_be_answered_is_refused() {
+    let d = Directory::new().await;
+    let id = d.user("asked@example.com").await;
+    d.group("Asked", &[&id]).await;
+    for (collection, filter) in [
+        ("Users", "title eq \"x\"".to_string()),
+        ("Users", "members eq \"x\"".to_string()),
+        ("Users", format!("{ENTERPRISE}:department eq \"x\"")),
+        ("Groups", "userName eq \"x\"".to_string()),
+        ("Groups", "members pr".to_string()),
+        ("Groups", format!("members co \"{id}\"")),
+    ] {
+        d.send(
+            "GET",
+            &format!("/{collection}?filter={}", encoded(&filter)),
+            &[],
+            Body::empty(),
+        )
+        .await
+        .refused(StatusCode::BAD_REQUEST, Some("invalidFilter"));
+    }
+}
+
+#[tokio::test]
+async fn schemas_and_resource_types_are_lists_that_can_be_read_one_by_one() {
+    let d = Directory::new().await;
+    for (path, ids) in [
+        (
+            "/Schemas",
+            [
+                "urn:ietf:params:scim:schemas:core:2.0:User",
+                "urn:ietf:params:scim:schemas:core:2.0:Group",
+            ],
+        ),
+        ("/ResourceTypes", ["User", "Group"]),
+    ] {
+        let list = d.get(path).await;
+        assert_eq!(list.headers[header::CONTENT_TYPE], "application/scim+json");
+        assert_eq!(
+            list.body["schemas"][0],
+            "urn:ietf:params:scim:api:messages:2.0:ListResponse"
+        );
+        assert_eq!(list.body["totalResults"], 2);
+        for (listed, id) in list.body["Resources"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .zip(ids)
+        {
+            assert_eq!(listed["id"], id);
+            assert!(listed["schemas"][0].is_string(), "{listed}");
+            let one = d.get(&format!("{path}/{id}")).await;
+            assert_eq!(&one.body, listed);
+            assert_eq!(one.body["meta"]["location"], format!("/scim/v2{path}/{id}"));
+        }
+        d.send("GET", &format!("{path}/unknown"), &[], Body::empty())
+            .await
+            .refused(StatusCode::NOT_FOUND, None);
+    }
+}
+
+#[tokio::test]
+async fn a_page_outside_the_list_is_read_as_the_standard_says() {
+    let d = Directory::new().await;
+    d.user("paged@example.com").await;
+    d.group("Paged", &[]).await;
+    for collection in ["Users", "Groups"] {
+        let first = d.get(&format!("/{collection}?startIndex=-1")).await;
+        assert_eq!(first.body["startIndex"], 1);
+        assert_eq!(first.body["itemsPerPage"], 1);
+        let none = d.get(&format!("/{collection}?count=-5")).await;
+        assert_eq!(none.body["totalResults"], 1);
+        assert_eq!(none.body["itemsPerPage"], 0);
+        d.send(
+            "GET",
+            &format!("/{collection}?count=abc"),
+            &[],
+            Body::empty(),
+        )
+        .await
+        .refused(StatusCode::BAD_REQUEST, Some("invalidValue"));
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_address_or_method_gets_a_scim_error() {
+    let d = Directory::new().await;
+    for base in ["/scim/v2", "/realms/acme/scim/v2"] {
+        for (method, path, status) in [
+            ("GET", "", StatusCode::NOT_FOUND),
+            ("GET", "/", StatusCode::NOT_FOUND),
+            ("GET", "/Me", StatusCode::NOT_FOUND),
+            ("POST", "/Bulk", StatusCode::NOT_FOUND),
+            ("GET", "/Users/a/b", StatusCode::NOT_FOUND),
+            ("POST", "/Users/.search", StatusCode::METHOD_NOT_ALLOWED),
+            ("DELETE", "/Users", StatusCode::METHOD_NOT_ALLOWED),
+        ] {
+            let answer = d.send_to(base, method, path, &[], Body::empty()).await;
+            assert_eq!(answer.status, status, "{method} {base}{path}");
+            answer.refused(status, None);
+            assert_eq!(
+                answer.headers.contains_key(header::ALLOW),
+                status == StatusCode::METHOD_NOT_ALLOWED,
+                "{method} {base}{path}"
+            );
+        }
+    }
+    for path in ["/Users/%FF", "/Groups/%FF", "/Schemas/%FF"] {
+        d.send("GET", path, &[], Body::empty())
+            .await
+            .refused(StatusCode::NOT_FOUND, None);
+    }
+}
+
+#[tokio::test]
+async fn a_wrong_token_is_told_which_credential_to_send() {
+    let d = Directory::new().await;
+    d.set_token(Some("another".to_string()));
+    let answer = d.send("GET", "/Users", &[], Body::empty()).await;
+    answer.refused(StatusCode::UNAUTHORIZED, None);
+    assert_eq!(answer.headers[header::WWW_AUTHENTICATE], "Bearer");
+}
+
+type Recorded = (String, String, Value);
+
+fn recorded(d: &Directory, action: AuditAction, resource_id: &str) -> Vec<Recorded> {
+    let query = AuditQuery {
+        action: Some(action),
+        ..AuditQuery::for_realm(d.realm.clone())
+    };
+    let mut events: Vec<_> = d.h.audit().query(&query).expect("query");
+    events.retain(|e| e.resource_id == resource_id);
+    events.sort_by_key(|e| e.timestamp);
+    events
+        .into_iter()
+        .map(|e| {
+            let event = json!(e);
+            (e.actor, e.resource_type, event["metadata"].clone())
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_audit_log_says_what_a_directory_changed_on_a_user() {
+    let d = Directory::new().await;
+    let id = d.user("audited@example.com").await;
+    let path = format!("/Users/{id}");
+    for operation in [
+        json!({"op": "replace", "path": "displayName", "value": "Zed"}),
+        json!({"op": "replace", "path": "userName", "value": "moved@example.com"}),
+        json!({"op": "replace", "path": "externalId", "value": "dir-1"}),
+        json!({"op": "replace", "path": "active", "value": false}),
+        json!({"op": "replace", "path": "displayName", "value": "Zed"}),
+    ] {
+        d.patch(&path, json!([operation])).await.ok();
+    }
+    let by_token = format!("scim_token:{}", d.realm.as_uuid());
+    let updates = recorded(&d, AuditAction::ScimUserUpdated, &id);
+    let changed: Vec<Value> = updates
+        .iter()
+        .map(|(_, _, m)| m["changed"].clone())
+        .collect();
+    assert_eq!(
+        changed,
+        [
+            json!(["displayName"]),
+            json!(["userName"]),
+            json!(["externalId"]),
+            json!(["active"]),
+            json!([])
+        ]
+    );
+    assert_eq!(updates[3].2["active"], false);
+    assert_eq!(updates[2].2["external_id"], "dir-1");
+    let text = json!(updates.iter().map(|u| &u.2).collect::<Vec<_>>()).to_string();
+    assert!(!text.contains("moved@example.com"), "{text}");
+
+    let by_the_engine = recorded(&d, AuditAction::UserUpdated, &id);
+    assert_eq!(by_the_engine.len(), 5);
+    for (actor, _, metadata) in &by_the_engine {
+        assert_eq!(actor, &by_token);
+        assert_eq!(metadata["via"], "scim");
+    }
+    for (actor, _, _) in &updates {
+        assert_eq!(actor, &by_token);
+    }
+}
+
+#[tokio::test]
+async fn the_audit_log_says_which_group_a_member_joined_or_left() {
+    let d = Directory::new().await;
+    let (a, b) = (
+        d.user("joins@example.com").await,
+        d.user("leaves@example.com").await,
+    );
+    let id = d.group("Team", &[&b]).await;
+    d.call("PUT", &format!("/Groups/{id}"), group("Crew", &[&a]))
+        .await
+        .ok();
+    let by_token = format!("scim_token:{}", d.realm.as_uuid());
+    for (action, user) in [
+        (AuditAction::GroupMemberAdded, &a),
+        (AuditAction::GroupMemberAdded, &b),
+        (AuditAction::GroupMemberRemoved, &b),
+    ] {
+        let events = recorded(&d, action, user);
+        assert_eq!(events.len(), 1);
+        let (actor, kind, metadata) = &events[0];
+        assert_eq!((actor, kind.as_str()), (&by_token, "org_membership"));
+        assert_eq!(metadata["org_id"], id);
+        assert_eq!(metadata["via"], "scim");
+    }
+    let updates = recorded(&d, AuditAction::ScimGroupUpdated, &id);
+    assert_eq!(updates.len(), 1);
+    assert_eq!(updates[0].2["changed"], json!(["displayName", "members"]));
+}
+
+#[tokio::test]
+async fn a_missing_required_attribute_is_named_and_not_a_server_error() {
+    let d = Directory::new().await;
+    d.h.identity()
+        .update_realm(
+            &d.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    scim_bearer_token_hash: Some(hex::encode(Sha256::digest(TOKEN))),
+                    attribute_definitions: Some(AttributeDefinitions {
+                        users: vec![AttributeDefinition {
+                            key: "cost_center".to_string(),
+                            label: None,
+                            type_: AttributeType::default(),
+                            required: true,
+                            ask_user: false,
+                            description: None,
+                            enum_values: Vec::new(),
+                        }],
+                        ..AttributeDefinitions::default()
+                    }),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .expect("require an attribute");
+    let answer = d
+        .call("POST", "/Users", json!({"userName": "needs@example.com"}))
+        .await;
+    answer.refused(StatusCode::BAD_REQUEST, Some("invalidValue"));
+    let detail = answer.body["detail"].as_str().expect("detail");
+    assert!(detail.contains("cost_center"), "{detail}");
+}
+
+#[tokio::test]
+async fn a_full_realm_answers_429_with_the_code_and_no_time_to_wait() {
+    let d = Directory::new().await;
+    d.h.identity()
+        .update_realm(
+            &d.realm,
+            &UpdateRealmRequest {
+                config: Some(RealmConfig {
+                    scim_bearer_token_hash: Some(hex::encode(Sha256::digest(TOKEN))),
+                    quotas: Some(RealmQuotaConfig {
+                        max_users: Some(0),
+                        max_orgs: Some(0),
+                        ..RealmQuotaConfig::default()
+                    }),
+                    ..RealmConfig::default()
+                }),
+                ..UpdateRealmRequest::default()
+            },
+        )
+        .expect("set the quotas");
+    let user = json!({"userName": "late@acme.test",
+        "emails": [{"value": "late@acme.test", "primary": true}]});
+    for (path, body) in [
+        ("/Users", user),
+        ("/Groups", json!({"displayName": "Late group"})),
+    ] {
+        let answer = d
+            .send("POST", path, &[], Body::from(body.to_string()))
+            .await;
+        answer.refused(StatusCode::TOO_MANY_REQUESTS, None);
+        let detail = answer.body["detail"].as_str().expect("detail");
+        assert!(detail.contains("HEARTH_QUOTA_EXCEEDED"), "{path}: {detail}");
+        assert!(!answer.headers.contains_key(header::RETRY_AFTER), "{path}");
     }
 }

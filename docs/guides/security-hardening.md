@@ -28,20 +28,21 @@ auth:
   session_ttl: "8h"       # reasonable default for enterprise SaaS
 
 realms:
-  - name: internal-tools
+  internal-tools:
     session_ttl: "4h"     # tighter for admin interfaces
-  - name: customer-portal
+  customer-portal:
     session_ttl: "30d"    # maximum recommended for consumer contexts
 ```
 
 ### Immediate session revocation when disabling a user
 
-When an admin disables a user account (`update_user()` with `enabled: false`), Hearth
-**immediately revokes all active sessions** for that user. Existing access tokens derived
-from those sessions will fail validation at the next refresh cycle (within the
-`access_token_ttl` window, default 15 minutes).
+When an admin disables a user account , Hearth
+**immediately revokes all active sessions** for that user. Hearth then refuses the access and
+refresh tokens of those sessions. An API that checks tokens itself, without asking Hearth, accepts
+an access token until it expires (`access_token_ttl`, default 15 minutes).
 
-This means disabling a user in the admin UI or via `PATCH /admin/users/{id}` is an
+This means disabling a user in the admin UI or via `PATCH /admin/users/{id}` with
+`{"status": "USER_STATUS_DISABLED"}` is an
 effective and fast off-boarding control — you do not need to wait for token expiry or
 manually revoke sessions separately.
 
@@ -51,9 +52,10 @@ Refresh tokens can extend session validity beyond the access token TTL. Ensure
 `refresh_token_ttl` is set intentionally and is not longer than your `session_ttl`.
 
 ```yaml
-auth:
+token:
   access_token_ttl: "15m"    # short-lived, minimises exposure window
   refresh_token_ttl: "8h"    # drives actual session length
+auth:
   session_ttl: "8h"
 ```
 
@@ -94,12 +96,21 @@ The following behaviors are enforced unconditionally and cannot be disabled via 
 
 ### Attestation limitations
 
-Hearth's WebAuthn implementation does not validate TPM or FIDO MDS attestation chains.
-Only `none` and `packed` self-attestation are supported. This is a deliberate design choice:
-- TPM/x5c attestation requires a live X.509 chain validation against the FIDO Metadata Service
-  (MDS), which adds significant complexity and an external runtime dependency.
-- `packed` self-attestation is the correct choice for most deployments; it verifies the
-  authenticator's signature without requiring knowledge of the authenticator's make and model.
+Hearth takes the attestation formats `none` (unless the realm sets `allow_none: false`),
+`packed` and `fido-u2f`. It refuses `tpm`, `android-key`, `apple` and all others.
+
+For `packed` and `fido-u2f` with a certificate, Hearth checks that:
+
+- the key of the certificate signed this registration;
+- the certificate has the form of an authenticator certificate (`packed`), and names the same
+  model (AAGUID) as the authenticator when it names one.
+
+Hearth does **not** check who issued the certificate, nor whether it has expired. It has no list of trusted makers and does
+not use the FIDO Metadata Service. Anyone can make such a certificate, so software can claim to
+be any model.
+
+**What `allow_none: false` and `aaguid_allowlist` give you:** they keep honest users on the kind
+of authenticator that you hand out. They do not stop a user who wants to get around the rule.
 
 **Impact:** Hearth cannot enforce "only hardware authenticators from certified vendors"
 policies. If your threat model requires attestation-level authenticator verification
@@ -164,7 +175,7 @@ per request by presenting any secret at `/token`, `/as/par`, `/introspect`, `/re
 travel in browser authorization requests, and a `hearth.yaml` application's id is a UUID v5 that
 anyone can compute from the realm and the application key. Every such verification therefore runs
 behind the same process-wide admission gate as password hashing
-(`security.password.kdf.max_in_flight`), on the blocking pool; when the gate is saturated the
+(`security.password.kdf.max_in_flight`), on its own threads; when the gate is saturated the
 request is shed with `503` and `Retry-After`, exactly like a login. The gate
 caps the CPU and memory this can consume, but under such a flood legitimate Argon2id clients and
 password logins share the shed; a client whose secret has verified since the last start does not
@@ -191,7 +202,8 @@ them with at least 32 bytes of cryptographic randomness.
 ### Webhook signing secrets
 
 Webhook signing secrets are HMAC-SHA256 keys. Generate at least 32 bytes of randomness.
-Verify the `X-Hearth-Signature-256` header on all incoming webhook deliveries.
+Verify the signature of every incoming webhook delivery. `X-Hearth-Signature` also covers the time of
+sending, so a receiver can refuse old copies: [Refuse old messages](./webhooks.mdx#refuse-old-messages).
 
 ---
 
@@ -208,7 +220,7 @@ which key exchange browsers get. Tokens and certificates still use the older sig
 
 - **Terminate TLS at Hearth, not a reverse proxy**, unless you have a specific reason to use
   a proxy. Terminating at the proxy creates a plaintext hop between proxy and Hearth.
-- Use the `tls` configuration block to point Hearth at your certificate and key files.
+- Point `server.tls_cert_path` and `server.tls_key_path` at your certificate and key files.
 - Hearth supports hot-reload of TLS certificates without dropping existing connections.
 
 ### HSTS (HTTP Strict Transport Security)
@@ -293,9 +305,8 @@ Blocks credential-stuffing and distributed brute-force attacks by IP address.
 | `login_per_ip.max_attempts` | `10` | Failed login attempts before IP is blocked |
 | `login_per_ip.window_seconds` | `60` | Sliding window length in seconds |
 
-After the window closes, the IP is released automatically. This limiter is **in-memory** — it
-does not survive a server restart. Deploy a reverse-proxy (nginx, Caddy, Cloudflare) with its
-own IP-based limiting if your threat model requires persistence across restarts.
+After the window closes, the IP is released automatically. The counts are stored in the WAL and
+restored at startup, so a restart does not clear them. In a cluster each node has its own count.
 
 > **TLS connections:** when Hearth terminates TLS directly (no reverse proxy), the real client
 > IP is correctly extracted from the TCP connection and attributed to the rate limiter (HEA-2164).
@@ -312,7 +323,8 @@ Blocks sustained per-account password attacks.
 | `login_per_account.lockout_seconds` | `300` | Lockout duration (5 min default) |
 
 When the lockout ends, the count starts again from zero. A successful login or a new password also
-clears it. An administrator can clear it with `PATCH /admin/users/{id}` and `{"status": "active"}`.
+clears it. An administrator can clear it with `PATCH /admin/users/{id}` and
+`{"status": "USER_STATUS_ACTIVE"}`.
 In a cluster each node has its own count, so three nodes with the default allow up to 15 wrong
 passwords. A new password or an administrator's unlock clears the count on the node that answers.
 
@@ -323,6 +335,22 @@ cluster share this count.
 
 This limiter **persists across restarts** — the lockout state is WAL-persisted and restored at
 startup.
+
+The lockout does not apply to the sign-in form in a browser from which the user signed in before. That
+browser holds a device cookie, `__Host-hearth_device_<realm-id>` (`Secure`, `HttpOnly`, 90 days), so
+another person's wrong passwords do not keep the user out. The cookie gives no access by itself. After 5
+wrong passwords, however slowly they come, a node ignores the cookie until it expires. After a password
+change the lockout applies again until the next completed sign-in. The per-IP limit always applies. Hearth does not end the cookie at sign-out. On shared computers, or if you
+want the lockout to hold for every browser, turn the cookies off with
+[`security.device_cookies.enabled: false`](configuration-reference.md#securitydevice_cookies-a-53).
+
+### Sign-in during a login flood
+
+When more password sign-ins arrive than the node can hash, attempts with a device cookie go first and
+other attempts can get `503`. If you configure a CAPTCHA provider (`security.captcha`), other attempts
+get a CAPTCHA before they take hashing capacity
+([`kdf_pressure`](configuration-reference.md#securitycaptchakdf_pressure-a-54)). All realms on a node
+share its hashing capacity, so a flood on one realm switches this CAPTCHA on for every realm on the node.
 
 ### Admin API rate limit
 
@@ -343,26 +371,36 @@ on a production bind).
 Applies to token issuance, introspection, and device-authorization requests. Same zero-warning
 behaviour as `admin_per_minute`.
 
+### Registration rate limit
+
+| Config key | Default | Effect |
+|---|---|---|
+| `registration_per_hour` | `10` | Registrations per hour from one source address (IPv6 per /64), over all realms |
+
+Behind a proxy, set `server.trusted_proxies`, or everybody shares one count. Raise the limit when many
+people register from one office address. `0` disables it and logs a `WARN` at startup.
+
 ### Rate-limit durability across restarts
 
 | Limiter | Restart-safe? |
 |---|---|
 | Per-account lockout (`login_per_account`) | **Yes** — WAL-persisted |
-| Per-IP login flood (`login_per_ip`) | **No** — in-memory only |
-| Magic-link / password-reset request rate | **No** — in-memory only |
-| Self-registration rate | **No** — in-memory only |
+| Per-IP login flood (`login_per_ip`) | **Yes** — WAL-persisted |
+| Wrong passwords per device cookie (`device_cookies`) | **No** — in-memory only |
+| Magic-link / password-reset request rate | **Yes** — WAL-persisted |
+| Self-registration rate, per email address | **Yes** — WAL-persisted |
+| Registrations from one address (`registration_per_hour`) | **No** — in-memory only |
+| Admin API and token endpoint (`admin_per_minute`, `token_per_minute`) | **No** — in-memory only |
 
 An attacker who triggers or waits for a server restart can transiently bypass the in-memory
-limiters immediately after startup. Mitigations: keep restart windows short, deploy a
-proxy-level rate limiter, and enable CAPTCHA or MFA for magic-link and password-reset flows
-in high-threat environments.
+limiters immediately after startup. In high-threat environments, also limit the rate at a proxy.
 
 ---
 
 ## Webhook Egress Security
 
-Hearth enforces several protections on all outbound webhook HTTP calls (event dispatcher
-and the admin webhook test-ping):
+Hearth enforces several protections on webhook calls (event dispatcher and the admin webhook
+test-ping), on back-channel logout notices, and on calls to identity providers:
 
 - **SSRF guard with connect-time DNS validation.** Before connecting, Hearth validates the
   destination URL against a blocklist of private, link-local, and loopback address ranges
@@ -379,20 +417,32 @@ and the admin webhook test-ping):
 
 - **HTTPS required.** Only `https://` destinations are accepted.
 
-> **Operator note:** these protections are enforced in code and cannot be disabled via
-> configuration. If your webhook destination requires a private network route (internal
-> SIEM, intranet receiver), deploy a dedicated HTTPS relay at a public-resolvable address
-> that Hearth can reach, then forward from the relay.
+- **With `HTTPS_PROXY`, the proxy makes the connection.** Hearth still checks the destination before
+  the call, but the check at connect time then looks at the address of the proxy. Block private
+  addresses on the proxy too, or do not set the variable for Hearth.
+
+- **The refusal does not say why.** Whoever enters an address that Hearth does not call gets the same
+  answer for an unknown host and for a private address, so the answer does not map your network. The
+  server log names the host and the address.
+
+> **Operator note:** none of these protections can be switched off. For a **login provider** inside
+> your own network, name that network under
+> [`security.login_providers.allowed_networks`](./configuration-reference.md#securitylogin_providers),
+> and name the smallest one that works. Loopback, link-local and cloud metadata addresses cannot be
+> allowed. The setting does not count for webhooks and logout notices, because an administrator of a
+> single realm can enter those addresses. If such a destination is inside your network (internal
+> SIEM, intranet receiver), deploy a dedicated HTTPS relay at a public address that Hearth can reach,
+> then forward from the relay.
 
 ---
 
 ## Audit Log Integrity
 
-Hearth's audit log uses a per-realm HMAC-SHA256 hash chain for tamper evidence. A signed chain head (last hash + event count) is persisted atomically with every append and prune, so tail truncation — removing the newest events — is detected by `verify_integrity` in addition to internal reordering or deletion. Treat the audit log as security-critical data:
+Hearth's audit log uses a per-realm HMAC-SHA256 hash chain for tamper evidence. A signed chain head (last hash + event count) is persisted atomically with every append and prune, so tail truncation — removing the newest events — is detected by `verify_integrity` in addition to internal reordering or deletion. The [retention setting](data-retention.md) deletes old events; that is no gap in the chain. Treat the audit log as security-critical data:
 - Back it up independently of the main data store.
 - Monitor for gaps or out-of-order entries.
 - Do not delete audit log entries to cover tracks — the hash chain and signed chain head will reveal the deletion or truncation.
-- Run `POST /admin/realms/{realm}/audit/verify` periodically as an integrity check; a clean run returns 200 with a summary of verified event count and chain head status.
+- Run `POST /admin/audit/verify` (with `X-Realm-ID`) periodically as an integrity check. It answers `200` with `{"ok": <bool>, "event_count": <n>}`: raise an alarm when `ok` is `false`. The server log then names the place.
 
 ---
 

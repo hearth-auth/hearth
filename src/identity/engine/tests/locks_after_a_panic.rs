@@ -10,10 +10,10 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
         &engine.magic_link_rate_trackers,
         &engine.password_reset_rate_trackers,
         &engine.registration_email_rate_trackers,
-        &engine.registration_ip_rate_trackers,
     ] {
         panic_under(trackers);
     }
+    panic_under(&engine.registration_ip_rate_trackers);
     panic_under(&engine.ip_login_rate_trackers);
     for locks in [
         &engine.session_limit_locks,
@@ -87,7 +87,9 @@ fn a_panic_under_a_shared_lock_does_not_stop_later_requests() {
         .request_password_reset(&realm, "ada@example.com")
         .expect("password reset");
     let enrolled = engine.enroll_totp(&realm, &user).expect("enroll");
-    assert!(enrolled.provisioning_uri.starts_with("otpauth://"));
+    assert!(enrolled
+        .provisioning_uri("Hearth")
+        .starts_with("otpauth://"));
 }
 
 #[test]

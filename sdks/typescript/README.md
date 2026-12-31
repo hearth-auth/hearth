@@ -14,6 +14,8 @@ yarn add @hearth-auth/sdk
 pnpm add @hearth-auth/sdk
 ```
 
+SDK 6.x is for Hearth server 6.x: the major version of the SDK and of the server are the same.
+
 **Node.js:** 22 or later on the server.
 
 **Peer dependencies:** both optional. React (`>=17 <20`) is needed only if you import `@hearth-auth/sdk/react`. Next.js (`14.2.25` or later in the 14 line, or `15.2.3` and later) is needed only if you import `@hearth-auth/sdk/nextjs` or `@hearth-auth/sdk/nextjs/edge`.
@@ -55,6 +57,8 @@ const hearth = createHearth({
 await hearth.hasPermission("docs.write");
 ```
 
+Give `clientSecret` only on a server. Everybody can read what is in a web page, so a browser app has no secret and uses PKCE alone; the SDK writes a warning to the console when it finds one there.
+
 `HearthClient` reads every endpoint URL from `{issuerUrl}/.well-known/openid-configuration` on first use and caches it. `httpTimeout` (default 10 000 ms) applies to every request it makes. Call `client.invalidateCache()` to drop the cached discovery document, JWKS and introspection client.
 
 `createHearth` gives you an RBAC facade over the token `getToken()` returns. Each check verifies that token against the realm JWKS (fetched once, then cached) before it reads a claim.
@@ -87,10 +91,12 @@ session.oauth = { state, codeVerifier };
 res.redirect(authorizationUrl);
 
 // GET /callback
-const url = new URL(req.url, "https://app.example.com");
-if (!session.oauth || url.searchParams.get("state") !== session.oauth.state) throw new Error("state mismatch");
+const query = new URL(req.url, "https://app.example.com").searchParams;
+if (!session.oauth || query.get("state") !== session.oauth.state) throw new Error("state mismatch");
+// No code comes back when the user pressed Deny, or the sign-in was refused.
+if (query.get("error")) return res.redirect("/?login=failed"); // for example "access_denied"
 const tokens = await client.completeLogin(
-  url.searchParams.get("code")!,
+  query.get("code")!,
   session.oauth.codeVerifier,
   "https://app.example.com/callback",
 );
@@ -98,6 +104,16 @@ const tokens = await client.completeLogin(
 ```
 
 `completeLogin(code, verifier, redirectUri)` is `exchangeCode(code, redirectUri, { codeVerifier })`. Call `exchangeCode` directly when you built the authorization URL yourself.
+
+A third argument of `beginLogin` takes the login options:
+
+```typescript
+await client.beginLogin("https://app.example.com/callback", "openid profile email", {
+  organization: "acme", // sign in to this organization (ID or slug); the token then carries it
+  prompt: "login", // ask for the credentials again; "none" answers with an error in place of a page
+  resource: "https://api.example.com", // the protected resource that the access token is for (its `aud`)
+});
+```
 
 Both send `client_id` in the form body, plus `client_secret` when one is configured. A public client leaves `clientSecret` unset and relies on PKCE.
 
@@ -118,7 +134,7 @@ Pass a second argument to request a narrower scope.
 | `startDeviceFlow(scope?)`, `pollDeviceToken(deviceCode, interval)` | Device authorization (RFC 8628) |
 | `requestMagicLink(email)`, `exchangeMagicLink(token)` | Passwordless magic link (needs `realmId`) |
 
-Every token-endpoint failure throws `OAuthFlowError` with `statusCode` and the OAuth `errorCode` (for example `invalid_grant`). A network failure or timeout has `statusCode` 0.
+Every token-endpoint failure throws `OAuthFlowError` with `statusCode` and the OAuth `errorCode` (for example `invalid_grant`). A network failure or timeout has `statusCode` 0. When the user has actions to complete, such as verifying the email address, the calls throw `RequiredActionError` with their names in `requiredActions`; a new login leads the user through them.
 
 ### Browser apps
 
@@ -135,18 +151,31 @@ const auth = createHearthAuth(
     hearthUrl: "https://hearth.example.com",
     realmSlug: "<realm-slug>",
     // storage: "sessionStorage" (default) | "localStorage" | "memory" | { getItem, setItem, removeItem }
-    // storageKeyPrefix: "hearth_" (default)
+    // storageKeyPrefix: "hearth_" (default). Two apps on one origin need different ones
+    // scope: "openid profile email" (default)
   },
 );
 
+// At each start of the app: continue the session of an earlier page load
+const signedIn = await auth.restoreSession();
+
+// The sign-in button. Options: { scope?, organization?, prompt?, resource? }
 await auth.startLogin();
-// on the callback page: await auth.handleCallback(code, state);
+
+// The callback page. Throws when Hearth sent `?error=...`, for example because the user pressed Deny
+const query = new URLSearchParams(window.location.search);
+await auth.handleCallback(query.get("code") ?? "", query.get("state") ?? "");
+
 auth.getAccessToken(); // also getRefreshToken(), getIdToken(), isAuthenticated(), clearTokens()
 ```
 
+A reload loses the access token, because it is only in memory. `restoreSession()` gets a new one with the stored refresh token. It resolves `true` when the user is signed in, and `false` when the user must sign in: no session is stored, Hearth refused it, or another tab continued it. It rejects when Hearth cannot be reached; the session is kept, so call it again.
+
+`onTokenChange(listener)` calls `listener` after a login, a refresh, a logout and `clearTokens()`, also when another tab did it, and returns a function that stops it. Pass it to `createHearth` to keep the [React hooks](#react-integration) up to date.
+
 The access token stays in memory. The refresh token, ID token and the PKCE verifier and `state` of a login in flight go to the configured `storage`, `sessionStorage` by default (scoped to one tab, cleared when it closes). `"memory"` does not survive the login redirect. Login and logout go to the realm that `hearthUrl` and `realmSlug` name.
 
-The facade refreshes the access token before it expires, and tries again when that fails. When Hearth refuses the refresh token, it drops every token and `isAuthenticated()` returns `false`. Tabs that share a session (a duplicated tab, or `"localStorage"`) refresh one at a time, and pass the new tokens to each other over a `BroadcastChannel`; `logout()` in one tab ends the session in all of them. A copied tab that did not run while the other one refreshed, for example a suspended one, holds a used token: it drops its tokens without sending them, and needs a new sign-in. To notice this, the SDK keeps a SHA-256 of the newest refresh token in `localStorage`. At creation the facade removes `hearth_refresh_token` and `hearth_id_token` from `localStorage` unless `localStorage` is the configured store.
+The facade refreshes the access token before it expires, and tries again when that fails. When Hearth refuses the refresh token, it drops every token and `isAuthenticated()` returns `false`. Tabs that share a session (a duplicated tab, or `"localStorage"`) refresh one at a time, and pass the new tokens to each other over a `BroadcastChannel`; `logout()` in one tab ends the session in all of them. A copied tab that did not run while the other one refreshed, for example a suspended one, holds a used token: it drops its tokens without sending them, and needs a new sign-in. To notice this, the SDK keeps a SHA-256 of the newest refresh token in `localStorage`. At creation the facade removes the `hearth_refresh_token` and `hearth_id_token` that earlier releases left in `localStorage`; it keeps those of a live session.
 
 ---
 
@@ -236,6 +265,7 @@ const hearth = createHearth({
   realmId: "<realm-name>",
   issuerUrl: "https://hearth.example.com/realms/<realm-slug>",
   getToken: () => auth.getAccessToken(), // auth = createHearthAuth(...)
+  onTokenChange: auth.onTokenChange, // the hooks check again after a login, refresh or logout
 });
 
 // 2. Mount the provider at the root of your React tree
@@ -265,7 +295,7 @@ function NavBar() {
 }
 ```
 
-The hooks return `boolean`. Each runs the facade's asynchronous check after every render and returns its last result: `false` until the check resolves, and `false` when it rejects. All hooks return `false` when no `HearthProvider` is mounted, making them safe to call in tests without a provider.
+The hooks return `boolean`. Each runs the facade's asynchronous check after every render, and when `onTokenChange` tells of a new token, and returns its last result: `false` until the check resolves, and `false` when it rejects. Without `onTokenChange`, a login, restored session or logout shows only when your app renders again. All hooks return `false` when no `HearthProvider` is mounted, making them safe to call in tests without a provider.
 
 ---
 
@@ -332,7 +362,7 @@ const page = await admin.listUsers({ limit: 50 });
 // page.items: User[], page.next_cursor: string | null
 
 // Get a user by ID
-const user = await admin.getUser("<user-id>");
+const same = await admin.getUser("<user-id>");
 
 // Update a user
 const updated = await admin.updateUser("<user-id>", {
@@ -364,6 +394,18 @@ await admin.deleteRealm("<realm-id>");
 
 `createClient`, `getClient`, `updateClient`, `regenerateClientSecret`, `deleteClient`, `listClients`, and the same create/get/update/delete/list set for roles and groups.
 
+### Roles of a user
+
+```typescript
+// Give a user a role, for the whole realm or (with org_id) in one organization
+const assignment = await admin.assignUserRole("<user-id>", { role_id: "<role-id>" });
+const assignments = await admin.listUserRoles("<user-id>"); // RoleAssignment[]
+await admin.unassignRole(assignment.id);
+```
+
+Only a role that was made with `scope_kind: "organization"` or `"any"` (in `createRole`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 ### Organizations
 
 ```typescript
@@ -379,6 +421,14 @@ const page = await admin.listOrganizations({ limit: 50 });
 const same = await admin.getOrganization(org.id);
 await admin.updateOrganization(org.id, { status: "suspended" });
 await admin.deleteOrganization(org.id);
+
+// Members: add at once, or invite by email (Hearth sends the link and never returns it)
+await admin.addMember(org.id, { user_id: "<user-id>", role: "member" });
+await admin.updateMember(org.id, "<user-id>", { role: "admin" });
+const members = await admin.listMembers(org.id);
+const invitation = await admin.createInvitation(org.id, { email: "bob@example.com", role: "member" });
+await admin.revokeInvitation(org.id, invitation.id);
+await admin.removeMember(org.id, "<user-id>"); // 409 for the last owner
 
 // Extra org roles of one member (the user must already be a member)
 await admin.addMemberRole(org.id, "<user-id>", "billing");
@@ -408,13 +458,15 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenInvalidError` | Bad signature, wrong algorithm, malformed JWT |
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
-| `OAuthFlowError` | A token, userinfo, or permissions request failed (`statusCode`, `errorCode`) |
+| `OAuthFlowError` | A token, userinfo, or permissions request failed, or its answer cannot be used (`statusCode`, `errorCode`) |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
-| `RequiredActionError` | See its doc comment |
+| `RequiredActionError` | Hearth issues no tokens until the user completes the actions in `requiredActions`, for example `["VERIFY_EMAIL"]`. A magic-link exchange can throw it |
 
 Any JWT-shaped string in an error message is replaced with `[redacted]`, so logging an error does not log a token.
 
-`AdminClient` and `HearthApiClient` throw `HearthError` on a non-2xx response: `status` is the HTTP status code, `body` the parsed JSON (or raw text).
+An error behind a network or parse failure has the original error in `cause`, and its message names the reason, for example `connect ECONNREFUSED 127.0.0.1:8420` or `self-signed certificate`.
+
+`AdminClient` and `HearthApiClient` throw `HearthError` on a non-2xx response: `status` is the HTTP status code, `body` the parsed JSON (or raw text). When the server cannot be reached they throw the `TypeError` of `fetch`, with the reason in its message.
 
 ```typescript
 import { HearthError, OAuthFlowError, TokenVerificationError } from "@hearth-auth/sdk";
@@ -453,7 +505,7 @@ interface HearthClientConfig {
   issuerUrl: string;            // e.g. "https://hearth.example.com/realms/<realm-slug>"; endpoints are discovered from it
   clientId?: string;            // needed for login flows, introspection
   audience?: string;            // expected `aud` on verifyToken; default "hearth"; always checked
-  clientSecret?: string;        // confidential clients only
+  clientSecret?: string;        // confidential clients only; never in a web page
   realmId?: string;             // the realm's name (a UUID is refused), when issuerUrl is the server root; needed by authorize, mePermissions, magic link
   httpTimeout?: number;         // ms, default 10 000
   jwksTtl?: number;             // ms, default 5 minutes
@@ -469,6 +521,7 @@ interface HearthOptions {
   audience?: string;            // expected `aud`; default "hearth"
   // called on every predicate check
   getToken: () => string | null | undefined | Promise<string | null | undefined>;
+  onTokenChange?: (listener: () => void) => () => void; // lets the React hooks check again
 }
 
 // HearthFacade — returned by createHearth(); each predicate verifies the token first
@@ -478,6 +531,14 @@ interface HearthFacade {
   inGroup(group: string): Promise<boolean>;
   inOrg(org: string): Promise<boolean>;
   client: { permissions(): Promise<MePermissionsResponse> };
+  onTokenChange?: (listener: () => void) => () => void;
+}
+
+// LoginOptions — for beginLogin(), startLogin() and buildAuthorizationUrl()
+interface LoginOptions {
+  organization?: string;        // ID or slug
+  prompt?: string;              // "login" | "consent" | "none"
+  resource?: string;            // URI of a protected resource; becomes the token's `aud`
 }
 
 // AuthConfig — second argument to createHearthAuth(client, config)
@@ -488,12 +549,15 @@ interface AuthConfig {
   realmSlug: string;            // e.g. "acme"
   storage?: "sessionStorage" | "localStorage" | "memory" | TokenStorage; // default "sessionStorage"
   storageKeyPrefix?: string;    // default "hearth_"
+  scope?: string;               // default "openid profile email"
 }
 
 // HearthBrowserAuth — returned by createHearthAuth()
 interface HearthBrowserAuth {
-  startLogin(): Promise<void>;
+  startLogin(opts?: LoginOptions & { scope?: string }): Promise<void>; // also as a click handler
   handleCallback(code: string, state: string): Promise<void>;
+  restoreSession(): Promise<boolean>;                // at each start of the app
+  onTokenChange(listener: () => void): () => void;   // returns a function that stops it
   refreshAccessToken(): Promise<void>;
   logout(): Promise<void>;
   getAccessToken(): string | null; // held in memory
@@ -565,8 +629,8 @@ interface User {
   email: string;
   display_name: string;
   status: string;
-  created_at?: number; // Unix epoch seconds
-  updated_at?: number;
+  created_at?: number; // microseconds since the Unix epoch
+  updated_at?: number; // microseconds
 }
 
 // Realm
@@ -575,8 +639,8 @@ interface Realm {
   name: string;
   status: string;
   config: Record<string, unknown> | null;
-  created_at?: number;
-  updated_at?: number;
+  created_at?: number; // microseconds since the Unix epoch
+  updated_at?: number; // microseconds
 }
 
 // OAuthClient — returned by registerClient()
@@ -585,7 +649,7 @@ interface OAuthClient {
   client_name: string;
   redirect_uris: string[];
   grant_types: string[];
-  created_at?: number;
+  created_at?: number; // microseconds since the Unix epoch
 }
 
 // PageResponse<T> — paginated list
@@ -595,7 +659,7 @@ interface PageResponse<T> {
 }
 
 // HearthError
-class HearthError extends Error {
+declare class HearthError extends Error {
   status: number;   // HTTP status code
   body: unknown;    // parsed JSON error body
 }
@@ -617,6 +681,8 @@ class HearthError extends Error {
 **`AuthorizationModeMismatchError`** — the server echoed an `access_token_authorization` mode
 that differs from the SDK's `expectedMode` config or the `mode` passed to `requirePermission`.
 Verify the `OAuthClient` admin setting matches the resource server's SDK configuration.
+
+**`RequiredActionError`** — the user has actions to complete before Hearth gives out a token. Start a new login: Hearth shows their pages during it.
 
 See [openspec/specs/sdk-support-contract/spec.md](../../openspec/specs/sdk-support-contract/spec.md) Section 5 for the full error taxonomy.
 
@@ -753,7 +819,7 @@ Every 401 carries `WWW-Authenticate: Bearer realm="hearth"`. Bodies are JSON: `{
 How `requiredPermission` is checked:
 
 - **embedded** — from the `permissions` claim of the verified JWT. No network call. A token without the claim has no permissions; the middleware never falls back to another mode.
-- **introspection** — from the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret` on the client.
+- **introspection** — from the live `permissions` returned by `POST /introspect`. Needs `clientId` and `clientSecret` on the client. `hearthClaims` then holds the live roles, permissions and groups in place of those of the token.
 - **decision** — `POST /oauth/authorize` decides; the JWT claim is ignored. Needs `realmId` on the client and `requiredPermission` on the route.
 
 A client that cannot serve the mode makes the factory throw `ConfigurationError` at startup, not on the first request.
@@ -827,7 +893,7 @@ The guard resolves to `undefined` when the request may proceed, or to a 401, 403
 
 Hearth supports AI agent identity and authorization via a set of REST endpoints and OAuth extensions. Enable with `agent_auth.capabilities.identity = true` (plus `advanced = true` for AATs and transaction tokens) in your `hearth.yaml`.
 
-The SDK has no methods for these routes yet. The samples below call them with this helper:
+The SDK has no methods for these routes. An agent can make AATs and transaction tokens with its own token, and then leaves out its ID. The samples below use an administrator's token, with this helper:
 
 ```typescript
 /** Send `body` as JSON with an admin bearer token, and return the decoded answer. */
@@ -877,7 +943,7 @@ issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 
-> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verifyToken` throws `TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+> The SDK does not check DPoP proofs. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `verifyToken` throws `TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
 >
 > A direct `introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
 
@@ -976,12 +1042,11 @@ await post("/v1/transaction-tokens/consume", {
 
 ### Draft-standard tracking
 
-The following IETF drafts underpin the agent-auth surface. The designated owner for re-checking draft advancement is **[@therecluse26](https://github.com/therecluse26)** (CTO). When a draft advances to RFC or a new revision ships, open a follow-up issue on [HEA-1409](/HEA/issues/HEA-1409).
+The following IETF drafts underpin the agent-auth surface. The designated owner for re-checking draft advancement is **[@therecluse26](https://github.com/therecluse26)** (CTO). When a draft advances to RFC or a new revision ships, open an issue in the Hearth repository.
 
 | Draft | Hearth feature | Check when |
 |-------|----------------|-----------|
-| `draft-oauth-ai-agents-on-behalf-of-user-02` | OBO `on_behalf_of` claim | New revision or RFC publication |
+| `draft-oauth-ai-agents-on-behalf-of-user-02` | Delegation through token exchange, `act` claim | New revision or RFC publication |
 | `draft-niyikiza-oauth-attenuating-agent-tokens` | AAT engine (`/v1/aats`) | New revision or RFC publication |
 | `draft-oauth-transaction-tokens-for-agents` | Transaction tokens (`/v1/transaction-tokens`) | New revision or RFC publication |
 | `draft-prakash-aip` | Agent identity model, Agent Card | New revision or RFC publication |
-| OpenID SSF/CAEP | DPoP JKT blocklist + risk signals | When CAEP SSF spec stabilizes |

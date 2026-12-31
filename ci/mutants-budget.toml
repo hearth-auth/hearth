@@ -68,6 +68,7 @@
 # `/**` entry covers a whole directory: a new file in it needs no entry.
 outside = [
     "src/*/mod.rs",
+    "src/cluster/entry_pieces.rs",
     "src/cluster/generated/**",
     "src/identity/api/**",
     "src/identity/cleanup/**",
@@ -79,6 +80,7 @@ outside = [
     "src/identity/webauthn/**",
     "src/protocol/convert/**",
     "src/protocol/http/admin/**",
+    "src/protocol/http/auth/unavailable.rs",
     "src/protocol/http/oauth/**",
     "src/protocol/scim/**",
     "src/protocol/web/**",
@@ -96,6 +98,7 @@ outside = [
     "src/identity/dpop.rs",
     "src/identity/engine/aat.rs",
     "src/identity/engine/account_email.rs",
+    "src/identity/engine/actor_revocation.rs",
     "src/identity/engine/address_proof.rs",
     "src/identity/engine/advisory_lock.rs",
     "src/identity/engine/agent_login.rs",
@@ -135,6 +138,7 @@ outside = [
     "src/identity/engine/passkeys.rs",
     "src/identity/engine/password_reset.rs",
     "src/identity/engine/passwords.rs",
+    "src/identity/engine/profile.rs",
     "src/identity/engine/prompt_none.rs",
     "src/identity/engine/protected_resources.rs",
     "src/identity/engine/rate_limit.rs",
@@ -146,6 +150,7 @@ outside = [
     "src/identity/engine/registration.rs",
     "src/identity/engine/required_actions.rs",
     "src/identity/engine/restore_records.rs",
+    "src/identity/engine/passkey_prompt.rs",
     "src/identity/engine/retired_keys.rs",
     "src/identity/engine/saml.rs",
     "src/identity/engine/scim_ids.rs",
@@ -169,6 +174,8 @@ outside = [
     "src/identity/hibp.rs",
     "src/identity/host_operator.rs",
     "src/identity/kdf_gate.rs",
+    "src/identity/kdf_gate/slots.rs",
+    "src/identity/kdf_gate/workers.rs",
     "src/identity/kek_rotation.rs",
     "src/identity/keys.rs",
     "src/identity/keys/families.rs",
@@ -182,6 +189,7 @@ outside = [
     "src/identity/operator_token.rs",
     "src/identity/otp.rs",
     "src/identity/paging.rs",
+    "src/identity/passkey_prompt.rs",
     "src/identity/prelude.rs",
     "src/identity/ra_token.rs",
     "src/identity/realm_limits.rs",
@@ -220,6 +228,7 @@ outside = [
     "src/protocol/http/advanced.rs",
     "src/protocol/http/agents.rs",
     "src/protocol/http/approval.rs",
+    "src/protocol/http/approval_mail.rs",
     "src/protocol/http/conn_guard.rs",
     "src/protocol/http/health.rs",
     "src/protocol/http/limits.rs",
@@ -230,8 +239,11 @@ outside = [
     "src/protocol/http/state.rs",
     "src/protocol/http/tool_invocation.rs",
     "src/protocol/http/users.rs",
+    "src/protocol/invitation_email.rs",
+    "src/protocol/magic_link_mail.rs",
     "src/protocol/operator_turn.rs",
     "src/protocol/password_email.rs",
+    "src/protocol/permission_preview.rs",
     "src/protocol/proto.rs",
     "src/protocol/redact.rs",
     "src/protocol/role_ceiling.rs",
@@ -397,6 +409,8 @@ night = "weekday-b"
 files = [
     "src/protocol/admin_auth.rs",
     "src/protocol/http/auth.rs",
+    "src/protocol/http/auth/for_agents.rs",
+    "src/protocol/http/auth/proto_json.rs",
 ]
 tests = [
     "admin_rbac_auth",
@@ -455,6 +469,7 @@ night = "sunday-a"
 files = [
     "src/storage/block_cache.rs",
     "src/storage/compaction_worker.rs",
+    "src/storage/dead_ranges.rs",
     "src/storage/key_merge.rs",
     "src/storage/paging.rs",
     "src/storage/sst.rs",
@@ -630,6 +645,7 @@ files = [
     "src/config/durations.rs",
     "src/config/editor.rs",
     "src/config/logo.rs",
+    "src/config/provider_advice.rs",
     "src/config/restart.rs",
 ]
 lib_tests = ["config"]

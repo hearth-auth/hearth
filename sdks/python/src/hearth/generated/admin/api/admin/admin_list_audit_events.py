@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_audit_event_list import AdminAuditEventList
+from ...models.rpc_status import RpcStatus
 from ...types import UNSET, Unset
 from typing import cast
 
@@ -20,6 +21,8 @@ def _get_kwargs(
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
 ) -> dict[str, Any]:
 
     params: dict[str, Any] = {}
@@ -34,6 +37,10 @@ def _get_kwargs(
 
     params["limit"] = limit
 
+    params["agent_id"] = agent_id
+
+    params["tool"] = tool
+
     params = {k: v for k, v in params.items() if v is not UNSET and v is not None}
 
     _kwargs: dict[str, Any] = {
@@ -47,15 +54,21 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminAuditEventList | Any | None:
+) -> AdminAuditEventList | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminAuditEventList.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 400:
-        response_400 = cast(Any, None)
+        response_400 = RpcStatus.from_dict(response.json())
+
         return response_400
+
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     if client.raise_on_unexpected_status:
         raise errors.UnexpectedStatus(response.status_code, response.content)
@@ -65,7 +78,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminAuditEventList | Any]:
+) -> Response[AdminAuditEventList | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -76,13 +89,15 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminAuditEventList | Any]:
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
+) -> Response[AdminAuditEventList | RpcStatus]:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -93,13 +108,15 @@ def sync_detailed(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminAuditEventList | Any]
+        Response[AdminAuditEventList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -108,6 +125,8 @@ def sync_detailed(
         start_time=start_time,
         end_time=end_time,
         limit=limit,
+        agent_id=agent_id,
+        tool=tool,
     )
 
     response = client.get_httpx_client().request(
@@ -119,13 +138,15 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminAuditEventList | Any | None:
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
+) -> AdminAuditEventList | RpcStatus | None:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -136,13 +157,15 @@ def sync(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminAuditEventList | Any
+        AdminAuditEventList | RpcStatus
     """
 
     return sync_detailed(
@@ -152,18 +175,22 @@ def sync(
         start_time=start_time,
         end_time=end_time,
         limit=limit,
+        agent_id=agent_id,
+        tool=tool,
     ).parsed
 
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> Response[AdminAuditEventList | Any]:
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
+) -> Response[AdminAuditEventList | RpcStatus]:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -174,13 +201,15 @@ async def asyncio_detailed(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminAuditEventList | Any]
+        Response[AdminAuditEventList | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -189,6 +218,8 @@ async def asyncio_detailed(
         start_time=start_time,
         end_time=end_time,
         limit=limit,
+        agent_id=agent_id,
+        tool=tool,
     )
 
     response = await client.get_async_httpx_client().request(**kwargs)
@@ -198,13 +229,15 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     actor: str | Unset = UNSET,
     action: str | Unset = UNSET,
     start_time: int | Unset = UNSET,
     end_time: int | Unset = UNSET,
     limit: int | Unset = UNSET,
-) -> AdminAuditEventList | Any | None:
+    agent_id: str | Unset = UNSET,
+    tool: str | Unset = UNSET,
+) -> AdminAuditEventList | RpcStatus | None:
     """List audit events
 
      Requires `hearth.realm.admin`. Newest first.
@@ -215,13 +248,15 @@ async def asyncio(
         start_time (int | Unset):
         end_time (int | Unset):
         limit (int | Unset):
+        agent_id (str | Unset):
+        tool (str | Unset):
 
     Raises:
         errors.UnexpectedStatus: If the server returns an undocumented status code and Client.raise_on_unexpected_status is True.
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminAuditEventList | Any
+        AdminAuditEventList | RpcStatus
     """
 
     return (
@@ -232,5 +267,7 @@ async def asyncio(
             start_time=start_time,
             end_time=end_time,
             limit=limit,
+            agent_id=agent_id,
+            tool=tool,
         )
     ).parsed

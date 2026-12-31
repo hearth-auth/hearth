@@ -10,7 +10,7 @@
   </div>
   <div class="flex items-center gap-2">
     {% if app.is_agent() %}
-    <span class="text-sm text-ht-content-muted">This is the login of an agent. Change it through <code class="font-mono text-xs">/v1/agents</code>.</span>
+    <span class="text-sm text-ht-content-muted">This is the login of an agent. {% if agent_pages %}<a href="/ui/admin/realms/{{ realm_name }}/agents/{{ app.client_id().as_uuid() }}" class="font-medium text-ht-content-brand hover:text-ht-brand-deep">Open the agent</a>{% else %}Change it through <code class="font-mono text-xs">/v1/agents</code>.{% endif %}</span>
     {% else if app.is_yaml_managed() %}
     <span title="Defined in hearth.yaml — edit the configuration file to change this."
           class="inline-flex cursor-not-allowed items-center gap-1.5 rounded border border-divider bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-muted">
@@ -199,26 +199,18 @@
 {% endif %}
 
 {# Connection info #}
+{% if let Some(endpoints) = endpoints %}
 <div class="mt-6 rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
   <h2 class="text-base font-semibold text-ht-content-primary">Connection info</h2>
   <p class="mt-1 text-sm text-ht-content-muted">Use these endpoints to integrate with your application.</p>
   <dl class="mt-4 space-y-3">
+    {% for (label, address) in endpoints %}
     <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">OIDC Discovery</dt>
-      <dd class="mt-1"><code class="block rounded-sm bg-ht-bg-base px-2 py-1 font-mono text-xs text-ht-content-secondary">/.well-known/openid-configuration</code></dd>
+      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">{{ label }}</dt>
+      <dd class="mt-1"><code class="block break-all rounded-sm bg-ht-bg-base px-2 py-1 font-mono text-xs text-ht-content-secondary">{{ address }}</code></dd>
     </div>
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Authorization</dt>
-      <dd class="mt-1"><code class="block rounded-sm bg-ht-bg-base px-2 py-1 font-mono text-xs text-ht-content-secondary">/authorize</code></dd>
-    </div>
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">Token</dt>
-      <dd class="mt-1"><code class="block rounded-sm bg-ht-bg-base px-2 py-1 font-mono text-xs text-ht-content-secondary">/token</code></dd>
-    </div>
-    <div>
-      <dt class="font-mono text-xs font-medium uppercase tracking-[0.12em] text-ht-content-muted">UserInfo</dt>
-      <dd class="mt-1"><code class="block rounded-sm bg-ht-bg-base px-2 py-1 font-mono text-xs text-ht-content-secondary">/userinfo</code></dd>
-    </div>
+    {% endfor %}
   </dl>
 </div>
+{% endif %}
 {% endblock %}

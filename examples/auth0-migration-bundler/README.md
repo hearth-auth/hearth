@@ -11,7 +11,7 @@ result in the bundle shape defined by
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22+
 - An Auth0 M2M (machine-to-machine) application authorized against the
   Management API with these scopes:
 
@@ -19,7 +19,7 @@ result in the bundle shape defined by
   |---|---|
   | `read:users` | Users |
   | `read:clients` | Applications |
-  | `read:client_keys` | Plaintext client secrets (only if you set `INCLUDE_SECRETS=1`) |
+  | `read:client_keys` | Client secrets, for `INCLUDE_SECRETS=1` |
   | `read:organizations` | Organizations + members + member roles |
   | `read:roles` | Realm roles + assignments |
 
@@ -38,9 +38,9 @@ export AUTH0_CLIENT_SECRET=xxxxx
 # `uuidgen` if you want to pin it.
 # export AUTH0_TENANT_ID=$(uuidgen)
 
-# Optional: carry over plaintext client secrets. Without this, Hearth
-# will generate fresh secrets and you'll need to update each client app.
-# export INCLUDE_SECRETS=1
+# Carry over the client secrets. Without this, the import refuses every
+# confidential application. The bundle then holds secrets: keep it safe.
+export INCLUDE_SECRETS=1
 
 node bundle.mjs > tenant.json
 ```
@@ -117,12 +117,10 @@ hashes you need:
 3. The returned hashes are usually bcrypt (`$2a$` / `$2b$`). Hearth's
    `verify_password` accepts these natively — no re-hashing needed.
 
-If you can't get hashes: operators run the migration without them, and
-Hearth issues password-reset emails on first login. The bundler will
-simply omit `custom_password_hash` for those users; they land in
-`UserStatus::PendingVerification` (if `email_verified=false`) or
-`UserStatus::Active` with `credential: None` (verify_password will
-error, forcing a reset flow).
+If you can't get hashes, run the migration without them. The bundler
+omits `custom_password_hash` for those users, and they are imported
+without a password. Hearth sends no mail on its own: tell these users to
+choose **Forgot password** on the sign-in page.
 
 ## What's out of scope
 

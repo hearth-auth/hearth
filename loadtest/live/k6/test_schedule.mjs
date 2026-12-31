@@ -67,3 +67,46 @@ test('the live thresholds name each step hold submetric and always pass', () => 
   // of 0: only the count tells the live watcher that the step ran (#913).
   assert.deepEqual(t['journeys{step:1,phase:hold}'], ['count>=0']);
 });
+
+test('login-flood: each side journey runs alone, then with the flood; the flood then runs alone', () => {
+  const got = s.floodSchedule({
+    SUSTAINED: 'login:25,refresh:401,introspect:800', HOLD_S: '10', RAMP_S: '2',
+  });
+  assert.equal(got.steps, 5);
+  // Per second: login at twice its sustained rate, the others at half theirs.
+  assert.deepEqual(got.rates, {
+    login: [0, 50, 0, 50, 50],
+    refresh: [200.5, 200.5, 0, 0, 0],
+    introspect: [0, 0, 400, 400, 0],
+  });
+  assert.deepEqual(got.sustained, { login: 25, refresh: 401, introspect: 800 });
+  const { startRate, timeUnit, stages } = got.scenarios.refresh;
+  assert.equal(timeUnit, '1m');
+  assert.equal(startRate, 12030);
+  assert.deepEqual(stages.slice(0, 5), [
+    { duration: '2s', target: 12030 },
+    { duration: '10s', target: 12030 },
+    { duration: '2s', target: 12030 },
+    { duration: '10s', target: 12030 },
+    { duration: '2s', target: 0 },
+  ]);
+});
+
+test('login-flood: SIDE_GROUPS runs side journeys together', () => {
+  const got = s.floodSchedule({ SUSTAINED: 'login:10,refresh:20,userinfo:40', SIDE_GROUPS: 'refresh+userinfo' });
+  assert.deepEqual(got.rates, { login: [0, 20, 20], refresh: [10, 10, 0], userinfo: [20, 20, 0] });
+});
+
+test('login-flood refuses a rate list without login, with a bad rate, or a group it does not name', () => {
+  for (const e of [
+    {},
+    { SUSTAINED: 'refresh:20' },
+    { SUSTAINED: 'login:10' },
+    { SUSTAINED: 'login:0,refresh:20' },
+    { SUSTAINED: 'login:1.5,refresh:20' },
+    { SUSTAINED: 'login:10,refresh:20', SIDE_GROUPS: 'userinfo' },
+    { SUSTAINED: 'login:10,refresh:20', SIDE_GROUPS: 'login' },
+  ]) {
+    assert.throws(() => s.floodSchedule(e), /SUSTAINED|SIDE_GROUPS/, JSON.stringify(e));
+  }
+});

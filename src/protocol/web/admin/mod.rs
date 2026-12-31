@@ -10,6 +10,7 @@ use serde::Deserialize;
 
 use super::auth::{verify_csrf_form_field, RequireAdmin, RequireCsrf, TargetRealm};
 use super::handlers_common::FriendlyForm;
+use super::operator_limit::realm_open_to_operators;
 use super::templates::{render, Flash};
 use super::WebState;
 use crate::config::{check_edited, hide_secrets, Config};
@@ -32,6 +33,7 @@ pub(crate) use super::handlers_common;
 pub(crate) use super::templates;
 
 pub mod abuse;
+pub mod agents;
 pub mod api_tokens;
 pub mod approvals;
 mod audit_events;
@@ -57,6 +59,7 @@ pub mod users;
 pub mod webhooks;
 
 pub use abuse::*;
+pub use agents::*;
 pub use api_tokens::*;
 pub use approvals::*;
 use audit_events::{audit_role_event, record_change, remove_held_role, RoleNotRemoved};
@@ -79,9 +82,9 @@ use rbac_scope::parse_rbac_scope;
 pub use realm_claims::*;
 pub use realms::*;
 use user_access::{
-    build_available_orgs, build_permission_grant_rows, build_role_assignment_rows,
-    build_role_inherited_groups, collect_org_permissions, collect_realm_permissions,
-    permission_names_after_denies,
+    assignable_roles, build_available_orgs, build_permission_grant_rows,
+    build_role_assignment_rows, build_role_inherited_groups, collect_org_permissions,
+    collect_realm_permissions, permission_names_after_denies, AssignableIn,
 };
 pub use user_access::{
     AvailableOrg, AvailableRole, RoleInheritedGroup, UserPermissionGrantRow, UserRoleAssignmentRow,

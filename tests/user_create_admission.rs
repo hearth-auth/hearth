@@ -321,6 +321,7 @@ async fn a_registration_waiting_for_a_kdf_permit_holds_no_user_create_permit() {
             max_in_flight: 1,
             max_queue_wait: Duration::from_millis(300),
             retry_after: Duration::from_secs(1),
+            ..hearth::identity::KdfGateConfig::default()
         }
     ));
     assert!(hearth::identity::init_user_create_gate(

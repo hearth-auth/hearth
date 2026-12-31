@@ -15,6 +15,7 @@ use crate::identity::prelude::*;
 use crate::identity::tokens::{issued_client_id, parse_issued_client_id, TokenClaims};
 use crate::identity::types::PendingAuthorizationRequest;
 
+use super::sessions::SignInTime;
 use super::CLOCK_SKEW_SECS;
 use super::{
     audit_metadata, EmbeddedIdentityEngine, StoredPromptNoneTracker, PROMPT_NONE_MAX_PROBES,
@@ -73,6 +74,7 @@ impl EmbeddedIdentityEngine {
         client: &OAuthClient,
         resource: Option<&crate::core::Uri>,
         org_id: Option<&crate::core::OrganizationId>,
+        narrowed: bool,
     ) -> Result<crate::rbac::ResolvedPermissions, IdentityError> {
         self.grant_scopes(
             realm_id,
@@ -83,7 +85,7 @@ impl EmbeddedIdentityEngine {
                 resource,
                 org_id,
                 mode: crate::rbac::ScopeMode::Request,
-                narrowed: false,
+                narrowed,
                 issuing: false,
             },
         )
@@ -97,6 +99,7 @@ impl EmbeddedIdentityEngine {
         browser_proof: crate::identity::MfaProof,
         browser_session: Option<&SessionId>,
         browser_address: Option<&str>,
+        narrowed: bool,
     ) -> Result<AuthorizationResponse, IdentityError> {
         let bearer_session = bearer
             .map(|claims| Self::bearer_session_for(claims, request))
@@ -109,12 +112,10 @@ impl EmbeddedIdentityEngine {
         let request = jar_override.as_ref().unwrap_or(request);
 
         let access_generation = self.access_generation(realm_id, &request.user_id)?;
-        let (authorizing_session_id, auth_time) =
+        let (authorizing_session_id, (auth_time, auth_time_source)) =
             self.authorizing_session(realm_id, request, bearer_session.as_ref(), browser_session)?;
 
         let client = self.authorization_client(realm_id, request, bearer)?;
-
-        self.claim_authorization_nonce(realm_id, request)?;
 
         let org_id = self.grant_org_context(realm_id, request, bearer)?;
 
@@ -138,6 +139,7 @@ impl EmbeddedIdentityEngine {
             &client,
             resource.as_ref(),
             org_id.as_ref(),
+            narrowed,
         )?;
 
         if let Some(claims) = bearer {
@@ -192,6 +194,7 @@ impl EmbeddedIdentityEngine {
             authorizing_session_id,
             issued_session_id: None,
             auth_time,
+            auth_time_source,
             access_generation,
             browser_address,
         };
@@ -364,42 +367,6 @@ impl EmbeddedIdentityEngine {
         Ok(client)
     }
 
-    fn claim_authorization_nonce(
-        &self,
-        realm_id: &RealmId,
-        request: &AuthorizationRequest,
-    ) -> Result<(), IdentityError> {
-        let Some(ref nonce) = request.nonce else {
-            return Ok(());
-        };
-        let now = self.clock.now();
-        let expires_at_secs =
-            now.as_micros() / 1_000_000 + self.config.oidc.authorization_code_ttl_secs;
-        let key = keys::encode_oidc_nonce(&request.client_id, nonce);
-        let fresh = self
-            .storage
-            .put_if_absent(realm_id, &key, &expires_at_secs.to_le_bytes())
-            .map_err(Self::storage_err)?;
-        if !fresh {
-            let stored_expiry = self
-                .storage
-                .get(realm_id, &key)
-                .map_err(Self::storage_err)?
-                .and_then(|v| v.as_slice().try_into().ok().map(i64::from_le_bytes));
-            let expired =
-                stored_expiry.is_some_and(|expires_at| now.as_micros() / 1_000_000 >= expires_at);
-            if !expired {
-                return Err(IdentityError::InvalidGrant {
-                    reason: "nonce has already been used".to_string(),
-                });
-            }
-            self.storage
-                .put(realm_id, &key, &expires_at_secs.to_le_bytes())
-                .map_err(Self::storage_err)?;
-        }
-        Ok(())
-    }
-
     fn bearer_code_proof(
         &self,
         realm_id: &RealmId,
@@ -411,15 +378,7 @@ impl EmbeddedIdentityEngine {
             .get_session(realm_id, session_id)?
             .filter(|s| s.user_id() == &request.user_id)
             .map_or(crate::identity::MfaProof::None, |s| s.mfa_proof());
-        if !proof.satisfies_mfa_required()
-            && self.effective_mfa_requirement(
-                realm_id,
-                &request.user_id,
-                Some(client.client_id()),
-            )?
-        {
-            return Err(IdentityError::MfaRequired);
-        }
+        self.check_mfa_policy(realm_id, &request.user_id, Some(client.client_id()), proof)?;
         Ok(proof)
     }
 
@@ -480,20 +439,20 @@ impl EmbeddedIdentityEngine {
         request: &AuthorizationRequest,
         bearer_session: Option<&SessionId>,
         browser_session: Option<&SessionId>,
-    ) -> Result<(Option<SessionId>, Option<crate::core::Timestamp>), IdentityError> {
+    ) -> Result<(Option<SessionId>, SignInTime), IdentityError> {
         let Some(named) = bearer_session.or(browser_session) else {
-            return Ok((None, None));
+            return Ok((None, SignInTime::default()));
         };
         let session = self
             .get_session(realm_id, named)?
             .filter(|s| s.user_id() == &request.user_id)
             .ok_or(IdentityError::SessionNotFound)?;
-        let auth_time = if bearer_session.is_some() {
-            self.session_signed_in_at(realm_id, named)?
+        let signed_in_at = if bearer_session.is_some() {
+            session.signed_in_at()
         } else {
             Some(session.created_at())
         };
-        Ok((Some(named.clone()), auth_time))
+        Ok((Some(named.clone()), (signed_in_at, session.auth_time())))
     }
 
     fn decode_jar_header(encoded: &str) -> Result<JarHeader, IdentityError> {
@@ -709,7 +668,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         session_id: &SessionId,
     ) -> Result<Option<crate::core::Timestamp>, IdentityError> {
         let session = self.get_session(realm_id, session_id)?;
-        Ok(session.and_then(|s| s.signed_in_at()))
+        Ok(session.and_then(|s| s.auth_time().known(s.signed_in_at())))
     }
 
     fn verify_jar(
@@ -805,6 +764,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             prompt: effective.prompt.filter(|p| !p.is_empty()),
             max_age: effective.max_age,
             id_token_hint: effective.id_token_hint.filter(|h| !h.is_empty()),
+            login_hint: effective.login_hint.filter(|h| !h.is_empty()),
             organization: effective.organization.filter(|o| !o.is_empty()),
             created_at: now,
             expires_at,
@@ -970,6 +930,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             crate::identity::MfaProof::None,
             None,
             None,
+            false,
         )
     }
 
@@ -999,8 +960,17 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
         mfa_proof: crate::identity::MfaProof,
         session_id: Option<&SessionId>,
         client_ip: Option<&str>,
+        scope_narrowed: bool,
     ) -> Result<AuthorizationResponse, IdentityError> {
-        self.run_authorization(realm_id, request, None, mfa_proof, session_id, client_ip)
+        self.run_authorization(
+            realm_id,
+            request,
+            None,
+            mfa_proof,
+            session_id,
+            client_ip,
+            scope_narrowed,
+        )
     }
 
     fn authorize_non_interactive(
@@ -1016,6 +986,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             crate::identity::MfaProof::None,
             None,
             None,
+            false,
         )
     }
 

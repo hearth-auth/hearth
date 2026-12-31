@@ -65,6 +65,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "security.backup.export_rate_limit",
         "src/cli/serve/guards.rs (ExportRateLimiter wiring), src/protocol/http/auth.rs",
     ),
+    key(
+        "security.backup.tokens",
+        "src/cli/serve/router.rs and src/cli/config_cmd.rs (BackupTokens), src/protocol/http/admin/backup.rs",
+    ),
     secret(
         "security.backup.verify_key",
         "src/cli/serve/guards.rs (backup manifest verification), src/cli/backup.rs (backup restore)",
@@ -76,6 +80,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key(
         "security.captcha.challenge_ttl_secs",
         "src/config/abuse.rs (build_abuse_guards), src/abuse/challenge.rs (IpChallengeStore, A-16)",
+    ),
+    key(
+        "security.captcha.kdf_pressure",
+        "src/config/abuse.rs (build_abuse_guards), src/abuse/runtime.rs (AbuseGuards, A-54)",
     ),
     key(
         "security.captcha.provider",
@@ -116,6 +124,22 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key(
         "security.captcha.turnstile.verify_url",
         "src/abuse/captcha/turnstile.rs",
+    ),
+    key(
+        "security.device_cookies.deny_list_capacity",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
+    ),
+    key(
+        "security.device_cookies.enabled",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
+    ),
+    key(
+        "security.device_cookies.max_failures",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
+    ),
+    key(
+        "security.device_cookies.ttl_days",
+        "src/protocol/web/device_cookie.rs (DeviceCookies, A-53)",
     ),
     key(
         "security.distributed_attack_detector.enabled",
@@ -159,6 +183,14 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/identity/engine/agents.rs, src/identity/engine/token_issue.rs (act-chain ceiling), src/identity/engine/token_exchange.rs (actor chain depth), src/cli/serve/identity.rs",
     ),
     key(
+        "security.login_providers.allowed_networks",
+        "src/cli/serve/identity.rs (install_login_provider_policy) -> src/webhook/outbound_policy.rs",
+    ),
+    key(
+        "security.login_providers.ca_file",
+        "src/cli/serve/identity.rs (install_login_provider_policy) -> src/webhook/outbound_policy.rs",
+    ),
+    key(
         "security.outbound_volume_shield.email_hard_cap",
         "src/config/abuse.rs (build_abuse_guards), src/abuse/detector.rs (OutboundVolumeShield, A-4)",
     ),
@@ -191,7 +223,19 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
         "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
     ),
     key(
+        "security.password.kdf.nice",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
+        "security.password.kdf.pressure_window_secs",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
         "security.password.kdf.retry_after_seconds",
+        "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
+    ),
+    key(
+        "security.password.kdf.trusted_max_queue_wait_ms",
         "src/config/validate.rs::resolve_kdf_gate -> src/identity/kdf_gate.rs",
     ),
     secret(
@@ -229,6 +273,10 @@ pub(crate) const SECURITY_KEYS: &[SecurityKey] = &[
     key(
         "security.rate_limiting.login_per_ip.window_seconds",
         "src/cli/serve/identity.rs (per-IP login limiter)",
+    ),
+    key(
+        "security.rate_limiting.registration_per_hour",
+        "src/identity/engine/registration.rs (per-IP registration limiter), src/cli/serve/identity.rs",
     ),
     key(
         "security.rate_limiting.token_per_minute",
@@ -319,6 +367,14 @@ const AUTH_KEYS: &[SecurityKey] = &[
          (inject_enroll_mfa_if_needed, enrolment-time)",
     ),
     key(
+        "auth.passkey_prompt",
+        "src/config/types/realm.rs (passkey_prompt) -> src/identity/passkey_prompt.rs (prompt_due)",
+    ),
+    key(
+        "auth.passkey_prompt_interval_days",
+        "src/config/types/realm.rs (passkey_prompt) -> src/identity/passkey_prompt.rs (prompt_due)",
+    ),
+    key(
         "auth.webauthn_resident_key",
         "src/config/types/realm_conversion.rs -> src/protocol/web/account.rs",
     ),
@@ -332,12 +388,19 @@ pub(crate) fn registered_paths() -> impl Iterator<Item = &'static str> {
     SECURITY_KEYS.iter().chain(AUTH_KEYS.iter()).map(|k| k.path)
 }
 
+const MAPS_WITH_OWN_NAMES: &[&str] = &["security.backup.tokens"];
+
 fn lookup_any(path: &str) -> Option<&'static SecurityKey> {
     lookup_in(SECURITY_KEYS, path).or_else(|| lookup_in(AUTH_KEYS, path))
 }
 
 fn lookup_in<'a>(registry: &'a [SecurityKey], path: &str) -> Option<&'a SecurityKey> {
-    registry.iter().find(|k| k.path == path)
+    registry.iter().find(|k| {
+        let rest = path.strip_prefix(k.path);
+        rest.is_some_and(|rest| {
+            rest.is_empty() || MAPS_WITH_OWN_NAMES.contains(&k.path) && rest.starts_with('.')
+        })
+    })
 }
 
 fn collect_leaves(prefix: &str, value: &serde_norway::Value, out: &mut Vec<(String, String)>) {

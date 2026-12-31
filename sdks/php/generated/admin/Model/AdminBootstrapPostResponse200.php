@@ -82,6 +82,22 @@ class AdminBootstrapPostResponse200 implements AdditionalPropertiesInterface
      */
     protected $systemRealmId;
     /**
+     * TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+     * Non-empty **only** on the **first** bootstrap call.
+     * 
+     *
+     * @var string|null
+     */
+    protected $totpSecret;
+    /**
+     * TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+     * Non-empty **only** on the **first** bootstrap call.
+     * 
+     *
+     * @var string|null
+     */
+    protected $adminTotpSecret;
+    /**
      * UUID of the created dev realm.
      *
      * @return string|null
@@ -293,8 +309,60 @@ class AdminBootstrapPostResponse200 implements AdditionalPropertiesInterface
         $this->systemRealmId = $systemRealmId;
         return $this;
     }
+    /**
+     * TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+     * Non-empty **only** on the **first** bootstrap call.
+     * 
+     *
+     * @return string|null
+     */
+    public function getTotpSecret(): ?string
+    {
+        return $this->totpSecret;
+    }
+    /**
+    * TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+    Non-empty **only** on the **first** bootstrap call.
+    
+    *
+    * @param string|null $totpSecret
+    *
+    * @return self
+    */
+    public function setTotpSecret(?string $totpSecret): self
+    {
+        $this->initialized['totpSecret'] = true;
+        $this->totpSecret = $totpSecret;
+        return $this;
+    }
+    /**
+     * TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+     * Non-empty **only** on the **first** bootstrap call.
+     * 
+     *
+     * @return string|null
+     */
+    public function getAdminTotpSecret(): ?string
+    {
+        return $this->adminTotpSecret;
+    }
+    /**
+    * TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+    Non-empty **only** on the **first** bootstrap call.
+    
+    *
+    * @param string|null $adminTotpSecret
+    *
+    * @return self
+    */
+    public function setAdminTotpSecret(?string $adminTotpSecret): self
+    {
+        $this->initialized['adminTotpSecret'] = true;
+        $this->adminTotpSecret = $adminTotpSecret;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['realmId' => ['realm_id', 'getRealmId', 'setRealmId'], 'userId' => ['user_id', 'getUserId', 'setUserId'], 'accessToken' => ['access_token', 'getAccessToken', 'setAccessToken'], 'refreshToken' => ['refresh_token', 'getRefreshToken', 'setRefreshToken'], 'adminPassword' => ['admin_password', 'getAdminPassword', 'setAdminPassword'], 'quickstart' => ['quickstart', 'getQuickstart', 'setQuickstart'], 'systemAccessToken' => ['system_access_token', 'getSystemAccessToken', 'setSystemAccessToken'], 'systemRealmId' => ['system_realm_id', 'getSystemRealmId', 'setSystemRealmId']];
+        return ['realmId' => ['realm_id', 'getRealmId', 'setRealmId'], 'userId' => ['user_id', 'getUserId', 'setUserId'], 'accessToken' => ['access_token', 'getAccessToken', 'setAccessToken'], 'refreshToken' => ['refresh_token', 'getRefreshToken', 'setRefreshToken'], 'adminPassword' => ['admin_password', 'getAdminPassword', 'setAdminPassword'], 'quickstart' => ['quickstart', 'getQuickstart', 'setQuickstart'], 'systemAccessToken' => ['system_access_token', 'getSystemAccessToken', 'setSystemAccessToken'], 'systemRealmId' => ['system_realm_id', 'getSystemRealmId', 'setSystemRealmId'], 'totpSecret' => ['totp_secret', 'getTotpSecret', 'setTotpSecret'], 'adminTotpSecret' => ['admin_totp_secret', 'getAdminTotpSecret', 'setAdminTotpSecret']];
     }
 }

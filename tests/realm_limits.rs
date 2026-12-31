@@ -2,8 +2,8 @@ use hearth_test_support::common;
 
 use hearth::config::Config;
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityError, PasswordPolicy,
-    RealmConfig, RealmQuotaConfig, SessionContext, UpdateRealmRequest,
+    CleartextPassword, CreateRealmRequest, CreateUserRequest, IdentityError, PasskeyPrompt,
+    PasswordPolicy, RealmConfig, RealmQuotaConfig, SessionContext, UpdateRealmRequest,
 };
 
 const YEARS_100_DAYS: u32 = 36_500;
@@ -27,6 +27,9 @@ fn highest() -> RealmConfig {
         idle_timeout_secs: Some(YEARS_100_SECS),
         absolute_timeout_secs: Some(YEARS_100_SECS),
         audit_retention_days: Some(YEARS_100_DAYS),
+        passkey_prompt: Some(PasskeyPrompt::Interval {
+            days: YEARS_100_DAYS,
+        }),
         password_memory_cost: Some(1_048_576),
         password_time_cost: Some(64),
         password_policy: Some(PasswordPolicy {
@@ -47,7 +50,7 @@ fn add<T: std::ops::AddAssign + From<u8>>(value: &mut Option<T>) {
     *value.as_mut().expect("a value") += T::from(1);
 }
 
-const RAISED: [(&str, Raise); 17] = [
+const RAISED: [(&str, Raise); 18] = [
     ("session_ttl", |c| add(&mut c.session_ttl_micros)),
     ("access_token_ttl", |c| add(&mut c.access_token_ttl_micros)),
     ("refresh_token_ttl", |c| {
@@ -70,6 +73,11 @@ const RAISED: [(&str, Raise); 17] = [
         add(&mut c.absolute_timeout_secs);
     }),
     ("audit.retention_days", |c| add(&mut c.audit_retention_days)),
+    ("passkey_prompt_interval_days", |c| {
+        c.passkey_prompt = Some(PasskeyPrompt::Interval {
+            days: YEARS_100_DAYS + 1,
+        });
+    }),
     ("password_memory_cost", |c| add(&mut c.password_memory_cost)),
     ("password_time_cost", |c| add(&mut c.password_time_cost)),
     ("max_age_days", |c| {

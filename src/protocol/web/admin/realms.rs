@@ -11,12 +11,14 @@ pub use audit::{
     admin_api_audit_config_get, admin_api_audit_events, admin_api_audit_prune, admin_audit_export,
     admin_audit_list, admin_audit_verify_integrity, AuditFilterParams, AuditRow,
 };
+pub(super) use audit::{begin_export, csv_append_field};
 use audit::{build_metadata_pills, resolve_audit_actor, resolve_audit_resource};
 pub use config_editor::{
     admin_config_editor, admin_config_editor_export, admin_config_editor_preview,
     admin_config_editor_visual_export, admin_config_editor_visual_preview,
     admin_config_editor_visual_validate, ConfigEditorForm,
 };
+pub(super) use system::send_test_mail;
 pub use system::{admin_system_info, admin_test_email, TestEmailForm};
 
 #[derive(Debug, Default, Deserialize)]

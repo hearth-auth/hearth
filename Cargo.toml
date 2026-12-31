@@ -145,6 +145,7 @@ opentelemetry-semantic-conventions = "0.32"
 ureq = { version = "3.6", default-features = false, features = ["json", "rustls"] }
 unicode-normalization = "0.1"
 uuid = { version = "1", features = ["v4", "v5", "serde"] }
+webpki-root-certs = "1"
 woothee = "0.13"
 zeroize = { version = "1", features = ["derive"] }
 x509-parser = "0.16"
@@ -297,6 +298,10 @@ overflow-checks = true
 panic = "unwind"
 lto = "thin"
 strip = "symbols"
+
+[profile.release.package.argon2]
+overflow-checks = false
+codegen-units = 1
 
 [lints]
 workspace = true

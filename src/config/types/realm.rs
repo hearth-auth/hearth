@@ -4,7 +4,7 @@ use super::RealmWebYaml;
 use crate::core::ClaimValue;
 use crate::identity::claims_config::{CanonicalUserField, ClaimMapping, ClaimSource};
 use crate::identity::email::{branding_from_yaml, EmailBranding, EmailTemplateBody};
-use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, RequiredAction};
+use crate::identity::{AccessTokenAuthorization, ClientTrustLevel, PasskeyPrompt, RequiredAction};
 
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -30,11 +30,47 @@ pub struct AuthConfig {
     #[serde(default)]
     pub session_absolute_timeout_secs: Option<u32>,
     #[serde(default)]
+    pub passkey_prompt: Option<PasskeyPromptYaml>,
+    #[serde(default)]
+    pub passkey_prompt_interval_days: Option<u32>,
+    #[serde(default)]
     pub webauthn_required: Option<bool>,
     #[serde(default)]
     pub webauthn_resident_key: Option<String>,
     #[serde(default)]
     pub webauthn_user_verification: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasskeyPromptYaml {
+    EveryLogin,
+    Interval,
+    Off,
+}
+
+const DEFAULT_PASSKEY_PROMPT_INTERVAL_DAYS: u32 = 7;
+
+impl AuthConfig {
+    pub fn passkey_prompt(&self) -> PasskeyPrompt {
+        passkey_prompt(None, self)
+    }
+}
+
+pub(super) fn passkey_prompt(realm: Option<&RealmAuthYaml>, global: &AuthConfig) -> PasskeyPrompt {
+    let policy = realm
+        .and_then(|a| a.passkey_prompt)
+        .or(global.passkey_prompt);
+    match policy {
+        None | Some(PasskeyPromptYaml::EveryLogin) => PasskeyPrompt::EveryLogin,
+        Some(PasskeyPromptYaml::Off) => PasskeyPrompt::Off,
+        Some(PasskeyPromptYaml::Interval) => PasskeyPrompt::Interval {
+            days: realm
+                .and_then(|a| a.passkey_prompt_interval_days)
+                .or(global.passkey_prompt_interval_days)
+                .unwrap_or(DEFAULT_PASSKEY_PROMPT_INTERVAL_DAYS),
+        },
+    }
 }
 
 pub(crate) const VALID_WEBAUTHN_PREFERENCES: &[&str] = &["required", "preferred", "discouraged"];
@@ -62,6 +98,10 @@ pub struct RealmAuthYaml {
     pub dcr: Option<DcrPolicyYaml>,
     #[serde(default)]
     pub webauthn_attestation: Option<WebAuthnAttestationYaml>,
+    #[serde(default)]
+    pub passkey_prompt: Option<PasskeyPromptYaml>,
+    #[serde(default)]
+    pub passkey_prompt_interval_days: Option<u32>,
     #[serde(default)]
     pub webauthn_required: Option<bool>,
     #[serde(default)]
@@ -246,6 +286,8 @@ pub struct AttributeDefinitionYaml {
     pub type_: AttributeTypeYaml,
     #[serde(default)]
     pub required: bool,
+    #[serde(default)]
+    pub ask_user: bool,
     #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
@@ -505,6 +547,8 @@ pub struct SeedUserYamlConfig {
     pub roles: Vec<String>,
     #[serde(default = "SeedUserYamlConfig::default_email_verified")]
     pub email_verified: bool,
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, String>,
 }
 
 impl SeedUserYamlConfig {
@@ -797,9 +841,18 @@ impl AgentAuthCapabilities {
     }
 }
 
-#[derive(Debug, Clone, Default, serde::Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct AgentAuthConfig {
-    #[serde(default)]
     pub capabilities: AgentAuthCapabilities,
+    pub requests_per_minute: u64,
+}
+
+impl Default for AgentAuthConfig {
+    fn default() -> Self {
+        Self {
+            capabilities: AgentAuthCapabilities::default(),
+            requests_per_minute: 1_000,
+        }
+    }
 }

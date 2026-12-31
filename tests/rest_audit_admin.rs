@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
-use hearth::audit::{AuditAction, CreateAuditEvent};
+use hearth::audit::{AuditAction, AuditMetadata, CreateAuditEvent};
 use hearth::core::RealmId;
 use hearth::identity::{CreateUserRequest, SessionContext};
 use hearth::protocol::http::{router, AppState};
@@ -195,21 +195,21 @@ async fn list_events_granular_admin_without_realm_admin_denied() {
 }
 
 #[tokio::test]
-async fn list_events_ignores_a_foreign_realm_id_parameter() {
+async fn list_events_refuses_a_parameter_that_it_does_not_know() {
     let ctx = Ctx::new().await;
     ctx.seed_events(&[AuditAction::UserCreated, AuditAction::SessionCreated]);
     let admin = ctx.token(Some("realm.admin"));
-    let foreign = uuid::Uuid::new_v4();
-    assert_ne!(&foreign, ctx.realm.as_uuid());
-
-    let (status, body) = ctx
-        .list(&format!("/admin/audit?realm_id={foreign}"), Some(&admin))
-        .await;
-    assert_eq!(status, StatusCode::OK, "{body}");
-    assert!(
-        actors(&body).iter().any(|a| a == "actor-0"),
-        "events must resolve against X-Realm-ID: {body}"
-    );
+    let foreign = format!("realm_id={}", uuid::Uuid::new_v4());
+    for unknown in [&foreign, "Action=UserCreated", "resource_type=user"] {
+        let (status, body) = ctx
+            .list(&format!("/admin/audit?{unknown}"), Some(&admin))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{unknown}: {body}");
+        assert!(body.get("events").is_none(), "{unknown}: {body}");
+        let name = unknown.split('=').next().expect("a name");
+        let says = body["error_description"].as_str().unwrap_or_default();
+        assert!(says.contains(name), "{unknown}: {body}");
+    }
 }
 
 #[tokio::test]
@@ -255,4 +255,121 @@ async fn list_events_from_a_start_time_returns_the_oldest_first() {
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(actors(&body), ["actor-0", "actor-1"], "{body}");
+}
+
+#[tokio::test]
+async fn an_action_filter_takes_both_spellings_and_refuses_an_unknown_name() {
+    let ctx = Ctx::new().await;
+    ctx.seed_events(&[AuditAction::UserDeleted, AuditAction::RealmCreated]);
+    let token = ctx.token(Some("realm.admin"));
+
+    for name in ["user_deleted", "UserDeleted"] {
+        let (status, body) = ctx
+            .list(&format!("/admin/audit?action={name}"), Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert_eq!(actors(&body), ["actor-0"], "{name}");
+    }
+    for filter in [
+        "action=user_deletd",
+        "start_date=2026-05-01",
+        "end_date=yesterday",
+    ] {
+        let (status, body) = ctx
+            .list(&format!("/admin/audit?{filter}"), Some(&token))
+            .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{filter}: {body}");
+        assert_eq!(body["error"], "invalid_request", "{filter}");
+    }
+}
+
+#[tokio::test]
+async fn an_agent_and_a_tool_are_found_wherever_an_event_names_them() {
+    let ctx = Ctx::new().await;
+    let token = ctx.token(Some("realm.admin"));
+    let (agent, other) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+    let chain = |second: uuid::Uuid| {
+        serde_json::json!([
+            format!("user_{}", uuid::Uuid::new_v4()),
+            format!("client_{other}"),
+            format!("client_{second}"),
+        ])
+    };
+    let event = |name: &str, resource: &str, metadata: Option<Value>| CreateAuditEvent {
+        realm_id: ctx.realm.clone(),
+        actor: name.to_owned(),
+        action: AuditAction::AgentDelegation,
+        resource_type: "test".to_owned(),
+        resource_id: resource.to_owned(),
+        metadata: metadata.map(|m| AuditMetadata::of(&m)),
+    };
+    let created = agent.to_string();
+    for event in [
+        event("lifecycle", &created, None),
+        event(&created, "own action", None),
+        event(
+            "approval",
+            "request",
+            Some(serde_json::json!({ "agent_id": created, "tool": "mail" })),
+        ),
+        event(
+            "exchange",
+            "token",
+            Some(serde_json::json!({ "actor": format!("client_{agent}"), "delegation_chain": [] })),
+        ),
+        event(
+            "chain",
+            "token",
+            Some(
+                serde_json::json!({ "actor": format!("client_{other}"), "tool": "mail",
+                "delegation_chain": chain(agent) }),
+            ),
+        ),
+        event(
+            "revoked",
+            "delegation",
+            Some(serde_json::json!({ "actor_sub": format!("client_{agent}") })),
+        ),
+        event(
+            "a user",
+            "x",
+            Some(serde_json::json!({ "actor": format!("user_{agent}") })),
+        ),
+        event(
+            "somebody else",
+            "token",
+            Some(serde_json::json!({ "tool": "mailbox", "delegation_chain": chain(other) })),
+        ),
+    ] {
+        ctx.h.audit().append(&event).expect("event");
+    }
+
+    let whole = [
+        "revoked",
+        "chain",
+        "exchange",
+        "approval",
+        &created,
+        "lifecycle",
+    ];
+    for (filter, expected) in [
+        (format!("agent_id={agent}"), &whole[..]),
+        (format!("agent_id=agt_{agent}"), &whole[..]),
+        (format!("agent_id=client_{agent}&limit=2"), &whole[..2]),
+        (
+            format!("agent_id={agent}&tool=mail"),
+            &["chain", "approval"],
+        ),
+        ("tool=mail".to_owned(), &["chain", "approval"]),
+        ("tool=calendar".to_owned(), &[]),
+    ] {
+        let uri = format!("/admin/audit?{filter}");
+        let (status, body) = ctx.list(&uri, Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{filter}: {body}");
+        assert_eq!(actors(&body), expected, "{filter}");
+    }
+    let uri = "/admin/audit?agent_id=mail-bot";
+    let (status, body) = ctx.list(uri, Some(&token)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert_eq!(body["error"], "invalid_request");
 }

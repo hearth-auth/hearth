@@ -171,11 +171,7 @@ pub(super) async fn oauth_decide_permission(
     let permission = match body.get("permission").and_then(|v| v.as_str()) {
         Some(p) => p.to_string(),
         None => {
-            return (
-                StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "permission field required"})),
-            )
-                .into_response()
+            return super::invalid_request("permission is required");
         }
     };
 

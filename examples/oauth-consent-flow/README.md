@@ -27,7 +27,7 @@ You'll run two processes:
 - OIDC `prompt=consent` parameter — force re-prompting even when a
   prior consent record covers every requested scope.
 - Audit trail: each consent grant/deny/revoke shows up in
-  `/ui/admin/audit` with `metadata.via = "self"`.
+  `/ui/admin/realms/demo/audit` with `metadata.via = "self"`.
 
 ---
 
@@ -35,7 +35,7 @@ You'll run two processes:
 
 - Rust toolchain (to build Hearth from source — workspace root has the
   Cargo project).
-- Node.js 18 or later (for the client app).
+- Node.js 22 or later (for the client app).
 - Two free local ports: **8420** (Hearth) and **3000** (client).
 
 > **Build time.** The first `cargo run --release` compiles the full
@@ -76,8 +76,14 @@ something is wrong — rebuild (`cargo build --release`) and retry.
 
 ### 2. Onboard the admin + find the realm UUID
 
-Complete the one-time admin onboarding at
-`http://localhost:8420/ui/setup`. This creates a system-realm admin
+On its first start Hearth prints a one-time setup link in its log:
+
+```
+WARN identity::onboarding: … setup_url=http://127.0.0.1:8420/ui/setup?token=...
+```
+
+Open that link. `/ui/setup` without the token answers "Not Found". The
+form creates a system-realm admin
 — you'll use it to browse the admin UI and create a demo user in
 the next step. **Remember the admin email + password.**
 
@@ -87,15 +93,16 @@ After submitting the setup form, the admin account starts in
 verification URL directly in the server's log:
 
 ```
-WARN hearth::identity::onboarding: onboarding: verification link
+WARN identity::onboarding: onboarding: verification link
    verification_url=http://127.0.0.1:8420/ui/admin/verify-email?token=...
 ```
 
 Open that URL in your browser to activate the admin account, then
-sign in at `http://localhost:8420/ui/admin/login`.
+sign in at `http://localhost:8420/ui/admin/login`. The first sign-in
+asks you to set up a second factor (an authenticator app).
 
-Once signed in, open `http://localhost:8420/ui/admin/realms` and
-copy the UUID shown for the `demo` realm.
+Once signed in, open `http://localhost:8420/ui/admin/realms/demo` and
+copy the UUID of the `demo` realm.
 
 > **Realm rule:** OAuth clients are realm-scoped. The
 > `third-party-app` and `first-party-sso` clients live inside the
@@ -108,10 +115,10 @@ copy the UUID shown for the `demo` realm.
 
 Still in the admin UI:
 
-1. Switch the admin's target realm to `demo` using the realm
-   switcher (URL: `http://localhost:8420/ui/admin/users?realm=demo`).
-2. Click **"New user"** and create a user with any email + display
-   name. Set an initial password on the detail page.
+1. Open the users of the `demo` realm:
+   `http://localhost:8420/ui/admin/realms/demo/users`.
+2. Click **"Create user"** and enter any email, a display name and an
+   initial password.
 3. Confirm the user's status is **Active** (admin-created users are
    active immediately — no email verification dance).
 
@@ -162,7 +169,8 @@ Click **"Sign in with Third-Party Analytics"**:
 1. You're redirected to Hearth's login page for the `demo` realm
    (the URL will be `/ui/realms/demo/login`).
 2. Sign in with the demo-realm user credentials you created in
-   step 3.
+   step 3. The first sign-in asks this user to set up a second factor
+   (an authenticator app) too.
 3. Hearth's consent screen appears, showing the "Third-Party
    Analytics" header with a logo placeholder and per-scope
    checkboxes for `openid`, `profile`, and `email`.
@@ -200,7 +208,7 @@ consent for this app"**.
 - Click **"Sign in with Third-Party Analytics"** again — the consent
   screen reappears because the prior record was deleted.
 
-The Hearth audit log at `/ui/admin/audit` now shows three events with
+The Hearth audit log at `/ui/admin/realms/demo/audit` now shows three events with
 `action = "consent_granted" | "consent_revoked"` and `metadata.via = "self"`.
 
 #### Scenario 4 — `prompt=consent` forces re-prompting
@@ -213,8 +221,8 @@ consent screen even though a covering record exists.
 #### Scenario 5 — admin revocation
 
 Back in the Hearth admin UI, go to
-`http://localhost:8420/ui/admin/users/<user-uuid>/consents?realm=demo`
-(grab the user UUID from `/ui/admin/users`).
+`http://localhost:8420/ui/admin/realms/demo/users/<user-uuid>/consents`
+(the address of the user's page has the UUID).
 
 - See the same consent record the user granted in scenario 1.
 - Click **"Revoke on behalf of user"**.
@@ -227,18 +235,16 @@ Back in the Hearth admin UI, go to
 
 ## Further reading
 
-- **Consent feature spec + `Key files`**:
-  [`docs/gaps/FEATURE_GAPS.md`](../../docs/gaps/FEATURE_GAPS.md) →
-  *"OAuth Consent Screen — COMPLETED ✅"*.
 - **Server-side implementation**:
   [`src/protocol/web/oauth_consent.rs`](../../src/protocol/web/oauth_consent.rs) —
   the browser-facing authorize + consent handlers.
 - **Engine-level API**:
-  [`src/identity/engine.rs`](../../src/identity/engine.rs) —
+  [`src/identity/engine/consent.rs`](../../src/identity/engine/consent.rs) and
+  [`oauth_authorize.rs`](../../src/identity/engine/oauth_authorize.rs) —
   `grant_consent`, `list_consents_by_user`, `revoke_consent`,
   `put_pending_authorization`, `take_pending_authorization`.
 - **Integration tests**:
-  [`tests/oauth_consent.rs`](../../tests/oauth_consent.rs) — 26 tests
+  [`tests/oauth_consent.rs`](../../tests/oauth_consent.rs) — tests
   covering every scenario above at the HTTP layer.
 - **YAML config for `require_consent` / `client_logo_url`**:
   [`src/config/types.rs`](../../src/config/types.rs) →
@@ -250,7 +256,7 @@ Back in the Hearth admin UI, go to
 
 - **`HEARTH_REALM_ID is not set`**: you skipped step 4 or the UUID in
   `.env` is malformed. Re-check the realm list at
-  `/ui/admin/realms`.
+  `/ui/admin/realms/demo`.
 - **Callback says "state mismatch"**: cookies are scoped to
   `localhost` on a specific port. Don't change `CLIENT_PORT` without
   also updating the `redirect_uris` in `hearth.yaml`.

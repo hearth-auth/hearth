@@ -26,6 +26,12 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
+    pub(super) fn release_single_use(&self, realm_id: &RealmId, marker_key: &[u8]) {
+        if let Err(e) = self.storage.delete(realm_id, marker_key) {
+            tracing::warn!(error = %e, "failed to release the claim of a refused password change");
+        }
+    }
+
     pub(super) fn claim_guess_slot(
         &self,
         realm_id: &RealmId,

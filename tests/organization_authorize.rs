@@ -91,7 +91,7 @@ async fn setup() -> Fixture {
                 description: None,
                 permissions: vec![Permission::new("docs.edit").unwrap()],
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("role");

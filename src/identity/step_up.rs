@@ -1,10 +1,8 @@
-use std::sync::Arc;
-
 use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::tokens::CLOCK_SKEW_SECS;
 use crate::identity::webauthn::CompleteAuthenticationParams;
 use crate::identity::{
-    is_totp_code, CleartextPassword, IdentityError, IdentityFacade, KdfGateError, MfaProof,
+    is_totp_code, AuthTime, CleartextPassword, IdentityError, IdentityFacade, MfaProof,
     SecondFactors, Session, SignInMethod,
 };
 
@@ -115,7 +113,8 @@ const RECENT_SIGN_IN_MICROS: i64 = 5 * 60 * 1_000_000;
 
 #[derive(Debug, Clone, Copy)]
 pub struct SignedIn {
-    pub at: Timestamp,
+    at: Timestamp,
+    session_began_at: Timestamp,
     pub proof: MfaProof,
     pub sign_in: SignInMethod,
 }
@@ -125,19 +124,55 @@ impl SignedIn {
     pub fn never() -> Self {
         Self {
             at: Timestamp::from_micros(0),
+            session_began_at: Timestamp::from_micros(0),
             proof: MfaProof::None,
-            sign_in: SignInMethod::Password,
+            sign_in: SignInMethod::Unknown,
         }
+    }
+
+    #[must_use]
+    pub fn through(
+        session_began_at: Timestamp,
+        auth_time: AuthTime,
+        proof: MfaProof,
+        sign_in: SignInMethod,
+    ) -> Self {
+        let at = match auth_time {
+            AuthTime::AtProvider(at) if proof == MfaProof::None => at,
+            _ => session_began_at,
+        };
+        Self {
+            at,
+            session_began_at,
+            proof,
+            sign_in,
+        }
+    }
+
+    #[must_use]
+    fn on_the_providers_clock(self, leeway_seconds: u32) -> Self {
+        let at = self.at.add_micros(i64::from(leeway_seconds) * 1_000_000);
+        Self {
+            at: at.min(self.session_began_at),
+            ..self
+        }
+    }
+
+    #[must_use]
+    pub fn is_recent(self, now: Timestamp) -> bool {
+        let age = now.as_micros().saturating_sub(self.at.as_micros());
+        (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age)
     }
 }
 
 impl From<&Session> for SignedIn {
     fn from(session: &Session) -> Self {
-        Self {
-            at: session.signed_in_at().unwrap_or(Timestamp::from_micros(0)),
-            proof: session.mfa_proof(),
-            sign_in: session.sign_in(),
-        }
+        Self::through(
+            session.signed_in_at().unwrap_or(Timestamp::from_micros(0)),
+            session.auth_time(),
+            session.mfa_proof(),
+            session.sign_in(),
+        )
     }
 }
 
@@ -173,10 +208,17 @@ fn standing(
     now: Timestamp,
 ) -> Result<Standing, IdentityError> {
     let factors = identity.engine.second_factors(realm_id, user_id)?;
-    let age = now.as_micros().saturating_sub(signed_in.at.as_micros());
+    let connector = match signed_in.sign_in {
+        SignInMethod::FederatedBy(provider) => {
+            identity.engine.get_idp(realm_id, &provider.connector())?
+        }
+        _ => None,
+    };
+    let leeway_seconds = connector.map_or(0, |idp| idp.leeway_seconds);
+    let signed_in = signed_in.on_the_providers_clock(leeway_seconds);
     Ok(Standing {
         factors,
-        recent: (-CLOCK_SKEW_SECS * 1_000_000..=RECENT_SIGN_IN_MICROS).contains(&age),
+        recent: signed_in.is_recent(now),
         proof: signed_in.proof,
     })
 }
@@ -274,26 +316,15 @@ async fn check_password(
     user_id: &UserId,
     password: CleartextPassword,
 ) -> Result<(), StepUpError> {
-    let kdf_gate = crate::identity::gate_for_realm(realm_id);
-    let engine = Arc::clone(&identity.engine);
-    let realm = realm_id.clone();
-    let user = user_id.clone();
-    match kdf_gate
-        .run(move || engine.verify_password(&realm, &user, &password))
-        .await
-    {
-        Ok(Ok(true)) => Ok(()),
-        Ok(Err(IdentityError::RateLimited)) => Err(StepUpError::Locked {
+    match identity.verify_password(realm_id, user_id, password).await {
+        Ok(true) => Ok(()),
+        Err(IdentityError::RateLimited) => Err(StepUpError::Locked {
             retry_after: password_retry_after(identity, realm_id, user_id),
         }),
-        Ok(Ok(false) | Err(_)) => Err(StepUpError::Required),
-        Err(KdfGateError::Overloaded { retry_after }) => {
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
             Err(StepUpError::Overloaded { retry_after })
         }
-        Err(KdfGateError::Join(e)) => {
-            tracing::warn!(error = %e, "step-up password verify task failed");
-            Err(StepUpError::Required)
-        }
+        Ok(false) | Err(_) => Err(StepUpError::Required),
     }
 }
 

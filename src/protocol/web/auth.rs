@@ -12,6 +12,7 @@ use subtle::ConstantTimeEq;
 use uuid::Uuid;
 
 use crate::core::{RealmId, SessionId, Timestamp, UserId};
+use crate::identity::federation::is_placeholder_address;
 use crate::identity::{IdentityError, IdentityFacade, Session};
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
@@ -33,6 +34,7 @@ const LAST_REALM_TTL_SECS: u64 = 31_536_000;
 
 const MFA_PENDING_TTL_SECS: u64 = 300;
 const MFA_PENDING_MAX_TTL_SECS: u64 = 3_600;
+const MFA_PENDING_COOKIE_SECS: u64 = 86_400;
 
 #[derive(Clone)]
 pub struct CookieSecret(Arc<[u8; 32]>);
@@ -148,6 +150,7 @@ pub(super) fn mfa_pending_cookie(
     now: Timestamp,
 ) -> String {
     let expires = u64::try_from(now.as_secs()).unwrap_or_default() + ttl_secs;
+    let kept_secs = MFA_PENDING_COOKIE_SECS;
     let return_to_b64 = pending
         .return_to
         .as_deref()
@@ -174,7 +177,7 @@ pub(super) fn mfa_pending_cookie(
 
     let secure_attr = if secure { "; Secure" } else { "" };
     format!(
-        "{MFA_PENDING_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age={ttl_secs}{secure_attr}"
+        "{MFA_PENDING_COOKIE}={value}; HttpOnly; Path=/ui; SameSite=Lax; Max-Age={kept_secs}{secure_attr}"
     )
 }
 
@@ -372,9 +375,17 @@ pub fn cookie_value_from_headers<'a>(
     values.next().is_none().then_some(value)
 }
 
+#[derive(Clone)]
+pub(super) struct NewSession {
+    pub(super) realm: RealmId,
+    pub(super) session: SessionId,
+}
+
 pub struct IssuedCookies {
     pub session_cookie: String,
     pub csrf_cookie: String,
+    pub device_cookie: Option<String>,
+    new_session: NewSession,
 }
 
 impl IssuedCookies {
@@ -386,6 +397,10 @@ impl IssuedCookies {
         ] {
             super::handlers::append_cookie(response, cookie);
         }
+        if let Some(cookie) = &self.device_cookie {
+            super::handlers::append_cookie(response, cookie);
+        }
+        response.extensions_mut().insert(self.new_session.clone());
     }
 }
 
@@ -400,7 +415,27 @@ fn compute_mac(secret: &CookieSecret, session_id: &SessionId, realm_id: &RealmId
 }
 
 #[must_use]
-pub fn issue_auth_cookies(
+pub(super) fn issue_auth_cookies(
+    state: &WebState,
+    realm_id: &RealmId,
+    session: &Session,
+    secure: bool,
+) -> IssuedCookies {
+    let user = state.identity.get_user(realm_id, session.user_id());
+    let device_cookie = user.ok().flatten().and_then(|user| {
+        let now = state.clock.now();
+        state
+            .device_cookies
+            .issue(&state.cookie_secret, realm_id, user.email(), now)
+    });
+    IssuedCookies {
+        device_cookie,
+        ..session_cookies(&state.cookie_secret, realm_id, session.id(), secure)
+    }
+}
+
+#[must_use]
+pub fn session_cookies(
     secret: &CookieSecret,
     realm_id: &RealmId,
     session_id: &SessionId,
@@ -421,6 +456,11 @@ pub fn issue_auth_cookies(
             "{SESSION_COOKIE}={session_value}; HttpOnly; Path=/ui; SameSite=Lax{secure_attr}"
         ),
         csrf_cookie: format!("{CSRF_COOKIE}={csrf_value}; Path=/ui; SameSite=Lax{secure_attr}"),
+        device_cookie: None,
+        new_session: NewSession {
+            realm: realm_id.clone(),
+            session: session_id.clone(),
+        },
     }
 }
 
@@ -509,6 +549,22 @@ pub fn login_url_for_realm(realm_name: Option<&str>) -> String {
     }
 }
 
+pub(super) async fn login_page_of(state: &WebState, realm_id: &RealmId) -> String {
+    login_url_for_realm(Some(&last_realm_value(&state.identity, realm_id).await))
+}
+
+pub(super) async fn login_page_from(state: &WebState, headers: &axum::http::HeaderMap) -> String {
+    let signing_in = cookie_value_from_headers(headers, MFA_PENDING_COOKIE).and_then(|raw| {
+        parse_mfa_pending_cookie(&state.cookie_secret, raw, Timestamp::from_micros(0))
+    });
+    match signing_in {
+        Some(pending) => login_page_of(state, &pending.realm_id).await,
+        None => login_url_for_realm(
+            cookie_value_from_headers(headers, LAST_REALM_COOKIE).filter(|name| !name.is_empty()),
+        ),
+    }
+}
+
 fn cookie_value<'a>(parts: &'a Parts, name: &str) -> Option<&'a str> {
     cookie_value_from_headers(&parts.headers, name)
 }
@@ -538,12 +594,24 @@ pub struct UiSession {
 
 impl UiSession {
     #[must_use]
+    pub fn own_email(&self) -> Option<String> {
+        (!is_placeholder_address(&self.user_email)).then(|| self.user_email.clone())
+    }
+
+    #[must_use]
+    pub fn label(&self) -> String {
+        self.own_email()
+            .unwrap_or_else(|| self.user_display_name.clone())
+    }
+
+    #[must_use]
     pub fn signed_in(&self) -> crate::identity::SignedIn {
-        crate::identity::SignedIn {
-            at: self.authenticated_at,
-            proof: self.mfa_proof,
-            sign_in: self.sign_in,
-        }
+        crate::identity::SignedIn::through(
+            self.authenticated_at,
+            self.sign_in.auth_time(),
+            self.mfa_proof,
+            self.sign_in,
+        )
     }
 
     pub(crate) fn as_admin(&self) -> crate::audit::AuditContext {
@@ -820,14 +888,19 @@ where
         let session = UiSession::from_request_parts(parts, state).await?;
         let web_state = Arc::<WebState>::from_ref(state);
 
-        if super::handlers::is_admin(&web_state, &session) {
-            Ok(RequireAdmin(session))
-        } else {
-            Err(render_status(
+        if !super::handlers::is_admin(&web_state, &session) {
+            return Err(render_status(
                 &ForbiddenTemplate::new(Some(session.user_email.clone())),
                 StatusCode::FORBIDDEN,
-            ))
+            ));
         }
+        let params = axum::extract::RawPathParams::from_request_parts(parts, state)
+            .await
+            .map_err(IntoResponse::into_response)?;
+        if let Some((_, name)) = params.iter().find(|(key, _)| *key == "realm") {
+            super::operator_limit::require_open_to_operators(&web_state, &session, name).await?;
+        }
+        Ok(RequireAdmin(session))
     }
 }
 
@@ -985,7 +1058,7 @@ pub fn sanitize_return_to(value: &str) -> Option<String> {
     if !trimmed.starts_with("/ui/") && trimmed != "/ui" {
         return None;
     }
-    if trimmed.contains('\n') || trimmed.contains('\r') {
+    if trimmed.contains(char::is_control) {
         return None;
     }
     Some(trimmed.to_string())
@@ -1008,422 +1081,4 @@ fn url_encode(input: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::core::{Clock, IdpId, SystemClock};
-
-    fn pending_for_otp(nonce: &str) -> MfaPending {
-        MfaPending {
-            user_id: UserId::new(Uuid::from_u128(1)),
-            realm_id: RealmId::new(Uuid::from_u128(2)),
-            return_to: None,
-            nonce: nonce.to_string(),
-            first_factor: FirstFactor::Password,
-            access_generation: Uuid::nil(),
-        }
-    }
-
-    fn otp_cookie_value(set_cookie: &str) -> &str {
-        set_cookie
-            .strip_prefix(&format!("{MFA_OTP_COOKIE}="))
-            .and_then(|rest| rest.split(';').next())
-            .expect("cookie value")
-    }
-
-    #[test]
-    fn mfa_otp_cookie_round_trips_for_its_own_pending_login() {
-        let secret = CookieSecret::from_bytes([5u8; 32]);
-        let pending = pending_for_otp("pending-a");
-        let set = issue_mfa_otp_cookie(&secret, &pending, "email_otp", "00ff", 300, true);
-        assert!(set.contains("HttpOnly") && set.contains("; Secure"));
-        let parsed = parse_mfa_otp_cookie(&secret, &pending, otp_cookie_value(&set));
-        assert_eq!(
-            parsed,
-            Some(MfaOtpChallenge {
-                factor: "email_otp".to_string(),
-                otp_nonce: "00ff".to_string(),
-            })
-        );
-    }
-
-    #[test]
-    fn mfa_otp_cookie_is_bound_to_one_password_step() {
-        let secret = CookieSecret::from_bytes([5u8; 32]);
-        let set = issue_mfa_otp_cookie(
-            &secret,
-            &pending_for_otp("pending-a"),
-            "email_otp",
-            "00ff",
-            300,
-            false,
-        );
-        let value = otp_cookie_value(&set);
-        assert_eq!(
-            parse_mfa_otp_cookie(&secret, &pending_for_otp("pending-b"), value),
-            None
-        );
-        let mut other_user = pending_for_otp("pending-a");
-        other_user.user_id = UserId::new(Uuid::from_u128(3));
-        assert_eq!(parse_mfa_otp_cookie(&secret, &other_user, value), None);
-        assert_eq!(
-            parse_mfa_otp_cookie(
-                &CookieSecret::from_bytes([6u8; 32]),
-                &pending_for_otp("pending-a"),
-                value
-            ),
-            None
-        );
-    }
-
-    #[test]
-    fn mfa_otp_cookie_rejects_a_swapped_factor_or_nonce() {
-        let secret = CookieSecret::from_bytes([5u8; 32]);
-        let pending = pending_for_otp("pending-a");
-        let set = issue_mfa_otp_cookie(&secret, &pending, "totp", "00ff", 300, false);
-        let mac = otp_cookie_value(&set).rsplit_once('.').expect("mac").1;
-        for forged in [
-            format!("email_otp.00ff.{mac}"),
-            format!("totp.11ee.{mac}"),
-            format!("totp..{mac}"),
-            format!(".00ff.{mac}"),
-            "totp.00ff".to_string(),
-            String::new(),
-        ] {
-            assert_eq!(
-                parse_mfa_otp_cookie(&secret, &pending, &forged),
-                None,
-                "{forged:?} must not parse"
-            );
-        }
-    }
-
-    #[test]
-    fn mfa_otp_cookie_clear_expires_it() {
-        let c = clear_mfa_otp_cookie(true);
-        assert!(c.starts_with(&format!("{MFA_OTP_COOKIE}=;")));
-        assert!(c.contains("Max-Age=0") && c.contains("; Secure"));
-    }
-
-    #[test]
-    fn mac_tag_matches_round_trip() {
-        let secret = CookieSecret::from_bytes([7u8; 32]);
-        let sid = SessionId::new(Uuid::from_u128(0x1111_2222_3333_4444_5555_6666_7777_8888));
-        let tid = RealmId::new(Uuid::from_u128(0xAAAA_BBBB_CCCC_DDDD_EEEE_FFFF_1234_5678));
-        let mac = compute_mac(&secret, &sid, &tid);
-        let value = format!("{}.{}.{mac}", sid.as_uuid(), tid.as_uuid());
-        let parsed = parse_session_cookie(&secret, &value).expect("valid cookie");
-        assert_eq!(parsed.0, sid);
-        assert_eq!(parsed.1, tid);
-    }
-
-    #[test]
-    fn mac_tag_detects_realm_substitution() {
-        let secret = CookieSecret::from_bytes([9u8; 32]);
-        let sid = SessionId::generate();
-        let tid = RealmId::generate();
-        let other = RealmId::generate();
-        let mac = compute_mac(&secret, &sid, &tid);
-        let tampered = format!("{}.{}.{mac}", sid.as_uuid(), other.as_uuid());
-        assert!(parse_session_cookie(&secret, &tampered).is_none());
-    }
-
-    #[test]
-    fn mac_tag_detects_session_substitution() {
-        let secret = CookieSecret::from_bytes([3u8; 32]);
-        let sid = SessionId::generate();
-        let other = SessionId::generate();
-        let tid = RealmId::generate();
-        let mac = compute_mac(&secret, &sid, &tid);
-        let tampered = format!("{}.{}.{mac}", other.as_uuid(), tid.as_uuid());
-        assert!(parse_session_cookie(&secret, &tampered).is_none());
-    }
-
-    #[test]
-    fn mac_detects_key_substitution() {
-        let secret_a = CookieSecret::from_bytes([1u8; 32]);
-        let secret_b = CookieSecret::from_bytes([2u8; 32]);
-        let sid = SessionId::generate();
-        let tid = RealmId::generate();
-        let mac_a = compute_mac(&secret_a, &sid, &tid);
-        let value = format!("{}.{}.{mac_a}", sid.as_uuid(), tid.as_uuid());
-        assert!(parse_session_cookie(&secret_b, &value).is_none());
-    }
-
-    #[test]
-    fn parse_rejects_malformed_values() {
-        let secret = CookieSecret::from_bytes([1u8; 32]);
-        assert!(parse_session_cookie(&secret, "").is_none());
-        assert!(parse_session_cookie(&secret, "onlyone").is_none());
-        assert!(parse_session_cookie(&secret, "one.two").is_none());
-        assert!(parse_session_cookie(&secret, "one.two.three.four").is_none());
-        assert!(parse_session_cookie(&secret, "not-a-uuid.not-a-uuid.mac").is_none());
-    }
-
-    #[test]
-    fn ct_eq_str_behaves_like_eq_for_equal_inputs() {
-        assert!(ct_eq_str("abc", "abc"));
-        assert!(!ct_eq_str("abc", "abd"));
-        assert!(!ct_eq_str("abc", "abcd"));
-        assert!(ct_eq_str("", ""));
-    }
-
-    #[test]
-    fn sanitize_return_to_accepts_ui_paths() {
-        assert_eq!(
-            sanitize_return_to("/ui/admin/users"),
-            Some("/ui/admin/users".to_string())
-        );
-        assert_eq!(sanitize_return_to("/ui"), Some("/ui".to_string()));
-    }
-
-    #[test]
-    fn sanitize_return_to_rejects_open_redirects() {
-        assert!(sanitize_return_to("//evil.com/phish").is_none());
-        assert!(sanitize_return_to("https://evil.com").is_none());
-        assert!(sanitize_return_to("/admin/api").is_none());
-        assert!(sanitize_return_to("javascript:alert(1)").is_none());
-        assert!(sanitize_return_to("/ui/\r\nSet-Cookie: evil").is_none());
-    }
-
-    #[test]
-    fn mfa_pending_cookie_round_trip() {
-        let secret = CookieSecret::from_bytes([5u8; 32]);
-        let uid = UserId::generate();
-        let tid = RealmId::generate();
-
-        let full = issue_mfa_pending_cookie(
-            &secret,
-            &tid,
-            &uid,
-            None,
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let value = full
-            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
-            .expect("prefix")
-            .split(';')
-            .next()
-            .expect("value");
-
-        let parsed = parse_mfa_pending_cookie(&secret, value, SystemClock.now()).expect("valid");
-        assert_eq!(parsed.user_id, uid);
-        assert_eq!(parsed.realm_id, tid);
-        assert!(parsed.return_to.is_none());
-    }
-
-    #[test]
-    fn mfa_pending_cookie_detects_user_id_tampering() {
-        let secret = CookieSecret::from_bytes([6u8; 32]);
-        let uid = UserId::generate();
-        let other = UserId::generate();
-        let tid = RealmId::generate();
-
-        let full = issue_mfa_pending_cookie(
-            &secret,
-            &tid,
-            &uid,
-            None,
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let value = full
-            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
-            .expect("prefix")
-            .split(';')
-            .next()
-            .expect("value");
-
-        let tampered = value.replacen(&uid.as_uuid().to_string(), &other.as_uuid().to_string(), 1);
-        assert!(
-            parse_mfa_pending_cookie(&secret, &tampered, SystemClock.now()).is_none(),
-            "tampered user_id should be rejected"
-        );
-    }
-
-    #[test]
-    fn mfa_pending_cookie_detects_realm_id_tampering() {
-        let secret = CookieSecret::from_bytes([7u8; 32]);
-        let uid = UserId::generate();
-        let tid = RealmId::generate();
-        let other_tid = RealmId::generate();
-
-        let full = issue_mfa_pending_cookie(
-            &secret,
-            &tid,
-            &uid,
-            None,
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let value = full
-            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
-            .expect("prefix")
-            .split(';')
-            .next()
-            .expect("value");
-
-        let tampered = value.replacen(
-            &tid.as_uuid().to_string(),
-            &other_tid.as_uuid().to_string(),
-            1,
-        );
-        assert!(
-            parse_mfa_pending_cookie(&secret, &tampered, SystemClock.now()).is_none(),
-            "tampered realm_id should be rejected"
-        );
-    }
-
-    #[test]
-    fn mfa_pending_cookie_rejects_expired() {
-        let secret = CookieSecret::from_bytes([8u8; 32]);
-        let (uid, tid) = (UserId::generate(), RealmId::generate());
-        let issued = SystemClock.now();
-        let full = issue_mfa_pending_cookie(&secret, &tid, &uid, None, Uuid::nil(), false, issued);
-        let value = full
-            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
-            .and_then(|rest| rest.split(';').next())
-            .expect("value");
-        let after = |secs: u64| {
-            let micros = i64::try_from(secs * 1_000_000).expect("small");
-            parse_mfa_pending_cookie(
-                &secret,
-                value,
-                Timestamp::from_micros(issued.as_micros() + micros),
-            )
-        };
-
-        assert!(after(MFA_PENDING_TTL_SECS - 2).is_some(), "still valid");
-        assert!(after(MFA_PENDING_TTL_SECS + 2).is_none(), "expired");
-    }
-
-    fn pending_value(set_cookie: &str) -> &str {
-        set_cookie
-            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
-            .and_then(|rest| rest.split(';').next())
-            .expect("cookie value")
-    }
-
-    #[test]
-    fn mfa_pending_cookie_records_an_inbox_first_factor() {
-        let secret = CookieSecret::from_bytes([10u8; 32]);
-        let (uid, tid) = (UserId::generate(), RealmId::generate());
-        let full = issue_mfa_pending_cookie_after(
-            &secret,
-            &tid,
-            &uid,
-            None,
-            FirstFactor::Inbox,
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
-            .expect("valid");
-        assert_eq!(parsed.first_factor, FirstFactor::Inbox);
-        let full = issue_mfa_pending_cookie(
-            &secret,
-            &tid,
-            &uid,
-            None,
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let parsed = parse_mfa_pending_cookie(&secret, pending_value(&full), SystemClock.now())
-            .expect("valid");
-        assert_eq!(parsed.first_factor, FirstFactor::Password);
-    }
-
-    #[test]
-    fn mfa_pending_cookie_keeps_the_provider_and_its_session_end() {
-        let secret = CookieSecret::from_bytes([10u8; 32]);
-        let (uid, tid) = (UserId::generate(), RealmId::generate());
-        let from = |until| {
-            Some(crate::identity::ProviderSignIn::new(
-                &IdpId::generate(),
-                until,
-            ))
-        };
-        let end = Timestamp::from_micros(1_900_000_000_000_000);
-        for provider in [None, from(None), from(Some(end))] {
-            let first = FirstFactor::Federated(provider);
-            let now = SystemClock.now();
-            let full = issue_mfa_pending_cookie_after(
-                &secret,
-                &tid,
-                &uid,
-                None,
-                first,
-                Uuid::nil(),
-                false,
-                now,
-            );
-            let parsed =
-                parse_mfa_pending_cookie(&secret, pending_value(&full), now).expect("valid");
-            assert_eq!(parsed.first_factor, first);
-            assert_eq!(
-                parsed.first_factor.sign_in_method(),
-                provider.map_or(
-                    crate::identity::SignInMethod::Federated,
-                    crate::identity::SignInMethod::FederatedBy
-                )
-            );
-        }
-    }
-
-    #[test]
-    fn mfa_pending_cookie_detects_first_factor_tampering() {
-        let secret = CookieSecret::from_bytes([11u8; 32]);
-        let (uid, tid) = (UserId::generate(), RealmId::generate());
-        let full = issue_mfa_pending_cookie_after(
-            &secret,
-            &tid,
-            &uid,
-            None,
-            FirstFactor::Inbox,
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let value = pending_value(&full);
-        let mut parts: Vec<&str> = value.split('.').collect();
-        assert_eq!(parts[5], "i");
-        parts[5] = "p";
-        assert!(
-            parse_mfa_pending_cookie(&secret, &parts.join("."), SystemClock.now()).is_none(),
-            "an inbox login must not be relabelled as a password login"
-        );
-    }
-
-    #[test]
-    fn mfa_pending_cookie_preserves_return_to() {
-        let secret = CookieSecret::from_bytes([9u8; 32]);
-        let uid = UserId::generate();
-        let tid = RealmId::generate();
-
-        let full = issue_mfa_pending_cookie(
-            &secret,
-            &tid,
-            &uid,
-            Some("/ui/admin/users"),
-            Uuid::nil(),
-            false,
-            SystemClock.now(),
-        );
-        let value = full
-            .strip_prefix(&format!("{MFA_PENDING_COOKIE}="))
-            .expect("prefix")
-            .split(';')
-            .next()
-            .expect("value");
-
-        let parsed = parse_mfa_pending_cookie(&secret, value, SystemClock.now()).expect("valid");
-        assert_eq!(parsed.user_id, uid);
-        assert_eq!(parsed.realm_id, tid);
-        assert_eq!(parsed.return_to.as_deref(), Some("/ui/admin/users"));
-    }
-}
+mod tests;

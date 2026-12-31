@@ -8,9 +8,11 @@ use serde::Deserialize;
 
 use crate::audit::CreateAuditEvent;
 
-use super::super::{check_export_rate_limit, emit_export_watermark, AppState};
+use super::super::{
+    check_export_rate_limit, emit_export_watermark, identity_error_to_response, AppState,
+};
 use super::common::authorize_export_realms;
-use super::gate::{Admin, BackupCreator, BackupRestorer};
+use super::gate::{token_made_on_the_server, Admin, AdminOrBackupToken, BackupRestorer};
 use super::webhooks::require_webhook_engine;
 
 #[derive(Debug, Deserialize)]
@@ -29,7 +31,7 @@ pub(super) struct BackupRestoreParams {
 }
 
 pub(super) async fn admin_backup_create(
-    Admin { auth, .. }: Admin<BackupCreator>,
+    caller: AdminOrBackupToken,
     State(state): State<Arc<AppState>>,
     Query(params): Query<BackupCreateParams>,
 ) -> impl IntoResponse {
@@ -46,12 +48,12 @@ pub(super) async fn admin_backup_create(
             .into_response();
     }
 
-    if let Err(e) = check_export_rate_limit(&state, &auth.user_id) {
+    if let Err(e) = check_export_rate_limit(&state, &caller.quota) {
         return e.into_response();
     }
 
     let scope_identity = state.identity.clone();
-    let scope_realm = auth.realm_id.clone();
+    let scope_realm = caller.realm_id.clone();
     let scope_slug = params.realm.clone();
     let realms_to_export =
         match authorize_export_realms(&scope_identity, &scope_realm, scope_slug.as_deref()).await {
@@ -63,16 +65,13 @@ pub(super) async fn admin_backup_create(
 
     let export_id = uuid::Uuid::new_v4().to_string();
     emit_export_watermark(
-        &state,
-        &auth.realm_id,
-        &auth.user_id,
+        state.audit.as_ref(),
+        &caller.realm_id,
+        &caller.actor,
         "backup",
         params.realm.as_deref(),
         &export_id,
     );
-
-    let auth_realm_id = auth.realm_id.clone();
-    let actor = auth.user_id.as_uuid().to_string();
 
     let result = state
         .backup
@@ -100,8 +99,8 @@ pub(super) async fn admin_backup_create(
             crate::protocol::audit_log::record(
                 state.audit.as_ref(),
                 &CreateAuditEvent {
-                    realm_id: auth_realm_id,
-                    actor,
+                    realm_id: caller.realm_id,
+                    actor: caller.actor,
                     action: crate::audit::AuditAction::BackupCreated,
                     resource_type: "backup".to_string(),
                     resource_id: filename.clone(),
@@ -202,10 +201,13 @@ pub(super) async fn admin_backup_restore(
             .into_response();
     }
 
-    let allowed_realm = if auth.realm_id.as_uuid().is_nil() {
-        None
+    let (allowed_realm, obey_operator_limits) = if auth.realm_id.as_uuid().is_nil() {
+        match token_made_on_the_server(&state, &auth) {
+            Ok(on_the_server) => (None, !on_the_server),
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        }
     } else {
-        Some(auth.realm_id.clone())
+        (Some(auth.realm_id.clone()), false)
     };
 
     let result = state
@@ -221,6 +223,7 @@ pub(super) async fn admin_backup_restore(
             verify_key: verify_key_bytes,
             allow_unsigned,
             allowed_realm,
+            obey_operator_limits,
             requested_by: crate::audit::AuditContext {
                 actor: crate::audit::Actor::User(auth.user_id.clone()),
                 metadata: None,
@@ -330,6 +333,13 @@ fn restore_response(result: RestoreResult, dry_run: bool) -> axum::response::Res
     }
 }
 
+#[derive(serde::Serialize)]
+struct NotListed<'a> {
+    realm: &'a str,
+    entity_type: &'a str,
+    count: u64,
+}
+
 fn restore_report(
     reports: &std::collections::HashMap<String, crate::backup::ImportReport>,
     dry_run: bool,
@@ -339,6 +349,7 @@ fn restore_report(
     let mut counts = serde_json::Map::new();
     let mut returned: Vec<serde_json::Value> = Vec::new();
     let mut errors: Vec<serde_json::Value> = Vec::new();
+    let mut errors_not_listed = Vec::new();
 
     for (slug, report) in reports {
         not_restored += report.errored();
@@ -368,6 +379,13 @@ fn restore_report(
                 "reason": conflict.reason,
             }));
         }
+        for (entity_type, count) in report.conflicts.not_listed() {
+            errors_not_listed.push(NotListed {
+                realm: slug,
+                entity_type,
+                count,
+            });
+        }
     }
 
     serde_json::json!({
@@ -376,6 +394,7 @@ fn restore_report(
         "counts": counts,
         "returned": returned,
         "errors": errors,
+        "errors_not_listed": errors_not_listed,
         "dry_run": dry_run,
     })
 }

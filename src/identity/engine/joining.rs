@@ -2,6 +2,7 @@ use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{InvitationId, RealmId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::magic_link::MagicLinkPurpose;
 use crate::identity::prelude::*;
 use crate::identity::types::{
     CreateUserRequest, InvitationAcceptor, InvitationDetails, InvitationStatus,
@@ -156,7 +157,15 @@ impl EmbeddedIdentityEngine {
             ..NewUser::with_status(UserStatus::Active)
         };
         let fresh = self.new_user(realm_id, &request, &proven)?;
-        self.vet_first_password(realm_id, &fresh, &new.password)?;
+        match &new.password {
+            Some(password) => self.vet_first_password(realm_id, &fresh, password)?,
+            None if self.realm_admits_magic_link(realm_id, MagicLinkPurpose::FirstSignIn)? => {}
+            None => {
+                return Err(IdentityError::InvalidInput {
+                    reason: "a password is required".to_string(),
+                })
+            }
+        }
         let (user, account) = match existing {
             None => {
                 self.check_user_creation(realm_id, "accept_invitation")?;
@@ -165,7 +174,7 @@ impl EmbeddedIdentityEngine {
             Some(user) if self.is_unproven(realm_id, &user)? => (user, Account::TakenOver(fresh)),
             Some(_) => return Err(IdentityError::InvitationRequiresSignIn),
         };
-        let password = self.password_row(realm_id, user.id(), Some(&new.password))?;
+        let password = self.password_row(realm_id, user.id(), new.password.as_ref())?;
         Ok(Joining {
             user,
             account,
@@ -179,7 +188,14 @@ impl EmbeddedIdentityEngine {
         joining: &Joining,
     ) -> Result<RowChange, IdentityError> {
         if matches!(joining.account, Account::New) {
-            return self.new_user_rows(realm_id, &joining.user, false);
+            let rows = self.new_user_rows(realm_id, &joining.user, true)?;
+            if self
+                .user_by_former_email(realm_id, joining.user.email())?
+                .is_some()
+            {
+                return Err(IdentityError::EmailReserved);
+            }
+            return Ok(rows);
         }
         let (current, unchanged) = self
             .load_user_row(realm_id, joining.user.id())?
@@ -188,7 +204,9 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvitationRequiresSignIn);
         }
         let mut rows = match &joining.account {
-            Account::TakenOver(fresh) => self.taken_over_rows(realm_id, &current, fresh)?,
+            Account::TakenOver(fresh) => {
+                self.taken_over_rows(realm_id, &current, fresh, joining.password.is_some())?
+            }
             Account::Existing | Account::New => RowChange::default(),
         };
         rows.conditions.push(unchanged);
@@ -200,6 +218,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         before: &User,
         fresh: &User,
+        new_password: bool,
     ) -> Result<RowChange, IdentityError> {
         if !self.is_unproven(realm_id, before)? {
             return Err(IdentityError::InvitationRequiresSignIn);
@@ -216,8 +235,10 @@ impl EmbeddedIdentityEngine {
         let actor = Actor::User(user_id.clone());
         let mut rows =
             self.sign_in_removal_rows(realm_id, user_id, None, INVITATION_ACCEPTED, actor)?;
-        let password_key = keys::encode_credential_key(user_id);
-        rows.deletes.retain(|key| *key != password_key);
+        if new_password {
+            let password_key = keys::encode_credential_key(user_id);
+            rows.deletes.retain(|key| *key != password_key);
+        }
         let (puts, deletes) = index_writes(Some(before), Some(&after));
         rows.puts.extend(puts);
         rows.deletes.extend(deletes);
@@ -295,7 +316,10 @@ impl EmbeddedIdentityEngine {
         }
         recorded = recorded.and(self.record_audit(
             realm_id,
-            None,
+            Some(&super::memberships::of_organization(
+                invitation.org_id(),
+                None,
+            )),
             AuditAction::GroupMemberAdded,
             "org_membership",
             &user,

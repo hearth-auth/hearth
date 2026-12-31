@@ -23,7 +23,7 @@ The validator SHALL accept a non-Tier-1 mapping target only when it is a Tier 2 
 - **THEN** config load fails and names the claim
 
 ### Requirement: Additional organization roles are validated when added
-An organization membership MAY carry additional roles, served over REST as `GET` and `POST /admin/organizations/{id}/members/{user_id}/roles` and `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`. When an additional role is added, the server SHALL check, at call time and not at config load, that the name resolves to a role in the realm. Adding one SHALL emit `OrgMemberAdditionalRoleAdded`, and removing one SHALL emit `OrgMemberAdditionalRoleRemoved`, each with the actor, organization, user and role name. An additional role SHALL contribute its permissions only when the token's `oid` names that organization.
+An organization membership MAY carry additional roles, served over REST as `GET` and `POST /admin/organizations/{id}/members/{user_id}/roles` and `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`. When an additional role is added, the server SHALL check, at call time and not at config load, that the name resolves to a role in the realm, and SHALL answer `404` otherwise, and that the role's `scope_kind` is `organization` or `any`, and SHALL answer `400` otherwise. Adding one SHALL emit `OrgMemberAdditionalRoleAdded`, and removing one SHALL emit `OrgMemberAdditionalRoleRemoved`, each with the actor, organization, user and role name. An additional role SHALL contribute its permissions only when the token's `oid` names that organization.
 
 #### Scenario: An unknown role name
 - **WHEN** an admin adds `no_such_role` as an additional role of a membership
@@ -55,7 +55,7 @@ The CLI SHALL provide:
 - **THEN** the `docs.archive` grant is deleted with an audit event, and the `docs.read` grant remains
 
 ### Requirement: Requested scopes must be declared by the client
-When a client's `declared_scopes` is not empty, a requested scope that is not an OIDC standard scope and is not in `declared_scopes` SHALL fail with `invalid_scope`. OIDC standard scopes SHALL NOT need a declaration. A client with an empty `declared_scopes` MAY request any scope. The check SHALL run at the authorization endpoint and at the client-credentials, JWT-bearer and device-authorization grants. `declared_scopes` holds permission names, bundle names and OIDC standard scopes. Managed clients and clients created by Dynamic Client Registration follow the same rules for the same trust level.
+When a client's `declared_scopes` is not empty, a requested scope that is not an OIDC standard scope and is not in `declared_scopes` SHALL fail with `invalid_scope`. OIDC standard scopes SHALL NOT need a declaration. A client with an empty `declared_scopes` MAY request any scope. An agent that signs in on its own (`client_credentials`) MAY request only the scopes in its list, OIDC standard scopes included, and with an empty list none. In a token exchange, the scope of the subject token is the limit. The check SHALL run at the authorization endpoint and at the client-credentials, JWT-bearer and device-authorization grants. `declared_scopes` holds permission names, bundle names and OIDC standard scopes. Dynamic Client Registration stores no `declared_scopes`, and gives such a client no grant that works without a user.
 
 #### Scenario: An undeclared bundle
 - **WHEN** a client whose `declared_scopes` is `[read:docs, openid]` requests `write:docs`
@@ -72,4 +72,3 @@ When a client's `declared_scopes` is not empty, a requested scope that is not an
 #### Scenario: Regression — an undeclared scope answers with the `invalid_scope` wire code
 - **WHEN** a client whose `declared_scopes` is `[read:docs]` requests `write:docs` at the token endpoint
 - **THEN** the response is `400` with `error` set to `invalid_scope`, not the generic `invalid input`
-

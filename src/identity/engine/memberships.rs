@@ -29,6 +29,17 @@ pub(super) struct MemberStep {
     pub(super) complete: bool,
 }
 
+pub(super) fn of_organization(org_id: &OrganizationId, who: Option<&AuditContext>) -> AuditContext {
+    let org = audit_metadata::OfOrganization {
+        org_id: org_id.as_uuid().to_string(),
+    };
+    let given = who.and_then(|ctx| ctx.metadata.clone());
+    AuditContext {
+        actor: who.map_or(Actor::System, |ctx| ctx.actor.clone()),
+        metadata: Some(given.map_or_else(|| AuditMetadata::of(&org), |m| m.with(&org))),
+    }
+}
+
 impl EmbeddedIdentityEngine {
     pub(super) fn insert_membership(
         &self,
@@ -60,7 +71,7 @@ impl EmbeddedIdentityEngine {
 
         self.record_audit(
             realm_id,
-            None,
+            Some(&of_organization(org_id, None)),
             AuditAction::GroupMemberAdded,
             "org_membership",
             &user_id.as_uuid().to_string(),
@@ -138,7 +149,7 @@ impl EmbeddedIdentityEngine {
             .and(self.purge_organization_rights(realm_id, org_id, user_id))
             .and(self.record_audit(
                 realm_id,
-                None,
+                Some(&of_organization(org_id, None)),
                 AuditAction::GroupMemberRemoved,
                 "org_membership",
                 &user_id.as_uuid().to_string(),
@@ -285,6 +296,7 @@ impl EmbeddedIdentityEngine {
         realm_id: &RealmId,
         org_id: &OrganizationId,
         step: &MemberStep,
+        audit_ctx: Option<&AuditContext>,
     ) -> Result<(), IdentityError> {
         for key in &step.role_rows {
             self.rbac.on_replicated_row(realm_id, key);
@@ -297,11 +309,12 @@ impl EmbeddedIdentityEngine {
             .joining
             .iter()
             .map(|id| (AuditAction::GroupMemberAdded, id));
+        let ctx = of_organization(org_id, audit_ctx);
         let mut changed = Made::new(());
         for (action, user_id) in removed.chain(added) {
             changed = changed.and(self.record_audit(
                 realm_id,
-                None,
+                Some(&ctx),
                 action,
                 "org_membership",
                 &user_id.as_uuid().to_string(),
@@ -685,6 +698,33 @@ impl EmbeddedIdentityEngine {
             }
         }
         Ok(withdrawn)
+    }
+
+    pub(super) fn delete_invitations_to(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+    ) -> Result<(), IdentityError> {
+        let mut doomed = Vec::new();
+        self.walk_prefix(
+            realm_id,
+            &keys::invitation_id_scan_prefix(),
+            &mut |key, value| {
+                if let Ok(invitation) = serde_json::from_slice::<OrganizationInvitation>(value) {
+                    if invitation.email() == email {
+                        doomed.extend([
+                            key.to_vec(),
+                            keys::encode_invitation_token(invitation.token_hash()),
+                            keys::encode_invitation_list(invitation.org_id(), invitation.id()),
+                        ]);
+                    }
+                }
+                std::ops::ControlFlow::Continue(())
+            },
+        )?;
+        self.storage
+            .write_batch(realm_id, &[], &doomed)
+            .map_err(Self::storage_err)
     }
 
     fn withdraw_invitation(

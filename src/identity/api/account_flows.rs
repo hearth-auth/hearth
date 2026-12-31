@@ -10,7 +10,22 @@ pub trait AccountFlowEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         email: &str,
+    ) -> Result<MagicLinkResponse, IdentityError> {
+        self.request_magic_link_to(realm_id, email, None)
+    }
+
+    fn request_magic_link_to(
+        &self,
+        realm_id: &RealmId,
+        email: &str,
+        return_to: Option<&str>,
     ) -> Result<MagicLinkResponse, IdentityError>;
+
+    fn magic_link_user(
+        &self,
+        realm_id: &RealmId,
+        token: &str,
+    ) -> Result<Option<UserId>, IdentityError>;
 
     fn redeem_magic_link(
         &self,
@@ -70,6 +85,8 @@ pub trait AccountFlowEngine: Send + Sync {
         user_id: &UserId,
         asked: bool,
     ) -> Result<Option<String>, IdentityError>;
+
+    fn verification_mail_not_sent(&self, realm_id: &RealmId, email: &str);
 
     fn issue_provider_verification_token(
         &self,

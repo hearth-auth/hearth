@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use axum::extract::{Path, State};
 use axum::http::StatusCode;
@@ -404,18 +404,28 @@ fn is_peer_address(addr: &str) -> bool {
 }
 
 pub(crate) struct ClusterMemberAudit {
-    audit: Arc<dyn AuditEngine>,
+    audit: Weak<dyn AuditEngine>,
 }
 
 impl ClusterMemberAudit {
-    pub(crate) fn new(audit: Arc<dyn AuditEngine>) -> Self {
-        Self { audit }
+    pub(crate) fn new(audit: &Arc<dyn AuditEngine>) -> Self {
+        Self {
+            audit: Arc::downgrade(audit),
+        }
     }
 }
 
 impl MembershipAuditor for ClusterMemberAudit {
     fn record(&self, change: &MembershipAudit) {
-        audit_log::record(&*self.audit, &member_audit_event(change));
+        let event = member_audit_event(change);
+        if let Some(audit) = self.audit.upgrade() {
+            audit_log::record(&*audit, &event);
+        } else {
+            tracing::error!(
+                action = %event.action,
+                "the server stops, so a change of the cluster's members is not in the audit log"
+            );
+        }
     }
 }
 

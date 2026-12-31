@@ -24,16 +24,20 @@ fn every_rate_limit_row_has_the_prefix_of_a_node_local_row() {
         MAGIC_LINK_RL_PREFIX,
         PASSWORD_RESET_RL_PREFIX,
         REGISTRATION_EMAIL_RL_PREFIX,
-        PROMPT_NONE_TRACKER_PREFIX,
     ] {
         assert!(
-            prefix
-                .as_bytes()
-                .starts_with(crate::core::NODE_LOCAL_KEY_PREFIX),
+            crate::core::is_node_local_key(prefix.as_bytes()),
             "{prefix}"
         );
     }
-    assert!(crate::core::OWED_AUDIT_KEY_PREFIX.starts_with(crate::core::NODE_LOCAL_KEY_PREFIX));
+    assert!(crate::core::is_node_local_key(
+        crate::core::OWED_AUDIT_KEY_PREFIX
+    ));
+    assert_eq!(
+        crate::core::REPLICATED_TRACKER_KEY_PREFIXES,
+        [CLIENT_METADATA_READS_PREFIX, PROMPT_NONE_TRACKER_PREFIX].map(str::as_bytes),
+        "these two are written through the log, so a snapshot carries them"
+    );
 }
 
 #[test]
@@ -713,7 +717,9 @@ fn id_token_rsa_key_layout_is_disjoint_from_every_other_key_family() {
     assert!(is_key_material(&retiring));
 }
 
-const ROWS_DELETED_ELSEWHERE: [(&str, &str); 15] = [
+const ROWS_DELETED_ELSEWHERE: [(&str, &str); 17] = [
+    ("encode_approvals_asked", "sweep_approval_requests"),
+    ("encode_approval_request_of_user", "sweep_approval_records"),
     ("encode_user_id", "remove_user"),
     ("encode_ra_generation", "remove_user"),
     ("encode_former_email", "release_former_emails"),

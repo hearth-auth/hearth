@@ -8,7 +8,7 @@ use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
 use crate::core::{RealmId, Timestamp};
-use crate::identity::ResponseMode;
+use crate::identity::{ResponseMode, SignInMethod};
 
 use super::auth::{cookie_secret_bytes, login_url_for_realm, CookieSecret, UiSession};
 use super::authorize_gate::{refuse_if_silent, AuthorizeParams};
@@ -18,6 +18,8 @@ use super::{handlers_common, WebState};
 pub(super) const MARKER_PARAM: &str = "hearth_reauth";
 
 pub(super) const MARKER_TTL_SECS: i64 = 600;
+
+const SET_UP_PARAM: &str = "hearth_set_up";
 
 const BURN_PREFIX: &str = "reauth:";
 
@@ -34,7 +36,9 @@ impl SignInFreshness {
             Some(v) => Some(v.parse::<u32>().map_err(|_| ())?.into()),
         };
         Ok(Self {
-            prompt_login: prompt.split_whitespace().any(|p| p == "login"),
+            prompt_login: prompt
+                .split_whitespace()
+                .any(|p| p == "login" || p == "select_account"),
             max_age,
         })
     }
@@ -48,6 +52,61 @@ impl SignInFreshness {
     }
 }
 
+pub(super) fn demanded_by(return_to: &str) -> Option<i64> {
+    let (path, query) = return_to.split_once('?')?;
+    if !path.ends_with("/oauth/authorize") {
+        return None;
+    }
+    let (mut prompt, mut max_age) = (String::new(), None);
+    for (name, value) in form_urlencoded::parse(query.as_bytes()) {
+        match name.as_ref() {
+            "prompt" => prompt = value.into_owned(),
+            "max_age" => max_age = Some(value.into_owned()),
+            _ => {}
+        }
+    }
+    let demand = SignInFreshness::parse(&prompt, max_age.as_deref()).ok()?;
+    if demand.prompt_login {
+        Some(0)
+    } else {
+        demand.max_age
+    }
+}
+
+pub(super) fn for_set_up(raw_query: &str) -> String {
+    let mut query = form_urlencoded::Serializer::new(raw_query.to_string());
+    if !names_set_up(raw_query) {
+        query.append_pair(SET_UP_PARAM, "1");
+    }
+    query.finish()
+}
+
+pub(super) fn waits_for_set_up(return_to: &str) -> bool {
+    return_to
+        .split_once('?')
+        .is_some_and(|(path, query)| path.ends_with("/oauth/authorize") && names_set_up(query))
+}
+
+fn names_set_up(query: &str) -> bool {
+    form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == SET_UP_PARAM)
+}
+
+async fn proven_at(state: &WebState, realm: &RealmId, session: &UiSession) -> Timestamp {
+    let never = Timestamp::from_micros(0);
+    let provider = match session.sign_in {
+        SignInMethod::Federated => return never,
+        SignInMethod::FederatedBy(provider) => provider,
+        _ => return session.authenticated_at,
+    };
+    let Some(at) = provider.authenticated_at() else {
+        return never;
+    };
+    let connector = state.identity.get_idp(realm, &provider.connector()).await;
+    let leeway = connector.ok().flatten().map_or(0, |idp| idp.leeway_seconds);
+    at.add_micros(i64::from(leeway) * 1_000_000)
+        .min(session.authenticated_at)
+}
+
 pub(super) async fn reauthentication_gate(
     state: &Arc<WebState>,
     realm: &RealmId,
@@ -57,12 +116,16 @@ pub(super) async fn reauthentication_gate(
     raw_query: &str,
     now: Timestamp,
 ) -> Option<Response> {
-    if !freshness.needs_sign_in(session.authenticated_at, now) {
+    if freshness.max_age.is_none() && !freshness.prompt_login {
+        return None;
+    }
+    let proven_at = proven_at(state, realm, session).await;
+    if !freshness.needs_sign_in(proven_at, now) {
         return None;
     }
     let (binding, marker) = split_marker(raw_query);
     if let Some(marker) = marker {
-        match admit_marker(state, realm, session, &binding, &marker, now).await {
+        match admit_marker(state, realm, proven_at, &binding, &marker, now).await {
             Ok(true) => return None,
             Ok(false) => {}
             Err(()) => return Some(handlers_common::server_error()),
@@ -99,6 +162,7 @@ pub(super) fn plain_query(params: &AuthorizeParams, max_age: Option<&str>) -> St
                 ("nonce", params.nonce.as_deref()),
                 ("prompt", Some(params.prompt.as_str())),
                 ("max_age", max_age),
+                ("login_hint", params.login_hint.as_deref()),
                 (
                     "response_mode",
                     params.response_mode.as_ref().map(ResponseMode::as_str),
@@ -160,7 +224,7 @@ fn issue_marker(
 async fn admit_marker(
     state: &Arc<WebState>,
     realm: &RealmId,
-    session: &UiSession,
+    proven_at: Timestamp,
     binding: &str,
     marker: &str,
     now: Timestamp,
@@ -183,7 +247,7 @@ async fn admit_marker(
     if now.as_micros() > expires || issued > now.as_micros() {
         return Ok(false);
     }
-    if session.authenticated_at.as_micros() < issued {
+    if proven_at.as_micros() < issued {
         return Ok(false);
     }
     let expires_secs = u64::try_from(expires / 1_000_000).unwrap_or(0);
@@ -219,6 +283,9 @@ pub(super) async fn sign_in_redirect(
         tracing::warn!("authorize: the re-authentication marker MAC failed");
         return handlers_common::server_error();
     };
+    let login_hint = form_urlencoded::parse(raw_query.as_bytes())
+        .find(|(name, value)| name == "login_hint" && !value.is_empty())
+        .map(|(_, value)| value);
     let mut resume = form_urlencoded::Serializer::new(binding);
     resume.append_pair(MARKER_PARAM, &marker);
     let return_to = format!(
@@ -230,6 +297,7 @@ pub(super) async fn sign_in_redirect(
         login_url_for_realm(Some(&realm_name)),
         form_urlencoded::Serializer::new(String::new())
             .append_pair("return_to", &return_to)
+            .extend_pairs(login_hint.map(|hint| ("login_hint", hint)))
             .finish()
     );
     let Ok(location) = HeaderValue::try_from(location) else {
@@ -298,6 +366,22 @@ mod tests {
     fn no_prompt_and_no_max_age_needs_nothing() {
         let f = SignInFreshness::parse("consent", None).expect("parse");
         assert!(!f.needs_sign_in(at(0), at(1_000_000)));
+    }
+
+    #[test]
+    fn a_demand_is_read_from_the_request_that_waits_only() {
+        let app = "/ui/realms/demo/oauth/authorize";
+        for (return_to, demand) in [
+            (format!("{app}?client_id=a&prompt=login"), Some(0)),
+            (format!("{app}?prompt=consent%20login&max_age=60"), Some(0)),
+            (format!("{app}?max_age=60&hearth_reauth=m"), Some(60)),
+            (format!("{app}?client_id=a&hearth_reauth=m"), None),
+            (format!("{app}?max_age=-1"), None),
+            ("/ui/account?prompt=login".to_string(), None),
+            (app.to_string(), None),
+        ] {
+            assert_eq!(demanded_by(&return_to), demand, "{return_to}");
+        }
     }
 
     #[test]

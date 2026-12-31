@@ -1,9 +1,13 @@
 use askama::Template;
 
 use super::templates::Flash;
+use crate::identity::IdentityError;
 
 pub(crate) const PASSWORD_LEAKED: &str =
     "This password appears in a known data leak. Choose a different one.";
+
+pub(crate) const SESSION_LIMIT: &str = "This service has reached its limit of sessions. Try \
+                                        again later or ask an administrator.";
 
 #[derive(Template)]
 #[template(path = "ui/errors/not_found.html")]
@@ -151,7 +155,7 @@ pub(crate) struct KdfShedTemplate {
 }
 
 use axum::http::StatusCode;
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 
 use super::templates::render_status;
 
@@ -229,9 +233,41 @@ const STALE_FORM: &str =
     "This was changed while your form was open, so nothing is saved. Open the \
                           edit page again to see the current values, and make your change there.";
 
+pub(super) const EMAIL_CODE_SPENT: &str =
+    "This code has expired or was used up. Choose \u{201c}Send a new code\u{201d} to get another one.";
+#[derive(Template)]
+#[template(path = "ui/errors/bad_request.html")]
+struct BadRequestTemplate {
+    message: String,
+    chrome: bool,
+    active: &'static str,
+    user_email: Option<String>,
+    is_admin: bool,
+    flash: Option<Flash>,
+    csrf: Option<String>,
+    narrow: bool,
+    product_name: String,
+    logo_url: String,
+    realm_theme_url: Option<String>,
+    inline_theme_css: Option<String>,
+}
+
 pub(crate) fn bad_request(msg: &str) -> Response {
     render_status(
-        &NotFoundTemplate::new(msg.to_string()),
+        &BadRequestTemplate {
+            message: msg.to_string(),
+            chrome: false,
+            active: "",
+            user_email: None,
+            is_admin: false,
+            flash: None,
+            csrf: None,
+            narrow: true,
+            product_name: "Hearth".to_string(),
+            logo_url: super::DEFAULT_LOGO_URL.to_string(),
+            realm_theme_url: None,
+            inline_theme_css: None,
+        },
         StatusCode::BAD_REQUEST,
     )
 }
@@ -239,7 +275,9 @@ pub(crate) fn bad_request(msg: &str) -> Response {
 #[derive(Template)]
 #[template(path = "ui/errors/too_many_requests.html")]
 pub(crate) struct TooManyRequestsTemplate {
+    pub(crate) heading: &'static str,
     pub(crate) message: String,
+    pub(crate) login_url: String,
     pub(crate) chrome: bool,
     pub(crate) active: &'static str,
     pub(crate) user_email: Option<String>,
@@ -253,24 +291,56 @@ pub(crate) struct TooManyRequestsTemplate {
     pub(crate) inline_theme_css: Option<String>,
 }
 
+pub(crate) async fn limit_page(
+    state: &super::WebState,
+    realm_id: &crate::core::RealmId,
+    error: &IdentityError,
+) -> Option<Response> {
+    let message = limit_reached(error)?;
+    let mut page = too_many_requests_page(state, message);
+    page.heading = "Sign-in is not possible right now";
+    page.login_url = super::auth::login_page_of(state, realm_id).await;
+    page.realm_theme_url = state.realm_theme_url_for(realm_id);
+    Some(render_status(&page, StatusCode::TOO_MANY_REQUESTS))
+}
+
+pub(crate) fn limit_reached(error: &IdentityError) -> Option<&'static str> {
+    match error {
+        IdentityError::QuotaExceeded {
+            resource: "users", ..
+        } => Some(
+            "This service has reached its limit of accounts. Try again later or ask an \
+             administrator.",
+        ),
+        IdentityError::QuotaExceeded { .. } => Some(SESSION_LIMIT),
+        _ => None,
+    }
+}
+
 pub(crate) fn too_many_requests(state: &super::WebState, msg: &str) -> Response {
     render_status(
-        &TooManyRequestsTemplate {
-            message: msg.to_string(),
-            chrome: false,
-            active: "",
-            user_email: None,
-            is_admin: false,
-            flash: None,
-            csrf: None,
-            narrow: true,
-            product_name: state.product_name.clone(),
-            logo_url: state.logo_url.clone(),
-            realm_theme_url: state.realm_theme_url(),
-            inline_theme_css: state.inline_theme_css(),
-        },
+        &too_many_requests_page(state, msg),
         StatusCode::TOO_MANY_REQUESTS,
     )
+}
+
+fn too_many_requests_page(state: &super::WebState, msg: &str) -> TooManyRequestsTemplate {
+    TooManyRequestsTemplate {
+        heading: "Too many attempts",
+        message: msg.to_string(),
+        login_url: "/ui/login".to_string(),
+        chrome: false,
+        active: "",
+        user_email: None,
+        is_admin: false,
+        flash: None,
+        csrf: None,
+        narrow: true,
+        product_name: state.product_name.clone(),
+        logo_url: state.logo_url.clone(),
+        realm_theme_url: state.realm_theme_url(),
+        inline_theme_css: state.inline_theme_css(),
+    }
 }
 
 pub(crate) fn lookup_failed(err: &crate::identity::IdentityError) -> Response {
@@ -302,7 +372,7 @@ pub(super) fn passkey_algorithms() -> [PasskeyAlgorithm; 2] {
     })
 }
 
-pub(crate) async fn add_registration_extensions(
+pub(crate) async fn apply_registration_policy(
     state: &super::WebState,
     realm_id: &crate::core::RealmId,
     options: &mut serde_json::Value,
@@ -314,6 +384,7 @@ pub(crate) async fn add_registration_extensions(
         .ok()
         .flatten()
         .and_then(|r| r.config().webauthn_attestation.clone());
+    options["attestation"] = crate::identity::attestation_to_ask_for(policy.as_ref()).into();
     let inputs = crate::identity::RegistrationExtensionInputs::for_policy(policy.as_ref());
     if inputs.is_empty() {
         return;
@@ -321,6 +392,30 @@ pub(crate) async fn add_registration_extensions(
     if let (Some(obj), Ok(value)) = (options.as_object_mut(), serde_json::to_value(&inputs)) {
         obj.insert("extensions".to_string(), value);
     }
+}
+
+#[derive(serde::Serialize)]
+struct RegistrationRefusal {
+    error: &'static str,
+    error_code: Option<&'static str>,
+    error_description: &'static str,
+}
+
+pub(super) fn passkey_registration_refused(
+    err: &crate::identity::IdentityError,
+) -> Option<Response> {
+    if !matches!(
+        err,
+        crate::identity::IdentityError::MfaMethodNotAllowed { .. }
+    ) {
+        return None;
+    }
+    let refusal = RegistrationRefusal {
+        error: "mfa method not offered by this realm",
+        error_code: crate::protocol::error_codes::for_identity_error(err),
+        error_description: "Passkeys are not offered here.",
+    };
+    Some((StatusCode::FORBIDDEN, axum::Json(refusal)).into_response())
 }
 
 pub struct FriendlyForm<T>(pub T);

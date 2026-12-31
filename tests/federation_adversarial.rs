@@ -71,6 +71,7 @@ async fn state_token_cannot_be_consumed_twice() {
         return_to: "/".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
+        fresh: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
     h.identity()
@@ -102,6 +103,7 @@ async fn state_token_put_in_one_realm_is_invisible_to_another() {
         return_to: "/".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
+        fresh: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
 
@@ -162,6 +164,7 @@ async fn confirm_link_ticket_cannot_be_replayed() {
             idp_id: idp.clone(),
             issuer: ISSUER.to_string(),
             session_until: None,
+            authenticated_at: None,
             external_sub: "s".to_string(),
             email: "a@x.c".to_string(),
             email_verified: true,
@@ -192,6 +195,7 @@ fn claims_with(iss: &str, aud: serde_json::Value, exp: i64, nonce: &str) -> IdTo
         nbf: None,
         exp,
         iat: Some(exp - 60),
+        auth_time: None,
         nonce: Some(nonce.to_string()),
         email: Some("alice@example.com".to_string()),
         email_verified: Some(true),
@@ -212,6 +216,7 @@ fn state_bag_for(nonce: &str) -> StateBag {
         return_to: "/".to_string(),
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
+        fresh: None,
     }
 }
 
@@ -228,7 +233,7 @@ async fn tampered_issuer_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -245,7 +250,7 @@ async fn tampered_audience_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -262,7 +267,7 @@ async fn tampered_nonce_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -280,7 +285,7 @@ async fn absent_nonce_in_id_token_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -311,7 +316,7 @@ async fn expired_id_token_beyond_skew_is_rejected() {
     let err = verify_id_token_claims(&claims, &cfg, &state, 1_700_000_120).unwrap_err();
     assert!(matches!(
         err,
-        IdentityError::FederationTokenVerificationFailed
+        IdentityError::FederationTokenVerificationFailed { .. }
     ));
 }
 
@@ -321,6 +326,7 @@ async fn userinfo_display_name_with_html_is_preserved_verbatim() {
         idp_id: IdpId::generate(),
         issuer: ISSUER.to_string(),
         session_until: None,
+        authenticated_at: None,
         external_sub: "42".to_string(),
         email: String::new(),
         email_verified: false,

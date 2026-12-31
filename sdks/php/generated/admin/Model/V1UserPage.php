@@ -24,6 +24,12 @@ class V1UserPage implements AdditionalPropertiesInterface
      */
     protected $nextCursor;
     /**
+     * Only with the filter `email` or `search`
+     *
+     * @var int|null
+     */
+    protected $total;
+    /**
      * @return list<V1User>|null
      */
     public function getItems(): ?array
@@ -59,8 +65,30 @@ class V1UserPage implements AdditionalPropertiesInterface
         $this->nextCursor = $nextCursor;
         return $this;
     }
+    /**
+     * Only with the filter `email` or `search`
+     *
+     * @return int|null
+     */
+    public function getTotal(): ?int
+    {
+        return $this->total;
+    }
+    /**
+     * Only with the filter `email` or `search`
+     *
+     * @param int|null $total
+     *
+     * @return self
+     */
+    public function setTotal(?int $total): self
+    {
+        $this->initialized['total'] = true;
+        $this->total = $total;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['items' => ['items', 'getItems', 'setItems'], 'nextCursor' => ['next_cursor', 'getNextCursor', 'setNextCursor']];
+        return ['items' => ['items', 'getItems', 'setItems'], 'nextCursor' => ['next_cursor', 'getNextCursor', 'setNextCursor'], 'total' => ['total', 'getTotal', 'setTotal']];
     }
 }

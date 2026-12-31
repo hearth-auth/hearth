@@ -367,7 +367,7 @@ async fn update_password_completion_issues_session_and_redirects_to_ui() {
 #[tokio::test]
 async fn required_action_login_revokes_the_prior_session() {
     use hearth::identity::SessionContext;
-    use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
+    use hearth::protocol::web::auth::{session_cookies, SESSION_COOKIE};
 
     let rig = build_rig(vec![RequiredAction::UpdatePassword]);
     create_user(&rig, "upw-rotate@ra-browser.test");
@@ -388,7 +388,7 @@ async fn required_action_login_revokes_the_prior_session() {
         .identity
         .create_session(&rig.realm_id, other.id(), &SessionContext::default())
         .expect("prior session");
-    let prior_cookie = issue_auth_cookies(
+    let prior_cookie = session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         prior.id(),

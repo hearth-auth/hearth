@@ -13,8 +13,8 @@ use crate::identity::federation::{
     compute_confirm_ticket_mac, verify_confirm_ticket_mac, ConfirmLinkTicket,
 };
 use crate::identity::{
-    step_up_need, verify_step_up, CleartextPassword, IdentityError, ProviderSignIn, SignedIn,
-    StepUpError, StepUpNeed, StepUpProof, UserStatus,
+    step_up_need, verify_step_up, CleartextPassword, IdentityError, SignedIn, StepUpError,
+    StepUpNeed, StepUpProof, UserStatus,
 };
 use crate::protocol::client_info::{readable_client_ip, PeerAddr};
 
@@ -22,7 +22,8 @@ use super::account::step_up::{ProofFields, StepUpView};
 use super::auth;
 use super::federation::{
     audit_federation_completed, audit_federation_linked, complete_login, cookie_secret_32,
-    inactive_realm, link_error_code, login_error, mail_link_made, may_mail, recorded, refused_by,
+    inactive_realm, link_error_code, login_error, mail_link_made, may_mail, provider_sign_in,
+    recorded, refused_by,
 };
 use super::handlers_common;
 use super::realm_resolver;
@@ -320,19 +321,28 @@ fn confirm_link_path(realm_name: Option<&str>) -> String {
 
 async fn verify_link_password(
     state: &Arc<WebState>,
-    realm_id: &RealmId,
-    realm_name: &str,
-    user_id: &UserId,
+    headers: &HeaderMap,
+    page_realm: Option<&str>,
+    realm: &str,
+    offered: &ConfirmLinkTicket,
     password: CleartextPassword,
 ) -> Result<(), Response> {
+    let (realm_id, user_id) = (&offered.realm_id, &offered.user_id);
     match state
         .identity
         .verify_password(realm_id, user_id, password)
         .await
     {
         Ok(true) => Ok(()),
+        Ok(false) | Err(IdentityError::InvalidCredential { .. }) => {
+            Err(step_up_refused(state, page_realm, headers, &StepUpError::WrongPassword).await)
+        }
         Err(IdentityError::RateLimited) => Err(locked_account_response(state, realm_id, user_id)),
-        _ => Err(login_error(realm_name, "fed_link_failed", None)),
+        Err(e) => {
+            tracing::warn!(error = %e, "federation: the password could not be checked");
+            let return_to = Some(offered.return_to.as_str());
+            Err(login_error(realm, "fed_link_failed", return_to))
+        }
     }
 }
 
@@ -389,9 +399,9 @@ async fn take_proven_ticket(
         (AccountProof::Password, StepUpProof::Password(password)) => {
             let taken = crate::identity::gate()
                 .admitted(async {
-                    let ticket = take().await?;
-                    verify_link_password(state, realm_id, realm, user_id, password).await?;
-                    Ok((ticket, false))
+                    verify_link_password(state, headers, page_realm, realm, offered, password)
+                        .await?;
+                    Ok((take().await?, false))
                 })
                 .await;
             match taken {
@@ -509,7 +519,7 @@ async fn confirm_link_submit_impl(
         .await
         .is_err()
     {
-        return login_error(&realm, "fed_link_failed", None);
+        return login_error(&realm, "fed_link_failed", Some(&ticket_rec.return_to));
     }
     if let Some(answer) = inactive_realm(&state, &realm_id, &realm).await {
         return answer;
@@ -523,7 +533,7 @@ async fn confirm_link_submit_impl(
         };
     if let Err(e) = state.identity.link_confirmed_identity(&ticket_rec).await {
         tracing::warn!(error = %e, "link_external_identity failed");
-        let answer = login_error(&realm, link_error_code(&e), None);
+        let answer = login_error(&realm, link_error_code(&e), Some(&ticket_rec.return_to));
         return refused_by(&e, &realm_id, "link", answer);
     }
     audit_federation_linked(
@@ -552,13 +562,7 @@ async fn confirm_link_submit_impl(
             peer_addr,
             &realm_id,
             &ticket_rec.user_id,
-            (
-                ProviderSignIn::new(
-                    &ticket_rec.identity.idp_id,
-                    ticket_rec.identity.session_until,
-                ),
-                true,
-            ),
+            (provider_sign_in(&ticket_rec.identity), true),
             &ticket_rec.return_to,
         )
         .await,

@@ -30,6 +30,7 @@ async fn seed_users_created_with_active_status_and_roles() {
         password: "S33dP@ssword!".to_string(),
         roles: vec!["realm.admin".to_string()],
         email_verified: true,
+        attributes: [("team".to_string(), "ops".to_string())].into(),
     }];
 
     let config = config_with_seed_users("acme", seed_users);
@@ -46,6 +47,7 @@ async fn seed_users_created_with_active_status_and_roles() {
         .expect("seed user must be created");
 
     assert_eq!(user.display_name(), "Alice Seed");
+    assert_eq!(user.attributes()["team"], "ops");
     assert_eq!(
         user.status(),
         UserStatus::Active,
@@ -66,6 +68,39 @@ async fn seed_users_created_with_active_status_and_roles() {
 }
 
 #[tokio::test]
+async fn a_seed_user_whose_address_is_not_verified_waits_for_the_verification() {
+    let harness = common::TestHarness::in_process().await.expect("harness");
+    let identity = harness.identity();
+    let seed_users = vec![SeedUserYamlConfig {
+        email: "carol@seed.test".to_string(),
+        display_name: "Carol Seed".to_string(),
+        password: "S33dP@ssword!".to_string(),
+        roles: vec!["realm.admin".to_string()],
+        email_verified: false,
+        attributes: std::collections::BTreeMap::default(),
+    }];
+    let config = config_with_seed_users("waiting", seed_users);
+    let status = || {
+        reconcile_realms(identity, harness.rbac(), &config).expect("reconcile");
+        let realm = identity.get_realm_by_name("waiting").expect("lookup");
+        let realm = realm.expect("realm").id().clone();
+        let user = identity.get_user_by_email(&realm, "carol@seed.test");
+        let user = user.expect("lookup").expect("seed user");
+        (realm, user.id().clone(), user.status())
+    };
+    let (realm, user, first) = status();
+    assert_eq!(first, UserStatus::PendingVerification);
+
+    let activate = hearth::identity::UpdateUserRequest {
+        status: Some(UserStatus::Active),
+        ..Default::default()
+    };
+    let activated = identity.update_user(&realm, &user, &activate);
+    activated.expect("the address is verified");
+    assert_eq!(status().2, UserStatus::Active, "a later start keeps it");
+}
+
+#[tokio::test]
 async fn reconcile_seed_users_is_idempotent() {
     let harness = common::TestHarness::in_process().await.expect("harness");
     let identity = harness.identity();
@@ -77,6 +112,7 @@ async fn reconcile_seed_users_is_idempotent() {
         password: "S33dP@ssword!".to_string(),
         roles: vec!["realm.admin".to_string()],
         email_verified: true,
+        attributes: std::collections::BTreeMap::default(),
     }];
 
     let config = config_with_seed_users("idempotent", seed_users);
@@ -113,6 +149,7 @@ async fn invalid_role_name_does_not_abort_reconcile() {
         password: "S33dP@ssword!".to_string(),
         roles: vec!["nonexistent.role.xyz".to_string()],
         email_verified: true,
+        attributes: std::collections::BTreeMap::default(),
     }];
 
     let config = config_with_seed_users("warn-realm", seed_users);

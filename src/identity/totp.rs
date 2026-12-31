@@ -13,6 +13,7 @@ use zeroize::{Zeroize, ZeroizeOnDrop};
 use crate::core::SessionId;
 use crate::identity::credentials::{self, CredentialConfig};
 use crate::identity::error::IdentityError;
+use crate::identity::kdf_gate::under_one_permit;
 
 const TOTP_PERIOD: u64 = 30;
 
@@ -168,18 +169,37 @@ impl fmt::Debug for RecoveryCodes {
 
 pub struct TotpEnrollment {
     pub secret_base32: String,
-    pub provisioning_uri: String,
+    pub account: String,
     pub recovery_codes: RecoveryCodes,
+}
+
+impl TotpEnrollment {
+    #[must_use]
+    pub fn provisioning_uri(&self, product_name: &str) -> String {
+        generate_provisioning_uri(&self.secret_base32, &self.account, product_name)
+    }
 }
 
 impl fmt::Debug for TotpEnrollment {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TotpEnrollment")
             .field("secret_base32", &"[REDACTED]")
-            .field("provisioning_uri", &"[REDACTED]")
+            .field("account", &"[REDACTED]")
             .field("recovery_codes", &"[REDACTED]")
             .finish()
     }
+}
+
+fn percent_encoded(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~@".contains(&byte) {
+            out.push(char::from(byte));
+        } else {
+            let _ = fmt::Write::write_fmt(&mut out, format_args!("%{byte:02X}"));
+        }
+    }
+    out
 }
 
 pub(crate) fn generate_provisioning_uri(
@@ -187,6 +207,8 @@ pub(crate) fn generate_provisioning_uri(
     account: &str,
     issuer: &str,
 ) -> String {
+    let issuer = percent_encoded(&issuer.replace(':', ""));
+    let account = percent_encoded(account);
     format!(
         "otpauth://totp/{issuer}:{account}?secret={secret_base32}&issuer={issuer}&algorithm=SHA1&digits={TOTP_DIGITS}&period={TOTP_PERIOD}"
     )
@@ -282,20 +304,10 @@ pub(crate) fn hash_recovery_codes(
     codes: &[String],
     config: &CredentialConfig,
 ) -> Result<Vec<Option<String>>, IdentityError> {
-    std::thread::scope(|s| {
-        let handles: Vec<_> = codes
+    under_one_permit(|| {
+        codes
             .iter()
-            .map(|code| {
-                s.spawn(|| {
-                    let hash = credentials::hash_raw_secret(code.as_bytes(), config)?;
-                    Ok(Some(hash))
-                })
-            })
-            .collect();
-
-        handles
-            .into_iter()
-            .map(|h| h.join().expect("recovery code hash thread panicked"))
+            .map(|code| credentials::hash_raw_secret(code.as_bytes(), config).map(Some))
             .collect()
     })
 }
@@ -304,14 +316,22 @@ pub(crate) fn verify_recovery_code(
     code: &str,
     hashes: &[Option<String>],
 ) -> Result<Option<usize>, IdentityError> {
-    for (i, slot) in hashes.iter().enumerate() {
-        if let Some(hash) = slot {
-            if credentials::verify_raw_secret(code.as_bytes(), hash)? {
-                return Ok(Some(i));
+    let code: zeroize::Zeroizing<String> = code
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != '-')
+        .map(|c| c.to_ascii_uppercase())
+        .collect::<String>()
+        .into();
+    under_one_permit(|| {
+        for (i, slot) in hashes.iter().enumerate() {
+            if let Some(hash) = slot {
+                if credentials::verify_raw_secret(code.as_bytes(), hash)? {
+                    return Ok(Some(i));
+                }
             }
         }
-    }
-    Ok(None)
+        Ok(None)
+    })
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -827,7 +847,7 @@ mod tests {
     fn totp_enrollment_debug_is_redacted() {
         let enrollment = TotpEnrollment {
             secret_base32: "JBSWY3DPEHPK3PXP".to_string(),
-            provisioning_uri: "otpauth://totp/test".to_string(),
+            account: "ann@example.com".to_string(),
             recovery_codes: RecoveryCodes::new(vec!["ABC123XY".to_string()]),
         };
         let debug = format!("{enrollment:?}");

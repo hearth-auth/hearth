@@ -1,3 +1,5 @@
+use serde::{Deserialize, Serialize};
+
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
 use crate::core::{AgentId, ClientId, RealmId, Timestamp, TokenSubject, UserId};
 use crate::identity::prelude::*;
@@ -5,10 +7,10 @@ use crate::identity::tokens::{delegation_chain, TokenClaims};
 use crate::identity::types::{
     ApprovalDecider, ApprovalRequest, ApprovalRequestStatus, CapabilityTokenInfo,
     CreateApprovalRequestInput, Page, ProtectedResource, ProtectedResourceReconcileReport,
-    RegisterProtectedResourceRequest, Rfc8693Request, Rfc8693Response, ToolCall,
+    RegisterProtectedResourceRequest, Rfc8693Request, Rfc8693Response, ToolCall, ToolCaller,
     UpdateProtectedResourceRequest,
 };
-use crate::identity::{keys, IdentityError};
+use crate::identity::{keys, ClientTrustLevel, IdentityError};
 use crate::rbac::tool_permissions::ToolAccessDecision;
 use crate::storage::Precondition;
 
@@ -18,8 +20,11 @@ use super::{audit_metadata, EmbeddedIdentityEngine};
 const DEFAULT_CAPABILITY_TTL_SECS: i64 = 300;
 const MAX_CAPABILITY_TTL_SECS: i64 = 3600;
 const DEFAULT_APPROVAL_EXPIRY_SECS: i64 = 3600;
+const NOTICE_INTERVAL_MICROS: i64 = 5 * 60 * 1_000_000;
 const MAX_CONTEXT_BYTES: usize = 2 * 1024;
 const MAX_NAME_BYTES: usize = 256;
+const REQUESTS_OF_AN_APP_PER_DAY: u32 = 100;
+const DAY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
 const CAPABILITY_AUDIENCE: &str = "hearth:capability";
 
 impl EmbeddedIdentityEngine {
@@ -30,12 +35,15 @@ impl EmbeddedIdentityEngine {
         input: &CreateApprovalRequestInput,
     ) -> Result<ApprovalRequest, IdentityError> {
         self.serve_agent_of_token(realm_id, claims)?;
-        let (Some(TokenSubject::User(user_id)), Some(agent_id)) = (
+        let (Some(TokenSubject::User(user_id)), Some(caller)) = (
             TokenSubject::parse(&claims.sub),
-            self.delegated_agent(realm_id, claims)?,
+            self.tool_caller(realm_id, claims)?,
         ) else {
             return Err(IdentityError::InvalidToken);
         };
+        if matches!(caller, ToolCaller::App(_)) && claims.act.is_some() {
+            return Err(IdentityError::Unauthorized);
+        }
         let call = &input.call;
         validate_request(input)?;
         match self.tool_access(realm_id, claims, &call.tool)? {
@@ -52,6 +60,10 @@ impl EmbeddedIdentityEngine {
             }
         }
 
+        if let ToolCaller::App(app) = &caller {
+            self.count_request_of_app(realm_id, &user_id, app)?;
+        }
+
         let now = self.clock.now();
         let expires_in = input
             .expires_in_secs
@@ -59,8 +71,15 @@ impl EmbeddedIdentityEngine {
             .clamp(1, DEFAULT_APPROVAL_EXPIRY_SECS);
         let record = ApprovalRequest {
             request_id: uuid::Uuid::new_v4().to_string(),
-            agent_id,
-            user_id: Some(user_id),
+            agent_id: match &caller {
+                ToolCaller::Agent(id) => id.clone(),
+                ToolCaller::App(id) => AgentId::new(*id.as_uuid()),
+            },
+            client_id: match caller {
+                ToolCaller::Agent(_) => None,
+                ToolCaller::App(id) => Some(id),
+            },
+            user_id: Some(user_id.clone()),
             tool: call.tool.clone(),
             action: call.action.clone(),
             parameters: call.parameters.clone(),
@@ -81,6 +100,10 @@ impl EmbeddedIdentityEngine {
                 &[
                     (keys::encode_approval_request_id(id), encode(&record)?),
                     (keys::encode_approval_request_list(id), b"1".to_vec()),
+                    (
+                        keys::encode_approval_request_of_user(&user_id, id),
+                        b"1".to_vec(),
+                    ),
                     (keys::encode_approval_request_pending(id), b"1".to_vec()),
                 ],
             )
@@ -94,15 +117,87 @@ impl EmbeddedIdentityEngine {
         Ok(record)
     }
 
-    fn delegated_agent(
+    fn count_request_of_app(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        app: &ClientId,
+    ) -> Result<(), IdentityError> {
+        let key = keys::encode_approvals_asked(user_id, app);
+        let lock = self.approval_request_lock(&String::from_utf8_lossy(&key));
+        let _turn = lock.hold();
+        let now = self.clock.now();
+        let row = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        let asked = row
+            .and_then(|row| serde_json::from_slice::<Asked>(&row).ok())
+            .filter(|asked| asked.counts_at(now))
+            .unwrap_or(Asked {
+                since: now,
+                requests: 0,
+            });
+        if asked.requests >= REQUESTS_OF_AN_APP_PER_DAY {
+            return Err(IdentityError::RateLimited);
+        }
+        let row = Asked {
+            requests: asked.requests + 1,
+            ..asked
+        };
+        self.storage
+            .put(realm_id, &key, &encode(&row)?)
+            .map_err(Self::storage_err)
+    }
+
+    pub(super) fn tool_caller(
         &self,
         realm_id: &RealmId,
         claims: &TokenClaims,
-    ) -> Result<Option<AgentId>, IdentityError> {
-        let Some(agent_id) = claims.act.as_ref().and_then(|_| acting_agent_id(claims)) else {
+    ) -> Result<Option<ToolCaller>, IdentityError> {
+        let of_a_user = matches!(
+            TokenSubject::parse(&claims.sub),
+            Some(TokenSubject::User(_))
+        );
+        let given_to_an_app = claims.act.is_none() && of_a_user;
+        let id = if given_to_an_app {
+            claims
+                .client_id()
+                .and_then(crate::identity::tokens::parse_issued_client_id)
+                .map(|id| AgentId::new(*id.as_uuid()))
+        } else {
+            acting_agent_id(claims)
+        };
+        let Some(id) = id else {
             return Ok(None);
         };
-        Ok(self.get_agent(realm_id, &agent_id)?.map(|_| agent_id))
+        if !given_to_an_app && self.get_agent(realm_id, &id)?.is_some() {
+            return Ok(Some(ToolCaller::Agent(id)));
+        }
+        Ok(self
+            .get_client(realm_id, &ClientId::new(*id.as_uuid()))?
+            .filter(|client| Self::refuse_inactive_client(client).is_ok() && !client.is_agent())
+            .filter(|client| {
+                !given_to_an_app || client.trust_level() == ClientTrustLevel::ThirdParty
+            })
+            .map(|client| ToolCaller::App(client.client_id().clone())))
+    }
+
+    fn require_active_caller(
+        &self,
+        realm_id: &RealmId,
+        caller: &ToolCaller,
+    ) -> Result<(), IdentityError> {
+        match caller {
+            ToolCaller::Agent(id) => self.require_active_agent(realm_id, id),
+            ToolCaller::App(id) => self
+                .get_client(realm_id, id)?
+                .filter(|client| Self::refuse_inactive_client(client).is_ok())
+                .map(drop)
+                .ok_or_else(|| IdentityError::InvalidInput {
+                    reason: "the app that asked is no longer active".to_string(),
+                }),
+        }
     }
 
     fn audit_approval(
@@ -115,7 +210,8 @@ impl EmbeddedIdentityEngine {
         let ctx = AuditContext {
             actor,
             metadata: Some(AuditMetadata::of(&audit_metadata::Approval {
-                agent_id: record.agent_id.to_string(),
+                agent_id: audit_metadata::agent_id(&record.asked_by()),
+                client_id: audit_metadata::client_id(&record.asked_by()),
                 user_id: record.user_id.as_ref().map(ToString::to_string),
                 tool: &record.tool,
                 action: &record.action,
@@ -127,6 +223,57 @@ impl EmbeddedIdentityEngine {
             action,
             "approval_request",
             &record.request_id,
+        )?;
+        Ok(())
+    }
+
+    fn audit_tool_call(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        caller: Option<&ToolCaller>,
+        call: &ToolCall,
+        (outcome, approval_id): (&str, Option<&str>),
+    ) -> Result<(), IdentityError> {
+        let subject = TokenSubject::parse(&claims.sub);
+        let app = match caller {
+            Some(ToolCaller::App(id)) if claims.act.is_none() => {
+                Some(TokenSubject::Client(id.clone()).to_string())
+            }
+            _ => None,
+        };
+        let actor = app
+            .as_deref()
+            .or(claims.act.as_ref().map(|act| act.sub.as_str()))
+            .unwrap_or(&claims.sub);
+        let ctx = AuditContext {
+            actor: match (caller, subject) {
+                (Some(ToolCaller::Agent(id)), _) => Actor::Client(ClientId::new(*id.as_uuid())),
+                (Some(ToolCaller::App(id)), _) => Actor::Client(id.clone()),
+                (None, Some(TokenSubject::User(id))) => Actor::User(id),
+                (None, Some(TokenSubject::Client(id))) => Actor::Client(id),
+                (None, _) => Actor::Anonymous,
+            },
+            metadata: Some(AuditMetadata::of(&audit_metadata::ToolInvocation {
+                actor,
+                agent_id: caller.and_then(audit_metadata::agent_id),
+                client_id: caller.and_then(audit_metadata::client_id),
+                on_behalf_of: (actor != claims.sub).then_some(claims.sub.as_str()),
+                delegation_chain: delegation_chain(&claims.sub, claims.act.as_ref()),
+                tool: &call.tool,
+                action: &call.action,
+                outcome,
+                approval_id,
+                token_jti: claims.jti.as_deref(),
+                dpop_jkt: claims.cnf.as_ref().map(|cnf| cnf.jkt.as_str()),
+            })),
+        };
+        self.record_audit(
+            realm_id,
+            Some(&ctx),
+            AuditAction::AgentToolInvocation,
+            "tool",
+            &format!("{}.{}", call.tool, call.action),
         )?;
         Ok(())
     }
@@ -159,7 +306,7 @@ impl EmbeddedIdentityEngine {
             }
         }
         if action == AuditAction::ApprovalGranted {
-            self.require_active_agent(realm_id, &record.agent_id)?;
+            self.require_active_caller(realm_id, &record.asked_by())?;
         }
         let now = self.clock.now();
         record.resolved_at = Some(now);
@@ -192,6 +339,62 @@ impl EmbeddedIdentityEngine {
         Ok(record)
     }
 
+    fn approval_requests_are_indexed(&self, realm_id: &RealmId) -> bool {
+        let mark = keys::APPROVAL_REQUESTS_INDEXED_BY_USER;
+        matches!(self.storage.get(realm_id, mark), Ok(Some(_)))
+    }
+
+    fn index_approval_requests_by_user(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        if self.approval_requests_are_indexed(realm_id) {
+            return Ok(());
+        }
+        let prefix = keys::approval_request_id_scan_prefix();
+        let rows = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        let mut index = Vec::with_capacity(rows.len() + 1);
+        for row in rows {
+            let request: ApprovalRequest =
+                serde_json::from_slice(&row.value).map_err(|e| IdentityError::Serialization {
+                    reason: e.to_string(),
+                })?;
+            if let Some(user) = &request.user_id {
+                let key = keys::encode_approval_request_of_user(user, &request.request_id);
+                index.push((key, b"1".to_vec()));
+            }
+        }
+        let mark = keys::APPROVAL_REQUESTS_INDEXED_BY_USER;
+        index.push((mark.to_vec(), b"1".to_vec()));
+        self.storage
+            .put_batch(realm_id, &index)
+            .map_err(Self::storage_err)
+    }
+
+    fn forget_old_approval_notices(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
+        let now = self.clock.now();
+        let mut removed = 0;
+        for (prefix, counts) in [
+            (
+                keys::approval_notice_scan_prefix(),
+                notice_is_recent as fn(&[u8], Timestamp) -> bool,
+            ),
+            (keys::approvals_asked_scan_prefix(), row_of_asked_counts),
+        ] {
+            let rows = self
+                .storage
+                .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+                .map_err(Self::storage_err)?;
+            for row in rows.iter().filter(|row| !counts(&row.value, now)) {
+                self.storage
+                    .delete(realm_id, &row.key)
+                    .map_err(Self::storage_err)?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
     fn capability_token(
         &self,
         realm_id: &RealmId,
@@ -206,7 +409,11 @@ impl EmbeddedIdentityEngine {
             return Ok(None);
         };
         let claims = TokenClaims {
-            sub: TokenSubject::Agent(request.agent_id.clone()).to_string(),
+            sub: match request.asked_by() {
+                ToolCaller::Agent(id) => TokenSubject::Agent(id),
+                ToolCaller::App(id) => TokenSubject::Client(id),
+            }
+            .to_string(),
             iss: self.config.token.issuer.clone(),
             aud: crate::identity::tokens::Audience::Single(CAPABILITY_AUDIENCE.to_string()),
             exp: expires_at,
@@ -244,7 +451,9 @@ impl EmbeddedIdentityEngine {
 
     fn stopped_since_approval(&self, realm_id: &RealmId, record: &ApprovalRequest) -> bool {
         record.resolved_at.is_none_or(|at| {
-            self.agent_token_is_cut_off(realm_id, &record.agent_id, at.as_micros() / 1_000_000)
+            let at = at.as_micros() / 1_000_000;
+            self.agent_token_is_cut_off(realm_id, &record.agent_id, at)
+                || self.is_client_uuid_cut_off(realm_id, *record.agent_id.as_uuid(), at)
         })
     }
 
@@ -303,10 +512,33 @@ fn after_secs(now: Timestamp, secs: i64) -> Timestamp {
     Timestamp::from_micros((now.as_micros() / 1_000_000 + secs) * 1_000_000)
 }
 
-fn encode(record: &ApprovalRequest) -> Result<Vec<u8>, IdentityError> {
+fn encode(record: &impl Serialize) -> Result<Vec<u8>, IdentityError> {
     serde_json::to_vec(record).map_err(|e| IdentityError::Serialization {
         reason: e.to_string(),
     })
+}
+
+#[derive(Serialize, Deserialize)]
+struct Asked {
+    since: Timestamp,
+    requests: u32,
+}
+
+impl Asked {
+    fn counts_at(&self, now: Timestamp) -> bool {
+        now.as_micros().saturating_sub(self.since.as_micros()) < DAY_MICROS
+    }
+}
+
+fn row_of_asked_counts(row: &[u8], now: Timestamp) -> bool {
+    serde_json::from_slice::<Asked>(row).is_ok_and(|asked| asked.counts_at(now))
+}
+
+fn notice_is_recent(row: &[u8], now: Timestamp) -> bool {
+    std::str::from_utf8(row)
+        .ok()
+        .and_then(|sent| sent.parse::<i64>().ok())
+        .is_some_and(|sent| now.as_micros().saturating_sub(sent) < NOTICE_INTERVAL_MICROS)
 }
 
 fn expired_if_past(mut record: ApprovalRequest, now: Timestamp) -> ApprovalRequest {
@@ -360,6 +592,28 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         Ok((record, token))
     }
 
+    fn get_approval_request_of_app(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        request_id: &str,
+    ) -> Result<(ApprovalRequest, Option<CapabilityTokenInfo>), IdentityError> {
+        if !self.introspected_token_is_live(realm_id, claims)? {
+            return Err(IdentityError::InvalidToken);
+        }
+        let caller = self.tool_caller(realm_id, claims)?;
+        let record = self.get_approval_request(realm_id, request_id)?;
+        let user = record.user_id.clone().map(TokenSubject::User);
+        if caller != Some(record.asked_by())
+            || user.is_none()
+            || TokenSubject::parse(&claims.sub) != user
+        {
+            return Err(IdentityError::ApprovalRequestNotFound);
+        }
+        let token = self.capability_token(realm_id, &record)?;
+        Ok((record, token))
+    }
+
     fn approve_approval_request(
         &self,
         realm_id: &RealmId,
@@ -401,6 +655,30 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         )
     }
 
+    fn claim_approval_notice(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<bool, IdentityError> {
+        let key = keys::encode_approval_notice(user_id);
+        let lock = format!("notice:{}", user_id.as_uuid());
+        let lock = self.approval_request_lock(&lock);
+        let _turn = lock.hold();
+        let last = self
+            .storage
+            .get(realm_id, &key)
+            .map_err(Self::storage_err)?;
+        let now = self.clock.now();
+        if last.is_some_and(|row| notice_is_recent(&row, now)) {
+            return Ok(false);
+        }
+        let row = now.as_micros().to_string().into_bytes();
+        self.storage
+            .put(realm_id, &key, &row)
+            .map_err(Self::storage_err)?;
+        Ok(true)
+    }
+
     fn list_approval_requests(
         &self,
         realm_id: &RealmId,
@@ -409,9 +687,10 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         cursor: Option<&str>,
         limit: usize,
     ) -> Result<Page<ApprovalRequest>, IdentityError> {
-        let use_pending_index = matches!(status_filter, Some(ApprovalRequestStatus::Pending));
-
-        let prefix = if use_pending_index {
+        let of_user = user_id.filter(|_| self.approval_requests_are_indexed(realm_id));
+        let prefix = if let Some(user) = of_user {
+            keys::approval_requests_of_user_scan_prefix(user)
+        } else if status_filter == Some(ApprovalRequestStatus::Pending) {
             keys::approval_request_pending_scan_prefix()
         } else {
             keys::approval_request_list_scan_prefix()
@@ -472,7 +751,8 @@ impl DelegationEngine for EmbeddedIdentityEngine {
 
     fn sweep_approval_requests(&self, realm_id: &RealmId) -> Result<u64, IdentityError> {
         self.drop_old_approval_webhook(realm_id)?;
-        let mut removed = 0;
+        self.index_approval_requests_by_user(realm_id)?;
+        let mut removed = self.forget_old_approval_notices(realm_id)?;
         let outbox = keys::approval_webhook_outbox_scan_prefix();
         let pending = keys::approval_request_pending_scan_prefix();
         for prefix in [&outbox, &pending] {
@@ -505,7 +785,7 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         claims: &TokenClaims,
         capability_token: &str,
         call: &ToolCall,
-    ) -> Result<AgentId, IdentityError> {
+    ) -> Result<ToolCaller, IdentityError> {
         if !self.introspected_token_is_live(realm_id, claims)? {
             return Err(IdentityError::InvalidToken);
         }
@@ -517,9 +797,9 @@ impl DelegationEngine for EmbeddedIdentityEngine {
             .filter(|record| record.covers(call))
             .filter(|record| !self.stopped_since_approval(realm_id, record))
             .ok_or_else(not_approved)?;
-        let agent_id = self
-            .delegated_agent(realm_id, claims)?
-            .filter(|id| *id == record.agent_id)
+        let caller = self
+            .tool_caller(realm_id, claims)?
+            .filter(|caller| *caller == record.asked_by())
             .ok_or_else(not_approved)?;
         let asked_for = record.user_id.clone().map(TokenSubject::User);
         if asked_for.is_none() || TokenSubject::parse(&claims.sub) != asked_for {
@@ -529,6 +809,11 @@ impl DelegationEngine for EmbeddedIdentityEngine {
             return Err(IdentityError::ToolAccessDenied {
                 tool: call.tool.clone(),
             });
+        }
+        if let (ToolCaller::App(app), Some(decided)) = (&caller, record.resolved_at) {
+            if !self.agreed_since(realm_id, claims, app, decided)? {
+                return Err(not_approved());
+            }
         }
         let first_use = self
             .storage
@@ -541,13 +826,27 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         if !first_use {
             return Err(not_approved());
         }
-        self.audit_approval(
+        self.audit_tool_call(
             realm_id,
-            Actor::Client(ClientId::new(*agent_id.as_uuid())),
-            AuditAction::AgentToolInvocation,
-            &record,
+            claims,
+            Some(&caller),
+            call,
+            ("allowed", Some(&record.request_id)),
         )?;
-        Ok(agent_id)
+        Ok(caller)
+    }
+
+    fn record_tool_call(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        call: &ToolCall,
+        allowed: bool,
+    ) -> Result<Option<ToolCaller>, IdentityError> {
+        let caller = self.tool_caller(realm_id, claims)?;
+        let outcome = if allowed { "allowed" } else { "refused" };
+        self.audit_tool_call(realm_id, claims, caller.as_ref(), call, (outcome, None))?;
+        Ok(caller)
     }
 
     fn register_protected_resource(
@@ -643,12 +942,22 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         self.revoke_user_delegation_grant(realm_id, delegation_id, user_sub)
     }
 
+    fn revoke_delegations_of_actor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        actor: &ClientId,
+    ) -> Result<(), IdentityError> {
+        self.require_active_realm(realm_id)?;
+        self.revoke_actor_of_user(realm_id, user_id, actor)
+    }
+
     fn issue_aat(
         &self,
         realm_id: &RealmId,
         request: &crate::identity::types::IssueAatRequest,
     ) -> Result<crate::identity::types::AatResponse, IdentityError> {
-        self.mint_aat(realm_id, request)
+        self.mint_aat(realm_id, request, None)
     }
 
     fn derive_aat(
@@ -668,6 +977,17 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         self.parse_and_validate_aat(realm_id, aat, expected_aud)
     }
 
+    fn validate_aat_with_token(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<crate::identity::types::AatClaims, IdentityError> {
+        self.serve_agent_of_token(realm_id, token)?;
+        Ok(self.checked_aat(realm_id, aat, expected_aud)?.0)
+    }
+
     fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError> {
         self.require_active_realm(realm_id)?;
         self.mark_aat_revoked(realm_id, jti)
@@ -678,7 +998,7 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         request: &crate::identity::types::CreateTransactionTokenRequest,
     ) -> Result<crate::identity::types::TransactionTokenResponse, IdentityError> {
-        self.mint_transaction_token(realm_id, request)
+        self.mint_transaction_token(realm_id, request, None)
     }
 
     fn consume_transaction_token(
@@ -686,6 +1006,52 @@ impl DelegationEngine for EmbeddedIdentityEngine {
         realm_id: &RealmId,
         token: &str,
     ) -> Result<crate::identity::types::TransactionTokenClaims, IdentityError> {
-        self.redeem_transaction_token(realm_id, token)
+        self.redeem_transaction_token(realm_id, token, None)
+    }
+
+    fn issue_agent_aat(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        request: &crate::identity::types::AgentAatRequest,
+    ) -> Result<crate::identity::types::AatResponse, IdentityError> {
+        self.mint_aat_of_agent(realm_id, token, request)
+    }
+
+    fn derive_aat_for_agent(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        request: &crate::identity::types::DeriveAatRequest,
+    ) -> Result<crate::identity::types::AatResponse, IdentityError> {
+        self.mint_derived_aat_for_agent(realm_id, token, request)
+    }
+
+    fn revoke_own_aat(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        jti: &str,
+    ) -> Result<bool, IdentityError> {
+        self.mark_own_aat_revoked(realm_id, token, jti)
+    }
+
+    fn issue_agent_transaction_token(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        request: &crate::identity::types::AgentTransactionRequest,
+    ) -> Result<crate::identity::types::TransactionTokenResponse, IdentityError> {
+        self.mint_transaction_token_of_agent(realm_id, token, request)
+    }
+
+    fn consume_own_transaction_token(
+        &self,
+        realm_id: &RealmId,
+        token: &TokenClaims,
+        transaction_token: &str,
+    ) -> Result<crate::identity::types::TransactionTokenClaims, IdentityError> {
+        let agent_id = self.agent_of_live_token(realm_id, token)?;
+        self.redeem_transaction_token(realm_id, transaction_token, Some(&agent_id))
     }
 }

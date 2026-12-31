@@ -2,9 +2,7 @@
 
 ## Purpose
 The SAML 2.0 service-provider profile: bindings, XML parsing hardening, signature and assertion validation, time windows, encryption and errors. Hearth is a SAML SP only.
-
 ## Requirements
-
 ### Requirement: Hearth is a SAML service provider for Web Browser SSO
 Hearth SHALL implement the SAML 2.0 Service Provider (relying party) role only, for inbound federation. The supported profile SHALL be the Web Browser SSO Profile of SAML 2.0 (`urn:oasis:names:tc:SAML:2.0:protocol`), SP side. Hearth SHALL serve these routes:
 
@@ -97,7 +95,9 @@ The SP SHALL read each field only from the position the SAML 2.0 core schema def
 - **THEN** the SP ignores it, and reads the subject only from `Subject/NameID`
 
 ### Requirement: Single-valued SAML fields appear once
-The SP SHALL reject a second occurrence of a single-valued field with `SamlError::Parse`, rather than resolve it last-write-wins. Inside one `<Assertion>`, these are single-valued: `<Issuer>`, `<Subject>`, the subject `<NameID>`, `<Conditions>`, and an `<Attribute>` with an already-seen `Name`. At `<Response>` level, these are single-valued: `<Issuer>`, `<Status>` and the top-level `<StatusCode>`.
+The SP SHALL reject a second occurrence of a single-valued field with `SamlError::Parse`, rather than resolve it last-write-wins. Inside one `<Assertion>`, these are single-valued: `<Issuer>`, `<Subject>`, the subject `<NameID>`, and `<Conditions>`. At `<Response>` level, these are single-valued: `<Issuer>`, `<Status>` and the top-level `<StatusCode>`.
+
+An `<Attribute>` whose `Name` was already seen in the assertion SHALL add its values to the first one, in document order. When the connector's `attribute_map` maps that name to a user field, the SP SHALL reject the response with `SamlError::Parse`, because a user field has one source.
 
 #### Scenario: Duplicate subject `NameID`
 - **WHEN** an assertion's `Subject` carries two `NameID` elements
@@ -105,6 +105,14 @@ The SP SHALL reject a second occurrence of a single-valued field with `SamlError
 
 #### Scenario: Duplicate Response-level `Status`
 - **WHEN** a `Response` carries two `Status` elements
+- **THEN** the SP rejects the response with `SamlError::Parse`
+
+#### Scenario: Two role attributes
+- **WHEN** an assertion carries two `Attribute` elements named `Role`, and the connector maps no user field to `Role`
+- **THEN** the SP accepts it and keeps both values
+
+#### Scenario: A mapped attribute occurs twice
+- **WHEN** an assertion carries two `Attribute` elements named `email`, and the connector maps the user's email to `email`
 - **THEN** the SP rejects the response with `SamlError::Parse`
 
 ### Requirement: Inbound assertions require a valid enveloped signature
@@ -139,7 +147,7 @@ The SP SHALL accept only these algorithms:
 | Digest | SHA-256 | `http://www.w3.org/2001/04/xmlenc#sha256` |
 | Canonicalization | Exclusive C14N without comments | `http://www.w3.org/2001/10/xml-exc-c14n#` |
 
-Exclusive C14N without comments is the only form Hearth computes. The declared `<ds:CanonicalizationMethod Algorithm>` MUST name exactly that algorithm. Anything else, such as inclusive C14N or `#WithComments`, SHALL be rejected with `SamlError::UnsupportedAlgorithm` before any digest is computed. A `SignedInfo` that contains the SHA-1 or RSA-SHA1 identifier SHALL be rejected with `SamlError::UnsupportedAlgorithm`, and so SHALL a `SignedInfo` that does not name both RSA-SHA256 and SHA-256. There SHALL be no algorithm negotiation and no "legacy" opt-in.
+Exclusive C14N without comments is the only form Hearth computes. The declared `<ds:CanonicalizationMethod Algorithm>` MUST name exactly that algorithm. Anything else, such as inclusive C14N or `#WithComments`, SHALL be rejected with `SamlError::UnsupportedAlgorithm` before any digest is computed. The `Algorithm` of `<ds:SignatureMethod>` MUST be RSA-SHA256 and the `Algorithm` of `<ds:DigestMethod>` MUST be SHA-256; anything else, SHA-1 and RSA-SHA1 included, SHALL be rejected with `SamlError::UnsupportedAlgorithm`. An `<ec:InclusiveNamespaces PrefixList>` on `<ds:CanonicalizationMethod>` or on the `exc-c14n` transform SHALL be honoured: a listed prefix is written where it comes into scope, whether or not it is visibly used. There SHALL be no algorithm negotiation and no "legacy" opt-in.
 
 #### Scenario: Inclusive canonicalization declared
 - **WHEN** a signature declares inclusive C14N as its `CanonicalizationMethod`
@@ -153,8 +161,12 @@ Exclusive C14N without comments is the only form Hearth computes. The declared `
 - **WHEN** a `SignedInfo` names the RSA-SHA1 signature algorithm or the SHA-1 digest algorithm
 - **THEN** the SP rejects it with `SamlError::UnsupportedAlgorithm`
 
+#### Scenario: A prefix list
+- **WHEN** an IdP signs an assertion with `PrefixList="xs"`, as Okta does, and `xs` occurs only inside attribute values
+- **THEN** the SP computes the same digest as the signer, and accepts the assertion
+
 ### Requirement: The reference transform list is fixed
-On the verify path, the `<ds:Transforms>` list MUST be present, MUST include `enveloped-signature`, and MUST name nothing but `enveloped-signature` and `exc-c14n`. The SP SHALL reject anything else, such as an XPath or XSLT transform or a missing list, with `SamlError::UnsupportedAlgorithm`.
+On the verify path, the `<ds:Transforms>` list MUST be present, and MUST be `enveloped-signature`, alone or followed by one `exc-c14n`. The SP SHALL reject anything else, such as an XPath or XSLT transform or a missing list, with `SamlError::UnsupportedAlgorithm`.
 
 #### Scenario: XSLT transform
 - **WHEN** a reference declares an XSLT transform
@@ -190,7 +202,7 @@ The SP SHALL remove whitespace from `DigestValue` and `SignatureValue` content b
 - **THEN** the SP decodes it and verifies the signature
 
 ### Requirement: SignedInfo carries exactly one Reference
-`<ds:SignedInfo>` MUST carry exactly one `<ds:Reference>`. The SP SHALL reject zero, or more than one, with `SamlError::Parse`. The count SHALL be bounded: the scan stops at the second reference, so a padded list does not drive work proportional to its length.
+`<ds:SignedInfo>` MUST carry exactly one `<ds:Reference>`. The SP SHALL reject zero, or more than one, with `SamlError::Parse`. The work SHALL be bounded: a `SignedInfo` with more than 1 000 XML events is rejected with `SamlError::Parse` before it is canonicalized.
 
 #### Scenario: A second reference
 - **WHEN** a `SignedInfo` carries a second `<ds:Reference>` that names another part of the document
@@ -198,7 +210,7 @@ The SP SHALL remove whitespace from `DigestValue` and `SignatureValue` content b
 
 #### Scenario: Many references
 - **WHEN** a `SignedInfo` carries sixty-five `<ds:Reference>` elements
-- **THEN** the SP rejects it with `SamlError::Parse`, after reading at most two
+- **THEN** the SP rejects it with `SamlError::Parse`
 
 #### Scenario: No reference
 - **WHEN** a `SignedInfo` carries no `<ds:Reference>`
@@ -238,7 +250,7 @@ When the IdP registration sets `want_assertions_signed`, the SP SHALL require an
 - **THEN** the SP accepts the response
 
 ### Requirement: A SAML-asserted email is unverified unless the connector trusts it
-SAML carries no `email_verified` signal, so the SP SHALL treat a SAML-asserted address as unverified by default. While it is unverified, the identity is not linkable by email: both `link_existing_accounts` modes, `confirm` and `auto`, SHALL be unreachable for SAML. A SAML login by a user who already exists locally then falls through to just-in-time provisioning, which detects the address collision and creates a second account under a synthetic address. A SAML connector MAY set `trust_asserted_email: true` (default `false`). With it `true`, the address the IdP asserts SHALL count as verified, and the realm's `link_existing_accounts` mode SHALL apply as it does for OIDC. An operator SHOULD turn it on only for an IdP that owns its users' mailboxes, because it lets that IdP claim any address in the realm. The key SHALL be ignored for non-SAML connectors, which carry the upstream's own `email_verified` claim.
+SAML carries no `email_verified` signal, so the SP SHALL treat a SAML-asserted address as unverified by default. While it is unverified, the identity is not linkable by email: both `link_existing_accounts` modes, `confirm` and `auto`, SHALL be unreachable for SAML. A SAML login with the address of a user who already exists locally then gets the page that a free address gets, and no account is created or linked. A SAML connector MAY set `trust_asserted_email: true` (default `false`). With it `true`, the address the IdP asserts SHALL count as verified, and the realm's `link_existing_accounts` mode SHALL apply as it does for OIDC. An operator SHOULD turn it on only for an IdP that owns its users' mailboxes, because it lets that IdP claim any address in the realm. The key SHALL be ignored for non-SAML connectors, which carry the upstream's own `email_verified` claim.
 
 ```yaml
 realms:
@@ -259,7 +271,7 @@ realms:
 - **THEN** the realm's SAML IdP carries the setting
 
 ### Requirement: Just-in-time accounts from an unverified address wait for verification
-A new user provisioned just-in-time from a verified address SHALL be `Active`, with its email recorded as verified. A new user provisioned from an unverified address SHALL be created `PendingVerification`, exactly as self-registration does. This covers every SAML login from a connector without `trust_asserted_email`, and every OIDC or Apple login whose `email_verified` is not `true`. For such an account, Hearth SHALL mail the address a verification link, answer the login with the "check your email" page, and issue no session until the link is used. The account then signs in through its federated link as usual. An account under a synthetic `…@fed.<idp>.local` address (no upstream email, or one that collides with an existing user) names no mailbox, and SHALL be `Active` and unverified.
+A new user provisioned just-in-time from a verified address SHALL be `Active`, with its email recorded as verified. A new user provisioned from an unverified address SHALL be created `PendingVerification`, exactly as self-registration does. This covers every SAML login from a connector without `trust_asserted_email`, and every OIDC or Apple login whose `email_verified` is not `true`. For such an account, Hearth SHALL mail the address a verification link, answer the login with the "check your email" page, and issue no session until the link is used. The account then signs in through its federated link as usual. An account under a synthetic `…@fed.<idp>.local` address (no upstream email, or a verified one that is taken while links are switched off) names no mailbox, and SHALL be `Active` and unverified.
 
 #### Scenario: First SAML login from an untrusted connector
 - **WHEN** a new user signs in through a SAML connector without `trust_asserted_email`
@@ -274,9 +286,9 @@ After signature verification, the SP SHALL enforce these checks in this order, a
 
 | Step | Check | Rejection |
 |---|---|---|
-| 1 | `StatusCode` is `urn:oasis:names:tc:SAML:2.0:status:Success` | `InvalidAuthnRequest` |
-| 2 | Exactly one assertion | `Parse` |
-| 3 | If the Response carries a `Destination`, it equals the SP ACS URL (the cookie-less CSRF defense) | `DestinationMismatch` |
+| 1 | `StatusCode` is `urn:oasis:names:tc:SAML:2.0:status:Success` | `ProviderRefused` |
+| 2 | Exactly one assertion | `Parse` for none, `Signature` for more than one |
+| 3 | If the Response carries a `Destination`, it equals the SP ACS URL | `DestinationMismatch` |
 | 4 | The assertion's own `Issuer` equals the registered IdP entity ID; a matching Response-level `Issuer` does not substitute for it | `IssuerMismatch` |
 | 5 | Audience (see "The assertion's audience restriction names this SP") | `AudienceMismatch` |
 | 6 | Validity window | `Expired` |
@@ -285,7 +297,7 @@ After signature verification, the SP SHALL enforce these checks in this order, a
 
 #### Scenario: Non-success status
 - **WHEN** a signed Response carries a `StatusCode` other than `Success`
-- **THEN** the SP rejects it with `InvalidAuthnRequest`
+- **THEN** the SP rejects it with `ProviderRefused`
 
 #### Scenario: Wrong `Destination`
 - **WHEN** a signed Response names a `Destination` other than the SP's ACS URL
@@ -349,7 +361,7 @@ The SP SHALL apply a clock-skew tolerance of 60 seconds by default (`clock_skew_
 - **THEN** the SP rejects it with `Expired`
 
 ### Requirement: A solicited response is bound to its AuthnRequest
-The ACS SHALL accept only a response to an `AuthnRequest` that Hearth issued from `begin`; it SHALL NOT accept unsolicited, IdP-initiated SSO. The POST MUST carry the `RelayState` that `begin` issued. The ACS SHALL answer `400` when `RelayState` is missing or names no stored login state, and SHALL consume that state on first use. The SP SHALL pass the ID of the originating `AuthnRequest` as the expected `InResponseTo`. The Response's `InResponseTo` MUST equal it. A mismatch, including a Response with no `InResponseTo` at all, MUST be rejected as `InvalidAuthnRequest`.
+The ACS SHALL accept only a response to an `AuthnRequest` that Hearth issued from `begin`; it SHALL NOT accept an unsolicited response. The POST MUST carry the `RelayState` that `begin` issued. The ACS SHALL answer `400` when `RelayState` is missing or names no stored login state, and SHALL consume that state on first use. Before it reads the state, the ACS SHALL require the browser cookie that `begin` set for that `RelayState` (`abuse-prevention` A-48). The SP SHALL pass the ID of the originating `AuthnRequest` as the expected `InResponseTo`. The Response's `InResponseTo` MUST equal it. A mismatch, including a Response with no `InResponseTo` at all, MUST be rejected as `InvalidAuthnRequest`.
 
 #### Scenario: Matching `InResponseTo`
 - **WHEN** the Response's `InResponseTo` equals the ID of the `AuthnRequest` Hearth issued
@@ -365,6 +377,10 @@ The ACS SHALL accept only a response to an `AuthnRequest` that Hearth issued fro
 
 #### Scenario: IdP-initiated response
 - **WHEN** an IdP posts an unsolicited response to the ACS with no `RelayState`
+- **THEN** the ACS answers `400`, and creates no session
+
+#### Scenario: Another browser
+- **WHEN** a response arrives with a valid `RelayState` but without the cookie that `begin` set
 - **THEN** the ACS answers `400`, and creates no session
 
 ### Requirement: An assertion carries exactly one bearer subject confirmation
@@ -500,3 +516,114 @@ CI SHALL run the published XML signature-wrapping variants against the SP. Every
 #### Scenario: Corpus run
 - **WHEN** the CI job runs the corpus against the Assertion Consumer Service
 - **THEN** no case produces a session for an identity other than the signed one, and the job fails if one does
+
+### Requirement: The identity is read only from the bytes the signature covers
+The SP SHALL verify the signature over the canonical form of `<ds:SignedInfo>`, and SHALL take the algorithms, the `Reference URI` and the digest from those same canonical bytes. The SP SHALL compare the digest with the canonical form of the signed element, and SHALL read the element's `ID` and every field of the assertion from those same canonical bytes. When the Response is the signed element, the SP SHALL read the whole Response from its canonical bytes. When only the assertion is signed, the SP reads nothing from the received text but the Response-level fields.
+
+#### Scenario: The assertion is altered and the signature is kept
+- **WHEN** the subject of a signed assertion is altered, and a digest of the altered assertion is placed anywhere beside the signed one
+- **THEN** the SP rejects the response, and creates no session
+
+#### Scenario: A comment splits the subject
+- **WHEN** a comment stands inside the text of the signed `NameID`
+- **THEN** the SP reads the whole text, as the signer signed it
+
+### Requirement: SignedInfo has a fixed structure
+`<ds:SignedInfo>` MUST hold `<ds:CanonicalizationMethod>`, `<ds:SignatureMethod>` and one `<ds:Reference>`, in that order. The `<ds:Reference>` MUST hold `<ds:Transforms>`, `<ds:DigestMethod>` and `<ds:DigestValue>`, in that order. A `SignedInfo` that holds a comment or a processing instruction SHALL be rejected with `SamlError::Parse`. The elements are identified by namespace, so any prefix is accepted.
+
+#### Scenario: A comment in SignedInfo
+- **WHEN** a `SignedInfo` holds a comment
+- **THEN** the SP rejects the response with `SamlError::Parse`
+
+#### Scenario: Another signature prefix
+- **WHEN** an IdP writes a correct signature with the prefix `dsig:`, as Keycloak does
+- **THEN** the SP verifies it and accepts the response
+
+### Requirement: Signed content holds no processing instruction
+The SP SHALL reject a processing instruction inside signed content with `SamlError::Parse`. An XML declaration inside signed content counts as one.
+
+#### Scenario: A processing instruction in the subject
+- **WHEN** a processing instruction stands inside the signed `NameID`
+- **THEN** the SP rejects the response with `SamlError::Parse`
+
+### Requirement: The SAML XML reader caps namespace declarations
+The SAML XML reader SHALL reject a document with a parse error once more than 64 namespace declarations, or more than 4 096 bytes of prefixes and URIs, are in scope at one element. The reader SHALL keep each declaration once, not once per nested element.
+
+#### Scenario: Too many declarations
+- **WHEN** a posted response declares 200 namespaces on its root element
+- **THEN** the SP rejects it as a parse error, and creates no session
+
+### Requirement: A transient name needs a mapped user ID
+When the assertion's `NameID` has the transient format, the SP SHALL take the user ID from the attribute that `external_sub` maps to. Without such an attribute the SP SHALL refuse the sign-in.
+
+#### Scenario: Nothing is mapped
+- **WHEN** an assertion with a transient `NameID` arrives and `external_sub` is not mapped, or the mapped attribute is missing
+- **THEN** the sign-in is refused and no account is created
+
+#### Scenario: A stable attribute is mapped
+- **WHEN** `external_sub` maps to an attribute of the assertion
+- **THEN** the user is known by that attribute's value
+
+### Requirement: The provider's session end limits the session
+When a signed assertion carries `SessionNotOnOrAfter`, the session SHALL end at that time or earlier, also when it is refreshed and when a second factor came in between. With several values the earliest SHALL count. A value in the past, or one that is not a date and time, SHALL refuse the sign-in.
+
+#### Scenario: The time is reached
+- **WHEN** the time in `SessionNotOnOrAfter` is reached
+- **THEN** the session is over
+
+### Requirement: Certificate dates give a warning
+The SP SHALL trust the configured key also after its certificate expired. From 30 days before that date it SHALL log a warning that names the connector and the date, when the configuration is read and at each accepted sign-in.
+
+#### Scenario: The certificate has expired
+- **WHEN** a provider signs with the configured key and its certificate has expired
+- **THEN** the sign-in is accepted and a warning is logged
+
+### Requirement: An operator can replace the SAML signing key
+The server SHALL let an administrator of the system realm with `hearth.realm.admin`, and nobody else, replace a realm's SAML signing key. `publish` SHALL make a new key and publish its certificate next to the current one, while the current key signs. `switch` SHALL sign with the new key and remove the old one. `now` SHALL do both at once. A step that does not fit SHALL be refused with `409` and change nothing. Each step SHALL be audited with the fingerprint of the new certificate. The private key SHALL be stored encrypted like the current one, and SHALL NOT appear in an answer, a log or an audit event.
+
+#### Scenario: A planned replacement
+- **WHEN** an operator calls `publish`
+- **THEN** the SP metadata has both certificates, and requests are signed with the old key
+- **AND** after `switch` the metadata has only the new certificate, and requests are signed with the new key
+
+#### Scenario: A stolen key
+- **WHEN** an operator calls `now`, also while a new key waits
+- **THEN** neither the old nor the waiting key is kept, and requests are signed with a third one
+
+#### Scenario: Another node of the cluster
+- **WHEN** one node has switched and the change has reached another
+- **THEN** the other node signs with the new key without a restart
+
+#### Scenario: The realm's own administrator
+- **WHEN** an administrator of the realm itself calls any step
+- **THEN** the answer is `403` and nothing changes
+
+#### Scenario: Two operators at once
+- **WHEN** two operators call `publish` at the same moment
+- **THEN** one new key waits, and one of them gets `409`
+
+### Requirement: The display name falls back to the parts of the name
+If an assertion holds no display name, but a mapped first or last name, a new account SHALL get these as its display name, first name first.
+
+#### Scenario: First and last name only
+- **WHEN** an assertion maps `first_name` to `Ada` and `last_name` to `Lovelace`, and holds no display name
+- **THEN** the new account has the display name `Ada Lovelace`
+
+### Requirement: An answer without an assertion is reported with its cause
+If a Response carries no `Assertion`, the SP SHALL refuse it, and the server log and the `saml_login_failed` audit event SHALL name the cause:
+
+- If the `StatusCode` is not `Success`, the reason SHALL be `provider_refused`, and the log SHALL name the status and the status inside it. A status that is not a SAML 2.0 status name SHALL be logged as "unknown status", because this part of the answer is not signed.
+- If the Response carries an `EncryptedAssertion`, or no assertion at all, the reason SHALL be `parse`, and the log SHALL say which.
+
+If the provider refused the sign-in, the answer SHALL lead to the login page of the realm with `error=federation_denied`. For every other cause a browser SHALL return to the login page, and a caller that does not accept `text/html` SHALL get the error code `HEARTH_SAML_INVALID`.
+
+#### Scenario: The provider refuses the request
+- **WHEN** the IdP posts a Response with the status `Requester` and the inner status `InvalidNameIDPolicy`, and no assertion
+- **THEN** the audit event has the reason `provider_refused`
+- **AND** the log line names `Requester, InvalidNameIDPolicy`
+- **AND** the browser returns to the login page of the realm
+
+#### Scenario: The assertion is encrypted
+- **WHEN** the IdP posts a Response whose only assertion is an `EncryptedAssertion`
+- **THEN** the log line says that encrypted content is not supported
+

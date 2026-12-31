@@ -394,9 +394,23 @@ async fn magic_link_grant_is_accepted_at_the_token_endpoint() {
         harness.clock_arc(),
     )));
 
+    let link_app = harness
+        .identity()
+        .register_client(
+            &realm,
+            &hearth::identity::RegisterClientRequest {
+                client_name: "Link App".into(),
+                grant_types: vec!["authorization_code".into()],
+                redirect_uris: vec!["https://app.example.com/cb".into()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("application");
     let body = serde_json::json!({
         "grant_type": "urn:hearth:grant-type:magic-link",
         "token": minted.token(),
+        "client_id": link_app.client_id().as_uuid().to_string(),
     })
     .to_string();
     let response = app

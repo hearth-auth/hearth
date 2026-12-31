@@ -9,11 +9,12 @@ use crate::identity::{
     CredentialConfig, OrganizationRole, PepperConfig, PepperKey,
 };
 use crate::rbac::{
-    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, GroupMember, Permission, Scope,
-    Subject, UpdateRoleRequest, UserPermissionGrant,
+    AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, GroupMember, Permission,
+    RoleScopeKind, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
 use crate::storage::wal::SyncMode;
 
+mod live_realm;
 mod taken_names;
 mod unfinished;
 
@@ -207,6 +208,7 @@ fn a_restore_brings_back_every_authorization_row() {
             &CreateRoleRequest {
                 name: "billing".to_string(),
                 permissions: vec![Permission::new("invoice.read").expect("permission")],
+                scope_kind: RoleScopeKind::Any,
                 ..CreateRoleRequest::default()
             },
         )
@@ -389,6 +391,7 @@ fn an_additional_role_is_not_restored_when_its_name_belongs_to_another_role() {
                     &CreateRoleRequest {
                         name: "billing".to_string(),
                         permissions: vec![Permission::new(permission).expect("permission")],
+                        scope_kind: RoleScopeKind::Any,
                         ..CreateRoleRequest::default()
                     },
                 )

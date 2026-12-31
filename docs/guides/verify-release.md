@@ -176,7 +176,7 @@ Integrate with your own SCA tooling (Dependency-Track, Grype, Trivy) by importin
 
 | Check | What it proves |
 |-------|---------------|
-| `cosign verify-blob` | The binary was signed by the `release.yml` workflow in this exact repository at a `v*` tag. The private key never left Sigstore's ephemeral HSM. |
+| `cosign verify-blob` | The binary was signed by the `release.yml` workflow in this exact repository at a `v*` tag. The signing key was made for this one signature; there is no long-lived key to steal. |
 | `slsa-verifier` | The git commit SHA, ref, and workflow that produced the binary are recorded and signed. |
 | Rekor transparency log | The signing event is publicly auditable and cannot be silently removed. |
 

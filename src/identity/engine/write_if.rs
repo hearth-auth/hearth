@@ -64,6 +64,20 @@ impl EmbeddedIdentityEngine {
         Ok(Precondition { key, expected })
     }
 
+    pub(super) fn row_or_agreed_absence(
+        &self,
+        realm_id: &RealmId,
+        key: Vec<u8>,
+    ) -> Result<Precondition, IdentityError> {
+        let row = self.row_as_seen(realm_id, key)?;
+        if row.expected.is_some()
+            || self.write_if(realm_id, std::slice::from_ref(&row), &[], &[])?
+        {
+            return Ok(row);
+        }
+        self.row_as_seen(realm_id, row.key)
+    }
+
     pub(super) fn modify_row<T: Serialize + DeserializeOwned>(
         &self,
         realm_id: &RealmId,
@@ -82,9 +96,13 @@ impl EmbeddedIdentityEngine {
             let mut after: T = serde_json::from_slice(stored).map_err(unreadable)?;
             change(&mut after)?;
             let bytes = serde_json::to_vec(&after).map_err(unreadable)?;
-            if bytes == stored
-                || self.write_if(realm_id, &[unchanged], &[(key.to_vec(), bytes)], &[])?
-            {
+            if bytes == stored {
+                self.storage
+                    .await_writes_so_far()
+                    .map_err(Self::storage_err)?;
+                return Ok(Some((before, after)));
+            }
+            if self.write_if(realm_id, &[unchanged], &[(key.to_vec(), bytes)], &[])? {
                 return Ok(Some((before, after)));
             }
         }

@@ -1,6 +1,6 @@
 use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 pub use crate::core::CidrPolicy;
@@ -9,6 +9,8 @@ use crate::identity::claims_config::ClaimProfile;
 use crate::identity::email::stored_templates::LocalizedEmailTemplate;
 use crate::identity::email::EmailBranding;
 use crate::identity::federation::LinkMode;
+use crate::identity::magic_link::{MAGIC_LINK_EXPIRY_MICROS, PASSWORD_RESET_EXPIRY_MICROS};
+use crate::identity::validation;
 use crate::rbac::{Group, PermissionDefinition, ProtectedResource, Role, ScopeBundle};
 
 use super::realm_restore::{UnfinishedRestore, IMPORT_MARK};
@@ -42,6 +44,14 @@ pub enum DcrPolicy {
     Authenticated,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PasskeyPrompt {
+    EveryLogin,
+    Interval { days: u32 },
+    Off,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PasswordPolicy {
     pub min_length: Option<usize>,
@@ -73,6 +83,8 @@ pub struct AttributeDefinition {
     pub type_: AttributeType,
     #[serde(default)]
     pub required: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ask_user: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -80,6 +92,36 @@ pub struct AttributeDefinition {
 }
 
 impl AttributeDefinition {
+    pub fn has_value_in(&self, attributes: &BTreeMap<String, String>) -> bool {
+        attributes
+            .get(&self.key)
+            .is_some_and(|value| !validation::is_blank(value))
+    }
+
+    pub fn required_of_an_administrator(&self) -> bool {
+        self.required && !self.ask_user
+    }
+
+    pub fn check_answer(&self, typed: &str) -> Result<String, String> {
+        let value = typed.trim().to_string();
+        let problem = if validation::is_blank(&value) {
+            "enter a value"
+        } else if value.chars().any(char::is_control) {
+            "remove the line breaks and control characters"
+        } else {
+            let answer = BTreeMap::from([(self.key.clone(), value.clone())]);
+            match validation::validate_attributes(&answer, Some(std::slice::from_ref(self))) {
+                Ok(()) => return Ok(value),
+                Err(_) => match self.type_ {
+                    AttributeType::Number => "enter a number",
+                    AttributeType::Boolean | AttributeType::Enum => "choose one of the values",
+                    AttributeType::String => "this value cannot be stored; try a shorter one",
+                },
+            }
+        };
+        Err(format!("{}: {problem}", self.display_label()))
+    }
+
     pub fn display_label(&self) -> &str {
         self.label.as_deref().unwrap_or(&self.key)
     }
@@ -116,6 +158,17 @@ pub struct AttributeDefinitions {
     pub organizations: Vec<AttributeDefinition>,
 }
 
+impl AttributeDefinitions {
+    pub fn to_ask<'a>(
+        &'a self,
+        held: &'a BTreeMap<String, String>,
+    ) -> impl Iterator<Item = &'a AttributeDefinition> + 'a {
+        self.users
+            .iter()
+            .filter(|def| def.required && def.ask_user && !def.has_value_in(held))
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct RealmConfig {
     pub session_ttl_micros: Option<i64>,
@@ -146,6 +199,8 @@ pub struct RealmConfig {
     pub lockout_duration_micros: Option<i64>,
     pub passkey_requires_mfa: Option<bool>,
     pub webauthn_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub passkey_prompt: Option<PasskeyPrompt>,
     pub webauthn_resident_key: Option<String>,
     pub webauthn_user_verification: Option<String>,
     pub registration_policy: Option<RegistrationPolicy>,
@@ -197,6 +252,11 @@ pub struct RealmConfig {
     pub tool_groups: HashMap<String, Vec<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_retention_days: Option<u32>,
+}
+
+fn lifetime(configured_micros: Option<i64>, default_micros: i64) -> std::time::Duration {
+    let micros = configured_micros.unwrap_or(default_micros);
+    std::time::Duration::from_micros(u64::try_from(micros).unwrap_or(0))
 }
 
 impl RealmConfig {
@@ -363,6 +423,7 @@ impl Realm {
         self.unfinished_restore = Some(restore);
         self.restored_from = None;
         self.status = RealmStatus::Suspended;
+        self.suspended_before_archive = false;
     }
 
     pub(crate) fn finish_restore(&mut self) {
@@ -376,8 +437,8 @@ impl Realm {
     }
 
     fn keep_suspension_of(&mut self, restore: &UnfinishedRestore) {
-        self.suspended_before_archive = self.status == RealmStatus::Archived
-            && (restore.suspended_before_archive || restore.status == RealmStatus::Suspended);
+        self.suspended_before_archive =
+            self.status == RealmStatus::Archived && restore.was_suspended();
     }
 
     pub(crate) fn unfinished_restore_mut(&mut self) -> Option<&mut UnfinishedRestore> {
@@ -439,13 +500,19 @@ impl Realm {
     }
 
     pub(crate) fn set_status(&mut self, status: RealmStatus) {
+        let restore = self.unfinished_restore.as_ref();
+        let closed_before_archive = self.suspended_before_archive
+            || (self.status == RealmStatus::Archived
+                && restore.is_some_and(UnfinishedRestore::was_suspended));
         let status = match status {
-            RealmStatus::Active if self.suspended_before_archive => RealmStatus::Suspended,
+            RealmStatus::Active if closed_before_archive => RealmStatus::Suspended,
             status => status,
         };
-        if status == RealmStatus::Active
-            || (status == RealmStatus::Suspended && !self.is_unfinished_import())
-        {
+        if status == RealmStatus::Suspended && self.is_unfinished_import() {
+            if let Some(import) = self.unfinished_restore.as_mut() {
+                import.status = status;
+            }
+        } else if matches!(status, RealmStatus::Active | RealmStatus::Suspended) {
             self.unfinished_restore = None;
         }
         self.suspended_before_archive = match status {
@@ -460,6 +527,10 @@ impl Realm {
 
     pub(crate) fn set_config(&mut self, config: RealmConfig) {
         self.config = config;
+    }
+
+    pub(crate) fn set_created_at(&mut self, ts: Timestamp) {
+        self.created_at = ts;
     }
 
     pub(crate) fn set_updated_at(&mut self, ts: Timestamp) {
@@ -483,10 +554,42 @@ pub struct UpdateRealmRequest {
 
 impl RealmConfig {
     #[must_use]
+    pub fn password_reset_lifetime(&self) -> std::time::Duration {
+        lifetime(
+            self.password_reset_token_ttl_micros,
+            PASSWORD_RESET_EXPIRY_MICROS,
+        )
+    }
+
+    #[must_use]
+    pub fn magic_link_lifetime(&self) -> std::time::Duration {
+        lifetime(self.magic_link_ttl_micros, MAGIC_LINK_EXPIRY_MICROS)
+    }
+
+    #[must_use]
+    pub fn requires_a_user_attribute(&self) -> bool {
+        self.attribute_definitions
+            .iter()
+            .flat_map(|definitions| &definitions.users)
+            .any(AttributeDefinition::required_of_an_administrator)
+    }
+
+    #[must_use]
     pub fn allows_auth_method(&self, method: &str) -> bool {
         self.allowed_auth_methods
             .as_ref()
             .is_none_or(|allowed| allowed.iter().any(|m| m == method))
+    }
+
+    #[must_use]
+    pub fn first_sign_in_is_by_mail(&self) -> bool {
+        !self.allows_auth_method("password")
+            && (self.allows_auth_method("magic_link") || self.allows_auth_method("passkey"))
+    }
+
+    #[must_use]
+    pub fn asks_everyone_for_a_passkey(&self) -> bool {
+        self.first_sign_in_is_by_mail() && !self.allows_auth_method("magic_link")
     }
 }
 
@@ -547,6 +650,7 @@ mod tests {
             label: None,
             type_,
             required: false,
+            ask_user: false,
             description: None,
             enum_values: Vec::new(),
         }

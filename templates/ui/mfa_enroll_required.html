@@ -15,6 +15,15 @@
     {% when None %}
   {% endmatch %}
 
+  {% if passkey_instead %}
+  <p class="mb-6 text-center text-sm">
+    <a href="/ui/mfa-enroll-required?with=passkey"
+       class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand rounded">
+      Set up a passkey instead
+    </a>
+  </p>
+  {% endif %}
+
   {% if csrf.is_some() %}
   <div class="space-y-6">
     {% if secret_base32 != "" %}

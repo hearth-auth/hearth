@@ -1,15 +1,16 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
+use axum::extract::ConnectInfo;
 use axum::http::{header, HeaderMap, Request, StatusCode};
 use hearth::abuse::challenge::CaptchaProvider;
 use hearth::abuse::runtime::AbuseGuards;
 use hearth::audit::{AuditAction, AuditQuery};
 use hearth::config::{build_abuse_guards, SecurityYaml};
-use hearth::core::RealmId;
+use hearth::core::{Clock, RealmId, SystemClock};
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, RealmConfig, UpdateUserRequest,
     UserStatus,
@@ -17,6 +18,8 @@ use hearth::identity::{
 use tower::ServiceExt as _;
 
 pub const SOLVED: &str = "solved-token";
+
+const LOOPBACK: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 pub const WIDGET: &str = "data-test-captcha-widget";
 
@@ -68,13 +71,26 @@ pub struct Rig {
 
 impl Rig {
     pub async fn new(security: &str, provider: bool) -> Self {
-        let h = crate::common::TestHarness::in_process()
+        Self::with_clock(security, provider, Arc::new(SystemClock)).await
+    }
+
+    pub async fn with_clock(security: &str, provider: bool, clock: Arc<dyn Clock>) -> Self {
+        let captcha = provider.then(|| Arc::new(FakeCaptcha) as Arc<dyn CaptchaProvider>);
+        Self::with_captcha(security, captcha, clock).await
+    }
+
+    pub async fn with_captcha(
+        security: &str,
+        captcha: Option<Arc<dyn CaptchaProvider>>,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
+        let h = crate::common::TestHarness::in_process_with_clock(clock)
             .await
             .expect("harness");
         let yaml: SecurityYaml = serde_norway::from_str(security).expect("security block");
         let mut guards = build_abuse_guards(&yaml);
-        if provider {
-            guards = guards.with_captcha_provider(Arc::new(FakeCaptcha));
+        if let Some(captcha) = captcha {
+            guards = guards.with_captcha_provider(captcha);
         }
         let guards = Arc::new(guards);
         let realm = h
@@ -87,7 +103,7 @@ impl Rig {
                 }),
             })
             .expect("create realm");
-        let web = build_web(&h, Arc::clone(&guards));
+        let web = build_web(&h, &yaml, Arc::clone(&guards));
         let api = hearth::protocol::http::router(Arc::new(
             hearth::protocol::http::AppState::new_dev(
                 h.identity_arc(),
@@ -150,6 +166,29 @@ impl Rig {
         password: &str,
         captcha_token: Option<&str>,
     ) -> (StatusCode, String) {
+        let (status, _, body) = self.ui_login_from("", email, password, captcha_token).await;
+        (status, body)
+    }
+
+    pub async fn ui_login_from(
+        &self,
+        cookies: &str,
+        email: &str,
+        password: &str,
+        captcha_token: Option<&str>,
+    ) -> (StatusCode, HeaderMap, String) {
+        self.ui_login_at(LOOPBACK, cookies, email, password, captcha_token)
+            .await
+    }
+
+    pub async fn ui_login_at(
+        &self,
+        peer: SocketAddr,
+        cookies: &str,
+        email: &str,
+        password: &str,
+        captcha_token: Option<&str>,
+    ) -> (StatusCode, HeaderMap, String) {
         let mut body = format!(
             "email={}&password={}",
             urlencode(email),
@@ -166,13 +205,40 @@ impl Rig {
                     .method("POST")
                     .uri(format!("/ui/realms/{}/login", self.realm_name))
                     .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header(header::COOKIE, cookies)
+                    .extension(ConnectInfo(peer))
                     .body(Body::from(body))
                     .expect("build POST"),
             )
             .await
             .expect("oneshot");
         let status = response.status();
-        (status, body_text(response).await)
+        let headers = response.headers().clone();
+        (status, headers, body_text(response).await)
+    }
+
+    pub fn device_cookie_name(&self) -> String {
+        format!("__Host-hearth_device_{}", self.realm.as_uuid().as_simple())
+    }
+
+    pub fn device_cookie(&self, headers: &HeaderMap) -> Option<String> {
+        let name = format!("{}=", self.device_cookie_name());
+        headers
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|line| line.to_str().ok())
+            .find(|line| line.starts_with(&name))
+            .map(str::to_string)
+    }
+
+    pub async fn known_browser(&self, email: &str) -> String {
+        let (status, headers, page) = self.ui_login_from("", email, &password(), None).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        let cookie = self
+            .device_cookie(&headers)
+            .expect("a completed sign-in sets the device cookie");
+        let (pair, _) = cookie.split_once(';').expect("cookie attributes");
+        pair.to_string()
     }
 
     pub async fn ui_login_page(&self) -> (StatusCode, HeaderMap, String) {
@@ -290,7 +356,11 @@ fn bogus_assertion() -> serde_json::Value {
     })
 }
 
-fn build_web(h: &crate::common::TestHarness, guards: Arc<AbuseGuards>) -> axum::Router {
+fn build_web(
+    h: &crate::common::TestHarness,
+    security: &SecurityYaml,
+    guards: Arc<AbuseGuards>,
+) -> axum::Router {
     use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
     use hearth::identity::onboarding::OnboardingService;
     use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -325,6 +395,7 @@ fn build_web(h: &crate::common::TestHarness, guards: Arc<AbuseGuards>) -> axum::
         h.clock_arc(),
     )
     .with_abuse_guards(guards)
+    .with_device_cookies(&security.device_cookies)
     .with_dev_mode(true);
     web::router(state)
 }

@@ -67,6 +67,40 @@ fn an_empty_secret_is_refused_when_the_whole_file_is_checked() {
 }
 
 #[test]
+fn a_captcha_block_that_could_not_work_is_refused() {
+    let (_, security) = BASE[2];
+    for (turnstile, expected) in [
+        (", turnstile: { site_key: a, secret_key: b }", vec![]),
+        ("", vec!["security.captcha.turnstile"]),
+        (
+            ", turnstile: { site_key: ' ', secret_key: b }",
+            vec!["security.captcha.turnstile.site_key"],
+        ),
+        (
+            ", turnstile: { site_key: a }",
+            vec!["security.captcha.turnstile.secret_key"],
+        ),
+    ] {
+        let captcha = format!(", captcha: {{ provider: turnstile{turnstile} }} }}");
+        let found = refused_fields("security", &security.replace(" }", &captcha));
+        assert_eq!(found, expected, "{turnstile}");
+    }
+}
+
+#[test]
+fn the_default_realm_of_a_file_without_realms_must_meet_its_second_factor() {
+    let methods = "realms.default.auth.mfa_methods";
+    assert_fields(
+        "auth",
+        &[
+            ("{ mfa_methods: [totp] }", &[]),
+            ("{ mfa_methods: [email_otp] }", &[methods]),
+            ("{ mfa_required: false, mfa_methods: [email_otp] }", &[]),
+        ],
+    );
+}
+
+#[test]
 fn half_of_a_tls_setup_is_refused() {
     let proxy = "trust_forwarded_proto: true, trusted_proxies: [10.0.0.1]";
     for (tls, expected) in [
@@ -136,6 +170,11 @@ fn an_agent_capability_needs_agent_identities() {
                 &[advanced, approval],
             ),
             ("{ capabilities: { approval: true } }", &[approval]),
+            (
+                "{ requests_per_minute: 0 }",
+                &["agent_auth.requests_per_minute"],
+            ),
+            ("{ requests_per_minute: 1 }", &[]),
         ],
     );
 }
@@ -179,6 +218,14 @@ fn a_realm_whose_users_could_not_meet_its_second_factor_is_refused() {
         ),
         (
             format!(
+                "auth: {{ mfa_required: false, mfa_methods: [email_otp] }}, {} \
+                 mfa_required: true }} }}",
+                web.replace("applications", "oauth_clients")
+            ),
+            Some("realms.acme.oauth_clients.web.mfa_required"),
+        ),
+        (
+            format!(
                 "auth: {{ mfa_required: false, mfa_methods: [email_otp] }}, {web} \
                  mfa_required: false }} }}"
             ),
@@ -194,6 +241,11 @@ fn a_realm_whose_users_could_not_meet_its_second_factor_is_refused() {
 fn a_realm_policy_that_would_not_work_is_refused() {
     for (realm, expected) in [
         ("auth: { webauthn_resident_key: required }", None),
+        ("auth: { passkey_prompt_interval_days: 1 }", None),
+        (
+            "auth: { passkey_prompt_interval_days: 0 }",
+            Some("auth.passkey_prompt_interval_days"),
+        ),
         (
             "auth: { webauthn_resident_key: always }",
             Some("auth.webauthn_resident_key"),
@@ -301,5 +353,27 @@ fn an_application_that_is_open_to_misuse_is_refused() {
             Vec::from_iter(expected),
             "{settings}"
         );
+    }
+}
+
+#[test]
+fn an_enum_attribute_without_values_is_refused() {
+    for kind in ["users", "organizations"] {
+        for (def, refused) in [
+            ("type: enum", true),
+            ("type: enum, enum_values: []", true),
+            ("type: enum, enum_values: [a]", false),
+            ("type: string", false),
+        ] {
+            let realms = format!(
+                "{{ acme: {{ attribute_definitions: {{ {kind}: [{{ key: team, {def} }}] }} }} }}"
+            );
+            let field = format!("realms.acme.attribute_definitions.{kind}.team.enum_values");
+            assert_eq!(
+                refused_fields("realms", &realms),
+                Vec::from_iter(refused.then_some(field)),
+                "{def}"
+            );
+        }
     }
 }

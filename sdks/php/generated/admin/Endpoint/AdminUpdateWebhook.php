@@ -7,9 +7,9 @@ class AdminUpdateWebhook extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
     protected $id;
     /**
      * @param string $id
-     * @param null|\stdClass $requestBody
+     * @param null|\Hearth\Generated\Admin\Model\AdminUpdateWebhookRequest $requestBody
      */
-    public function __construct(string $id, ?\stdClass $requestBody = null)
+    public function __construct(string $id, ?\Hearth\Generated\Admin\Model\AdminUpdateWebhookRequest $requestBody = null)
     {
         $this->id = $id;
         $this->body = $requestBody;
@@ -25,27 +25,43 @@ class AdminUpdateWebhook extends \Hearth\Generated\Admin\Runtime\Client\BaseEndp
     }
     public function getBody(\Symfony\Component\Serializer\SerializerInterface $serializer, $streamFactory = null): array
     {
-        if ($this->body instanceof \stdClass) {
-            return [['Content-Type' => ['application/json']], $serializer->serialize($this->body, 'json')];
+        if ($this->body instanceof \Hearth\Generated\Admin\Model\AdminUpdateWebhookRequest) {
+            return [['Content-Type' => ['application/json']], \Hearth\Generated\Admin\Runtime\Client\JsonPayload::encode($serializer, $this->body)];
         }
         return [[], null];
+    }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
     }
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateWebhookNotFoundException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateWebhookUnprocessableEntityException
+     * @throws \Hearth\Generated\Admin\Exception\AdminUpdateWebhookUnauthorizedException
      *
-     * @return null
+     * @return null|\Hearth\Generated\Admin\Model\AdminWebhook
      */
     protected function transformResponseBody(\Psr\Http\Message\ResponseInterface $response, \Symfony\Component\Serializer\SerializerInterface $serializer, ?string $contentType = null)
     {
         $status = $response->getStatusCode();
         $body = (string) $response->getBody();
-        if (200 === $status) {
-            return null;
+        if (is_null($contentType) === false && (200 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminWebhook', 'json');
+        }
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateWebhookNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (422 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateWebhookUnprocessableEntityException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUpdateWebhookUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

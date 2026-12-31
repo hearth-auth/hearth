@@ -8,6 +8,7 @@ use openraft::{Config as RaftConfig, Membership, RaftMetrics, ServerState};
 use tokio::task::spawn_blocking;
 use tracing::{info, warn};
 
+use crate::cluster::entry_pieces::{ArrivingEntry, EntryPiece};
 use crate::cluster::leader_stamps::LeaderStamps;
 use crate::cluster::log_store::{ClusterIdentity, HearthLogStore, RemovedMark};
 use crate::cluster::network::{HearthNetworkFactory, LeaderForwarder, PeerFaults};
@@ -42,6 +43,7 @@ mod preflight;
 mod adapter;
 mod audited;
 mod clock_offset;
+mod elections;
 mod forming;
 mod forwarding;
 mod lag_monitor;
@@ -197,6 +199,7 @@ fn raft_config() -> RaftConfig {
         election_timeout_max: ELECTION_TIMEOUT_MAX_MS,
         snapshot_max_chunk_size: SNAPSHOT_CHUNK_BYTES,
         install_snapshot_timeout: INSTALL_SNAPSHOT_TIMEOUT_MS,
+        enable_elect: false,
         ..RaftConfig::default()
     }
 }
@@ -206,8 +209,12 @@ fn raft_config() -> RaftConfig {
 pub enum ClusterBuildError {
     #[error("failed to open Raft log store: {0}")]
     LogStore(String),
-    #[error("failed to read TLS material: {0}")]
-    Tls(#[from] std::io::Error),
+    #[error("cannot read the file '{}' that {key} names: {reason}", path.display())]
+    Tls {
+        key: &'static str,
+        path: std::path::PathBuf,
+        reason: std::io::Error,
+    },
     #[error("failed to initialise Raft: {0}")]
     RaftInit(String),
 }
@@ -237,6 +244,7 @@ pub struct ClusterEngine {
     self_node_id: Option<u64>,
     initial_members: Option<BTreeMap<u64, HearthNode>>,
     forming: Option<Arc<forming::Forming>>,
+    arriving_entry: ArrivingEntry,
     observer_slot: Option<ObserverSlot>,
     forwarding: Option<Forwarding>,
     clock_offset: ClockOffsetMonitor,
@@ -251,7 +259,7 @@ pub struct ClusterEngine {
     peers_drift: Option<Arc<std::sync::atomic::AtomicBool>>,
     config_differs: std::sync::atomic::AtomicBool,
     pub(in crate::cluster) settings: Comparison,
-    stepping_down: tokio::sync::watch::Sender<bool>,
+    elections: Option<Arc<elections::Elections>>,
     runtime: Option<ClusterRuntime>,
 }
 
@@ -267,6 +275,7 @@ impl ClusterEngine {
             self_node_id: None,
             initial_members: None,
             forming: None,
+            arriving_entry: ArrivingEntry::default(),
             observer_slot: None,
             forwarding: None,
             clock_offset: ClockOffsetMonitor::default(),
@@ -280,7 +289,7 @@ impl ClusterEngine {
             peers_drift: None,
             config_differs: false.into(),
             settings: Comparison::default(),
-            stepping_down: tokio::sync::watch::Sender::new(false),
+            elections: None,
             runtime: None,
         }
     }
@@ -409,7 +418,11 @@ impl ClusterEngine {
             held,
             network_factory.node_info_client(),
         ));
-        let asks_when_silent = network_factory.node_info_client();
+        let (asks_when_silent, asks_for_a_leader) = (
+            network_factory.node_info_client(),
+            network_factory.node_info_client(),
+        );
+        let acks = network_factory.peer_acks();
         let forwarding = new_forwarding(&network_factory, &log_store, threshold);
 
         let seen_members = network_factory.seen_members();
@@ -424,6 +437,9 @@ impl ClusterEngine {
             asks_when_silent,
         );
         let peers_drift = peers_drift::start(&raft, config);
+
+        let elections =
+            elections::Elections::start(&raft, &read_gate, &removal, asks_for_a_leader, acks);
 
         let write_timeout = write_timeout_of(config);
 
@@ -460,6 +476,7 @@ impl ClusterEngine {
             self_node_id: Some(config.node_id),
             initial_members: Some(initial_members),
             forming: Some(forming),
+            arriving_entry: ArrivingEntry::default(),
             observer_slot: Some(observer_slot),
             forwarding: Some(forwarding),
             clock_offset: ClockOffsetMonitor::default(),
@@ -473,7 +490,7 @@ impl ClusterEngine {
             peers_drift: Some(peers_drift),
             config_differs: false.into(),
             settings: Comparison::default(),
-            stepping_down: tokio::sync::watch::Sender::new(false),
+            elections: Some(elections),
             runtime: None,
         })
     }
@@ -644,9 +661,12 @@ impl ClusterEngine {
         })
     }
 
-    fn heard_from_leader(&self) {
+    fn heard_from_leader(&self, leader_quorum_ack_age_ms: Option<u64>) {
         if let Some(removal) = &self.removal {
             removal.heard_from_leader();
+        }
+        if let Some(elections) = &self.elections {
+            elections.heard_from_leader(leader_quorum_ack_age_ms);
         }
     }
 
@@ -703,7 +723,7 @@ impl ClusterEngine {
         "unknown".to_string()
     }
 
-    fn leader_timestamp_now(&self) -> i64 {
+    pub(super) fn leader_timestamp_now(&self) -> i64 {
         self.clock.now().as_micros()
     }
 
@@ -1070,10 +1090,12 @@ impl IncomingRpcDispatch for ClusterEngine {
         follower_stamp_echo: Option<FollowerStamp>,
         leader_stamp: Option<FollowerStamp>,
         arrived: std::time::Instant,
+        piece: Option<EntryPiece>,
     ) -> Result<LeaderRpcAnswer, String> {
         let raft = self.raft.as_ref().ok_or("Raft not initialised")?;
-        let req: AppendEntriesRequest<HearthRaftConfig> = wire::decode(payload)?;
+        let mut req: AppendEntriesRequest<HearthRaftConfig> = wire::decode(payload)?;
         self.note_clock_offset(&req);
+        let entry_bytes_held = self.arriving_entry.take_in(piece, &mut req)?;
         let gate = self.read_gate.as_ref().ok_or("Raft not initialised")?;
         let contact_ms = gate.echoed_ms_at(follower_stamp_echo, gate.ms_at(arrived));
         let reach = LogReach::of(&req);
@@ -1089,7 +1111,7 @@ impl IncomingRpcDispatch for ClusterEngine {
             forming.joined();
         }
         if !matches!(resp, openraft::raft::AppendEntriesResponse::HigherVote(_)) {
-            self.heard_from_leader();
+            self.heard_from_leader(leader_quorum_ack_age_ms);
             if let (Some(forwarding), Some(stamp)) = (self.forwarding.as_ref(), leader_stamp) {
                 forwarding.stamps.note(leader, stamp);
             }
@@ -1098,6 +1120,7 @@ impl IncomingRpcDispatch for ClusterEngine {
             payload: wire::encode(&resp)?,
             accepted,
             follower_stamp: Some(gate.stamp()),
+            entry_bytes_held,
         })
     }
 
@@ -1125,12 +1148,13 @@ impl IncomingRpcDispatch for ClusterEngine {
             if let Some(forming) = &self.forming {
                 forming.joined();
             }
-            self.heard_from_leader();
+            self.heard_from_leader(Some(0));
         }
         Ok(LeaderRpcAnswer {
             payload: wire::encode(&resp)?,
             accepted,
             follower_stamp: None,
+            entry_bytes_held: None,
         })
     }
 
@@ -1154,6 +1178,16 @@ impl IncomingRpcDispatch for ClusterEngine {
 
     async fn node_info(&self) -> Result<crate::cluster::NodeInfo, String> {
         self.local_node_info().await
+    }
+
+    fn has_leader(&self) -> bool {
+        self.elections
+            .as_ref()
+            .is_some_and(|elections| elections.has_leader())
+    }
+
+    async fn take_leadership(&self, leader: u64) -> Result<(), String> {
+        self.campaign_for(leader).await
     }
 
     async fn forward_membership_change(
@@ -1369,15 +1403,30 @@ async fn open_state(
     Ok((state_machine, Some(held)))
 }
 
+async fn read_tls(
+    (key, path): (&'static str, &std::path::Path),
+) -> Result<Vec<u8>, ClusterBuildError> {
+    tokio::fs::read(path)
+        .await
+        .map_err(|reason| ClusterBuildError::Tls {
+            key,
+            path: path.to_path_buf(),
+            reason,
+        })
+}
+
 async fn build_network_factory(
     config: &ClusterConfig,
     cluster_identity: &Arc<ClusterIdentity>,
     read_gate: &Arc<ReadGate>,
     faults: Option<Arc<PeerFaults>>,
 ) -> Result<HearthNetworkFactory, ClusterBuildError> {
-    let cert_pem = tokio::fs::read(&config.tls_cert_path).await?;
-    let key_pem = tokio::fs::read(&config.tls_key_path).await?;
-    let ca_pem = tokio::fs::read(&config.tls_ca_cert_path).await?;
+    let [cert, key, ca] = config.tls_files();
+    let (cert_pem, key_pem, ca_pem) = (
+        read_tls(cert).await?,
+        read_tls(key).await?,
+        read_tls(ca).await?,
+    );
     let network_factory = HearthNetworkFactory::new(
         config.node_id,
         Arc::clone(cluster_identity),
@@ -1414,6 +1463,7 @@ async fn watch_leadership(
                 observer.on_leadership_acquired();
             }
             membership.finish_joint(&raft, term, write_timeout);
+            step_down::send_first_heartbeats(raft.clone());
         }
         if metrics.changed().await.is_err() {
             return;

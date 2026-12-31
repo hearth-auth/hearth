@@ -238,6 +238,7 @@ fn seed_state(rig: &Rig, state_token: &str, nonce: &str) {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(i64::MAX),
             apple_user_json: None,
+            fresh: None,
         })
         .expect("seed federation state");
 }
@@ -548,7 +549,7 @@ fn callback_reads_the_state_cookie_from_any_cookie_field() {
 
 #[test]
 fn callback_revokes_the_prior_session_and_issues_a_new_one() {
-    use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
+    use hearth::protocol::web::auth::{session_cookies, SESSION_COOKIE};
 
     let stub = Arc::new(StubFederationTransport::new());
     let rig = build_rig(Arc::clone(&stub));
@@ -570,7 +571,7 @@ fn callback_revokes_the_prior_session_and_issues_a_new_one() {
         .identity
         .create_session(&rig.realm_id, existing.id(), &SessionContext::default())
         .expect("prior session");
-    let prior_cookie = issue_auth_cookies(
+    let prior_cookie = session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         prior.id(),
@@ -1344,16 +1345,16 @@ fn confirm_link_submit_with_the_matching_csrf_passes_the_gate() {
             )))
             .unwrap(),
     );
-    assert_ne!(
-        resp.status(),
-        StatusCode::FORBIDDEN,
-        "a matching token must not be refused by the CSRF gate"
+    let page = body_text(resp);
+    assert!(
+        page.contains("The password is not correct."),
+        "a matching token reaches the check of the password: {page}"
     );
     assert!(
         rig.identity
             .take_confirm_link_ticket(&rig.realm_id, &ticket)
-            .is_err(),
-        "passing the gate must reach the handler, which consumes the ticket"
+            .is_ok(),
+        "a wrong password does not use up the offer"
     );
 }
 
@@ -1490,8 +1491,8 @@ fn refused_without_an_exchange(rig: &Rig, stub: &StubFederationTransport, req: R
     let resp = send(&rig.app, req);
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
     assert_eq!(
-        resp.headers()["location"],
-        "/ui/realms/demo/login?error=federation_failed"
+        location(&resp),
+        format!("{NOT_FINISHED}&return_to=%2Fui%2Faccount")
     );
     assert!(
         stub.recorded().is_empty(),
@@ -1809,7 +1810,7 @@ fn session_cookie(rig: &Rig, user: &hearth::core::UserId) -> String {
             &hearth::identity::SessionContext::default(),
         )
         .expect("session");
-    let cookies = web::auth::issue_auth_cookies(
+    let cookies = web::auth::session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         session.id(),
@@ -2289,6 +2290,7 @@ fn only_an_account_that_was_never_active_is_joined_without_asking() {
             status: UserStatus::PendingVerification,
             external_id: None,
             reuse_reserved_email: false,
+            audit: None,
         };
         let user = rig.identity.create_scim_user(&rig.realm_id, &request);
         let user = user.expect("a waiting account").id().clone();
@@ -2329,7 +2331,8 @@ fn an_account_disabled_during_the_sign_in_gets_the_refusal_page() {
 
     rig.storage.assert_hook_ran();
     assert_eq!(resp.status(), StatusCode::SEE_OTHER);
-    assert_eq!(location(&resp), BLOCKED);
+    let way_back = "&return_to=%2Fui%2Faccount";
+    assert_eq!(location(&resp), format!("{BLOCKED}{way_back}"));
 }
 
 #[test]
@@ -3327,6 +3330,7 @@ fn an_overloaded_confirm_link_can_be_tried_again() {
             max_in_flight: 1,
             max_queue_wait: std::time::Duration::from_millis(20),
             retry_after: std::time::Duration::from_secs(1),
+            ..hearth::identity::KdfGateConfig::default()
         }
     ));
     let stub = Arc::new(StubFederationTransport::new());
@@ -3398,6 +3402,12 @@ fn a_refused_return_from_a_provider_is_recorded_as_a_failed_sign_in() {
             bound.as_str(),
             "denied",
         ),
+        (
+            "wrong set-up",
+            "state=s&error=unauthorized_client&error_description=no+such+app",
+            bound.as_str(),
+            "provider_refused",
+        ),
         ("another browser", "state=s&code=c", "", "browser"),
         ("no code", "state=s", bound.as_str(), "parse"),
         (
@@ -3413,6 +3423,34 @@ fn a_refused_return_from_a_provider_is_recorded_as_a_failed_sign_in() {
         get(&rig, &uri, cookie);
         one_refusal(&rig, case, reason);
     }
+}
+
+#[test]
+fn the_record_of_a_refused_answer_names_the_reason() {
+    let answered = |nonce: &str| {
+        let stub = Arc::new(StubFederationTransport::new());
+        let rig = build_rig(Arc::clone(&stub));
+        seed_state(&rig, "s", "nonce");
+        stub_successful_oidc_callback(&stub, "c", nonce, "sub-1", "a@b.example", true);
+        (rig, stub)
+    };
+    let callback = "/ui/realms/demo/federation/callback/upstream?state=s&code=c";
+
+    let (rig, _) = answered("another");
+    get(&rig, callback, &fed_bind_cookie("s"));
+    one_refusal(&rig, "nonce", "nonce");
+
+    let (rig, stub) = answered("nonce");
+    let keys = r#"{"keys":[{"kty":"RSA","kid":"other","n":"AQAB","e":"AQAB"}]}"#;
+    stub.stub("GET", "https://idp.example/jwks", 200, keys);
+    get(&rig, callback, &fed_bind_cookie("s"));
+    one_refusal(&rig, "key", "key");
+
+    let (rig, stub) = answered("nonce");
+    let secret_ended = r#"{"error":"invalid_client"}"#;
+    stub.stub("POST", "https://idp.example/token", 401, secret_ended);
+    get(&rig, callback, &fed_bind_cookie("s"));
+    one_refusal(&rig, "secret", "provider_error");
 }
 
 #[test]
@@ -3452,11 +3490,12 @@ fn a_linked_user_is_refused_on_the_login_page_when_the_realm_or_the_account_is_o
         seed_state(&rig, "s", "nonce");
         let resp = answer(&rig, &stub, "s", "sub-off", "alice@example.com");
         assert_eq!(resp.status(), StatusCode::SEE_OTHER, "{case}");
-        assert_eq!(
-            location(&resp),
-            "/ui/realms/demo/login?error=federation_account_blocked",
-            "{case}"
-        );
+        let way_back = if case == "account" {
+            "&return_to=%2Fui%2Faccount"
+        } else {
+            ""
+        };
+        assert_eq!(location(&resp), format!("{BLOCKED}{way_back}"), "{case}");
         one_refusal(&rig, case, reason);
         assert!(
             audited(&rig, AuditAction::FederationLoginCompleted).is_empty(),

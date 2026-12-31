@@ -2,11 +2,15 @@ use std::sync::Arc;
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::core::{ClaimValue, CustomClaims, Timestamp};
 use crate::identity::federation::connector::{AuthorizeUrl, IdpConnector};
-use crate::identity::federation::http::{FedHttpRequest, FedHttpResponse, FederationHttpTransport};
+use crate::identity::federation::fresh::{auth_time, whole_seconds};
+use crate::identity::federation::http::{
+    bearer, get, post_form, request_json, shown, FederationHttpTransport,
+};
+use crate::identity::federation::jws;
 use crate::identity::federation::state::pkce_s256_challenge;
 use crate::identity::federation::types::{ExternalIdentity, IdpConfig, IdpKind, StateBag};
 use crate::identity::IdentityError;
@@ -56,13 +60,15 @@ pub struct IdTokenClaims {
     pub exp: i64,
     #[serde(default)]
     pub iat: Option<i64>,
+    #[serde(default, deserialize_with = "whole_seconds")]
+    pub auth_time: Option<i64>,
     #[serde(default)]
     pub azp: Option<String>,
     #[serde(default)]
     pub nonce: Option<String>,
     #[serde(default)]
     pub email: Option<String>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "flag_or_text")]
     pub email_verified: Option<bool>,
     #[serde(default)]
     pub name: Option<String>,
@@ -72,6 +78,21 @@ pub struct IdTokenClaims {
     pub family_name: Option<String>,
     #[serde(default)]
     pub picture: Option<String>,
+}
+
+fn flag_or_text<'de, D: Deserializer<'de>>(value: D) -> Result<Option<bool>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Verified {
+        Flag(bool),
+        Text(String),
+        Other(serde::de::IgnoredAny),
+    }
+    Ok(match Verified::deserialize(value)? {
+        Verified::Flag(flag) => Some(flag),
+        Verified::Text(text) => Some(text == "true"),
+        Verified::Other(_) => None,
+    })
 }
 
 pub struct GenericOidcConnector {
@@ -140,6 +161,9 @@ fn build_authorize_url(cfg: &IdpConfig, redirect_uri: &str, state: &StateBag) ->
         .append_pair("nonce", &state.nonce)
         .append_pair("code_challenge", &challenge)
         .append_pair("code_challenge_method", "S256");
+    if let Some(fresh) = state.fresh {
+        fresh.ask(&cfg.issuer, &mut url);
+    }
     let query = url.finish();
     let sep = if cfg.authorization_endpoint.contains('?') {
         "&"
@@ -165,62 +189,156 @@ fn exchange_code(
         .append_pair("client_secret", cfg.client_secret.expose_secret())
         .append_pair("code_verifier", &state.pkce_verifier)
         .finish();
-    let token_resp = http.send(&FedHttpRequest {
-        method: "POST",
-        url: cfg.token_endpoint.clone(),
-        headers: vec![("Accept".to_string(), "application/json".to_string())],
-        body: body.into_bytes(),
-        content_type: Some("application/x-www-form-urlencoded".to_string()),
-    })?;
-    if token_resp.status < 200 || token_resp.status >= 300 {
-        return Err(IdentityError::FederationUpstreamError {
-            provider: IdpKind::Oidc.label().to_string(),
-            reason: format!("token endpoint returned {}", token_resp.status),
-        });
-    }
-
     #[derive(Deserialize)]
     struct TokenResponse {
-        id_token: String,
+        id_token: Option<String>,
+        access_token: Option<String>,
     }
-    let parsed: TokenResponse = serde_json::from_str(&token_resp.body).map_err(|e| {
-        IdentityError::FederationUpstreamError {
-            provider: IdpKind::Oidc.label().to_string(),
-            reason: format!("invalid token response: {e}"),
-        }
-    })?;
+    let tokens: TokenResponse = request_json(
+        http,
+        cfg.kind,
+        "token endpoint",
+        &post_form(&cfg.token_endpoint, body),
+    )?;
+    let id_token = tokens
+        .id_token
+        .ok_or_else(|| IdentityError::FederationUpstreamError {
+            provider: cfg.kind.label().to_string(),
+            reason: "token endpoint sent no id_token; is `openid` in the provider's scopes?"
+                .to_string(),
+        })?;
 
-    let (header_b64, payload_b64, _sig_b64) = split_jwt(&parsed.id_token)?;
-    let header: JwtHeader = serde_json::from_slice(
-        &URL_SAFE_NO_PAD
-            .decode(header_b64)
-            .map_err(|_| IdentityError::FederationTokenVerificationFailed)?,
-    )
-    .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-    if header.alg != "RS256" {
-        return Err(IdentityError::FederationTokenVerificationFailed);
-    }
-
-    let jwks = fetch_jwks(cfg, http)?;
-    let key = select_jwk(&jwks, header.kid.as_deref())
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    verify_rs256(&parsed.id_token, key)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-    let payload_bytes = URL_SAFE_NO_PAD
-        .decode(payload_b64)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    let mut payload: CustomClaims = serde_json::from_slice(&payload_bytes)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    apply_claim_mappings(&mut payload, cfg);
-    let mapped = serde_json::to_vec(&payload)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    let claims: IdTokenClaims = serde_json::from_slice(&mapped)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
+    let mut payload = signed_payload(cfg, http, &id_token)?;
+    let mut claims = mapped_claims(&payload, cfg)?;
     verify_id_token_claims(&claims, cfg, state, now.as_secs())?;
+    let authenticated_at = auth_time(claims.auth_time, now);
 
-    Ok(claims_to_identity(&claims, cfg))
+    if let Some(url) = cfg.userinfo_endpoint.as_deref() {
+        if lacks_a_claim(&payload, cfg) {
+            let access_token = tokens.access_token.unwrap_or_default();
+            match userinfo(cfg, http, url, &access_token, &payload) {
+                Ok(more) => fill_in(&mut payload, more, cfg),
+                Err(e) if lacks_identity(&payload, cfg) => return Err(e),
+                Err(e) => tracing::warn!(
+                    idp = %cfg.name,
+                    error = %e,
+                    "the ID token leaves out details, and userinfo could not add them"
+                ),
+            }
+            if let Some(sub) = absent_source("sub", &payload, cfg) {
+                let missing = format!("`sub` is mapped to \"{sub}\", which the provider left out");
+                return Err(unverified("parse", missing));
+            }
+            claims = mapped_claims(&payload, cfg)?;
+        }
+    }
+
+    if let Some(source) = absent_source("sub", &payload, cfg) {
+        tracing::warn!(
+            idp = %cfg.name,
+            source,
+            "`sub` is mapped to a claim that the ID token lacks, so the plain `sub` is used"
+        );
+    }
+    Ok(ExternalIdentity {
+        authenticated_at,
+        ..claims_to_identity(&claims, cfg)
+    })
+}
+
+const EXPECTED_CLAIMS: [&str; 3] = ["email", "email_verified", "name"];
+
+fn has(payload: &CustomClaims, name: &str) -> bool {
+    payload.get(name).is_some_and(|value| !value.is_null())
+}
+
+fn lacks_a_claim(payload: &CustomClaims, cfg: &IdpConfig) -> bool {
+    let sources = cfg.claim_mappings.values().map(String::as_str);
+    let mut wanted = EXPECTED_CLAIMS
+        .into_iter()
+        .filter(|name| !cfg.claim_mappings.contains_key(*name))
+        .chain(sources);
+    wanted.any(|name| !has(payload, name))
+}
+
+fn userinfo(
+    cfg: &IdpConfig,
+    http: &dyn FederationHttpTransport,
+    url: &str,
+    access_token: &str,
+    id_token: &CustomClaims,
+) -> Result<CustomClaims, IdentityError> {
+    let mut request = get(url);
+    request.headers.push(bearer(access_token));
+    let more: CustomClaims = request_json(http, cfg.kind, "userinfo endpoint", &request)?;
+    if more.text("sub").is_none() || more.text("sub") != id_token.text("sub") {
+        return Err(IdentityError::FederationUpstreamError {
+            provider: cfg.kind.label().to_string(),
+            reason: "the `sub` of the userinfo answer is not the one of the ID token".to_string(),
+        });
+    }
+    Ok(more)
+}
+
+fn lacks_identity(payload: &CustomClaims, cfg: &IdpConfig) -> bool {
+    let absent = |field| absent_source(field, payload, cfg).is_some();
+    address(payload, cfg).is_none() || absent("email") || absent("sub")
+}
+
+fn absent_source<'a>(field: &str, payload: &CustomClaims, cfg: &'a IdpConfig) -> Option<&'a str> {
+    let source = cfg.claim_mappings.get(field)?;
+    (!has(payload, source)).then_some(source.as_str())
+}
+
+fn address(payload: &CustomClaims, cfg: &IdpConfig) -> Option<String> {
+    let mapped = cfg.claim_mappings.get("email");
+    let mapped = mapped.and_then(|source| payload.text(source));
+    let address = mapped.or_else(|| payload.text("email"))?;
+    Some(address.to_ascii_lowercase())
+}
+
+fn drop_word_on_address(payload: &mut CustomClaims, cfg: &IdpConfig) {
+    payload.remove("email_verified");
+    if let Some(source) = cfg.claim_mappings.get("email_verified") {
+        payload.remove(source);
+    }
+}
+
+fn fill_in(payload: &mut CustomClaims, mut more: CustomClaims, cfg: &IdpConfig) {
+    let mut missing = more.clone();
+    missing.retain(|name| !has(payload, name));
+    let mut together = payload.clone();
+    together.extend(missing);
+    let used = address(&together, cfg);
+    if address(payload, cfg) != used {
+        drop_word_on_address(payload, cfg);
+    }
+    if address(&more, cfg) != used {
+        drop_word_on_address(&mut more, cfg);
+    }
+    more.retain(|name| !has(payload, name));
+    payload.extend(more);
+}
+
+fn mapped_claims(payload: &CustomClaims, cfg: &IdpConfig) -> Result<IdTokenClaims, IdentityError> {
+    let mut payload = payload.clone();
+    apply_claim_mappings(&mut payload, cfg);
+    serde_json::to_vec(&payload)
+        .ok()
+        .and_then(|mapped| serde_json::from_slice(&mapped).ok())
+        .ok_or_else(|| {
+            unverified(
+                "parse",
+                "a claim of the ID token is missing or has a wrong type",
+            )
+        })
+}
+
+pub(super) fn unverified(reason: &'static str, detail: impl Into<String>) -> IdentityError {
+    IdentityError::FederationTokenVerificationFailed {
+        reason,
+        detail: detail.into(),
+    }
 }
 
 #[derive(Deserialize)]
@@ -230,21 +348,35 @@ struct JwtHeader {
     kid: Option<String>,
 }
 
-fn split_jwt(jwt: &str) -> Result<(&str, &str, &str), IdentityError> {
-    let mut parts = jwt.splitn(3, '.');
-    let header = parts
-        .next()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let payload = parts
-        .next()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let sig = parts
-        .next()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    if parts.next().is_some() {
-        return Err(IdentityError::FederationTokenVerificationFailed);
+pub(super) fn signed_payload<T: serde::de::DeserializeOwned>(
+    cfg: &IdpConfig,
+    http: &dyn FederationHttpTransport,
+    id_token: &str,
+) -> Result<T, IdentityError> {
+    let malformed = || unverified("parse", "the ID token is not a readable signed token");
+    let (signed, signature) = id_token.rsplit_once('.').ok_or_else(malformed)?;
+    let (header, payload) = signed.split_once('.').ok_or_else(malformed)?;
+    let decode = |part: &str| URL_SAFE_NO_PAD.decode(part).map_err(|_| malformed());
+    let header: JwtHeader = serde_json::from_slice(&decode(header)?).map_err(|_| malformed())?;
+    let payload = decode(payload)?;
+
+    if !jws::is_supported(&header.alg) {
+        let alg = shown(&header.alg);
+        return Err(unverified(
+            "algorithm",
+            format!("the ID token is signed with {alg}, which Hearth does not accept"),
+        ));
     }
-    Ok((header, payload, sig))
+    let jwks = fetch_jwks(cfg, http)?;
+    let key = select_jwk(&jwks, &header.alg, header.kid.as_deref())?;
+    jws::verify_jws(&header.alg, key, signed, signature)
+        .map_err(|detail| unverified("signature", detail))?;
+    serde_json::from_slice(&payload).map_err(|_| {
+        unverified(
+            "parse",
+            "a claim of the ID token is missing or has a wrong type",
+        )
+    })
 }
 
 fn fetch_jwks(
@@ -255,82 +387,41 @@ fn fetch_jwks(
         .jwks_uri
         .as_deref()
         .ok_or_else(|| IdentityError::FederationUpstreamError {
-            provider: IdpKind::Oidc.label().to_string(),
+            provider: cfg.kind.label().to_string(),
             reason: "connector has no jwks_uri".to_string(),
         })?;
-    let resp: FedHttpResponse = http.send(&FedHttpRequest {
-        method: "GET",
-        url: url.to_string(),
-        headers: vec![("Accept".to_string(), "application/json".to_string())],
-        body: Vec::new(),
-        content_type: None,
-    })?;
-    if resp.status < 200 || resp.status >= 300 {
-        return Err(IdentityError::FederationUpstreamError {
-            provider: IdpKind::Oidc.label().to_string(),
-            reason: format!("jwks endpoint returned {}", resp.status),
-        });
-    }
-    serde_json::from_str(&resp.body).map_err(|e| IdentityError::FederationUpstreamError {
-        provider: IdpKind::Oidc.label().to_string(),
-        reason: format!("invalid JWKS document: {e}"),
-    })
+    request_json(http, cfg.kind, "jwks endpoint", &get(url))
 }
 
-fn select_jwk<'a>(jwks: &'a JwksDoc, kid: Option<&str>) -> Option<&'a Jwk> {
-    if let Some(k) = kid {
-        jwks.keys.iter().find(|j| j.kid.as_deref() == Some(k))
-    } else if jwks.keys.len() == 1 {
-        jwks.keys.first()
-    } else {
-        None
+fn select_jwk<'a>(
+    jwks: &'a JwksDoc,
+    alg: &str,
+    kid: Option<&str>,
+) -> Result<&'a Jwk, IdentityError> {
+    let named = |key: &&Jwk| kid.is_none() || key.kid.as_deref() == kid;
+    let mut fitting = jwks.keys.iter().filter(named).filter(|k| jws::fits(alg, k));
+    let first = fitting.next();
+    let several = kid.is_none() && fitting.next().is_some();
+    let id = kid.map(shown).unwrap_or_default();
+    match first {
+        Some(key) if !several => Ok(key),
+        Some(_) => Err(unverified(
+            "key",
+            format!("the ID token names no key, and several keys of the provider fit {alg}"),
+        )),
+        None if kid.is_some() && jwks.keys.iter().any(|key| named(&key)) => Err(unverified(
+            "algorithm",
+            format!("the ID token is signed with {alg}, and the provider's key \"{id}\" is for another algorithm"),
+        )),
+        None if kid.is_some() => Err(unverified(
+            "key",
+            format!("the ID token is signed with the key \"{id}\", which the provider's jwks_uri does not list"),
+        )),
+        None => Err(unverified(
+            "key",
+            format!("the ID token names no key, and no key of the provider fits {alg}"),
+        )),
     }
-}
-
-pub fn verify_rs256(jwt: &str, key: &Jwk) -> Result<(), IdentityError> {
-    if key.kty != "RSA" {
-        return Err(IdentityError::FederationTokenVerificationFailed);
-    }
-    let n_b64 = key
-        .n
-        .as_deref()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let e_b64 = key
-        .e
-        .as_deref()
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let n = URL_SAFE_NO_PAD
-        .decode(n_b64)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-    let e = URL_SAFE_NO_PAD
-        .decode(e_b64)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-    let dot1 = jwt
-        .find('.')
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?;
-    let dot2 = jwt[dot1 + 1..]
-        .find('.')
-        .ok_or(IdentityError::FederationTokenVerificationFailed)?
-        + dot1
-        + 1;
-    let signed = &jwt[..dot2];
-    let sig_b64 = &jwt[dot2 + 1..];
-    let sig = URL_SAFE_NO_PAD
-        .decode(sig_b64)
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)?;
-
-    let components = aws_lc_rs::signature::RsaPublicKeyComponents {
-        n: n.as_slice(),
-        e: e.as_slice(),
-    };
-    components
-        .verify(
-            &aws_lc_rs::signature::RSA_PKCS1_2048_8192_SHA256,
-            signed.as_bytes(),
-            &sig,
-        )
-        .map_err(|_| IdentityError::FederationTokenVerificationFailed)
 }
 
 pub fn verify_id_token_claims(
@@ -340,29 +431,53 @@ pub fn verify_id_token_claims(
     now_unix_secs: i64,
 ) -> Result<(), IdentityError> {
     if claims.iss != cfg.issuer {
-        return Err(IdentityError::FederationTokenVerificationFailed);
+        let (got, expected) = (shown(&claims.iss), &cfg.issuer);
+        return Err(unverified(
+            "issuer",
+            format!(
+                "the ID token's iss is \"{got}\", and the provider's `issuer` is \"{expected}\""
+            ),
+        ));
     }
     if !audience_contains(claims.aud.as_ref(), &cfg.client_id) {
-        return Err(IdentityError::FederationTokenVerificationFailed);
+        let got = serde_json::to_string(&claims.aud).unwrap_or_default();
+        let (got, expected) = (shown(&got), &cfg.client_id);
+        return Err(unverified(
+            "audience",
+            format!(
+                "the ID token's aud is {got}, and the provider's `client_id` is \"{expected}\""
+            ),
+        ));
     }
     verify_azp(claims.aud.as_ref(), claims.azp.as_deref(), &cfg.client_id)?;
     let leeway = i64::from(cfg.leeway_seconds);
     if claims.exp.saturating_add(leeway) < now_unix_secs {
-        return Err(IdentityError::FederationTokenVerificationFailed);
+        let ago = now_unix_secs.saturating_sub(claims.exp);
+        return Err(unverified(
+            "expired",
+            format!("the ID token expired {ago} seconds ago; is the clock of both servers right?"),
+        ));
     }
     if let Some(nbf) = claims.nbf {
         if nbf > now_unix_secs + leeway {
-            return Err(IdentityError::FederationTokenVerificationFailed);
+            let early = nbf.saturating_sub(now_unix_secs);
+            return Err(unverified(
+                "expired",
+                format!("the ID token is valid in {early} seconds (nbf); is the clock of both servers right?"),
+            ));
         }
     }
     match claims.nonce.as_deref() {
-        Some(n) if n == state.nonce => {}
-        _ => return Err(IdentityError::FederationTokenVerificationFailed),
+        Some(n) if n == state.nonce => Ok(()),
+        Some(_) => Err(unverified(
+            "nonce",
+            "the ID token has the nonce of another sign-in",
+        )),
+        None => Err(unverified("nonce", "the ID token has no nonce")),
     }
-    Ok(())
 }
 
-pub(crate) fn verify_azp(
+fn verify_azp(
     aud: Option<&IdpAudience>,
     azp: Option<&str>,
     client_id: &str,
@@ -370,8 +485,17 @@ pub(crate) fn verify_azp(
     let multi_valued = matches!(aud, Some(IdpAudience::Many(entries)) if entries.len() > 1);
     match azp {
         Some(p) if p == client_id => Ok(()),
-        Some(_) => Err(IdentityError::FederationTokenVerificationFailed),
-        None if multi_valued => Err(IdentityError::FederationTokenVerificationFailed),
+        Some(other) => Err(unverified(
+            "authorized_party",
+            format!(
+                "the ID token's azp is \"{}\", which is another client",
+                shown(other)
+            ),
+        )),
+        None if multi_valued => Err(unverified(
+            "authorized_party",
+            "the ID token has several audiences and no azp",
+        )),
         None => Ok(()),
     }
 }
@@ -391,7 +515,7 @@ pub enum AudienceEntry {
     Other(ClaimValue),
 }
 
-pub(crate) fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> bool {
+fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> bool {
     match aud {
         Some(IdpAudience::One(aud)) => aud == client_id,
         Some(IdpAudience::Many(entries)) => entries
@@ -403,6 +527,8 @@ pub(crate) fn audience_contains(aud: Option<&IdpAudience>, client_id: &str) -> b
 
 fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
     let own_email = payload.text("email").map(str::to_owned);
+    let word = cfg.claim_mappings.get("email_verified");
+    let mapped_word = word.is_some_and(|source| has(payload, source));
     for (target, source) in &cfg.claim_mappings {
         if let Some(value) = payload.get(source).cloned() {
             payload.insert(target.clone(), value);
@@ -412,7 +538,7 @@ fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
         (Some(own), Some(mapped)) => own.eq_ignore_ascii_case(mapped),
         (own, mapped) => own.as_deref() == mapped,
     };
-    if !same_email && !cfg.claim_mappings.contains_key("email_verified") {
+    if !same_email && !mapped_word {
         payload.remove("email_verified");
     }
 }
@@ -422,6 +548,7 @@ fn claims_to_identity(claims: &IdTokenClaims, cfg: &IdpConfig) -> ExternalIdenti
         idp_id: cfg.id.clone(),
         issuer: cfg.issuer.clone(),
         session_until: None,
+        authenticated_at: None,
         external_sub: claims.sub.clone(),
         email: claims.email.clone().unwrap_or_default(),
         email_verified: claims.email_verified.unwrap_or(false),
@@ -496,6 +623,7 @@ mod tests {
             return_to: "/ui/account".to_string(),
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
+            fresh: None,
         }
     }
 
@@ -508,6 +636,7 @@ mod tests {
             nbf: None,
             exp: now + 600,
             iat: Some(now),
+            auth_time: None,
             nonce: Some(nonce.to_string()),
             email: Some("alice@example.com".to_string()),
             email_verified: Some(true),
@@ -536,7 +665,7 @@ mod tests {
         assert!(
             matches!(
                 verify_id_token_claims(&claims, &cfg, &state, 1_000),
-                Err(IdentityError::FederationTokenVerificationFailed)
+                Err(IdentityError::FederationTokenVerificationFailed { .. })
             ),
             "an ID token authorized to another party must not verify"
         );
@@ -551,7 +680,7 @@ mod tests {
         claims.azp = None;
         assert!(matches!(
             verify_id_token_claims(&claims, &cfg, &state, 1_000),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 
@@ -573,7 +702,7 @@ mod tests {
         claims.azp = Some("other-rp".to_string());
         assert!(matches!(
             verify_id_token_claims(&claims, &cfg, &state, 1_000),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 
@@ -665,10 +794,13 @@ mod tests {
             ],
         };
         assert_eq!(
-            select_jwk(&jwks, Some("k2")).expect("k2 jwk").n.as_deref(),
+            select_jwk(&jwks, "RS256", Some("k2"))
+                .expect("k2 jwk")
+                .n
+                .as_deref(),
             Some("n2")
         );
-        assert!(select_jwk(&jwks, Some("missing")).is_none());
+        assert!(select_jwk(&jwks, "RS256", Some("missing")).is_err());
     }
 
     #[test]
@@ -685,7 +817,7 @@ mod tests {
                 y: None,
             }],
         };
-        assert!(select_jwk(&jwks, None).is_some());
+        assert!(select_jwk(&jwks, "RS256", None).is_ok());
     }
 
     #[test]
@@ -714,7 +846,7 @@ mod tests {
                 },
             ],
         };
-        assert!(select_jwk(&jwks, None).is_none());
+        assert!(select_jwk(&jwks, "RS256", None).is_err());
     }
 
     #[test]
@@ -733,7 +865,7 @@ mod tests {
         claims.iss = "https://evil.example".to_string();
         assert!(matches!(
             verify_id_token_claims(&claims, &cfg, &state, 1_700_000_000),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 
@@ -893,7 +1025,7 @@ mod tests {
                 &state,
                 SystemClock.now()
             ),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 
@@ -913,7 +1045,7 @@ mod tests {
                 &state,
                 SystemClock.now()
             ),
-            Err(IdentityError::FederationTokenVerificationFailed)
+            Err(IdentityError::FederationTokenVerificationFailed { .. })
         ));
     }
 

@@ -10,3 +10,7 @@
 ## 3. Account and fault
 
 - [x] 3.1 Test first: a refused passkey or link names the claimed account, a passkey as second factor is recorded as the second step, and a fault of the server is not recorded.
+
+## 4. Right proof, closed account
+
+- [x] 4.1 Test first: the right password or passkey of a disabled or unverified account writes one `login_failed` with its method and reason, and a provider sign-in, which its own page records, writes no second one.

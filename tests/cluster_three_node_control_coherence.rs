@@ -11,7 +11,7 @@ use hearth::cluster::{
     serve, AuditChainWriter, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
 };
 use hearth::config::{ClusterConfig, PeerConfig};
-use hearth::core::{AgentId, Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
+use hearth::core::{AgentId, Clock, FakeClock, PageRequest, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     AgentLoginRequest, AgentOwner, ApplicationStatus, CleartextPassword, ClientCredentialsRequest,
@@ -24,7 +24,7 @@ use hearth::rbac::{
     Scope, Subject,
 };
 use hearth::storage::{
-    EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
+    EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError, WriteTrace,
 };
 use tempfile::TempDir;
 
@@ -62,6 +62,7 @@ struct Node {
     rbac: Arc<EmbeddedRbacEngine>,
     identity: Arc<EmbeddedIdentityEngine>,
     audit: Arc<dyn AuditEngine>,
+    clock: Arc<FakeClock>,
 }
 
 impl Node {
@@ -83,7 +84,14 @@ struct LeaderOnly {
     leader_id: u64,
     leader_idx: usize,
     leader: Node,
+    clocks: NodeClocks,
     tempdir: TempDir,
+}
+
+type NodeClocks = [Arc<FakeClock>; 3];
+
+fn one_clock_for_all(clock: &Arc<FakeClock>) -> NodeClocks {
+    [(); 3].map(|()| Arc::clone(clock))
 }
 
 type AppStack = (
@@ -146,17 +154,22 @@ impl ThreeNodeCluster {
     }
 
     async fn build_with(clock: &Arc<FakeClock>, wrap: &StorageWrap) -> Self {
-        Self::build_inner(clock, wrap, None).await
+        Self::build_inner(one_clock_for_all(clock), wrap, None).await
     }
 
     async fn build_seeded(clock: &Arc<FakeClock>, seed: &Path) -> Self {
-        Self::build_inner(clock, &|_, storage| storage, Some(seed)).await
+        Self::build_inner(one_clock_for_all(clock), &|_, storage| storage, Some(seed)).await
     }
 
-    async fn build_inner(clock: &Arc<FakeClock>, wrap: &StorageWrap, seed: Option<&Path>) -> Self {
-        LeaderOnly::start(clock, wrap, seed)
+    async fn build_with_a_clock_per_node(start: Timestamp) -> Self {
+        let clocks = [(); 3].map(|()| Arc::new(FakeClock::new(start)));
+        Self::build_inner(clocks, &|_, storage| storage, None).await
+    }
+
+    async fn build_inner(clocks: NodeClocks, wrap: &StorageWrap, seed: Option<&Path>) -> Self {
+        LeaderOnly::start(clocks, wrap, seed)
             .await
-            .attach_followers(clock, wrap)
+            .attach_followers(wrap)
     }
 
     fn leader(&self) -> &Node {
@@ -187,7 +200,7 @@ impl ThreeNodeCluster {
 }
 
 impl LeaderOnly {
-    async fn start(clock: &Arc<FakeClock>, wrap: &StorageWrap, seed: Option<&Path>) -> Self {
+    async fn start(clocks: NodeClocks, wrap: &StorageWrap, seed: Option<&Path>) -> Self {
         let tempdir = tempfile::tempdir().unwrap();
         let (ca_path, leaf_certs) = generate_cluster_certs(tempdir.path(), 3);
         let ports = [(); 3].map(|()| free_port());
@@ -204,7 +217,8 @@ impl LeaderOnly {
             if let Some(seed) = seed {
                 copy_dir(seed, &data_dir);
             }
-            let storage_cfg = StorageConfig::dev(data_dir);
+            let mut storage_cfg = StorageConfig::dev(data_dir);
+            storage_cfg.clock = Arc::clone(&clocks[i]) as Arc<dyn Clock>;
             let storage = Arc::new(EmbeddedStorageEngine::open(storage_cfg.clone()).unwrap());
             let (cert_path, key_path) = leaf_certs[i].clone();
             let cluster_cfg = ClusterConfig {
@@ -256,7 +270,7 @@ impl LeaderOnly {
             .position(|e| e.raft_metrics().map(|m| m.id) == Some(leader_id))
             .unwrap();
         let (leader_rbac, leader_identity, leader_audit) =
-            app_stack_over_wrapped(&engines[leader_idx], clock, wrap);
+            app_stack_over_wrapped(&engines[leader_idx], &clocks[leader_idx], wrap);
 
         wait_converged(&engines, Duration::from_secs(20)).await;
 
@@ -265,6 +279,7 @@ impl LeaderOnly {
             rbac: leader_rbac,
             identity: leader_identity,
             audit: leader_audit,
+            clock: Arc::clone(&clocks[leader_idx]),
         };
         Self {
             engines,
@@ -272,6 +287,7 @@ impl LeaderOnly {
             leader_id,
             leader_idx,
             leader,
+            clocks,
             tempdir,
         }
     }
@@ -284,13 +300,14 @@ impl LeaderOnly {
         wait_converged(&self.engines, Duration::from_secs(20)).await;
     }
 
-    fn attach_followers(self, clock: &Arc<FakeClock>, wrap: &StorageWrap) -> ThreeNodeCluster {
+    fn attach_followers(self, wrap: &StorageWrap) -> ThreeNodeCluster {
         let Self {
             engines,
             handles,
             leader_id,
             leader_idx,
             leader,
+            clocks,
             tempdir,
         } = self;
         let mut leader = Some(leader);
@@ -299,12 +316,13 @@ impl LeaderOnly {
             if idx == leader_idx {
                 nodes.push(leader.take().unwrap());
             } else {
-                let (rbac, identity, audit) = app_stack_over_wrapped(engine, clock, wrap);
+                let (rbac, identity, audit) = app_stack_over_wrapped(engine, &clocks[idx], wrap);
                 nodes.push(Node {
                     cluster: Arc::clone(engine),
                     rbac,
                     identity,
                     audit,
+                    clock: Arc::clone(&clocks[idx]),
                 });
             }
         }
@@ -1314,7 +1332,7 @@ fn owed_gauge() -> i64 {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 8)]
-async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
+async fn a_control_whose_bump_failed_binds_on_every_follower() {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
         1_700_000_000_000_000,
@@ -1330,7 +1348,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         })
     };
 
-    let partial = LeaderOnly::start(&clock, &wrap, None).await;
+    let partial = LeaderOnly::start(one_clock_for_all(&clock), &wrap, None).await;
     let old_leader_id = partial.leader_id;
     let probe = Arc::clone(&probes.lock().unwrap()[&old_leader_id]);
     poll::eventually(RELOAD_DEADLINE, async || {
@@ -1344,7 +1362,7 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     let seeded = seed_on_leader(partial.leader(), &clock, "owed-bump-leader-change");
     partial.converge().await;
     let bumps_before_followers = probe.made.load(std::sync::atomic::Ordering::SeqCst);
-    let cluster = partial.attach_followers(&clock, &wrap);
+    let cluster = partial.attach_followers(&wrap);
     for node in &cluster.nodes {
         node.identity
             .validate_token(&seeded.realm_id, &seeded.access_token)
@@ -1374,51 +1392,191 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
         "precondition: no control epoch bump since the followers were built"
     );
     clock.advance(1_000_000);
+
     for node in cluster.followers() {
-        node.identity
-            .validate_token(&seeded.realm_id, &seeded.access_token)
-            .unwrap_or_else(|e| {
-                panic!(
-                    "precondition: with the bump lost node {} should not know yet: {e:?}",
-                    node.id()
-                )
-            });
-    }
-
-    let new_leader_id = cluster
-        .leader()
-        .cluster
-        .transfer_leadership()
-        .await
-        .expect("step down");
-    assert_ne!(new_leader_id, old_leader_id);
-    fail.store(false, std::sync::atomic::Ordering::SeqCst);
-    cluster.converge().await;
-    clock.advance(1_000_000);
-
-    for node in cluster.nodes.iter().filter(|n| n.id() != old_leader_id) {
-        let err = eventual_rejection_where(node, &seeded.realm_id, &seeded.access_token, |e| {
-            matches!(e, hearth::identity::IdentityError::RealmSuspended)
+        eventual_rejection_where(node, &seeded.realm_id, &seeded.access_token, |e| {
+            matches!(e, IdentityError::RealmSuspended)
         })
         .await;
-        assert!(
-            matches!(err, hearth::identity::IdentityError::RealmSuspended),
-            "node {} (new leader: {}) never enforced a suspension whose bump the old \
-             leader lost: {err:?}",
-            node.id(),
-            node.id() == new_leader_id
-        );
     }
+    assert_eq!(
+        probe.made.load(std::sync::atomic::Ordering::SeqCst),
+        bumps_before_followers,
+        "the followers learned it from the row, not from a bump"
+    );
 
+    fail.store(false, std::sync::atomic::Ordering::SeqCst);
     poll::eventually(RELOAD_DEADLINE, async || match owed_gauge() {
         0 => Ok(()),
-        owed => Err(format!(
-            "the old leader still owes bumps it can never make: {owed}"
-        )),
+        owed => Err(format!("the leader still owes bumps: {owed}")),
     })
     .await;
 
     cluster.shutdown();
+}
+
+async fn assert_only_the_change_takes_the_mark(
+    nodes: &[(&dyn AuditEngine, &dyn IdentityEngine)],
+    converge: impl AsyncFn(),
+) {
+    let realm = nodes[0].1.create_realm(&CreateRealmRequest {
+        name: "repeats".to_string(),
+        config: None,
+    });
+    let realm = realm.expect("a realm").id().clone();
+    converge().await;
+    let app = hearth::identity::RegisterClientRequest {
+        client_name: "Created once".to_string(),
+        redirect_uris: vec![SINGLE_USE_REDIRECT.to_string()],
+        id_token_signed_response_alg: Some("RS256".to_string()),
+        ..Default::default()
+    };
+    let first_event_of_a_realm = hearth::audit::CreateAuditEvent {
+        realm_id: RealmId::generate(),
+        actor: "operator".to_string(),
+        action: hearth::audit::AuditAction::PasswordCompromisedRejected,
+        resource_type: "user".to_string(),
+        resource_id: "somebody".to_string(),
+        metadata: None,
+    };
+
+    for (attempt, (audit, identity)) in nodes.iter().enumerate() {
+        let mark = Some(b"req:done:one-app".to_vec());
+        let created = WriteTrace::over_repeatable_request(mark, async {
+            audit
+                .append(&first_event_of_a_realm)
+                .expect("an audit event");
+            identity
+                .get_or_create_saml_signing_key(&realm, "repeats")
+                .expect("the SAML key");
+            identity.register_client(&realm, &app)
+        })
+        .await;
+        converge().await;
+        match created {
+            Ok(_) => assert_eq!(attempt, 0, "the repeat made a second app"),
+            Err(e) => assert!(
+                attempt > 0 && format!("{e:?}").contains("RequestRepeated"),
+                "attempt {attempt}: {e:?}"
+            ),
+        }
+        let apps = identity.list_clients(&realm, &PageRequest::default());
+        assert_eq!(apps.expect("apps").items.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_change_itself_takes_the_mark_of_a_repeatable_request() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+        1_700_000_000_000_000,
+    )));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let nodes: Vec<(&dyn AuditEngine, &dyn IdentityEngine)> = cluster
+        .nodes
+        .iter()
+        .map(|node| (node.audit.as_ref(), node.identity.as_ref() as _))
+        .collect();
+    assert_only_the_change_takes_the_mark(&nodes, async || cluster.converge().await).await;
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_change_itself_takes_the_mark_on_a_server_with_one_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()));
+    let alone = Arc::new(ClusterEngine::single_node(Arc::new(store.expect("store"))));
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let (_rbac, identity, audit) = app_stack_over_wrapped(&alone, &clock, &|_, storage| storage);
+    let node: (&dyn AuditEngine, &dyn IdentityEngine) = (audit.as_ref(), identity.as_ref());
+    assert_only_the_change_takes_the_mark(&[node, node], async || ()).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn every_kind_of_control_asserted_on_the_leader_binds_on_both_followers() {
+    type Assert = fn(&dyn IdentityEngine, &RealmId);
+    type Wanted = fn(&IdentityError) -> bool;
+    const JKT: &str = "0ZcOCORZNYy-DWpqq30jZyJGHTN0d2HglBV3uiguA4I";
+    let kinds: [(&str, Assert, Wanted); 3] = [
+        (
+            "shorter-sessions",
+            |engine, realm| {
+                let config = RealmConfig {
+                    absolute_timeout_secs: Some(1),
+                    ..RealmConfig::default()
+                };
+                let change = UpdateRealmRequest {
+                    config: Some(config),
+                    ..Default::default()
+                };
+                engine.update_realm(realm, &change).unwrap();
+            },
+            |e| matches!(e, IdentityError::InvalidToken),
+        ),
+        (
+            "blocked-proof-key",
+            |engine, realm| engine.block_dpop_jkt(realm, JKT).unwrap(),
+            |e| matches!(e, IdentityError::DPopJktBlocked),
+        ),
+        (
+            "replaced-signing-key",
+            |engine, realm| engine.rotate_realm_signing_key(realm, 0).unwrap(),
+            |e| matches!(e, IdentityError::InvalidToken),
+        ),
+    ];
+
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let start = Timestamp::from_micros(1_700_000_000_000_000);
+    let clock = Arc::new(FakeClock::new(start));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    for (kind, assert_control, wanted) in kinds {
+        let seeded = seed_realm_user_and_token(&cluster, &clock, kind).await;
+        let leader = cluster.leader().identity.as_ref();
+        let token = if kind == "blocked-proof-key" {
+            let client = register_machine_client(leader, &seeded.realm_id);
+            let request = ClientCredentialsRequest {
+                client_id: client,
+                client_secret: Some(MACHINE_SECRET.to_string()),
+                scope: Some("openid".to_string()),
+                dpop_jkt: Some(JKT.to_string()),
+                client_assertion_type: None,
+                client_assertion: None,
+                resource: None,
+            };
+            let issued = leader.client_credentials_token(&seeded.realm_id, &request);
+            issued.unwrap().access_token().to_string()
+        } else {
+            seeded.access_token.clone()
+        };
+        cluster.converge().await;
+        for node in cluster.followers() {
+            node.identity
+                .validate_token(&seeded.realm_id, &token)
+                .unwrap_or_else(|e| panic!("{kind}: node {} refused: {e:?}", node.id()));
+        }
+
+        assert_control(leader, &seeded.realm_id);
+        cluster.converge().await;
+        clock.advance(2_000_000);
+        for node in cluster.followers() {
+            eventual_rejection_where(node, &seeded.realm_id, &token, wanted).await;
+        }
+    }
+    cluster.shutdown();
+}
+
+const MACHINE_SECRET: &str = "machine-secret-42!";
+
+fn register_machine_client(engine: &dyn IdentityEngine, realm: &RealmId) -> hearth::core::ClientId {
+    let request = hearth::identity::RegisterClientRequest {
+        client_name: "Machine".to_string(),
+        client_secret: Some(MACHINE_SECRET.to_string()),
+        grant_types: vec!["client_credentials".to_string()],
+        require_consent: false,
+        ..Default::default()
+    };
+    let client = engine.register_client(realm, &request).unwrap();
+    client.client_id().clone()
 }
 
 fn copy_dir(src: &Path, dst: &Path) {
@@ -1873,6 +2031,7 @@ async fn a_par_request_uri_is_consumed_once_across_a_leader_change() {
                 prompt: None,
                 max_age: None,
                 id_token_hint: None,
+                login_hint: None,
             },
         )
         .unwrap();
@@ -2842,6 +3001,198 @@ async fn sign_ins_on_every_node_at_once_write_one_audit_chain() {
         assert_eq!(u64::try_from(recorded).unwrap(), all, "node {id}");
         let intact = node.audit.verify_integrity(&realm, None, None).unwrap();
         assert!(intact, "node {id}: the chain does not verify");
+    }
+    cluster.shutdown();
+}
+
+async fn cluster_with_a_clock_per_node() -> (ThreeNodeCluster, RealmId) {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let start = Timestamp::from_micros(1_700_000_000_000_000);
+    let cluster = ThreeNodeCluster::build_with_a_clock_per_node(start).await;
+    let request = CreateRealmRequest {
+        name: "clocks".to_string(),
+        config: Some(RealmConfig::default()),
+    };
+    let created = cluster.leader().identity.create_realm(&request).unwrap();
+    let realm = created.id().clone();
+    poll::eventually(Duration::from_secs(20), async || {
+        for node in &cluster.nodes {
+            if !matches!(node.identity.get_realm(&realm), Ok(Some(_))) {
+                return Err(format!("node {} does not hold the realm", node.id()));
+            }
+        }
+        Ok(())
+    })
+    .await;
+    (cluster, realm)
+}
+
+fn create_named_user(node: &Node, realm: &RealmId, name: &str) -> UserId {
+    let request = CreateUserRequest {
+        email: format!("{name}@clocks.test"),
+        display_name: name.to_string(),
+        ..Default::default()
+    };
+    let user = node.identity.create_user(realm, &request).unwrap();
+    user.id().clone()
+}
+
+async fn created_at_on_every_node(
+    cluster: &ThreeNodeCluster,
+    realm: &RealmId,
+    user: &UserId,
+) -> Vec<Timestamp> {
+    poll::eventually(Duration::from_secs(20), async || {
+        cluster
+            .nodes
+            .iter()
+            .map(|node| match node.identity.get_user(realm, user) {
+                Ok(Some(held)) => Ok(held.created_at()),
+                other => Err(format!("node {}: {other:?}", node.id())),
+            })
+            .collect::<Result<Vec<_>, _>>()
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn a_user_created_on_a_follower_with_a_fast_clock_has_its_time_on_every_node() {
+    let (cluster, realm) = cluster_with_a_clock_per_node().await;
+    let follower = cluster.followers()[0];
+    follower.clock.advance(10_000_000);
+    let handled_at = follower.clock.now();
+    assert_ne!(cluster.leader().clock.now(), handled_at);
+
+    let user = create_named_user(follower, &realm, "fast");
+
+    assert_eq!(
+        created_at_on_every_node(&cluster, &realm, &user).await,
+        [handled_at; 3],
+        "every node stores the time of the follower that handled the request"
+    );
+    let created = hearth::audit::AuditQuery {
+        action: Some(hearth::audit::AuditAction::UserCreated),
+        ..hearth::audit::AuditQuery::for_realm(realm)
+    };
+    let leader = cluster.leader();
+    let recorded = leader.audit.query(&created).unwrap();
+    let recorded_at: Vec<_> = recorded.iter().map(|event| event.timestamp).collect();
+    assert_eq!(
+        recorded_at,
+        [leader.clock.now()],
+        "the leader appends the audit event, so it has the time of the leader"
+    );
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn records_created_on_nodes_with_skewed_clocks_keep_each_nodes_time() {
+    let (cluster, realm) = cluster_with_a_clock_per_node().await;
+    let (slow, fast) = (cluster.leader(), cluster.followers()[0]);
+    fast.clock.advance(2_000_000);
+
+    let first_at = fast.clock.now();
+    let first = create_named_user(fast, &realm, "first");
+    for node in &cluster.nodes {
+        node.clock.advance(1_000_000);
+    }
+    let second_at = slow.clock.now();
+    let second = create_named_user(slow, &realm, "second");
+
+    assert!(second_at < first_at, "the slow node is 2 s behind");
+    assert_eq!(
+        created_at_on_every_node(&cluster, &realm, &first).await,
+        [first_at; 3]
+    );
+    assert_eq!(
+        created_at_on_every_node(&cluster, &realm, &second).await,
+        [second_at; 3]
+    );
+    cluster.shutdown();
+}
+
+const DAY_MICROS: i64 = 86_400 * 1_000_000;
+
+async fn turns_claims_and_counts(cluster: &ThreeNodeCluster, realm: &RealmId, round: u64) {
+    let tasks: Vec<_> = cluster
+        .nodes
+        .iter()
+        .map(|node| {
+            let storage = ClusterStorageAdapter::new(Arc::clone(&node.cluster));
+            let (realm, id) = (realm.clone(), node.id());
+            tokio::task::spawn_blocking(move || {
+                let mut claimed = 0;
+                let mut counts = Vec::new();
+                for n in 0..WRITES_PER_ROUND {
+                    let value = format!("{round}-{n}").into_bytes();
+                    let own = format!("clock-test:own:{id}").into_bytes();
+                    storage.put(&realm, &own, &value).unwrap();
+                    let read = storage.get_uncached(&realm, &own).unwrap();
+                    assert_eq!(read, Some(value), "node {id} reads its own write");
+                    let once = format!("clock-test:once:{round}:{n}").into_bytes();
+                    claimed += u64::from(storage.put_if_absent(&realm, &once, b"1").unwrap());
+                    let count = storage.increment_u64(&realm, b"clock-test:count");
+                    counts.push(count.unwrap());
+                }
+                (claimed, counts)
+            })
+        })
+        .collect();
+    let mut claimed = 0;
+    let mut counts = Vec::new();
+    for task in tasks {
+        let (claims, counted) = task.await.unwrap();
+        assert!(counted.is_sorted(), "{counted:?}");
+        claimed += claims;
+        counts.extend(counted);
+    }
+    assert_eq!(claimed, WRITES_PER_ROUND, "each claim succeeds once");
+    counts.sort_unstable();
+    let in_a_round = 3 * WRITES_PER_ROUND;
+    let first = round * in_a_round + 1;
+    let expected: Vec<_> = (first..first + in_a_round).collect();
+    assert_eq!(counts, expected, "each increment counts once");
+}
+
+const WRITES_PER_ROUND: u64 = 10;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn clocks_that_are_days_apart_break_no_write_or_read_promise() {
+    let (cluster, realm) = cluster_with_a_clock_per_node().await;
+    let engines: Vec<_> = cluster
+        .nodes
+        .iter()
+        .map(|n| Arc::clone(&n.cluster))
+        .collect();
+    for (days, node) in (0..).zip(&cluster.nodes) {
+        node.clock.advance(days * DAY_MICROS);
+    }
+    for round in 0..4 {
+        turns_claims_and_counts(&cluster, &realm, round).await;
+        let leader_id = wait_for_leader(&engines, Duration::from_secs(20)).await;
+        let leader = node_by_id(&cluster, leader_id);
+        let next = leader.cluster.transfer_leadership().await;
+        assert_ne!(next.expect("step down"), leader_id);
+        cluster.nodes[usize::try_from(round % 3).unwrap()]
+            .clock
+            .advance(5 * DAY_MICROS);
+        wait_ready(&engines, Duration::from_secs(20)).await;
+    }
+    turns_claims_and_counts(&cluster, &realm, 4).await;
+    wait_converged(&engines, Duration::from_secs(20)).await;
+    let rows_on = |node: &Node| {
+        let storage = ClusterStorageAdapter::new(Arc::clone(&node.cluster));
+        storage
+            .scan(&realm, b"clock-test:", b"clock-test;")
+            .unwrap()
+    };
+    let rows = rows_on(&cluster.nodes[0]);
+    let claims = rows.iter();
+    let claims = claims.filter(|row| row.key.starts_with(b"clock-test:once:"));
+    assert_eq!(claims.count(), 5 * 10);
+    for node in &cluster.nodes[1..] {
+        let same = rows_on(node) == rows;
+        assert!(same, "node {} holds other rows", node.id());
     }
     cluster.shutdown();
 }

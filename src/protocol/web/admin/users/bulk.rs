@@ -1,6 +1,11 @@
 use super::{deliver_password_email, Arc, Flash, RealmId, UpdateUserRequest, UserStatus, WebState};
 use crate::core::UserId;
+use crate::identity::Realm;
+use crate::protocol::web::admin::realms::{begin_export, csv_append_field};
 use crate::protocol::web::auth::UiSession;
+use crate::protocol::web::handlers_common::server_error;
+use axum::http::header;
+use axum::response::{IntoResponse, Response};
 
 const FAILURES_SHOWN: usize = 5;
 
@@ -121,4 +126,48 @@ pub(super) fn assign_role(
         }
     }
     outcome.message("Gave the role to", user_ids.len())
+}
+
+pub(super) fn export(
+    state: &WebState,
+    session: &UiSession,
+    realm: &Realm,
+    user_ids: &[UserId],
+) -> Response {
+    if let Err(refusal) = begin_export(state, session, realm, "users") {
+        return refusal;
+    }
+    let mut csv = "email,name,status\n".to_string();
+    for uid in user_ids {
+        match state.identity.get_user(realm.id(), uid) {
+            Ok(Some(user)) => {
+                csv_append_field(&mut csv, user.email());
+                csv.push(',');
+                csv_append_field(&mut csv, user.display_name());
+                csv.push(',');
+                csv.push_str(match user.status() {
+                    UserStatus::Active => "active",
+                    UserStatus::Disabled => "disabled",
+                    UserStatus::PendingVerification => "pending_verification",
+                });
+                csv.push('\n');
+            }
+            Ok(None) => {}
+            Err(e) => {
+                tracing::warn!(error = %e, "user export failed");
+                return server_error();
+            }
+        }
+    }
+    (
+        [
+            (header::CONTENT_TYPE, "text/csv; charset=utf-8"),
+            (
+                header::CONTENT_DISPOSITION,
+                "attachment; filename=\"users.csv\"",
+            ),
+        ],
+        csv,
+    )
+        .into_response()
 }

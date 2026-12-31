@@ -45,12 +45,12 @@ specs of the active changes in `openspec/changes/` are part of the contract too.
 
 | Area | Capabilities |
 |------|--------------|
-| Identity | `credential-hashing`, `mfa-policy`, `password-email`, `scim-provisioning` |
+| Identity | `credential-hashing`, `mfa-policy`, `passkey-first-login`, `password-email`, `provider-sign-in`, `required-details`, `scim-provisioning` |
 | Authorization | `rbac-model`, `rbac-token-claims`, `rbac-admin-api`, `custom-permissions` |
 | OAuth 2.0 / OIDC | `oidc-provider`, `client-authentication`, `dpop`, `rp-initiated-logout` |
 | Agent auth | `agent-identity`, `mcp-authorization`, `delegated-authorization`, `tool-permissions`, `agent-approvals` |
 | Cluster | `cluster-consistency`, `cluster-fault-testing`, `cluster-membership` |
-| Other | `trusted-core-surface`, `saml-sp-profile`, `sdk-support-contract`, `abuse-prevention`, `ui-routing`, `performance-budgets` |
+| Other | `audit-log`, `transport-security`, `outbound-calls`, `trusted-core-surface`, `saml-sp-profile`, `sdk-support-contract`, `abuse-prevention`, `ui-routing`, `performance-budgets` |
 
 ### Contributor docs
 

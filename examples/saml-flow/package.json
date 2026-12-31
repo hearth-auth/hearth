@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "description": "End-to-end SAML 2.0 demo: fake IdP posts a signed Response to Hearth's ACS; fake SP posts an AuthnRequest to Hearth's SSO endpoint and receives a signed Response.",
+  "description": "End-to-end SAML 2.0 demo: a fake IdP posts a signed Response to Hearth's ACS, then posts it again to show that Hearth refuses a replay.",
   "scripts": {
     "start": "node demo.mjs"
   },
@@ -13,6 +13,6 @@
     "@xmldom/xmldom": "^0.9.10"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=22"
   }
 }

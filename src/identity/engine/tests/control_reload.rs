@@ -758,12 +758,7 @@ fn a_node_does_not_reload_for_its_own_control() {
 fn parked_local_epochs_stay_bounded_without_a_reloader() {
     let dir = tempfile::tempdir().expect("tempdir");
     let storage = open_storage(&dir);
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let plane = control::ControlPlane::new(
-        storage,
-        clock as Arc<dyn Clock>,
-        control::ControlCaches::new(65_536),
-    );
+    let plane = control::ControlPlane::new(storage, control::ControlCaches::new(65_536));
     for epoch in (2..20_000_u64).step_by(2) {
         plane.apply(None, Some(epoch));
     }
@@ -850,8 +845,8 @@ fn a_failed_epoch_bump_is_retried_until_other_nodes_bind() {
     suspend(&asserting_node, &realm);
     assert_eq!(
         asserting_node.control.owed_bumps(),
-        1,
-        "the failed bump must be recorded as owed"
+        2,
+        "the failed bumps, for the realm and for its sessions, must be recorded as owed"
     );
 
     clock.advance(EPOCH_SYNC_INTERVAL_MICROS + 1);
@@ -889,39 +884,199 @@ fn a_failed_epoch_bump_is_retried_until_other_nodes_bind() {
 }
 
 #[test]
-fn a_bump_refused_as_not_leader_is_dropped_not_retried() {
+fn a_bump_refused_as_not_leader_is_retried_until_it_is_made() {
     let dir = tempfile::tempdir().expect("tempdir");
     let shared = open_storage(&dir);
     let fault = FaultStorage::over(Arc::clone(&shared));
     let faulty_storage = Arc::clone(&fault) as Arc<dyn StorageEngine>;
     let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let node = engine_over(&faulty_storage, &clock);
-    let (realm, _token) = seed_token(&node);
+    let cut_off = engine_over(&faulty_storage, &clock);
+    let (realm, token) = seed_token(&cut_off);
+    let other = engine_over(&shared, &clock);
+    other.validate_token(&realm, &token).expect("warm");
 
     fault.not_leader_increments.store(true, Ordering::SeqCst);
-    suspend(&node, &realm);
-
+    suspend(&cut_off, &realm);
+    let refused = fault.increment_attempts.load(Ordering::SeqCst);
     let deadline = Instant::now() + CONVERGE;
-    while node.control.owed_bumps() > 0 && Instant::now() < deadline {
+    while fault.increment_attempts.load(Ordering::SeqCst) < refused + 2 {
+        assert!(Instant::now() < deadline, "the refused bump is not retried");
         std::thread::sleep(Duration::from_millis(10));
     }
-    assert_eq!(
-        node.control.owed_bumps(),
+    assert_ne!(
+        cut_off.control.owed_bumps(),
         0,
-        "a bump refused as NotLeader must be dropped, not owed forever"
+        "a node that cannot reach a healthy leader still owes its bump: no election follows"
     );
-    let attempts = fault.increment_attempts.load(Ordering::SeqCst);
-    std::thread::sleep(Duration::from_millis(400));
+
+    fault.not_leader_increments.store(false, Ordering::SeqCst);
+    while cut_off.control.owed_bumps() != 0 {
+        assert!(Instant::now() < deadline, "the owed bump is never paid");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    clock.advance(EPOCH_SYNC_INTERVAL_MICROS + 1);
+    other.sync_control_epoch();
+    assert!(binds_suspension(&other, &realm, &token));
+}
+
+#[test]
+fn a_row_whose_bump_never_comes_binds_on_every_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shared = open_storage(&dir);
+    let fault = FaultStorage::over(Arc::clone(&shared));
+    let faulty_storage = Arc::clone(&fault) as Arc<dyn StorageEngine>;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let dying = engine_over(&faulty_storage, &clock);
+    let other = engine_over(&shared, &clock);
+
+    let (realm, token) = seed_token(&dying);
+    let deadline = Instant::now() + CONVERGE;
+    other.validate_token(&realm, &token).expect("known");
+    while other.control.applied_epoch() < dying.control.applied_epoch() {
+        assert!(Instant::now() < deadline, "the first reload never ends");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let claims = other.validate_token(&realm, &token).expect("warm");
+    let session = SessionId::new(claims.sid.parse().expect("a session id"));
+    fault.fail_increments.store(true, Ordering::SeqCst);
+    dying.revoke_session(&realm, &session).expect("revoked");
+    other.validate_token(&realm, &token).expect("not known yet");
+    other.on_replicated_delete(&realm, &keys::encode_live_session(&session));
+    let deadline = Instant::now() + CONVERGE;
+    while other.validate_token(&realm, &token).is_ok() {
+        assert!(Instant::now() < deadline, "the ended session lives on");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let (realm, token) = seed_token(&dying);
+    other.validate_token(&realm, &token).expect("warm");
+    suspend(&dying, &realm);
+    let row = keys::encode_realm_id(&realm);
+    other.on_replicated_put(&keys::system_realm_id(), &row, b"");
+    assert!(binds_suspension(&other, &realm, &token));
+
+    let (realm, _token) = seed_token(&dying);
+    dying.block_dpop_jkt(&realm, "a-key").expect("block");
+    let row = keys::encode_blocked_dpop_jkt("a-key");
+    let is_blocked = || other.blocked_dpop_jkt_cache.contains_key("a-key");
+    assert!(!is_blocked(), "not known yet");
+    other.on_replicated_put(&realm, &row, b"");
+    let deadline = Instant::now() + CONVERGE;
+    while !is_blocked() {
+        assert!(Instant::now() < deadline, "the blocked key stays allowed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    dying.unblock_dpop_jkt(&realm, "a-key").expect("unblock");
+    other.on_replicated_delete(&realm, &row);
+    while is_blocked() {
+        assert!(Instant::now() < deadline, "the key stays blocked");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn a_retired_key_that_another_node_restores_is_known_here() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shared = open_storage(&dir);
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let (node, other) = (engine_over(&shared, &clock), engine_over(&shared, &clock));
+    let (realm, _token) = seed_token(&node);
     assert_eq!(
-        fault.increment_attempts.load(Ordering::SeqCst),
-        attempts,
-        "a dropped bump must not be retried"
+        other
+            .get_or_load_realm_retiring_keys(&realm)
+            .expect("keys")
+            .len(),
+        0
     );
+    node.rotate_realm_signing_key(&realm, 3_600)
+        .expect("rotate");
+    let rows = keys::realm_retiring_key_scan_prefix(&realm);
+    let system = keys::system_realm_id();
+    let stored = shared.scan_keys(&system, &rows, &keys::prefix_end(&rows));
+    for row in stored.expect("scan") {
+        other.on_replicated_put(&system, &row, b"");
+    }
     assert_eq!(
-        crate::metrics::metrics().control_epoch_bumps_owed.get(),
-        0,
-        "the owed gauge must not keep counting a dropped bump"
+        other
+            .get_or_load_realm_retiring_keys(&realm)
+            .expect("keys")
+            .len(),
+        1
     );
+}
+
+#[test]
+fn a_suspension_is_announced_again_after_its_last_session_has_ended() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shared = open_storage(&dir);
+    let fault = FaultStorage::over(Arc::clone(&shared));
+    let storage = Arc::clone(&fault) as Arc<dyn StorageEngine>;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let node = engine_over(&storage, &clock);
+    let (realm, _token) = seed_token(&node);
+
+    let live_at_the_last_bump = Arc::new(AtomicUsize::new(usize::MAX));
+    let (seen, store, of) = (live_at_the_last_bump.clone(), shared.clone(), realm.clone());
+    *fault.on_increment.lock().expect("hook lock") = Some(Arc::new(move |_| {
+        let prefix = keys::live_session_scan_prefix();
+        let live = store.scan(&of, &prefix, &keys::prefix_end(&prefix));
+        seen.store(live.expect("scan").len(), Ordering::SeqCst);
+    }));
+    suspend(&node, &realm);
+    assert_eq!(live_at_the_last_bump.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_page_of_users_is_complete_when_two_nodes_served_the_pages() {
+    second_page_from_another_node(false);
+}
+
+#[test]
+fn a_page_of_users_is_complete_after_a_snapshot_brought_the_users() {
+    second_page_from_another_node(true);
+}
+
+fn second_page_from_another_node(by_snapshot: bool) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let shared = open_storage(&dir);
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let (node, other) = (engine_over(&shared, &clock), engine_over(&shared, &clock));
+    let (realm, _token) = seed_token(&node);
+    let create = |n: usize| {
+        let user = CreateUserRequest {
+            email: format!("page-{n}@example.com"),
+            display_name: "Page".to_string(),
+            ..Default::default()
+        };
+        node.create_user(&realm, &user).expect("create user");
+        if !by_snapshot {
+            let row = keys::encode_user_email(&user.email);
+            other.on_replicated_put(&realm, &row, b"");
+        }
+    };
+    let page = |engine: &EmbeddedIdentityEngine, position| -> Vec<UserId> {
+        let page = engine.list_users_at_position(&realm, position, 5);
+        page.expect("page")
+            .items
+            .iter()
+            .map(|u| u.id().clone())
+            .collect()
+    };
+    (0..8).for_each(create);
+    page(&other, 0);
+    (8..40).for_each(create);
+    if by_snapshot {
+        let installed = other.on_replicated_reset(shared.as_ref());
+        installed.expect("the caches follow the snapshot");
+    }
+
+    let everybody = node
+        .list_users_at_position(&realm, 0, 100)
+        .expect("all")
+        .items;
+    let expected: Vec<UserId> = everybody.iter().map(|u| u.id().clone()).collect();
+    let served = [page(&node, 0), page(&other, 5)].concat();
+    assert_eq!(served, expected[..10], "a user is missing or listed twice");
 }
 
 #[test]
@@ -1088,5 +1243,46 @@ fn the_owed_gauge_sums_every_engine_and_forgets_a_dropped_one() {
         owed_gauge(),
         crate::metrics::gauge_value(owed - b_owed),
         "a dropped engine's owed bumps leave the gauge"
+    );
+}
+
+#[test]
+fn retiring_keys_come_back_after_a_failed_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fault = FaultStorage::over(open_storage(&dir));
+    let storage = Arc::clone(&fault) as Arc<dyn StorageEngine>;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let engine = engine_over(&storage, &clock);
+    let (realm, token) = seed_token(&engine);
+    engine
+        .ensure_realm_id_token_rsa_key(&realm)
+        .expect("RS256 key");
+    engine
+        .rotate_realm_signing_key(&realm, 3600)
+        .expect("rotate with a grace period");
+    engine.realm_retiring_keys.remove(&realm);
+    engine.realm_id_token_rsa_retiring_keys.remove(&realm);
+
+    fault.fail_scans.store(true, Ordering::SeqCst);
+    let refused = engine.validate_token(&realm, &token);
+    assert!(
+        matches!(refused, Err(IdentityError::Storage(_))),
+        "an unread key list is not the same as a wrong token: {refused:?}"
+    );
+    assert!(matches!(
+        engine.get_or_load_realm_id_token_rsa_retiring_keys(&realm),
+        Err(IdentityError::Storage(_))
+    ));
+
+    fault.fail_scans.store(false, Ordering::SeqCst);
+    engine
+        .validate_token(&realm, &token)
+        .expect("the old key counts again once the storage answers");
+    assert_eq!(
+        engine
+            .get_or_load_realm_id_token_rsa_retiring_keys(&realm)
+            .expect("RS256 list")
+            .len(),
+        1
     );
 }

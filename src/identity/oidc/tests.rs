@@ -217,6 +217,7 @@ fn stored_authorization_code_serde_round_trip() {
         authorizing_session_id: Some(crate::core::SessionId::generate()),
         issued_session_id: None,
         auth_time: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         access_generation: uuid::Uuid::nil(),
         browser_address: None,
     };
@@ -253,6 +254,7 @@ fn a_stored_code_without_an_authorizing_session_decodes() {
         authorizing_session_id: None,
         issued_session_id: None,
         auth_time: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         access_generation: uuid::Uuid::nil(),
         browser_address: None,
     };
@@ -284,6 +286,7 @@ fn discovery_document_serde_round_trip() {
             "client_secret_basic".to_string(),
         ],
         code_challenge_methods_supported: vec!["S256".to_string()],
+        prompt_values_supported: vec!["none".to_string()],
         grant_types_supported: vec![
             "authorization_code".to_string(),
             "client_credentials".to_string(),
@@ -298,11 +301,12 @@ fn discovery_document_serde_round_trip() {
         token_endpoint_auth_signing_alg_values_supported: vec![],
         revocation_endpoint_auth_signing_alg_values_supported: vec![],
         introspection_endpoint_auth_signing_alg_values_supported: vec![],
-        resource_indicators_supported: true,
         authorization_response_iss_parameter_supported: true,
         end_session_endpoint: Some("https://hearth.local/end_session".to_string()),
         backchannel_logout_supported: false,
         backchannel_logout_session_supported: false,
+        frontchannel_logout_supported: false,
+        frontchannel_logout_session_supported: false,
         pushed_authorization_request_endpoint: None,
         dpop_signing_alg_values_supported: Vec::new(),
         request_object_signing_alg_values_supported: Vec::new(),

@@ -375,6 +375,20 @@ describe("HearthClient.requestMagicLink()", () => {
     expect(JSON.parse(init.body as string)).toEqual({ email: "user@example.com" });
   });
 
+  it("sends the page where the sign-in ends", async () => {
+    const fetchSpy = vi.fn().mockResolvedValue(new Response(null, { status: 202 }));
+    vi.stubGlobal("fetch", fetchSpy);
+    const returnTo = `${ISSUER}/realms/${REALM_ID}/authorize?client_id=shop&state=s`;
+
+    await makeClient().requestMagicLink("user@example.com", { returnTo });
+
+    const [, init] = fetchSpy.mock.calls[0] as [string, RequestInit];
+    expect(JSON.parse(init.body as string)).toEqual({
+      email: "user@example.com",
+      return_to: returnTo,
+    });
+  });
+
   it("resolves silently on 202 (enumeration resistance)", async () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(new Response(null, { status: 202 })));
     await expect(makeClient().requestMagicLink("notexist@example.com")).resolves.toBeUndefined();
@@ -416,6 +430,7 @@ describe("HearthClient.exchangeMagicLink()", () => {
     expect(body.get("grant_type")).toBe("urn:hearth:grant-type:magic-link");
     expect(body.get("token")).toBe("magic-token-xyz");
     expect(body.get("client_id")).toBe("client1");
+    expect(body.get("client_secret")).toBe("secret1");
     // opaque token must not leak into the URL
     expect(tokenUrl).not.toContain("magic-token-xyz");
   });

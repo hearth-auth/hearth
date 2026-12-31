@@ -53,6 +53,24 @@ func (e AdminAssignmentScopeType) Valid() bool {
 	}
 }
 
+// Defines values for AdminBulkUsersRequestOperation.
+const (
+	Create  AdminBulkUsersRequestOperation = "create"
+	Disable AdminBulkUsersRequestOperation = "disable"
+)
+
+// Valid indicates whether the value is a known member of the AdminBulkUsersRequestOperation enum.
+func (e AdminBulkUsersRequestOperation) Valid() bool {
+	switch e {
+	case Create:
+		return true
+	case Disable:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminClusterErrorReason.
 const (
 	BuildMismatch AdminClusterErrorReason = "build_mismatch"
@@ -98,6 +116,27 @@ func (e AdminClusterMemberRole) Valid() bool {
 	}
 }
 
+// Defines values for AdminCreateRoleRequestScopeKind.
+const (
+	AdminCreateRoleRequestScopeKindAny          AdminCreateRoleRequestScopeKind = "any"
+	AdminCreateRoleRequestScopeKindOrganization AdminCreateRoleRequestScopeKind = "organization"
+	AdminCreateRoleRequestScopeKindRealm        AdminCreateRoleRequestScopeKind = "realm"
+)
+
+// Valid indicates whether the value is a known member of the AdminCreateRoleRequestScopeKind enum.
+func (e AdminCreateRoleRequestScopeKind) Valid() bool {
+	switch e {
+	case AdminCreateRoleRequestScopeKindAny:
+		return true
+	case AdminCreateRoleRequestScopeKindOrganization:
+		return true
+	case AdminCreateRoleRequestScopeKindRealm:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminOrganizationStatus.
 const (
 	AdminOrganizationStatusActive    AdminOrganizationStatus = "active"
@@ -113,6 +152,51 @@ func (e AdminOrganizationStatus) Valid() bool {
 	case AdminOrganizationStatusArchived:
 		return true
 	case AdminOrganizationStatusSuspended:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminOrganizationInvitationStatus.
+const (
+	Accepted AdminOrganizationInvitationStatus = "accepted"
+	Expired  AdminOrganizationInvitationStatus = "expired"
+	Pending  AdminOrganizationInvitationStatus = "pending"
+	Revoked  AdminOrganizationInvitationStatus = "revoked"
+)
+
+// Valid indicates whether the value is a known member of the AdminOrganizationInvitationStatus enum.
+func (e AdminOrganizationInvitationStatus) Valid() bool {
+	switch e {
+	case Accepted:
+		return true
+	case Expired:
+		return true
+	case Pending:
+		return true
+	case Revoked:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminOrganizationRole.
+const (
+	Admin  AdminOrganizationRole = "admin"
+	Member AdminOrganizationRole = "member"
+	Owner  AdminOrganizationRole = "owner"
+)
+
+// Valid indicates whether the value is a known member of the AdminOrganizationRole enum.
+func (e AdminOrganizationRole) Valid() bool {
+	switch e {
+	case Admin:
+		return true
+	case Member:
+		return true
+	case Owner:
 		return true
 	default:
 		return false
@@ -158,6 +242,24 @@ func (e AdminRoleStatus) Valid() bool {
 	}
 }
 
+// Defines values for AdminRoleMemberPageItemsSubjectType.
+const (
+	AdminRoleMemberPageItemsSubjectTypeGroup AdminRoleMemberPageItemsSubjectType = "group"
+	AdminRoleMemberPageItemsSubjectTypeUser  AdminRoleMemberPageItemsSubjectType = "user"
+)
+
+// Valid indicates whether the value is a known member of the AdminRoleMemberPageItemsSubjectType enum.
+func (e AdminRoleMemberPageItemsSubjectType) Valid() bool {
+	switch e {
+	case AdminRoleMemberPageItemsSubjectTypeGroup:
+		return true
+	case AdminRoleMemberPageItemsSubjectTypeUser:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminSubjectType.
 const (
 	AdminSubjectTypeGroup AdminSubjectType = "group"
@@ -188,6 +290,63 @@ func (e AdminUpdateOrganizationRequestStatus) Valid() bool {
 	case AdminUpdateOrganizationRequestStatusActive:
 		return true
 	case AdminUpdateOrganizationRequestStatusSuspended:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminUpdateRoleRequestScopeKind.
+const (
+	AdminUpdateRoleRequestScopeKindAny          AdminUpdateRoleRequestScopeKind = "any"
+	AdminUpdateRoleRequestScopeKindOrganization AdminUpdateRoleRequestScopeKind = "organization"
+	AdminUpdateRoleRequestScopeKindRealm        AdminUpdateRoleRequestScopeKind = "realm"
+)
+
+// Valid indicates whether the value is a known member of the AdminUpdateRoleRequestScopeKind enum.
+func (e AdminUpdateRoleRequestScopeKind) Valid() bool {
+	switch e {
+	case AdminUpdateRoleRequestScopeKindAny:
+		return true
+	case AdminUpdateRoleRequestScopeKindOrganization:
+		return true
+	case AdminUpdateRoleRequestScopeKindRealm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminUserPermissionScopeType.
+const (
+	AdminUserPermissionScopeTypeOrg   AdminUserPermissionScopeType = "org"
+	AdminUserPermissionScopeTypeRealm AdminUserPermissionScopeType = "realm"
+)
+
+// Valid indicates whether the value is a known member of the AdminUserPermissionScopeType enum.
+func (e AdminUserPermissionScopeType) Valid() bool {
+	switch e {
+	case AdminUserPermissionScopeTypeOrg:
+		return true
+	case AdminUserPermissionScopeTypeRealm:
+		return true
+	default:
+		return false
+	}
+}
+
+// Defines values for AdminWebhookDeliveryStatus.
+const (
+	Failed  AdminWebhookDeliveryStatus = "Failed"
+	Success AdminWebhookDeliveryStatus = "Success"
+)
+
+// Valid indicates whether the value is a known member of the AdminWebhookDeliveryStatus enum.
+func (e AdminWebhookDeliveryStatus) Valid() bool {
+	switch e {
+	case Failed:
+		return true
+	case Success:
 		return true
 	default:
 		return false
@@ -278,6 +437,21 @@ func (e V1RealmStatus) Valid() bool {
 	}
 }
 
+// Defines values for V1RegisterClientRequestResponseTypes.
+const (
+	Code V1RegisterClientRequestResponseTypes = "code"
+)
+
+// Valid indicates whether the value is a known member of the V1RegisterClientRequestResponseTypes enum.
+func (e V1RegisterClientRequestResponseTypes) Valid() bool {
+	switch e {
+	case Code:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for V1RegisterClientRequestTokenEndpointAuthMethod.
 const (
 	ClientSecretBasic V1RegisterClientRequestTokenEndpointAuthMethod = "client_secret_basic"
@@ -326,6 +500,27 @@ func (e V1UserStatus) Valid() bool {
 	}
 }
 
+// Defines values for AdminBackupRestoreParamsMode.
+const (
+	Merge     AdminBackupRestoreParamsMode = "merge"
+	Overwrite AdminBackupRestoreParamsMode = "overwrite"
+	Skip      AdminBackupRestoreParamsMode = "skip"
+)
+
+// Valid indicates whether the value is a known member of the AdminBackupRestoreParamsMode enum.
+func (e AdminBackupRestoreParamsMode) Valid() bool {
+	switch e {
+	case Merge:
+		return true
+	case Overwrite:
+		return true
+	case Skip:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminRemoveGroupMemberParamsType.
 const (
 	AdminRemoveGroupMemberParamsTypeGroup AdminRemoveGroupMemberParamsType = "group"
@@ -365,14 +560,38 @@ func (e AdminReplaceSamlKeyParamsStep) Valid() bool {
 	}
 }
 
+// Defines values for IdentityAdminServiceListUsersParamsStatus.
+const (
+	IdentityAdminServiceListUsersParamsStatusActive              IdentityAdminServiceListUsersParamsStatus = "active"
+	IdentityAdminServiceListUsersParamsStatusDisabled            IdentityAdminServiceListUsersParamsStatus = "disabled"
+	IdentityAdminServiceListUsersParamsStatusPendingVerification IdentityAdminServiceListUsersParamsStatus = "pending_verification"
+)
+
+// Valid indicates whether the value is a known member of the IdentityAdminServiceListUsersParamsStatus enum.
+func (e IdentityAdminServiceListUsersParamsStatus) Valid() bool {
+	switch e {
+	case IdentityAdminServiceListUsersParamsStatusActive:
+		return true
+	case IdentityAdminServiceListUsersParamsStatusDisabled:
+		return true
+	case IdentityAdminServiceListUsersParamsStatusPendingVerification:
+		return true
+	default:
+		return false
+	}
+}
+
 // Defines values for AdminExportUsersParamsFormat.
 const (
+	Json   AdminExportUsersParamsFormat = "json"
 	Ndjson AdminExportUsersParamsFormat = "ndjson"
 )
 
 // Valid indicates whether the value is a known member of the AdminExportUsersParamsFormat enum.
 func (e AdminExportUsersParamsFormat) Valid() bool {
 	switch e {
+	case Json:
+		return true
 	case Ndjson:
 		return true
 	default:
@@ -415,6 +634,12 @@ type AdminAddGroupMemberRequest struct {
 // AdminAddGroupMemberRequestType defines model for AdminAddGroupMemberRequest.Type.
 type AdminAddGroupMemberRequestType string
 
+// AdminAddOrganizationMemberRequest defines model for AdminAddOrganizationMemberRequest.
+type AdminAddOrganizationMemberRequest struct {
+	Role   AdminOrganizationRole `json:"role"`
+	UserId string                `json:"user_id"`
+}
+
 // AdminAssignRoleRequest defines model for AdminAssignRoleRequest.
 type AdminAssignRoleRequest struct {
 	// OrgId Assign inside this organization only; absent or null assigns realm-wide.
@@ -454,6 +679,36 @@ type AdminAuditEvent struct {
 type AdminAuditEventList struct {
 	Events []AdminAuditEvent `json:"events"`
 }
+
+// AdminBulkUserResult defines model for AdminBulkUserResult.
+type AdminBulkUserResult struct {
+	Error *string `json:"error,omitempty"`
+
+	// Index The place of the entry in the request; left out when it is 0
+	Index *int `json:"index,omitempty"`
+
+	// Success Left out when the entry failed
+	Success *bool `json:"success,omitempty"`
+
+	// User A user record within a realm.
+	User *V1User `json:"user,omitempty"`
+}
+
+// AdminBulkUsersAnswer defines model for AdminBulkUsersAnswer.
+type AdminBulkUsersAnswer struct {
+	// Results One result for each entry, in the order of the request; left out when there is none.
+	Results *[]AdminBulkUserResult `json:"results,omitempty"`
+}
+
+// AdminBulkUsersRequest defines model for AdminBulkUsersRequest.
+type AdminBulkUsersRequest struct {
+	Operation AdminBulkUsersRequestOperation `json:"operation"`
+	UserIds   *[]openapi_types.UUID          `json:"user_ids,omitempty"`
+	Users     *[]V1CreateUserRequest         `json:"users,omitempty"`
+}
+
+// AdminBulkUsersRequestOperation defines model for AdminBulkUsersRequest.Operation.
+type AdminBulkUsersRequestOperation string
 
 // AdminClusterAddMemberRequest defines model for AdminClusterAddMemberRequest.
 type AdminClusterAddMemberRequest struct {
@@ -531,11 +786,38 @@ type AdminClusterReplaceMemberRequest struct {
 	NewNodeId int64 `json:"new_node_id"`
 }
 
+// AdminClusterStatus defines model for AdminClusterStatus.
+type AdminClusterStatus struct {
+	ConfigDiffers    *string  `json:"config_differs"`
+	ConfigNotApplied []string `json:"config_not_applied"`
+	LastAppliedIndex *int64   `json:"last_applied_index"`
+	Peers            []struct {
+		Addr string `json:"addr"`
+		Id   int64  `json:"id"`
+
+		// IsHealthy True only in the answer of the leader
+		IsHealthy bool `json:"is_healthy"`
+	} `json:"peers"`
+	PeersDrift bool `json:"peers_drift"`
+
+	// Role `leader`, `follower`, `candidate`, `learner` or `unknown`
+	Role             string   `json:"role"`
+	SettingsDiffer   []string `json:"settings_differ"`
+	SettingsNotReady []string `json:"settings_not_ready"`
+	Term             int64    `json:"term"`
+}
+
 // AdminCreateGroupRequest defines model for AdminCreateGroupRequest.
 type AdminCreateGroupRequest struct {
 	Description *string `json:"description,omitempty"`
 	Name        string  `json:"name"`
 	Slug        string  `json:"slug"`
+}
+
+// AdminCreateOrganizationInvitationRequest defines model for AdminCreateOrganizationInvitationRequest.
+type AdminCreateOrganizationInvitationRequest struct {
+	Email string                `json:"email"`
+	Role  AdminOrganizationRole `json:"role"`
 }
 
 // AdminCreateOrganizationRequest defines model for AdminCreateOrganizationRequest.
@@ -553,6 +835,35 @@ type AdminCreateRoleRequest struct {
 	Name        string                `json:"name"`
 	ParentRoles *[]openapi_types.UUID `json:"parent_roles,omitempty"`
 	Permissions *[]string             `json:"permissions,omitempty"`
+
+	// ScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+	ScopeKind *AdminCreateRoleRequestScopeKind `json:"scope_kind,omitempty"`
+}
+
+// AdminCreateRoleRequestScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+type AdminCreateRoleRequestScopeKind string
+
+// AdminCreateWebhookRequest defines model for AdminCreateWebhookRequest.
+type AdminCreateWebhookRequest struct {
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// EventFilters The audit actions to send, such as `user_created`. An empty list sends all, except those of single tokens.
+	EventFilters *[]string `json:"event_filters,omitempty"`
+
+	// Secret The key of the signature on each delivery
+	Secret string `json:"secret"`
+
+	// Url An address inside a private network is refused
+	Url string `json:"url"`
+}
+
+// AdminEmailTemplate defines model for AdminEmailTemplate.
+type AdminEmailTemplate struct {
+	Default struct {
+		HtmlBody *string `json:"html_body,omitempty"`
+		Subject  *string `json:"subject,omitempty"`
+		TextBody *string `json:"text_body,omitempty"`
+	} `json:"default"`
 }
 
 // AdminGroup defines model for AdminGroup.
@@ -604,11 +915,25 @@ type AdminImportUserEntry struct {
 	FirstName   *string            `json:"first_name,omitempty"`
 	LastName    *string            `json:"last_name,omitempty"`
 
-	// PasswordHash A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the server's ceilings fails the entry. Without it, the user gets no password.
+	// PasswordHash A PHC password hash from another system: bcrypt (`$2a$`, `$2b$`, `$2y$`), `$argon2id$`, `$scrypt$` or `$pbkdf2-sha256$`. Sign-in verifies it, and the first successful sign-in replaces it with an Argon2id hash. A hash that is malformed, in another format, or with a work factor above the import limit fails the entry. The limit is `m` of 155648 and `m` x `t` of 311296 for Argon2id (or the realm's own cost, when that is higher), cost 13 for bcrypt, the work of `ln=17,r=8,p=1` for scrypt, and 1200000 iterations for PBKDF2 (600000 when the digest is longer than 32 bytes) with a salt and a digest of at most 64 bytes. Import such a user without a hash and send a password email. Without a hash, the user gets no password.
 	PasswordHash *string `json:"password_hash,omitempty"`
 
 	// Status `active` (the default), `disabled` or `pending_verification`. Another value fails the entry.
 	Status *string `json:"status,omitempty"`
+}
+
+// AdminImportUsersAnswer defines model for AdminImportUsersAnswer.
+type AdminImportUsersAnswer struct {
+	Failed   int `json:"failed"`
+	Imported int `json:"imported"`
+	Results  []struct {
+		Email string  `json:"email"`
+		Error *string `json:"error"`
+
+		// Id The new user
+		Id *openapi_types.UUID `json:"id,omitempty"`
+	} `json:"results"`
+	Total int `json:"total"`
 }
 
 // AdminImportUsersRequest defines model for AdminImportUsersRequest.
@@ -638,10 +963,93 @@ type AdminOrganization struct {
 // AdminOrganizationStatus defines model for AdminOrganization.Status.
 type AdminOrganizationStatus string
 
+// AdminOrganizationInvitation defines model for AdminOrganizationInvitation.
+type AdminOrganizationInvitation struct {
+	// CreatedAt Microseconds since the Unix epoch.
+	CreatedAt int64  `json:"created_at"`
+	Email     string `json:"email"`
+
+	// EmailSent Only in the answer that created the invitation.
+	EmailSent *bool `json:"email_sent,omitempty"`
+
+	// ExpiresAt Microseconds since the Unix epoch.
+	ExpiresAt int64                             `json:"expires_at"`
+	Id        openapi_types.UUID                `json:"id"`
+	Role      AdminOrganizationRole             `json:"role"`
+	Status    AdminOrganizationInvitationStatus `json:"status"`
+}
+
+// AdminOrganizationInvitationStatus defines model for AdminOrganizationInvitation.Status.
+type AdminOrganizationInvitationStatus string
+
+// AdminOrganizationInvitationPage defines model for AdminOrganizationInvitationPage.
+type AdminOrganizationInvitationPage struct {
+	Items      []AdminOrganizationInvitation `json:"items"`
+	NextCursor *string                       `json:"next_cursor,omitempty"`
+}
+
+// AdminOrganizationMember defines model for AdminOrganizationMember.
+type AdminOrganizationMember struct {
+	// JoinedAt Microseconds since the Unix epoch.
+	JoinedAt int64                 `json:"joined_at"`
+	Role     AdminOrganizationRole `json:"role"`
+	UserId   openapi_types.UUID    `json:"user_id"`
+}
+
+// AdminOrganizationMemberPage defines model for AdminOrganizationMemberPage.
+type AdminOrganizationMemberPage struct {
+	Items      []AdminOrganizationMember `json:"items"`
+	NextCursor *string                   `json:"next_cursor,omitempty"`
+}
+
 // AdminOrganizationPage defines model for AdminOrganizationPage.
 type AdminOrganizationPage struct {
 	Items      []AdminOrganization `json:"items"`
 	NextCursor *string             `json:"next_cursor,omitempty"`
+}
+
+// AdminOrganizationRole defines model for AdminOrganizationRole.
+type AdminOrganizationRole string
+
+// AdminRealmBranding defines model for AdminRealmBranding.
+type AdminRealmBranding struct {
+	EmailBranding *struct {
+		AccentColor      *string `json:"accent_color,omitempty"`
+		CustomFooterText *string `json:"custom_footer_text,omitempty"`
+		SupportEmail     *string `json:"support_email,omitempty"`
+	} `json:"email_branding"`
+	LogoUrl      *string `json:"logo_url"`
+	PrimaryColor *string `json:"primary_color"`
+}
+
+// AdminRestoreAnswer defines model for AdminRestoreAnswer.
+type AdminRestoreAnswer struct {
+	// Counts By the name of the realm, then by the kind of record.
+	Counts map[string]map[string]struct {
+		Created     int `json:"created"`
+		Errored     int `json:"errored"`
+		Overwritten int `json:"overwritten"`
+		Skipped     int `json:"skipped"`
+	} `json:"counts"`
+	DryRun bool `json:"dry_run"`
+	Errors []struct {
+		EntityType *string `json:"entity_type,omitempty"`
+		Identifier *string `json:"identifier,omitempty"`
+		Realm      *string `json:"realm,omitempty"`
+		Reason     *string `json:"reason,omitempty"`
+	} `json:"errors"`
+	ErrorsNotListed []struct {
+		Count      int    `json:"count"`
+		EntityType string `json:"entity_type"`
+		Realm      string `json:"realm"`
+	} `json:"errors_not_listed"`
+	RealmsRestored     int `json:"realms_restored"`
+	RecordsNotRestored int `json:"records_not_restored"`
+	Returned           []struct {
+		EntityType *string `json:"entity_type,omitempty"`
+		Identifier *string `json:"identifier,omitempty"`
+		Realm      *string `json:"realm,omitempty"`
+	} `json:"returned"`
 }
 
 // AdminRole defines model for AdminRole.
@@ -689,6 +1097,18 @@ type AdminRoleAssignmentList struct {
 	Items []AdminRoleAssignment `json:"items"`
 }
 
+// AdminRoleMemberPage defines model for AdminRoleMemberPage.
+type AdminRoleMemberPage struct {
+	Items []struct {
+		SubjectId   openapi_types.UUID                  `json:"subject_id"`
+		SubjectType AdminRoleMemberPageItemsSubjectType `json:"subject_type"`
+	} `json:"items"`
+	NextCursor *string `json:"next_cursor"`
+}
+
+// AdminRoleMemberPageItemsSubjectType defines model for AdminRoleMemberPage.Items.SubjectType.
+type AdminRoleMemberPageItemsSubjectType string
+
 // AdminRoleNameList defines model for AdminRoleNameList.
 type AdminRoleNameList struct {
 	Items []string `json:"items"`
@@ -698,6 +1118,29 @@ type AdminRoleNameList struct {
 type AdminRolePage struct {
 	Items      []AdminRole `json:"items"`
 	NextCursor *string     `json:"next_cursor"`
+}
+
+// AdminSession defines model for AdminSession.
+type AdminSession struct {
+	// CreatedAt Microseconds since the Unix epoch.
+	CreatedAt   int64   `json:"created_at"`
+	DeviceLabel *string `json:"device_label"`
+
+	// ExpiresAt Microseconds since the Unix epoch.
+	ExpiresAt int64              `json:"expires_at"`
+	Id        openapi_types.UUID `json:"id"`
+	IpAddress *string            `json:"ip_address"`
+
+	// LastRefreshedAt Microseconds since the Unix epoch.
+	LastRefreshedAt int64              `json:"last_refreshed_at"`
+	UserId          openapi_types.UUID `json:"user_id"`
+}
+
+// AdminSessionPage defines model for AdminSessionPage.
+type AdminSessionPage struct {
+	Items      []AdminSession `json:"items"`
+	NextCursor *string        `json:"next_cursor"`
+	Total      int64          `json:"total"`
 }
 
 // AdminSubject A user or a group, as a group member or a role-assignment subject.
@@ -715,6 +1158,11 @@ type AdminUpdateGroupRequest struct {
 	Description *string `json:"description,omitempty"`
 	Name        *string `json:"name,omitempty"`
 	Slug        *string `json:"slug,omitempty"`
+}
+
+// AdminUpdateOrganizationMemberRequest defines model for AdminUpdateOrganizationMemberRequest.
+type AdminUpdateOrganizationMemberRequest struct {
+	Role AdminOrganizationRole `json:"role"`
 }
 
 // AdminUpdateOrganizationRequest Absent fields are unchanged. `slug` is immutable and is refused with 400.
@@ -737,19 +1185,132 @@ type AdminUpdateRoleRequest struct {
 	Name        *string               `json:"name,omitempty"`
 	ParentRoles *[]openapi_types.UUID `json:"parent_roles,omitempty"`
 	Permissions *[]string             `json:"permissions,omitempty"`
+
+	// ScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. An assignment that was made before stays.
+	ScopeKind *AdminUpdateRoleRequestScopeKind `json:"scope_kind,omitempty"`
 }
 
-// ProtobufAny defines model for protobufAny.
-type ProtobufAny struct {
-	Type                 *string                `json:"@type,omitempty"`
-	AdditionalProperties map[string]interface{} `json:"-"`
+// AdminUpdateRoleRequestScopeKind Where the role can be assigned: in the whole realm, in an organization, or both. An assignment that was made before stays.
+type AdminUpdateRoleRequestScopeKind string
+
+// AdminUpdateWebhookRequest Absent fields are unchanged.
+type AdminUpdateWebhookRequest struct {
+	Enabled *bool `json:"enabled,omitempty"`
+
+	// EventFilters The audit actions to send, such as `user_created`. An empty list sends all, except those of single tokens.
+	EventFilters *[]string `json:"event_filters,omitempty"`
+
+	// Secret The key of the signature on each delivery
+	Secret *string `json:"secret,omitempty"`
+
+	// Url An address inside a private network is refused
+	Url *string `json:"url,omitempty"`
+}
+
+// AdminUserExport defines model for AdminUserExport.
+type AdminUserExport struct {
+	Count int      `json:"count"`
+	Users []V1User `json:"users"`
+}
+
+// AdminUserPermission defines model for AdminUserPermission.
+type AdminUserPermission struct {
+	// GrantedAt Microseconds since the Unix epoch.
+	GrantedAt  int64                        `json:"granted_at"`
+	GrantedBy  *string                      `json:"granted_by"`
+	OrgId      *openapi_types.UUID          `json:"org_id"`
+	Permission string                       `json:"permission"`
+	ScopeType  AdminUserPermissionScopeType `json:"scope_type"`
+}
+
+// AdminUserPermissionScopeType defines model for AdminUserPermission.ScopeType.
+type AdminUserPermissionScopeType string
+
+// AdminUserPermissionList defines model for AdminUserPermissionList.
+type AdminUserPermissionList struct {
+	Items []AdminUserPermission `json:"items"`
+}
+
+// AdminWebhook defines model for AdminWebhook.
+type AdminWebhook struct {
+	// CreatedAt Microseconds since the Unix epoch.
+	CreatedAt int64 `json:"created_at"`
+	Enabled   bool  `json:"enabled"`
+
+	// EventFilters The audit actions that are sent, such as `UserCreated`; a request writes the same action as `user_created`. An empty list sends all, except those of single tokens.
+	EventFilters []string           `json:"event_filters"`
+	Id           openapi_types.UUID `json:"id"`
+	RealmId      openapi_types.UUID `json:"realm_id"`
+	Secret       string             `json:"secret"`
+
+	// UpdatedAt Microseconds since the Unix epoch.
+	UpdatedAt int64  `json:"updated_at"`
+	Url       string `json:"url"`
+}
+
+// AdminWebhookDelivery defines model for AdminWebhookDelivery.
+type AdminWebhookDelivery struct {
+	Attempt int `json:"attempt"`
+
+	// AttemptedAt Microseconds since the Unix epoch.
+	AttemptedAt  int64              `json:"attempted_at"`
+	ErrorMessage *string            `json:"error_message,omitempty"`
+	EventId      string             `json:"event_id"`
+	Id           string             `json:"id"`
+	RealmId      openapi_types.UUID `json:"realm_id"`
+
+	// ResponseStatus The HTTP status of the receiver
+	ResponseStatus *int                       `json:"response_status,omitempty"`
+	Status         AdminWebhookDeliveryStatus `json:"status"`
+	WebhookId      openapi_types.UUID         `json:"webhook_id"`
+}
+
+// AdminWebhookDeliveryStatus defines model for AdminWebhookDelivery.Status.
+type AdminWebhookDeliveryStatus string
+
+// CreateCrossRealmPolicyRequest defines model for CreateCrossRealmPolicyRequest.
+type CreateCrossRealmPolicyRequest struct {
+	AllowedCapabilities []string `json:"allowed_capabilities"`
+	ExpiresInSecs       *int64   `json:"expires_in_secs,omitempty"`
+
+	// SourceRealmId The system realm, `00000000-0000-0000-0000-000000000000`; another realm is refused
+	SourceRealmId openapi_types.UUID `json:"source_realm_id"`
+}
+
+// CrossRealmPolicy defines model for CrossRealmPolicy.
+type CrossRealmPolicy struct {
+	AllowedCapabilities []string `json:"allowed_capabilities"`
+
+	// CreatedAt Microseconds since the Unix epoch.
+	CreatedAt int64 `json:"created_at"`
+
+	// ExpiresAt Microseconds since the Unix epoch.
+	ExpiresAt     *int64             `json:"expires_at,omitempty"`
+	PolicyId      string             `json:"policy_id"`
+	SourceRealmId openapi_types.UUID `json:"source_realm_id"`
+	TargetRealmId openapi_types.UUID `json:"target_realm_id"`
+}
+
+// CrossRealmPolicyList defines model for CrossRealmPolicyList.
+type CrossRealmPolicyList struct {
+	Items []CrossRealmPolicy `json:"items"`
 }
 
 // RpcStatus defines model for rpcStatus.
 type RpcStatus struct {
-	Code    *int32         `json:"code,omitempty"`
-	Details *[]ProtobufAny `json:"details,omitempty"`
-	Message *string        `json:"message,omitempty"`
+	// Actions With `required_action`, what the user must do first
+	Actions *[]string `json:"actions,omitempty"`
+
+	// Error An OAuth error code, or a sentence, by route
+	Error string `json:"error"`
+
+	// ErrorCode A stable code for a program (docs/guides/error-codes.md)
+	ErrorCode        *string `json:"error_code,omitempty"`
+	ErrorDescription *string `json:"error_description,omitempty"`
+
+	// Limiter With 429, the limit that was reached
+	Limiter *string `json:"limiter,omitempty"`
+	Message *string `json:"message,omitempty"`
 }
 
 // V1AccessTokenAuthorization Controls how access-token authorization data is exposed to resource servers.
@@ -771,11 +1332,16 @@ type V1ClientTrustLevel string
 
 // V1ConsentEntry defines model for v1ConsentEntry.
 type V1ConsentEntry struct {
-	ClientId      *string   `json:"client_id,omitempty"`
-	ClientName    *string   `json:"client_name,omitempty"`
-	GrantedAt     *int64    `json:"granted_at,omitempty"`
-	GrantedScopes *[]string `json:"granted_scopes,omitempty"`
-	UpdatedAt     *int64    `json:"updated_at,omitempty"`
+	ClientId      string  `json:"client_id"`
+	ClientLogoUrl *string `json:"client_logo_url,omitempty"`
+	ClientName    *string `json:"client_name,omitempty"`
+
+	// GrantedAt Microseconds since the Unix epoch.
+	GrantedAt int64    `json:"granted_at"`
+	Scopes    []string `json:"scopes"`
+
+	// UpdatedAt Microseconds since the Unix epoch.
+	UpdatedAt int64 `json:"updated_at"`
 }
 
 // V1CreateUserRequest Request to create a new user.
@@ -787,12 +1353,9 @@ type V1CreateUserRequest struct {
 	LastName    *string            `json:"last_name,omitempty"`
 }
 
-// V1Empty Empty response type for delete RPCs.
-type V1Empty = map[string]interface{}
-
 // V1ListUserConsentsResponse defines model for v1ListUserConsentsResponse.
 type V1ListUserConsentsResponse struct {
-	Consents *[]V1ConsentEntry `json:"consents,omitempty"`
+	Items []V1ConsentEntry `json:"items"`
 }
 
 // V1OAuthClient A registered OAuth 2.0 client.
@@ -803,8 +1366,11 @@ type V1OAuthClient struct {
 	//  - INTROSPECTION: JWT carries only identity claims; resource servers call /introspect.
 	//  - DECISION: JWT carries only identity claims; resource servers call POST /oauth/authorize.
 	AccessTokenAuthorization *V1AccessTokenAuthorization `json:"access_token_authorization,omitempty"`
-	ClientId                 *string                     `json:"client_id,omitempty"`
-	ClientName               *string                     `json:"client_name,omitempty"`
+
+	// BackchannelLogoutUri Where Hearth sends a logout token when a session of this client ends.
+	BackchannelLogoutUri *string `json:"backchannel_logout_uri,omitempty"`
+	ClientId             *string `json:"client_id,omitempty"`
+	ClientName           *string `json:"client_name,omitempty"`
 
 	// ClientSecret The client secret Hearth generated for a confidential client. Present
 	// only in the response that created the client (token_endpoint_auth_method
@@ -814,20 +1380,45 @@ type V1OAuthClient struct {
 	ClientSecret *string `json:"client_secret,omitempty"`
 	CreatedAt    *int64  `json:"created_at,omitempty"`
 
+	// DeclaredScopes The scopes this client may ask for. Empty means no limit of its own.
+	DeclaredScopes *[]string `json:"declared_scopes,omitempty"`
+
 	// DpopBoundAccessTokens RFC 9449 s5.2: when true, every token request from this client must carry
 	// a DPoP proof, and every token it gets is bound to the proof's key.
-	DpopBoundAccessTokens *bool     `json:"dpop_bound_access_tokens,omitempty"`
+	DpopBoundAccessTokens *bool `json:"dpop_bound_access_tokens,omitempty"`
+
+	// FrontchannelLogoutUri The page of this client that Hearth loads in the browser at sign-out.
+	FrontchannelLogoutUri *string   `json:"frontchannel_logout_uri,omitempty"`
 	GrantTypes            *[]string `json:"grant_types,omitempty"`
 
 	// IdTokenSignedResponseAlg The algorithm this client's ID tokens are signed with: "RS256" or "EdDSA".
-	IdTokenSignedResponseAlg *string   `json:"id_token_signed_response_alg,omitempty"`
-	IsConfidential           *bool     `json:"is_confidential,omitempty"`
-	RedirectUris             *[]string `json:"redirect_uris,omitempty"`
+	IdTokenSignedResponseAlg *string `json:"id_token_signed_response_alg,omitempty"`
+	IsConfidential           *bool   `json:"is_confidential,omitempty"`
+
+	// PostLogoutRedirectUris The addresses this client may send a user to after sign-out.
+	PostLogoutRedirectUris *[]string `json:"post_logout_redirect_uris,omitempty"`
+	RedirectUris           *[]string `json:"redirect_uris,omitempty"`
+
+	// RequireConsent Whether a user is asked for consent before this client gets a token.
+	RequireConsent *bool `json:"require_consent,omitempty"`
 
 	// RequirePkce When true (the default), every authorization request from this client
 	// must carry a PKCE S256 code_challenge. Only a confidential client can
 	// have false; a public client always needs PKCE. Always set in a response.
 	RequirePkce *bool `json:"require_pkce,omitempty"`
+
+	// Slug The name of this client in hearth.yaml and in claim rules.
+	Slug *string `json:"slug,omitempty"`
+
+	// TrustLevel Controls whether a client is trusted as a first-party application.
+	//
+	// FirstParty clients skip the consent screen and receive the full
+	// `permissions`, `roles`, and `groups` claims in issued JWTs.  ThirdParty
+	// clients are shown the consent screen and do not receive those claims.
+	// Unspecified defaults to ThirdParty on the DCR path; on the authenticated
+	// admin path the caller must pass FIRST_PARTY explicitly to grant first-party
+	// trust.
+	TrustLevel *V1ClientTrustLevel `json:"trust_level,omitempty"`
 }
 
 // V1OAuthClientPage A cursor-based page of OAuth clients.
@@ -838,7 +1429,9 @@ type V1OAuthClientPage struct {
 
 // V1PasswordEmailKind Which password email Hearth sent.
 //
-//   - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+//   - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+//
+// in a realm without passwords, with a link that signs in once.
 //   - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
 type V1PasswordEmailKind string
 
@@ -881,18 +1474,26 @@ type V1RegisterClientRequest struct {
 	AccessTokenAuthorization *V1AccessTokenAuthorization `json:"access_token_authorization,omitempty"`
 	ClientName               *string                     `json:"client_name,omitempty"`
 
-	// ClientSecret Not accepted on the admin create paths (REST and gRPC refuse it): Hearth
-	// generates client secrets. Request one with token_endpoint_auth_method.
-	ClientSecret *string   `json:"client_secret,omitempty"`
-	GrantTypes   *[]string `json:"grant_types,omitempty"`
+	// ClientSecret Refused. The server makes the secret and returns it once
+	ClientSecret          *string   `json:"client_secret,omitempty"`
+	DpopBoundAccessTokens *bool     `json:"dpop_bound_access_tokens,omitempty"`
+	GrantTypes            *[]string `json:"grant_types,omitempty"`
 
 	// IdTokenSignedResponseAlg JWS algorithm for this client's ID tokens (OIDC Dynamic Client
 	// Registration 1.0 s2): "RS256" or "EdDSA"; anything else is rejected.
 	// Omitted means RS256 on the dynamic registration path (the OIDC default)
 	// and EdDSA on the authenticated admin path. Only ID tokens are affected;
 	// access and refresh tokens are always EdDSA.
-	IdTokenSignedResponseAlg *string   `json:"id_token_signed_response_alg,omitempty"`
-	RedirectUris             *[]string `json:"redirect_uris,omitempty"`
+	IdTokenSignedResponseAlg *string `json:"id_token_signed_response_alg,omitempty"`
+
+	// Jwks The public keys (JSON Web Key Set) for `private_key_jwt`
+	Jwks *map[string]interface{} `json:"jwks,omitempty"`
+
+	// JwksUri Recorded, but not fetched. `private_key_jwt` needs `jwks`
+	JwksUri       *string                                 `json:"jwks_uri,omitempty"`
+	RedirectUris  *[]string                               `json:"redirect_uris,omitempty"`
+	RequirePkce   *bool                                   `json:"require_pkce,omitempty"`
+	ResponseTypes *[]V1RegisterClientRequestResponseTypes `json:"response_types,omitempty"`
 
 	// TokenEndpointAuthMethod How the client authenticates at the token endpoint (RFC 7591 s2):
 	// "client_secret_basic", "client_secret_post", "private_key_jwt" or "none".
@@ -916,6 +1517,9 @@ type V1RegisterClientRequest struct {
 	TrustLevel *V1ClientTrustLevel `json:"trust_level,omitempty"`
 }
 
+// V1RegisterClientRequestResponseTypes defines model for V1RegisterClientRequest.ResponseTypes.
+type V1RegisterClientRequestResponseTypes string
+
 // V1RegisterClientRequestTokenEndpointAuthMethod How the client authenticates at the token endpoint (RFC 7591 s2):
 // "client_secret_basic", "client_secret_post", "private_key_jwt" or "none".
 // On the authenticated admin create paths (POST /admin/applications,
@@ -932,16 +1536,17 @@ type V1ResolveEffectivePermissionsResponse struct {
 	Groups      *[]string `json:"groups,omitempty"`
 	Permissions *[]string `json:"permissions,omitempty"`
 	Roles       *[]string `json:"roles,omitempty"`
-}
 
-// V1RevokeConsentResponse defines model for v1RevokeConsentResponse.
-type V1RevokeConsentResponse = map[string]interface{}
+	// Scope The `scope` of the request, when it named one
+	Scope *string `json:"scope,omitempty"`
+}
 
 // V1SendPasswordEmailResponse The password email Hearth sent.
 type V1SendPasswordEmailResponse struct {
 	// Kind Which password email Hearth sent.
 	//
-	//  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+	//  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+	// in a realm without passwords, with a link that signs in once.
 	//  - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
 	Kind *V1PasswordEmailKind `json:"kind,omitempty"`
 }
@@ -954,12 +1559,45 @@ type V1UpdateClientRequest struct {
 	//  - INTROSPECTION: JWT carries only identity claims; resource servers call /introspect.
 	//  - DECISION: JWT carries only identity claims; resource servers call POST /oauth/authorize.
 	AccessTokenAuthorization *V1AccessTokenAuthorization `json:"access_token_authorization,omitempty"`
-	ClientName               *string                     `json:"client_name,omitempty"`
-	GrantTypes               *[]string                   `json:"grant_types,omitempty"`
+
+	// AssertionPublicKey The Ed25519 public key (base64url) for `private_key_jwt`. Null removes it.
+	AssertionPublicKey *string `json:"assertion_public_key,omitempty"`
+
+	// BackchannelLogoutUri Where Hearth sends a logout token when a session of this client ends. Null removes it.
+	BackchannelLogoutUri *string `json:"backchannel_logout_uri,omitempty"`
+	ClientName           *string `json:"client_name,omitempty"`
+
+	// CorsOrigins The web origins that may call Hearth from a browser for this client
+	CorsOrigins *[]string `json:"cors_origins,omitempty"`
+
+	// DpopBoundAccessTokens Whether every token of this client must be bound to a DPoP key
+	DpopBoundAccessTokens *bool `json:"dpop_bound_access_tokens,omitempty"`
+
+	// FrontchannelLogoutUri The page of this client that Hearth loads in the browser at sign-out. Null removes it.
+	FrontchannelLogoutUri *string   `json:"frontchannel_logout_uri,omitempty"`
+	GrantTypes            *[]string `json:"grant_types,omitempty"`
 
 	// IdTokenSignedResponseAlg ID-token signing algorithm: "RS256" or "EdDSA". Omit to leave unchanged.
-	IdTokenSignedResponseAlg *string   `json:"id_token_signed_response_alg,omitempty"`
-	RedirectUris             *[]string `json:"redirect_uris,omitempty"`
+	IdTokenSignedResponseAlg *string `json:"id_token_signed_response_alg,omitempty"`
+
+	// Jwks A JSON Web Key Set for `private_key_jwt`. Null removes it.
+	Jwks *map[string]interface{} `json:"jwks,omitempty"`
+
+	// MfaRequired Whether a sign-in to this client needs a second factor
+	MfaRequired *bool `json:"mfa_required,omitempty"`
+
+	// PostLogoutRedirectUris The addresses this client may send a user to after sign-out
+	PostLogoutRedirectUris *[]string `json:"post_logout_redirect_uris,omitempty"`
+	RedirectUris           *[]string `json:"redirect_uris,omitempty"`
+
+	// RequireConsent Whether a user is asked for consent before this client gets a token
+	RequireConsent *bool `json:"require_consent,omitempty"`
+
+	// RequirePkce Whether an authorization request must carry a PKCE S256 challenge
+	RequirePkce *bool `json:"require_pkce,omitempty"`
+
+	// TokenExchangeClients The clients that may exchange a token of this client
+	TokenExchangeClients *[]string `json:"token_exchange_clients,omitempty"`
 
 	// TrustLevel Controls whether a client is trusted as a first-party application.
 	//
@@ -1013,6 +1651,9 @@ type V1User struct {
 type V1UserPage struct {
 	Items      *[]V1User `json:"items,omitempty"`
 	NextCursor *string   `json:"next_cursor,omitempty"`
+
+	// Total Only with the filter `email` or `search`
+	Total *int64 `json:"total,omitempty"`
 }
 
 // V1UserStatus The lifecycle status of a user account.
@@ -1039,6 +1680,48 @@ type AdminListAuditEventsParams struct {
 
 	// Limit Default 50, at most 200.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// AgentId The ID of an agent. Finds the events that name this agent as the actor, as the changed record, or anywhere in a delegation chain.
+	AgentId *string `form:"agent_id,omitempty" json:"agent_id,omitempty"`
+
+	// Tool The exact name of a tool.
+	Tool *string `form:"tool,omitempty" json:"tool,omitempty"`
+}
+
+// AdminBackupCreateParams defines parameters for AdminBackupCreate.
+type AdminBackupCreateParams struct {
+	// Realm The name of the realm
+	Realm *string `form:"realm,omitempty" json:"realm,omitempty"`
+
+	// IncludeAudit Put the audit log in the archive
+	IncludeAudit *bool `form:"include_audit,omitempty" json:"include_audit,omitempty"`
+}
+
+// AdminBackupRestoreMultipartBody defines parameters for AdminBackupRestore.
+type AdminBackupRestoreMultipartBody struct {
+	// File The archive
+	File openapi_types.File `json:"file"`
+}
+
+// AdminBackupRestoreParams defines parameters for AdminBackupRestore.
+type AdminBackupRestoreParams struct {
+	// Mode `skip` keeps each record that exists, and `merge` does the same. `overwrite` restores only a realm that does not exist.
+	Mode *AdminBackupRestoreParamsMode `form:"mode,omitempty" json:"mode,omitempty"`
+
+	// Realm Restore only the realm with this name
+	Realm *string `form:"realm,omitempty" json:"realm,omitempty"`
+
+	// DryRun Report what the restore would do and change nothing
+	DryRun *bool `form:"dry_run,omitempty" json:"dry_run,omitempty"`
+}
+
+// AdminBackupRestoreParamsMode defines parameters for AdminBackupRestore.
+type AdminBackupRestoreParamsMode string
+
+// AdminClusterTransferLeadershipJSONBody defines parameters for AdminClusterTransferLeadership.
+type AdminClusterTransferLeadershipJSONBody struct {
+	// TargetNodeId Refused with 422
+	TargetNodeId *int64 `json:"target_node_id,omitempty"`
 }
 
 // AdminListGroupsParams defines parameters for AdminListGroups.
@@ -1064,6 +1747,18 @@ type AdminRemoveGroupMemberParamsType string
 
 // AdminListOrganizationsParams defines parameters for AdminListOrganizations.
 type AdminListOrganizationsParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// AdminListOrganizationInvitationsParams defines parameters for AdminListOrganizationInvitations.
+type AdminListOrganizationInvitationsParams struct {
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// AdminListOrganizationMembersParams defines parameters for AdminListOrganizationMembers.
+type AdminListOrganizationMembersParams struct {
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Limit  *int    `form:"limit,omitempty" json:"limit,omitempty"`
 }
@@ -1106,7 +1801,10 @@ type AdminRotateRealmSigningKeyParams struct {
 }
 
 // AdminPatchUserRequiredActionsJSONBody defines parameters for AdminPatchUserRequiredActions.
-type AdminPatchUserRequiredActionsJSONBody = map[string]interface{}
+type AdminPatchUserRequiredActionsJSONBody struct {
+	Add    *[]string `json:"add,omitempty"`
+	Remove *[]string `json:"remove,omitempty"`
+}
 
 // AdminListRolesParams defines parameters for AdminListRoles.
 type AdminListRolesParams struct {
@@ -1128,16 +1826,32 @@ type AdminListRoleMembersParams struct {
 
 // IdentityAdminServiceListUsersParams defines parameters for IdentityAdminServiceListUsers.
 type IdentityAdminServiceListUsersParams struct {
+	// Cursor `next_cursor` of the page before
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
-	Limit  *int64  `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Limit From 1 to 100; a value outside becomes the nearest of the two
+	Limit *int64 `form:"limit,omitempty" json:"limit,omitempty"`
+
+	// Search Part of the email address or of the display name
+	Search *string `form:"search,omitempty" json:"search,omitempty"`
+
+	// Email Exact email match
+	Email *string `form:"email,omitempty" json:"email,omitempty"`
+
+	// Username Part of the display name
+	Username *string                                    `form:"username,omitempty" json:"username,omitempty"`
+	Status   *IdentityAdminServiceListUsersParamsStatus `form:"status,omitempty" json:"status,omitempty"`
+
+	// Attr An attribute as `key:value`
+	Attr *string `form:"attr,omitempty" json:"attr,omitempty"`
 }
 
-// AdminBulkUsersJSONBody defines parameters for AdminBulkUsers.
-type AdminBulkUsersJSONBody = map[string]interface{}
+// IdentityAdminServiceListUsersParamsStatus defines parameters for IdentityAdminServiceListUsers.
+type IdentityAdminServiceListUsersParamsStatus string
 
 // AdminExportUsersParams defines parameters for AdminExportUsers.
 type AdminExportUsersParams struct {
-	// Format `ndjson` for one user per line; JSON without it
+	// Format `ndjson` for one user per line. Any other value is refused
 	Format *AdminExportUsersParamsFormat `form:"format,omitempty" json:"format,omitempty"`
 
 	// Email Exact email match
@@ -1157,9 +1871,25 @@ type AdminExportUsersParamsFormat string
 // AdminExportUsersParamsStatus defines parameters for AdminExportUsers.
 type AdminExportUsersParamsStatus string
 
+// AdminGrantUserPermissionJSONBody defines parameters for AdminGrantUserPermission.
+type AdminGrantUserPermissionJSONBody struct {
+	// OrgId Grant inside this organization only
+	OrgId      *openapi_types.UUID `json:"org_id,omitempty"`
+	Permission string              `json:"permission"`
+}
+
 // AdminRevokeUserPermissionParams defines parameters for AdminRevokeUserPermission.
 type AdminRevokeUserPermissionParams struct {
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
+}
+
+// AdminListUserSessionsParams defines parameters for AdminListUserSessions.
+type AdminListUserSessionsParams struct {
+	// Cursor `next_cursor` of the page before
+	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
+
+	// Limit From 1 to 100; a value outside becomes the nearest of the two
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 }
 
 // RbacAdminServiceListUserConsentsParams defines parameters for RbacAdminServiceListUserConsents.
@@ -1179,15 +1909,19 @@ type RbacAdminServiceResolveEffectivePermissionsParams struct {
 	// OrgId optional; empty means realm-only
 	OrgId *string `form:"org_id,omitempty" json:"org_id,omitempty"`
 
-	// Scope optional; empty means no narrowing
+	// Scope optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`
 	Scope *string `form:"scope,omitempty" json:"scope,omitempty"`
 }
 
-// AdminCreateWebhookJSONBody defines parameters for AdminCreateWebhook.
-type AdminCreateWebhookJSONBody = map[string]interface{}
+// AdminListWebhooksParams defines parameters for AdminListWebhooks.
+type AdminListWebhooksParams struct {
+	EnabledOnly *bool `form:"enabled_only,omitempty" json:"enabled_only,omitempty"`
+}
 
-// AdminUpdateWebhookJSONBody defines parameters for AdminUpdateWebhook.
-type AdminUpdateWebhookJSONBody = map[string]interface{}
+// AdminListWebhookDeliveriesParams defines parameters for AdminListWebhookDeliveries.
+type AdminListWebhookDeliveriesParams struct {
+	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
+}
 
 // ApplicationAdminServiceCreateApplicationJSONRequestBody defines body for ApplicationAdminServiceCreateApplication for application/json ContentType.
 type ApplicationAdminServiceCreateApplicationJSONRequestBody = V1RegisterClientRequest
@@ -1195,11 +1929,17 @@ type ApplicationAdminServiceCreateApplicationJSONRequestBody = V1RegisterClientR
 // ApplicationAdminServiceUpdateApplicationJSONRequestBody defines body for ApplicationAdminServiceUpdateApplication for application/json ContentType.
 type ApplicationAdminServiceUpdateApplicationJSONRequestBody = V1UpdateClientRequest
 
+// AdminBackupRestoreMultipartRequestBody defines body for AdminBackupRestore for multipart/form-data ContentType.
+type AdminBackupRestoreMultipartRequestBody AdminBackupRestoreMultipartBody
+
 // AdminClusterAddMemberJSONRequestBody defines body for AdminClusterAddMember for application/json ContentType.
 type AdminClusterAddMemberJSONRequestBody = AdminClusterAddMemberRequest
 
 // AdminClusterReplaceMemberJSONRequestBody defines body for AdminClusterReplaceMember for application/json ContentType.
 type AdminClusterReplaceMemberJSONRequestBody = AdminClusterReplaceMemberRequest
+
+// AdminClusterTransferLeadershipJSONRequestBody defines body for AdminClusterTransferLeadership for application/json ContentType.
+type AdminClusterTransferLeadershipJSONRequestBody AdminClusterTransferLeadershipJSONBody
 
 // AdminCreateGroupJSONRequestBody defines body for AdminCreateGroup for application/json ContentType.
 type AdminCreateGroupJSONRequestBody = AdminCreateGroupRequest
@@ -1210,11 +1950,23 @@ type AdminUpdateGroupJSONRequestBody = AdminUpdateGroupRequest
 // AdminAddGroupMemberJSONRequestBody defines body for AdminAddGroupMember for application/json ContentType.
 type AdminAddGroupMemberJSONRequestBody = AdminAddGroupMemberRequest
 
+// AdminAssignGroupRoleJSONRequestBody defines body for AdminAssignGroupRole for application/json ContentType.
+type AdminAssignGroupRoleJSONRequestBody = AdminAssignRoleRequest
+
 // AdminCreateOrganizationJSONRequestBody defines body for AdminCreateOrganization for application/json ContentType.
 type AdminCreateOrganizationJSONRequestBody = AdminCreateOrganizationRequest
 
 // AdminUpdateOrganizationJSONRequestBody defines body for AdminUpdateOrganization for application/json ContentType.
 type AdminUpdateOrganizationJSONRequestBody = AdminUpdateOrganizationRequest
+
+// AdminCreateOrganizationInvitationJSONRequestBody defines body for AdminCreateOrganizationInvitation for application/json ContentType.
+type AdminCreateOrganizationInvitationJSONRequestBody = AdminCreateOrganizationInvitationRequest
+
+// AdminAddOrganizationMemberJSONRequestBody defines body for AdminAddOrganizationMember for application/json ContentType.
+type AdminAddOrganizationMemberJSONRequestBody = AdminAddOrganizationMemberRequest
+
+// AdminUpdateOrganizationMemberJSONRequestBody defines body for AdminUpdateOrganizationMember for application/json ContentType.
+type AdminUpdateOrganizationMemberJSONRequestBody = AdminUpdateOrganizationMemberRequest
 
 // AdminAddAdditionalRoleJSONRequestBody defines body for AdminAddAdditionalRole for application/json ContentType.
 type AdminAddAdditionalRoleJSONRequestBody = AdminAddAdditionalRoleRequest
@@ -1222,8 +1974,11 @@ type AdminAddAdditionalRoleJSONRequestBody = AdminAddAdditionalRoleRequest
 // AdminMoveRealmUsersJSONRequestBody defines body for AdminMoveRealmUsers for application/json ContentType.
 type AdminMoveRealmUsersJSONRequestBody AdminMoveRealmUsersJSONBody
 
+// AdminCreateCrossRealmPolicyJSONRequestBody defines body for AdminCreateCrossRealmPolicy for application/json ContentType.
+type AdminCreateCrossRealmPolicyJSONRequestBody = CreateCrossRealmPolicyRequest
+
 // AdminPatchUserRequiredActionsJSONRequestBody defines body for AdminPatchUserRequiredActions for application/json ContentType.
-type AdminPatchUserRequiredActionsJSONRequestBody = AdminPatchUserRequiredActionsJSONBody
+type AdminPatchUserRequiredActionsJSONRequestBody AdminPatchUserRequiredActionsJSONBody
 
 // AdminCreateRoleJSONRequestBody defines body for AdminCreateRole for application/json ContentType.
 type AdminCreateRoleJSONRequestBody = AdminCreateRoleRequest
@@ -1235,7 +1990,7 @@ type AdminUpdateRoleJSONRequestBody = AdminUpdateRoleRequest
 type IdentityAdminServiceCreateUserJSONRequestBody = V1CreateUserRequest
 
 // AdminBulkUsersJSONRequestBody defines body for AdminBulkUsers for application/json ContentType.
-type AdminBulkUsersJSONRequestBody = AdminBulkUsersJSONBody
+type AdminBulkUsersJSONRequestBody = AdminBulkUsersRequest
 
 // AdminImportUsersJSONRequestBody defines body for AdminImportUsers for application/json ContentType.
 type AdminImportUsersJSONRequestBody = AdminImportUsersRequest
@@ -1243,82 +1998,17 @@ type AdminImportUsersJSONRequestBody = AdminImportUsersRequest
 // IdentityAdminServiceUpdateUserJSONRequestBody defines body for IdentityAdminServiceUpdateUser for application/json ContentType.
 type IdentityAdminServiceUpdateUserJSONRequestBody = V1UpdateUserRequest
 
+// AdminGrantUserPermissionJSONRequestBody defines body for AdminGrantUserPermission for application/json ContentType.
+type AdminGrantUserPermissionJSONRequestBody AdminGrantUserPermissionJSONBody
+
 // AdminAssignUserRoleJSONRequestBody defines body for AdminAssignUserRole for application/json ContentType.
 type AdminAssignUserRoleJSONRequestBody = AdminAssignRoleRequest
 
 // AdminCreateWebhookJSONRequestBody defines body for AdminCreateWebhook for application/json ContentType.
-type AdminCreateWebhookJSONRequestBody = AdminCreateWebhookJSONBody
+type AdminCreateWebhookJSONRequestBody = AdminCreateWebhookRequest
 
 // AdminUpdateWebhookJSONRequestBody defines body for AdminUpdateWebhook for application/json ContentType.
-type AdminUpdateWebhookJSONRequestBody = AdminUpdateWebhookJSONBody
-
-// Getter for additional properties for ProtobufAny. Returns the specified
-// element and whether it was found
-func (a ProtobufAny) Get(fieldName string) (value interface{}, found bool) {
-	if a.AdditionalProperties != nil {
-		value, found = a.AdditionalProperties[fieldName]
-	}
-	return
-}
-
-// Setter for additional properties for ProtobufAny
-func (a *ProtobufAny) Set(fieldName string, value interface{}) {
-	if a.AdditionalProperties == nil {
-		a.AdditionalProperties = make(map[string]interface{})
-	}
-	a.AdditionalProperties[fieldName] = value
-}
-
-// Override default JSON handling for ProtobufAny to handle AdditionalProperties
-func (a *ProtobufAny) UnmarshalJSON(b []byte) error {
-	object := make(map[string]json.RawMessage)
-	err := json.Unmarshal(b, &object)
-	if err != nil {
-		return err
-	}
-
-	if raw, found := object["@type"]; found {
-		err = json.Unmarshal(raw, &a.Type)
-		if err != nil {
-			return fmt.Errorf("error reading '@type': %w", err)
-		}
-		delete(object, "@type")
-	}
-
-	if len(object) != 0 {
-		a.AdditionalProperties = make(map[string]interface{})
-		for fieldName, fieldBuf := range object {
-			var fieldVal interface{}
-			err := json.Unmarshal(fieldBuf, &fieldVal)
-			if err != nil {
-				return fmt.Errorf("error unmarshaling field %s: %w", fieldName, err)
-			}
-			a.AdditionalProperties[fieldName] = fieldVal
-		}
-	}
-	return nil
-}
-
-// Override default JSON handling for ProtobufAny to handle AdditionalProperties
-func (a ProtobufAny) MarshalJSON() ([]byte, error) {
-	var err error
-	object := make(map[string]json.RawMessage)
-
-	if a.Type != nil {
-		object["@type"], err = json.Marshal(a.Type)
-		if err != nil {
-			return nil, fmt.Errorf("error marshaling '@type': %w", err)
-		}
-	}
-
-	for fieldName, field := range a.AdditionalProperties {
-		object[fieldName], err = json.Marshal(field)
-		if err != nil {
-			return nil, fmt.Errorf("error marshaling '%s': %w", fieldName, err)
-		}
-	}
-	return json.Marshal(object)
-}
+type AdminUpdateWebhookJSONRequestBody = AdminUpdateWebhookRequest
 
 // RequestEditorFn is the function signature for the RequestEditor callback function
 type RequestEditorFn func(ctx context.Context, req *http.Request) error
@@ -1446,15 +2136,19 @@ type ClientInterface interface {
 
 	// AdminBackupCreate Create a backup
 	//
+	// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
+	//
 	// Corresponds with POST /admin/backup (the `AdminBackupCreate` operationId).
-	AdminBackupCreate(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminBackupCreate(ctx context.Context, params *AdminBackupCreateParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminBackupRestoreWithBody Restore from a backup
+	//
+	// The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /admin/backup/restore (the `AdminBackupRestore` operationId).
-	AdminBackupRestoreWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminBackupRestoreWithBody(ctx context.Context, params *AdminBackupRestoreParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminBootstrap Dev bootstrap (--dev mode only)
 	//
@@ -1538,12 +2232,23 @@ type ClientInterface interface {
 	// Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 	AdminClusterStatus(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// AdminClusterTransferLeadershipWithBody Step the Raft leader down
+	//
+	// Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
+	AdminClusterTransferLeadershipWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// AdminClusterTransferLeadership Step the Raft leader down
 	//
 	// Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
 	//
+	// Takes a body of the `application/json` content type.
+	//
 	// Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
-	AdminClusterTransferLeadership(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminClusterTransferLeadership(ctx context.Context, body AdminClusterTransferLeadershipJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminListGroups List groups
 	//
@@ -1618,12 +2323,23 @@ type ClientInterface interface {
 	// Corresponds with DELETE /admin/groups/{id}/members/{member_id} (the `AdminRemoveGroupMember` operationId).
 	AdminRemoveGroupMember(ctx context.Context, id string, memberId string, params *AdminRemoveGroupMemberParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminAssignGroupRole Assign a role to a group
+	// AdminAssignGroupRoleWithBody Assign a role to a group
 	//
-	// Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+	// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+	//
+	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
-	AdminAssignGroupRole(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminAssignGroupRoleWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminAssignGroupRole Assign a role to a group
+	//
+	// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
+	AdminAssignGroupRole(ctx context.Context, id string, body AdminAssignGroupRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminListOrganizations List organizations
 	//
@@ -1679,6 +2395,82 @@ type ClientInterface interface {
 	//
 	// Corresponds with PATCH /admin/organizations/{id} (the `AdminUpdateOrganization` operationId).
 	AdminUpdateOrganization(ctx context.Context, id string, body AdminUpdateOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminListOrganizationInvitations List the invitations of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+	AdminListOrganizationInvitations(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateOrganizationInvitationWithBody Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitationWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateOrganizationInvitation Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitation(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminRevokeOrganizationInvitation Revoke an invitation
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+	AdminRevokeOrganizationInvitation(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminListOrganizationMembers List the members of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+	AdminListOrganizationMembers(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminAddOrganizationMemberWithBody Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMemberWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminAddOrganizationMember Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMember(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminRemoveOrganizationMember Remove a member from an organization
+	//
+	// The roles that the user held in this organization go too.
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+	AdminRemoveOrganizationMember(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminUpdateOrganizationMemberWithBody Change the organization role of a member
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMemberWithBody(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminUpdateOrganizationMember Change the organization role of a member
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMember(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminListAdditionalRoles List a member's extra org roles
 	//
@@ -1788,6 +2580,38 @@ type ClientInterface interface {
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealm(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// AdminListCrossRealmPolicies List the trust policies of a realm
+	//
+	// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
+	//
+	// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListCrossRealmPolicies` operationId).
+	AdminListCrossRealmPolicies(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateCrossRealmPolicyWithBody Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes any type of body and a specified content type.
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+	AdminCreateCrossRealmPolicyWithBody(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminCreateCrossRealmPolicy Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+	AdminCreateCrossRealmPolicy(ctx context.Context, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminDeleteCrossRealmPolicy Remove a trust policy from a realm
+	//
+	// An operator needs a token from `hearth admin token`, made on the stopped server.
+	//
+	// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteCrossRealmPolicy` operationId).
+	AdminDeleteCrossRealmPolicy(ctx context.Context, realmId string, policyId string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// AdminPatchUserRequiredActionsWithBody Patch required actions for a user
 	//
 	// Takes any type of body and a specified content type.
@@ -1856,7 +2680,14 @@ type ClientInterface interface {
 	// Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 	AdminListRoleMembers(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// IdentityAdminServiceListUsers Users
+	// AdminRevokeSession End a session
+	//
+	// Corresponds with DELETE /admin/sessions/{id} (the `AdminRevokeSession` operationId).
+	AdminRevokeSession(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// IdentityAdminServiceListUsers List or search the users of the realm
+	//
+	// The filters go together. A query parameter that is not known is ignored.
 	//
 	// Corresponds with GET /admin/users (the `IdentityAdminServiceListUsers` operationId).
 	IdentityAdminServiceListUsers(ctx context.Context, params *IdentityAdminServiceListUsersParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1871,12 +2702,16 @@ type ClientInterface interface {
 
 	// AdminBulkUsersWithBody Bulk create or disable users
 	//
+	// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
+	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /admin/users/bulk (the `AdminBulkUsers` operationId).
 	AdminBulkUsersWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminBulkUsers Bulk create or disable users
+	//
+	// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -1922,7 +2757,8 @@ type ClientInterface interface {
 
 	// IdentityAdminServiceSendPasswordEmail Emails the user a single-use link to choose a password: the welcome
 	// email with a set-password link when the user has no password, the reset
-	// email when the user has one. It counts against the user's reset limit.
+	// email when the user has one. In a realm without passwords the link signs
+	// the user in once. It counts against the user's reset limit.
 	//
 	// Corresponds with POST /admin/users/{id}/password-email (the `IdentityAdminServiceSendPasswordEmail` operationId).
 	IdentityAdminServiceSendPasswordEmail(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -1932,12 +2768,23 @@ type ClientInterface interface {
 	// Corresponds with GET /admin/users/{id}/permissions (the `AdminListUserPermissions` operationId).
 	AdminListUserPermissions(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminGrantUserPermission Grant a permission directly to a user
+	// AdminGrantUserPermissionWithBody Grant a permission directly to a user
 	//
-	// Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+	// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+	//
+	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
-	AdminGrantUserPermission(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminGrantUserPermissionWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// AdminGrantUserPermission Grant a permission directly to a user
+	//
+	// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+	//
+	// Takes a body of the `application/json` content type.
+	//
+	// Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
+	AdminGrantUserPermission(ctx context.Context, id string, body AdminGrantUserPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminRevokeUserPermission Revoke a direct permission grant
 	//
@@ -1969,6 +2816,11 @@ type ClientInterface interface {
 	// Corresponds with POST /admin/users/{id}/roles (the `AdminAssignUserRole` operationId).
 	AdminAssignUserRole(ctx context.Context, id string, body AdminAssignUserRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// AdminListUserSessions List the sessions of a user
+	//
+	// Corresponds with GET /admin/users/{id}/sessions (the `AdminListUserSessions` operationId).
+	AdminListUserSessions(ctx context.Context, id string, params *AdminListUserSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// RbacAdminServiceListUserConsents List all active consents for a user.
 	//
 	// Corresponds with GET /admin/users/{user_id}/consents (the `RbacAdminServiceListUserConsents` operationId).
@@ -1985,7 +2837,7 @@ type ClientInterface interface {
 	// AdminListWebhooks List webhooks
 	//
 	// Corresponds with GET /admin/webhooks (the `AdminListWebhooks` operationId).
-	AdminListWebhooks(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminListWebhooks(ctx context.Context, params *AdminListWebhooksParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// AdminCreateWebhookWithBody Create a webhook
 	//
@@ -2011,14 +2863,14 @@ type ClientInterface interface {
 	// Corresponds with GET /admin/webhooks/{id} (the `AdminGetWebhook` operationId).
 	AdminGetWebhook(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminUpdateWebhookWithBody Replace a webhook
+	// AdminUpdateWebhookWithBody Change a webhook
 	//
 	// Takes any type of body and a specified content type.
 	//
 	// Corresponds with PUT /admin/webhooks/{id} (the `AdminUpdateWebhook` operationId).
 	AdminUpdateWebhookWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// AdminUpdateWebhook Replace a webhook
+	// AdminUpdateWebhook Change a webhook
 	//
 	// Takes a body of the `application/json` content type.
 	//
@@ -2028,7 +2880,7 @@ type ClientInterface interface {
 	// AdminListWebhookDeliveries List webhook deliveries
 	//
 	// Corresponds with GET /admin/webhooks/{id}/deliveries (the `AdminListWebhookDeliveries` operationId).
-	AdminListWebhookDeliveries(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error)
+	AdminListWebhookDeliveries(ctx context.Context, id string, params *AdminListWebhookDeliveriesParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 }
 
 // ApplicationAdminServiceListApplications performs a GET /admin/applications (the `ApplicationAdminServiceListApplications` operationId) request.
@@ -2193,9 +3045,11 @@ func (c *Client) AdminVerifyAudit(ctx context.Context, reqEditors ...RequestEdit
 
 // AdminBackupCreate Create a backup
 //
+// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
+//
 // Corresponds with POST /admin/backup (the `AdminBackupCreate` operationId).
-func (c *Client) AdminBackupCreate(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminBackupCreateRequest(c.Server)
+func (c *Client) AdminBackupCreate(ctx context.Context, params *AdminBackupCreateParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminBackupCreateRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -2208,11 +3062,13 @@ func (c *Client) AdminBackupCreate(ctx context.Context, reqEditors ...RequestEdi
 
 // AdminBackupRestoreWithBody Restore from a backup
 //
+// The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /admin/backup/restore (the `AdminBackupRestore` operationId).
-func (c *Client) AdminBackupRestoreWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminBackupRestoreRequestWithBody(c.Server, contentType, body)
+func (c *Client) AdminBackupRestoreWithBody(ctx context.Context, params *AdminBackupRestoreParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminBackupRestoreRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2405,13 +3261,34 @@ func (c *Client) AdminClusterStatus(ctx context.Context, reqEditors ...RequestEd
 	return c.Client.Do(req)
 }
 
+// AdminClusterTransferLeadershipWithBody Step the Raft leader down
+//
+// Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
+func (c *Client) AdminClusterTransferLeadershipWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterTransferLeadershipRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // AdminClusterTransferLeadership Step the Raft leader down
 //
 // Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
 //
+// Takes a body of the `application/json` content type.
+//
 // Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
-func (c *Client) AdminClusterTransferLeadership(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminClusterTransferLeadershipRequest(c.Server)
+func (c *Client) AdminClusterTransferLeadership(ctx context.Context, body AdminClusterTransferLeadershipJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminClusterTransferLeadershipRequest(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2605,13 +3482,34 @@ func (c *Client) AdminRemoveGroupMember(ctx context.Context, id string, memberId
 	return c.Client.Do(req)
 }
 
-// AdminAssignGroupRole Assign a role to a group
+// AdminAssignGroupRoleWithBody Assign a role to a group
 //
-// Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+//
+// Takes any type of body and a specified content type.
 //
 // Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
-func (c *Client) AdminAssignGroupRole(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminAssignGroupRoleRequest(c.Server, id)
+func (c *Client) AdminAssignGroupRoleWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminAssignGroupRoleRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminAssignGroupRole Assign a role to a group
+//
+// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
+func (c *Client) AdminAssignGroupRole(ctx context.Context, id string, body AdminAssignGroupRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminAssignGroupRoleRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -2737,6 +3635,182 @@ func (c *Client) AdminUpdateOrganizationWithBody(ctx context.Context, id string,
 // Corresponds with PATCH /admin/organizations/{id} (the `AdminUpdateOrganization` operationId).
 func (c *Client) AdminUpdateOrganization(ctx context.Context, id string, body AdminUpdateOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewAdminUpdateOrganizationRequest(c.Server, id, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminListOrganizationInvitations List the invitations of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+func (c *Client) AdminListOrganizationInvitations(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListOrganizationInvitationsRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateOrganizationInvitationWithBody Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *Client) AdminCreateOrganizationInvitationWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateOrganizationInvitationRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateOrganizationInvitation Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *Client) AdminCreateOrganizationInvitation(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateOrganizationInvitationRequest(c.Server, id, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminRevokeOrganizationInvitation Revoke an invitation
+//
+// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+func (c *Client) AdminRevokeOrganizationInvitation(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminRevokeOrganizationInvitationRequest(c.Server, id, invitationId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminListOrganizationMembers List the members of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+func (c *Client) AdminListOrganizationMembers(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListOrganizationMembersRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminAddOrganizationMemberWithBody Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *Client) AdminAddOrganizationMemberWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminAddOrganizationMemberRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminAddOrganizationMember Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *Client) AdminAddOrganizationMember(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminAddOrganizationMemberRequest(c.Server, id, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminRemoveOrganizationMember Remove a member from an organization
+//
+// The roles that the user held in this organization go too.
+//
+// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+func (c *Client) AdminRemoveOrganizationMember(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminRemoveOrganizationMemberRequest(c.Server, id, userId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminUpdateOrganizationMemberWithBody Change the organization role of a member
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *Client) AdminUpdateOrganizationMemberWithBody(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminUpdateOrganizationMemberRequestWithBody(c.Server, id, userId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminUpdateOrganizationMember Change the organization role of a member
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *Client) AdminUpdateOrganizationMember(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminUpdateOrganizationMemberRequest(c.Server, id, userId, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3025,6 +4099,78 @@ func (c *Client) IdentityAdminServiceUnsuspendRealm(ctx context.Context, id stri
 	return c.Client.Do(req)
 }
 
+// AdminListCrossRealmPolicies List the trust policies of a realm
+//
+// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
+//
+// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListCrossRealmPolicies` operationId).
+func (c *Client) AdminListCrossRealmPolicies(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListCrossRealmPoliciesRequest(c.Server, realmId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateCrossRealmPolicyWithBody Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes any type of body and a specified content type.
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+func (c *Client) AdminCreateCrossRealmPolicyWithBody(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateCrossRealmPolicyRequestWithBody(c.Server, realmId, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminCreateCrossRealmPolicy Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+func (c *Client) AdminCreateCrossRealmPolicy(ctx context.Context, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminCreateCrossRealmPolicyRequest(c.Server, realmId, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminDeleteCrossRealmPolicy Remove a trust policy from a realm
+//
+// An operator needs a token from `hearth admin token`, made on the stopped server.
+//
+// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteCrossRealmPolicy` operationId).
+func (c *Client) AdminDeleteCrossRealmPolicy(ctx context.Context, realmId string, policyId string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminDeleteCrossRealmPolicyRequest(c.Server, realmId, policyId)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // AdminPatchUserRequiredActionsWithBody Patch required actions for a user
 //
 // Takes any type of body and a specified content type.
@@ -3193,7 +4339,24 @@ func (c *Client) AdminListRoleMembers(ctx context.Context, id string, params *Ad
 	return c.Client.Do(req)
 }
 
-// IdentityAdminServiceListUsers Users
+// AdminRevokeSession End a session
+//
+// Corresponds with DELETE /admin/sessions/{id} (the `AdminRevokeSession` operationId).
+func (c *Client) AdminRevokeSession(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminRevokeSessionRequest(c.Server, id)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// IdentityAdminServiceListUsers List or search the users of the realm
+//
+// The filters go together. A query parameter that is not known is ignored.
 //
 // Corresponds with GET /admin/users (the `IdentityAdminServiceListUsers` operationId).
 func (c *Client) IdentityAdminServiceListUsers(ctx context.Context, params *IdentityAdminServiceListUsersParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3238,6 +4401,8 @@ func (c *Client) IdentityAdminServiceCreateUser(ctx context.Context, body Identi
 
 // AdminBulkUsersWithBody Bulk create or disable users
 //
+// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
+//
 // Takes any type of body and a specified content type.
 //
 // Corresponds with POST /admin/users/bulk (the `AdminBulkUsers` operationId).
@@ -3254,6 +4419,8 @@ func (c *Client) AdminBulkUsersWithBody(ctx context.Context, contentType string,
 }
 
 // AdminBulkUsers Bulk create or disable users
+//
+// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3379,7 +4546,8 @@ func (c *Client) IdentityAdminServiceUpdateUser(ctx context.Context, id string, 
 
 // IdentityAdminServiceSendPasswordEmail Emails the user a single-use link to choose a password: the welcome
 // email with a set-password link when the user has no password, the reset
-// email when the user has one. It counts against the user's reset limit.
+// email when the user has one. In a realm without passwords the link signs
+// the user in once. It counts against the user's reset limit.
 //
 // Corresponds with POST /admin/users/{id}/password-email (the `IdentityAdminServiceSendPasswordEmail` operationId).
 func (c *Client) IdentityAdminServiceSendPasswordEmail(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
@@ -3409,13 +4577,34 @@ func (c *Client) AdminListUserPermissions(ctx context.Context, id string, reqEdi
 	return c.Client.Do(req)
 }
 
-// AdminGrantUserPermission Grant a permission directly to a user
+// AdminGrantUserPermissionWithBody Grant a permission directly to a user
 //
-// Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+//
+// Takes any type of body and a specified content type.
 //
 // Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
-func (c *Client) AdminGrantUserPermission(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminGrantUserPermissionRequest(c.Server, id)
+func (c *Client) AdminGrantUserPermissionWithBody(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminGrantUserPermissionRequestWithBody(c.Server, id, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+// AdminGrantUserPermission Grant a permission directly to a user
+//
+// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+//
+// Takes a body of the `application/json` content type.
+//
+// Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
+func (c *Client) AdminGrantUserPermission(ctx context.Context, id string, body AdminGrantUserPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminGrantUserPermissionRequest(c.Server, id, body)
 	if err != nil {
 		return nil, err
 	}
@@ -3496,6 +4685,21 @@ func (c *Client) AdminAssignUserRole(ctx context.Context, id string, body AdminA
 	return c.Client.Do(req)
 }
 
+// AdminListUserSessions List the sessions of a user
+//
+// Corresponds with GET /admin/users/{id}/sessions (the `AdminListUserSessions` operationId).
+func (c *Client) AdminListUserSessions(ctx context.Context, id string, params *AdminListUserSessionsParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListUserSessionsRequest(c.Server, id, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 // RbacAdminServiceListUserConsents List all active consents for a user.
 //
 // Corresponds with GET /admin/users/{user_id}/consents (the `RbacAdminServiceListUserConsents` operationId).
@@ -3542,8 +4746,8 @@ func (c *Client) RbacAdminServiceResolveEffectivePermissions(ctx context.Context
 // AdminListWebhooks List webhooks
 //
 // Corresponds with GET /admin/webhooks (the `AdminListWebhooks` operationId).
-func (c *Client) AdminListWebhooks(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminListWebhooksRequest(c.Server)
+func (c *Client) AdminListWebhooks(ctx context.Context, params *AdminListWebhooksParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListWebhooksRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -3618,7 +4822,7 @@ func (c *Client) AdminGetWebhook(ctx context.Context, id string, reqEditors ...R
 	return c.Client.Do(req)
 }
 
-// AdminUpdateWebhookWithBody Replace a webhook
+// AdminUpdateWebhookWithBody Change a webhook
 //
 // Takes any type of body and a specified content type.
 //
@@ -3635,7 +4839,7 @@ func (c *Client) AdminUpdateWebhookWithBody(ctx context.Context, id string, cont
 	return c.Client.Do(req)
 }
 
-// AdminUpdateWebhook Replace a webhook
+// AdminUpdateWebhook Change a webhook
 //
 // Takes a body of the `application/json` content type.
 //
@@ -3655,8 +4859,8 @@ func (c *Client) AdminUpdateWebhook(ctx context.Context, id string, body AdminUp
 // AdminListWebhookDeliveries List webhook deliveries
 //
 // Corresponds with GET /admin/webhooks/{id}/deliveries (the `AdminListWebhookDeliveries` operationId).
-func (c *Client) AdminListWebhookDeliveries(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewAdminListWebhookDeliveriesRequest(c.Server, id)
+func (c *Client) AdminListWebhookDeliveries(ctx context.Context, id string, params *AdminListWebhookDeliveriesParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewAdminListWebhookDeliveriesRequest(c.Server, id, params)
 	if err != nil {
 		return nil, err
 	}
@@ -4044,6 +5248,30 @@ func NewAdminListAuditEventsRequest(server string, params *AdminListAuditEventsP
 
 		}
 
+		if params.AgentId != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "agent_id", *params.AgentId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Tool != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "tool", *params.Tool, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
 		if encoded := queryValues.Encode(); encoded != "" {
 			rawQueryFragments = append(rawQueryFragments, encoded)
 		}
@@ -4086,7 +5314,7 @@ func NewAdminVerifyAuditRequest(server string) (*http.Request, error) {
 }
 
 // NewAdminBackupCreateRequest constructs an http.Request for the AdminBackupCreate method
-func NewAdminBackupCreateRequest(server string) (*http.Request, error) {
+func NewAdminBackupCreateRequest(server string, params *AdminBackupCreateParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -4104,6 +5332,45 @@ func NewAdminBackupCreateRequest(server string) (*http.Request, error) {
 		return nil, err
 	}
 
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Realm != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "realm", *params.Realm, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.IncludeAudit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "include_audit", *params.IncludeAudit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
 	if err != nil {
 		return nil, err
@@ -4113,7 +5380,7 @@ func NewAdminBackupCreateRequest(server string) (*http.Request, error) {
 }
 
 // NewAdminBackupRestoreRequestWithBody constructs an http.Request for the AdminBackupRestore method, with any body, and a specified content type
-func NewAdminBackupRestoreRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewAdminBackupRestoreRequestWithBody(server string, params *AdminBackupRestoreParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -4129,6 +5396,57 @@ func NewAdminBackupRestoreRequestWithBody(server string, contentType string, bod
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Mode != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "mode", *params.Mode, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Realm != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "realm", *params.Realm, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.DryRun != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "dry_run", *params.DryRun, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
@@ -4404,8 +5722,19 @@ func NewAdminClusterStatusRequest(server string) (*http.Request, error) {
 	return req, nil
 }
 
-// NewAdminClusterTransferLeadershipRequest constructs an http.Request for the AdminClusterTransferLeadership method
-func NewAdminClusterTransferLeadershipRequest(server string) (*http.Request, error) {
+// NewAdminClusterTransferLeadershipRequest calls the generic AdminClusterTransferLeadership builder with application/json body
+func NewAdminClusterTransferLeadershipRequest(server string, body AdminClusterTransferLeadershipJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminClusterTransferLeadershipRequestWithBody(server, "application/json", bodyReader)
+}
+
+// NewAdminClusterTransferLeadershipRequestWithBody constructs an http.Request for the AdminClusterTransferLeadership method, with any body, and a specified content type
+func NewAdminClusterTransferLeadershipRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -4423,10 +5752,12 @@ func NewAdminClusterTransferLeadershipRequest(server string) (*http.Request, err
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -4840,8 +6171,19 @@ func NewAdminRemoveGroupMemberRequest(server string, id string, memberId string,
 	return req, nil
 }
 
-// NewAdminAssignGroupRoleRequest constructs an http.Request for the AdminAssignGroupRole method
-func NewAdminAssignGroupRoleRequest(server string, id string) (*http.Request, error) {
+// NewAdminAssignGroupRoleRequest calls the generic AdminAssignGroupRole builder with application/json body
+func NewAdminAssignGroupRoleRequest(server string, id string, body AdminAssignGroupRoleJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminAssignGroupRoleRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminAssignGroupRoleRequestWithBody constructs an http.Request for the AdminAssignGroupRole method, with any body, and a specified content type
+func NewAdminAssignGroupRoleRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -4866,10 +6208,12 @@ func NewAdminAssignGroupRoleRequest(server string, id string) (*http.Request, er
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -5076,6 +6420,382 @@ func NewAdminUpdateOrganizationRequestWithBody(server string, id string, content
 	}
 
 	operationPath := fmt.Sprintf("/admin/organizations/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPatch, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminListOrganizationInvitationsRequest constructs an http.Request for the AdminListOrganizationInvitations method
+func NewAdminListOrganizationInvitationsRequest(server string, id string, params *AdminListOrganizationInvitationsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/invitations", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminCreateOrganizationInvitationRequest calls the generic AdminCreateOrganizationInvitation builder with application/json body
+func NewAdminCreateOrganizationInvitationRequest(server string, id string, body AdminCreateOrganizationInvitationJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminCreateOrganizationInvitationRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminCreateOrganizationInvitationRequestWithBody constructs an http.Request for the AdminCreateOrganizationInvitation method, with any body, and a specified content type
+func NewAdminCreateOrganizationInvitationRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/invitations", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminRevokeOrganizationInvitationRequest constructs an http.Request for the AdminRevokeOrganizationInvitation method
+func NewAdminRevokeOrganizationInvitationRequest(server string, id string, invitationId openapi_types.UUID) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "invitation_id", invitationId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: "uuid"})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/invitations/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminListOrganizationMembersRequest constructs an http.Request for the AdminListOrganizationMembers method
+func NewAdminListOrganizationMembersRequest(server string, id string, params *AdminListOrganizationMembersParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminAddOrganizationMemberRequest calls the generic AdminAddOrganizationMember builder with application/json body
+func NewAdminAddOrganizationMemberRequest(server string, id string, body AdminAddOrganizationMemberJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminAddOrganizationMemberRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminAddOrganizationMemberRequestWithBody constructs an http.Request for the AdminAddOrganizationMember method, with any body, and a specified content type
+func NewAdminAddOrganizationMemberRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminRemoveOrganizationMemberRequest constructs an http.Request for the AdminRemoveOrganizationMember method
+func NewAdminRemoveOrganizationMemberRequest(server string, id string, userId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "user_id", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminUpdateOrganizationMemberRequest calls the generic AdminUpdateOrganizationMember builder with application/json body
+func NewAdminUpdateOrganizationMemberRequest(server string, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminUpdateOrganizationMemberRequestWithBody(server, id, userId, "application/json", bodyReader)
+}
+
+// NewAdminUpdateOrganizationMemberRequestWithBody constructs an http.Request for the AdminUpdateOrganizationMember method, with any body, and a specified content type
+func NewAdminUpdateOrganizationMemberRequestWithBody(server string, id string, userId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "user_id", userId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/organizations/%s/members/%s", pathParam0, pathParam1)
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -5741,6 +7461,128 @@ func NewIdentityAdminServiceUnsuspendRealmRequest(server string, id string) (*ht
 	return req, nil
 }
 
+// NewAdminListCrossRealmPoliciesRequest constructs an http.Request for the AdminListCrossRealmPolicies method
+func NewAdminListCrossRealmPoliciesRequest(server string, realmId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/cross-realm-policies", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewAdminCreateCrossRealmPolicyRequest calls the generic AdminCreateCrossRealmPolicy builder with application/json body
+func NewAdminCreateCrossRealmPolicyRequest(server string, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminCreateCrossRealmPolicyRequestWithBody(server, realmId, "application/json", bodyReader)
+}
+
+// NewAdminCreateCrossRealmPolicyRequestWithBody constructs an http.Request for the AdminCreateCrossRealmPolicy method, with any body, and a specified content type
+func NewAdminCreateCrossRealmPolicyRequestWithBody(server string, realmId string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/cross-realm-policies", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminDeleteCrossRealmPolicyRequest constructs an http.Request for the AdminDeleteCrossRealmPolicy method
+func NewAdminDeleteCrossRealmPolicyRequest(server string, realmId string, policyId string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "realm_id", realmId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithOptions("simple", false, "policy_id", policyId, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/realms/%s/cross-realm-policies/%s", pathParam0, pathParam1)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewAdminPatchUserRequiredActionsRequest calls the generic AdminPatchUserRequiredActions builder with application/json body
 func NewAdminPatchUserRequiredActionsRequest(server string, realmId string, userId string, body AdminPatchUserRequiredActionsJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -6116,6 +7958,40 @@ func NewAdminListRoleMembersRequest(server string, id string, params *AdminListR
 	return req, nil
 }
 
+// NewAdminRevokeSessionRequest constructs an http.Request for the AdminRevokeSession method
+func NewAdminRevokeSessionRequest(server string, id string) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/sessions/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest(http.MethodDelete, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewIdentityAdminServiceListUsersRequest constructs an http.Request for the IdentityAdminServiceListUsers method
 func NewIdentityAdminServiceListUsersRequest(server string, params *IdentityAdminServiceListUsersParams) (*http.Request, error) {
 	var err error
@@ -6159,6 +8035,66 @@ func NewIdentityAdminServiceListUsersRequest(server string, params *IdentityAdmi
 		if params.Limit != nil {
 
 			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: "int64"}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Search != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "search", *params.Search, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Email != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "email", *params.Email, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Username != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "username", *params.Username, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Status != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "status", *params.Status, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Attr != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "attr", *params.Attr, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
 				return nil, err
 			} else {
 				for _, qp := range strings.Split(queryFrag, "&") {
@@ -6587,8 +8523,19 @@ func NewAdminListUserPermissionsRequest(server string, id string) (*http.Request
 	return req, nil
 }
 
-// NewAdminGrantUserPermissionRequest constructs an http.Request for the AdminGrantUserPermission method
-func NewAdminGrantUserPermissionRequest(server string, id string) (*http.Request, error) {
+// NewAdminGrantUserPermissionRequest calls the generic AdminGrantUserPermission builder with application/json body
+func NewAdminGrantUserPermissionRequest(server string, id string, body AdminGrantUserPermissionJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewAdminGrantUserPermissionRequestWithBody(server, id, "application/json", bodyReader)
+}
+
+// NewAdminGrantUserPermissionRequestWithBody constructs an http.Request for the AdminGrantUserPermission method, with any body, and a specified content type
+func NewAdminGrantUserPermissionRequestWithBody(server string, id string, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -6613,10 +8560,12 @@ func NewAdminGrantUserPermissionRequest(server string, id string) (*http.Request
 		return nil, err
 	}
 
-	req, err := http.NewRequest(http.MethodPost, queryURL.String(), nil)
+	req, err := http.NewRequest(http.MethodPost, queryURL.String(), body)
 	if err != nil {
 		return nil, err
 	}
+
+	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -6766,6 +8715,79 @@ func NewAdminAssignUserRoleRequestWithBody(server string, id string, contentType
 	}
 
 	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewAdminListUserSessionsRequest constructs an http.Request for the AdminListUserSessions method
+func NewAdminListUserSessionsRequest(server string, id string, params *AdminListUserSessionsParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithOptions("simple", false, "id", id, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationPath, Type: "string", Format: ""})
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/admin/users/%s/sessions", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Cursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "cursor", *params.Cursor, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "string", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
+	}
+
+	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
 
 	return req, nil
 }
@@ -6985,7 +9007,7 @@ func NewRbacAdminServiceResolveEffectivePermissionsRequest(server string, userId
 }
 
 // NewAdminListWebhooksRequest constructs an http.Request for the AdminListWebhooks method
-func NewAdminListWebhooksRequest(server string) (*http.Request, error) {
+func NewAdminListWebhooksRequest(server string, params *AdminListWebhooksParams) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -7001,6 +9023,33 @@ func NewAdminListWebhooksRequest(server string) (*http.Request, error) {
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.EnabledOnly != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "enabled_only", *params.EnabledOnly, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "boolean", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -7167,7 +9216,7 @@ func NewAdminUpdateWebhookRequestWithBody(server string, id string, contentType 
 }
 
 // NewAdminListWebhookDeliveriesRequest constructs an http.Request for the AdminListWebhookDeliveries method
-func NewAdminListWebhookDeliveriesRequest(server string, id string) (*http.Request, error) {
+func NewAdminListWebhookDeliveriesRequest(server string, id string, params *AdminListWebhookDeliveriesParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -7190,6 +9239,33 @@ func NewAdminListWebhookDeliveriesRequest(server string, id string) (*http.Reque
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		// queryValues collects non-styled parameters (passthrough, JSON)
+		// that are safe to round-trip through url.Values.Encode().
+		queryValues := queryURL.Query()
+		// rawQueryFragments collects pre-encoded query fragments from
+		// styled parameters, preserving literal commas as delimiters
+		// per the OpenAPI spec (e.g. "color=blue,black,brown").
+		var rawQueryFragments []string
+
+		if params.Limit != nil {
+
+			if queryFrag, err := runtime.StyleParamWithOptions("form", true, "limit", *params.Limit, runtime.StyleParamOptions{ParamLocation: runtime.ParamLocationQuery, Type: "integer", Format: ""}); err != nil {
+				return nil, err
+			} else {
+				for _, qp := range strings.Split(queryFrag, "&") {
+					rawQueryFragments = append(rawQueryFragments, qp)
+				}
+			}
+
+		}
+
+		if encoded := queryValues.Encode(); encoded != "" {
+			rawQueryFragments = append(rawQueryFragments, encoded)
+		}
+		queryURL.RawQuery = strings.Join(rawQueryFragments, "&")
 	}
 
 	req, err := http.NewRequest(http.MethodGet, queryURL.String(), nil)
@@ -7314,17 +9390,21 @@ type ClientWithResponsesInterface interface {
 
 	// AdminBackupCreateWithResponse Create a backup
 	//
+	// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
+	//
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/backup (the `AdminBackupCreate` operationId).
-	AdminBackupCreateWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminBackupCreateResponse, error)
+	AdminBackupCreateWithResponse(ctx context.Context, params *AdminBackupCreateParams, reqEditors ...RequestEditorFn) (*AdminBackupCreateResponse, error)
 
 	// AdminBackupRestoreWithBodyWithResponse Restore from a backup
+	//
+	// The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/backup/restore (the `AdminBackupRestore` operationId).
-	AdminBackupRestoreWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminBackupRestoreResponse, error)
+	AdminBackupRestoreWithBodyWithResponse(ctx context.Context, params *AdminBackupRestoreParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminBackupRestoreResponse, error)
 
 	// AdminBootstrapWithResponse Dev bootstrap (--dev mode only)
 	//
@@ -7420,14 +9500,23 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /admin/cluster/status (the `AdminClusterStatus` operationId).
 	AdminClusterStatusWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminClusterStatusResponse, error)
 
+	// AdminClusterTransferLeadershipWithBodyWithResponse Step the Raft leader down
+	//
+	// Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
+	AdminClusterTransferLeadershipWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminClusterTransferLeadershipResponse, error)
+
 	// AdminClusterTransferLeadershipWithResponse Step the Raft leader down
 	//
 	// Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
 	//
-	// Returns a wrapper object for the known response body format(s).
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
-	AdminClusterTransferLeadershipWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminClusterTransferLeadershipResponse, error)
+	AdminClusterTransferLeadershipWithResponse(ctx context.Context, body AdminClusterTransferLeadershipJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterTransferLeadershipResponse, error)
 
 	// AdminListGroupsWithResponse List groups
 	//
@@ -7512,14 +9601,23 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with DELETE /admin/groups/{id}/members/{member_id} (the `AdminRemoveGroupMember` operationId).
 	AdminRemoveGroupMemberWithResponse(ctx context.Context, id string, memberId string, params *AdminRemoveGroupMemberParams, reqEditors ...RequestEditorFn) (*AdminRemoveGroupMemberResponse, error)
 
-	// AdminAssignGroupRoleWithResponse Assign a role to a group
+	// AdminAssignGroupRoleWithBodyWithResponse Assign a role to a group
 	//
-	// Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+	// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
 	//
-	// Returns a wrapper object for the known response body format(s).
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
-	AdminAssignGroupRoleWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminAssignGroupRoleResponse, error)
+	AdminAssignGroupRoleWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminAssignGroupRoleResponse, error)
+
+	// AdminAssignGroupRoleWithResponse Assign a role to a group
+	//
+	// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
+	AdminAssignGroupRoleWithResponse(ctx context.Context, id string, body AdminAssignGroupRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAssignGroupRoleResponse, error)
 
 	// AdminListOrganizationsWithResponse List organizations
 	//
@@ -7581,6 +9679,90 @@ type ClientWithResponsesInterface interface {
 	//
 	// Corresponds with PATCH /admin/organizations/{id} (the `AdminUpdateOrganization` operationId).
 	AdminUpdateOrganizationWithResponse(ctx context.Context, id string, body AdminUpdateOrganizationJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationResponse, error)
+
+	// AdminListOrganizationInvitationsWithResponse List the invitations of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+	AdminListOrganizationInvitationsWithResponse(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationInvitationsResponse, error)
+
+	// AdminCreateOrganizationInvitationWithBodyWithResponse Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitationWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error)
+
+	// AdminCreateOrganizationInvitationWithResponse Invite a person to an organization by email
+	//
+	// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+	AdminCreateOrganizationInvitationWithResponse(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error)
+
+	// AdminRevokeOrganizationInvitationWithResponse Revoke an invitation
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+	AdminRevokeOrganizationInvitationWithResponse(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*AdminRevokeOrganizationInvitationResponse, error)
+
+	// AdminListOrganizationMembersWithResponse List the members of an organization
+	//
+	// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+	AdminListOrganizationMembersWithResponse(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationMembersResponse, error)
+
+	// AdminAddOrganizationMemberWithBodyWithResponse Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error)
+
+	// AdminAddOrganizationMemberWithResponse Add a user of the realm to an organization
+	//
+	// The user is a member at once and gets no email. To ask a person first, create an invitation.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+	AdminAddOrganizationMemberWithResponse(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error)
+
+	// AdminRemoveOrganizationMemberWithResponse Remove a member from an organization
+	//
+	// The roles that the user held in this organization go too.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+	AdminRemoveOrganizationMemberWithResponse(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*AdminRemoveOrganizationMemberResponse, error)
+
+	// AdminUpdateOrganizationMemberWithBodyWithResponse Change the organization role of a member
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error)
+
+	// AdminUpdateOrganizationMemberWithResponse Change the organization role of a member
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+	AdminUpdateOrganizationMemberWithResponse(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error)
 
 	// AdminListAdditionalRolesWithResponse List a member's extra org roles
 	//
@@ -7716,6 +9898,42 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /admin/realms/{id}/unsuspend (the `IdentityAdminServiceUnsuspendRealm` operationId).
 	IdentityAdminServiceUnsuspendRealmWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*IdentityAdminServiceUnsuspendRealmResponse, error)
 
+	// AdminListCrossRealmPoliciesWithResponse List the trust policies of a realm
+	//
+	// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListCrossRealmPolicies` operationId).
+	AdminListCrossRealmPoliciesWithResponse(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*AdminListCrossRealmPoliciesResponse, error)
+
+	// AdminCreateCrossRealmPolicyWithBodyWithResponse Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+	AdminCreateCrossRealmPolicyWithBodyWithResponse(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateCrossRealmPolicyResponse, error)
+
+	// AdminCreateCrossRealmPolicyWithResponse Add a trust policy to a realm
+	//
+	// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+	AdminCreateCrossRealmPolicyWithResponse(ctx context.Context, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateCrossRealmPolicyResponse, error)
+
+	// AdminDeleteCrossRealmPolicyWithResponse Remove a trust policy from a realm
+	//
+	// An operator needs a token from `hearth admin token`, made on the stopped server.
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteCrossRealmPolicy` operationId).
+	AdminDeleteCrossRealmPolicyWithResponse(ctx context.Context, realmId string, policyId string, reqEditors ...RequestEditorFn) (*AdminDeleteCrossRealmPolicyResponse, error)
+
 	// AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -7792,7 +10010,16 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /admin/roles/{id}/members (the `AdminListRoleMembers` operationId).
 	AdminListRoleMembersWithResponse(ctx context.Context, id string, params *AdminListRoleMembersParams, reqEditors ...RequestEditorFn) (*AdminListRoleMembersResponse, error)
 
-	// IdentityAdminServiceListUsersWithResponse Users
+	// AdminRevokeSessionWithResponse End a session
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with DELETE /admin/sessions/{id} (the `AdminRevokeSession` operationId).
+	AdminRevokeSessionWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminRevokeSessionResponse, error)
+
+	// IdentityAdminServiceListUsersWithResponse List or search the users of the realm
+	//
+	// The filters go together. A query parameter that is not known is ignored.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7811,12 +10038,16 @@ type ClientWithResponsesInterface interface {
 
 	// AdminBulkUsersWithBodyWithResponse Bulk create or disable users
 	//
+	// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
+	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/users/bulk (the `AdminBulkUsers` operationId).
 	AdminBulkUsersWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminBulkUsersResponse, error)
 
 	// AdminBulkUsersWithResponse Bulk create or disable users
+	//
+	// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -7870,7 +10101,8 @@ type ClientWithResponsesInterface interface {
 
 	// IdentityAdminServiceSendPasswordEmailWithResponse Emails the user a single-use link to choose a password: the welcome
 	// email with a set-password link when the user has no password, the reset
-	// email when the user has one. It counts against the user's reset limit.
+	// email when the user has one. In a realm without passwords the link signs
+	// the user in once. It counts against the user's reset limit.
 	//
 	// Returns a wrapper object for the known response body format(s).
 	//
@@ -7884,14 +10116,23 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /admin/users/{id}/permissions (the `AdminListUserPermissions` operationId).
 	AdminListUserPermissionsWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminListUserPermissionsResponse, error)
 
-	// AdminGrantUserPermissionWithResponse Grant a permission directly to a user
+	// AdminGrantUserPermissionWithBodyWithResponse Grant a permission directly to a user
 	//
-	// Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+	// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
 	//
-	// Returns a wrapper object for the known response body format(s).
+	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
-	AdminGrantUserPermissionWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminGrantUserPermissionResponse, error)
+	AdminGrantUserPermissionWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminGrantUserPermissionResponse, error)
+
+	// AdminGrantUserPermissionWithResponse Grant a permission directly to a user
+	//
+	// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+	//
+	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
+	AdminGrantUserPermissionWithResponse(ctx context.Context, id string, body AdminGrantUserPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminGrantUserPermissionResponse, error)
 
 	// AdminRevokeUserPermissionWithResponse Revoke a direct permission grant
 	//
@@ -7927,6 +10168,13 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with POST /admin/users/{id}/roles (the `AdminAssignUserRole` operationId).
 	AdminAssignUserRoleWithResponse(ctx context.Context, id string, body AdminAssignUserRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAssignUserRoleResponse, error)
 
+	// AdminListUserSessionsWithResponse List the sessions of a user
+	//
+	// Returns a wrapper object for the known response body format(s).
+	//
+	// Corresponds with GET /admin/users/{id}/sessions (the `AdminListUserSessions` operationId).
+	AdminListUserSessionsWithResponse(ctx context.Context, id string, params *AdminListUserSessionsParams, reqEditors ...RequestEditorFn) (*AdminListUserSessionsResponse, error)
+
 	// RbacAdminServiceListUserConsentsWithResponse List all active consents for a user.
 	//
 	// Returns a wrapper object for the known response body format(s).
@@ -7951,7 +10199,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /admin/webhooks (the `AdminListWebhooks` operationId).
-	AdminListWebhooksWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminListWebhooksResponse, error)
+	AdminListWebhooksWithResponse(ctx context.Context, params *AdminListWebhooksParams, reqEditors ...RequestEditorFn) (*AdminListWebhooksResponse, error)
 
 	// AdminCreateWebhookWithBodyWithResponse Create a webhook
 	//
@@ -7981,14 +10229,14 @@ type ClientWithResponsesInterface interface {
 	// Corresponds with GET /admin/webhooks/{id} (the `AdminGetWebhook` operationId).
 	AdminGetWebhookWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminGetWebhookResponse, error)
 
-	// AdminUpdateWebhookWithBodyWithResponse Replace a webhook
+	// AdminUpdateWebhookWithBodyWithResponse Change a webhook
 	//
 	// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with PUT /admin/webhooks/{id} (the `AdminUpdateWebhook` operationId).
 	AdminUpdateWebhookWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminUpdateWebhookResponse, error)
 
-	// AdminUpdateWebhookWithResponse Replace a webhook
+	// AdminUpdateWebhookWithResponse Change a webhook
 	//
 	// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 	//
@@ -8000,7 +10248,7 @@ type ClientWithResponsesInterface interface {
 	// Returns a wrapper object for the known response body format(s).
 	//
 	// Corresponds with GET /admin/webhooks/{id}/deliveries (the `AdminListWebhookDeliveries` operationId).
-	AdminListWebhookDeliveriesWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminListWebhookDeliveriesResponse, error)
+	AdminListWebhookDeliveriesWithResponse(ctx context.Context, id string, params *AdminListWebhookDeliveriesParams, reqEditors ...RequestEditorFn) (*AdminListWebhookDeliveriesResponse, error)
 }
 
 type ApplicationAdminServiceListApplicationsResponse struct {
@@ -8008,6 +10256,8 @@ type ApplicationAdminServiceListApplicationsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClientPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -8015,6 +10265,11 @@ type ApplicationAdminServiceListApplicationsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceListApplicationsResponse) GetJSON200() *V1OAuthClientPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceListApplicationsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8056,6 +10311,8 @@ type ApplicationAdminServiceCreateApplicationResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -8063,6 +10320,11 @@ type ApplicationAdminServiceCreateApplicationResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r ApplicationAdminServiceCreateApplicationResponse) GetJSON201() *V1OAuthClient {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceCreateApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8102,8 +10364,15 @@ func (r ApplicationAdminServiceCreateApplicationResponse) ContentType() string {
 type ApplicationAdminServiceDeleteApplicationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceDeleteApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8145,6 +10414,8 @@ type ApplicationAdminServiceGetApplicationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -8152,6 +10423,11 @@ type ApplicationAdminServiceGetApplicationResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceGetApplicationResponse) GetJSON200() *V1OAuthClient {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceGetApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8193,6 +10469,8 @@ type ApplicationAdminServiceUpdateApplicationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -8200,6 +10478,11 @@ type ApplicationAdminServiceUpdateApplicationResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceUpdateApplicationResponse) GetJSON200() *V1OAuthClient {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceUpdateApplicationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8241,6 +10524,8 @@ type ApplicationAdminServiceRegenerateApplicationSecretResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1OAuthClient
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -8248,6 +10533,11 @@ type ApplicationAdminServiceRegenerateApplicationSecretResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r ApplicationAdminServiceRegenerateApplicationSecretResponse) GetJSON200() *V1OAuthClient {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r ApplicationAdminServiceRegenerateApplicationSecretResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -8287,6 +10577,13 @@ func (r ApplicationAdminServiceRegenerateApplicationSecretResponse) ContentType(
 type AdminUnassignRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUnassignRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -8323,11 +10620,25 @@ type AdminListAuditEventsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminAuditEventList
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListAuditEventsResponse) GetJSON200() *AdminAuditEventList {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminListAuditEventsResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListAuditEventsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -8362,6 +10673,26 @@ func (r AdminListAuditEventsResponse) ContentType() string {
 type AdminVerifyAuditResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		EventCount int64 `json:"event_count"`
+		Ok         bool  `json:"ok"`
+	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminVerifyAuditResponse) GetJSON200() *struct {
+	EventCount int64 `json:"event_count"`
+	Ok         bool  `json:"ok"`
+} {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminVerifyAuditResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -8396,6 +10727,41 @@ func (r AdminVerifyAuditResponse) ContentType() string {
 type AdminBackupCreateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RpcStatus
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminBackupCreateResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminBackupCreateResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminBackupCreateResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r AdminBackupCreateResponse) GetJSON429() *RpcStatus {
+	return r.JSON429
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminBackupCreateResponse) GetJSON503() *RpcStatus {
+	return r.JSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -8430,6 +10796,76 @@ func (r AdminBackupCreateResponse) ContentType() string {
 type AdminBackupRestoreResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminRestoreAnswer
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *RpcStatus
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RpcStatus
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *RpcStatus
+	// JSON507 the response for an HTTP 507 `application/json` response
+	JSON507 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON200() *AdminRestoreAnswer {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON413() *RpcStatus {
+	return r.JSON413
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON429() *RpcStatus {
+	return r.JSON429
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON503() *RpcStatus {
+	return r.JSON503
+}
+
+// GetJSON507 returns the response for an HTTP 507 `application/json` response
+func (r AdminBackupRestoreResponse) GetJSON507() *RpcStatus {
+	return r.JSON507
 }
 
 // GetBody returns the raw response body bytes
@@ -8477,6 +10913,10 @@ type AdminBootstrapResponse struct {
 		// `/ui/admin/login`.
 		AdminPassword *string `json:"admin_password,omitempty"`
 
+		// AdminTotpSecret TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+		// Non-empty **only** on the **first** bootstrap call.
+		AdminTotpSecret *string `json:"admin_totp_secret,omitempty"`
+
 		// Quickstart Ready-to-copy shell commands with the actual realm ID and token
 		// interpolated for convenience. Only populated in --dev mode.
 		Quickstart *string `json:"quickstart,omitempty"`
@@ -8500,9 +10940,15 @@ type AdminBootstrapResponse struct {
 		// alongside `system_access_token` for cross-realm admin API calls.
 		SystemRealmId *string `json:"system_realm_id,omitempty"`
 
+		// TotpSecret TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+		// Non-empty **only** on the **first** bootstrap call.
+		TotpSecret *string `json:"totp_secret,omitempty"`
+
 		// UserId UUID of the admin user in the dev realm.
 		UserId *string `json:"user_id,omitempty"`
 	}
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -8517,6 +10963,10 @@ func (r AdminBootstrapResponse) GetJSON200() *struct {
 	// value securely; it is never returned again. Use for browser login at
 	// `/ui/admin/login`.
 	AdminPassword *string `json:"admin_password,omitempty"`
+
+	// AdminTotpSecret TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+	// Non-empty **only** on the **first** bootstrap call.
+	AdminTotpSecret *string `json:"admin_totp_secret,omitempty"`
 
 	// Quickstart Ready-to-copy shell commands with the actual realm ID and token
 	// interpolated for convenience. Only populated in --dev mode.
@@ -8541,10 +10991,19 @@ func (r AdminBootstrapResponse) GetJSON200() *struct {
 	// alongside `system_access_token` for cross-realm admin API calls.
 	SystemRealmId *string `json:"system_realm_id,omitempty"`
 
+	// TotpSecret TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+	// Non-empty **only** on the **first** bootstrap call.
+	TotpSecret *string `json:"totp_secret,omitempty"`
+
 	// UserId UUID of the admin user in the dev realm.
 	UserId *string `json:"user_id,omitempty"`
 } {
 	return r.JSON200
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminBootstrapResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -8579,6 +11038,49 @@ func (r AdminBootstrapResponse) ContentType() string {
 type AdminClusterBootstrapResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		LeaderId *int64 `json:"leader_id"`
+		NodeId   int64  `json:"node_id"`
+		Term     int64  `json:"term"`
+	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON200() *struct {
+	LeaderId *int64 `json:"leader_id"`
+	NodeId   int64  `json:"node_id"`
+	Term     int64  `json:"term"`
+} {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterBootstrapResponse) GetJSON503() *RpcStatus {
+	return r.JSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -8620,6 +11122,8 @@ type AdminClusterListMembersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminClusterMembers
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON503 the response for an HTTP 503 `application/json` response
@@ -8631,6 +11135,11 @@ type AdminClusterListMembersResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminClusterListMembersResponse) GetJSON200() *AdminClusterMembers {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterListMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -8684,6 +11193,8 @@ type AdminClusterAddMemberResponse struct {
 	JSON202 *AdminClusterMember
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -8704,6 +11215,11 @@ func (r AdminClusterAddMemberResponse) GetJSON202() *AdminClusterMember {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterAddMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterAddMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -8767,6 +11283,8 @@ type AdminClusterRemoveMemberResponse struct {
 	JSON200 *AdminClusterMembers
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -8785,6 +11303,11 @@ func (r AdminClusterRemoveMemberResponse) GetJSON200() *AdminClusterMembers {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterRemoveMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterRemoveMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -8843,6 +11366,8 @@ type AdminClusterPromoteMemberResponse struct {
 	JSON200 *AdminClusterMembers
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -8861,6 +11386,11 @@ func (r AdminClusterPromoteMemberResponse) GetJSON200() *AdminClusterMembers {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterPromoteMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterPromoteMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -8919,6 +11449,8 @@ type AdminClusterReplaceMemberResponse struct {
 	JSON200 *AdminClusterMembers
 	// JSON400 the response for an HTTP 400 `application/json` response
 	JSON400 *AdminClusterError
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSON403 the response for an HTTP 403 `application/json` response
 	JSON403 *AdminClusterError
 	// JSON409 the response for an HTTP 409 `application/json` response
@@ -8939,6 +11471,11 @@ func (r AdminClusterReplaceMemberResponse) GetJSON200() *AdminClusterMembers {
 // GetJSON400 returns the response for an HTTP 400 `application/json` response
 func (r AdminClusterReplaceMemberResponse) GetJSON400() *AdminClusterError {
 	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterReplaceMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSON403 returns the response for an HTTP 403 `application/json` response
@@ -8993,6 +11530,34 @@ func (r AdminClusterReplaceMemberResponse) ContentType() string {
 type AdminClusterStatusResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminClusterStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterStatusResponse) GetJSON200() *AdminClusterStatus {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterStatusResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterStatusResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterStatusResponse) GetJSON503() *RpcStatus {
+	return r.JSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -9027,6 +11592,63 @@ func (r AdminClusterStatusResponse) ContentType() string {
 type AdminClusterTransferLeadershipResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+		ExactTarget bool  `json:"exact_target"`
+		NewLeaderId int64 `json:"new_leader_id"`
+	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *RpcStatus
+	// JSON503 the response for an HTTP 503 `application/json` response
+	JSON503 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON200() *struct {
+	// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+	ExactTarget bool  `json:"exact_target"`
+	NewLeaderId int64 `json:"new_leader_id"`
+} {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON422() *RpcStatus {
+	return r.JSON422
+}
+
+// GetJSON503 returns the response for an HTTP 503 `application/json` response
+func (r AdminClusterTransferLeadershipResponse) GetJSON503() *RpcStatus {
+	return r.JSON503
 }
 
 // GetBody returns the raw response body bytes
@@ -9063,11 +11685,18 @@ type AdminListGroupsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroupPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListGroupsResponse) GetJSON200() *AdminGroupPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListGroupsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9104,11 +11733,25 @@ type AdminCreateGroupResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminGroup
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateGroupResponse) GetJSON201() *AdminGroup {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminCreateGroupResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -9143,6 +11786,20 @@ func (r AdminCreateGroupResponse) ContentType() string {
 type AdminDeleteGroupResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminDeleteGroupResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -9179,11 +11836,25 @@ type AdminGetGroupResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroup
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetGroupResponse) GetJSON200() *AdminGroup {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminGetGroupResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -9220,11 +11891,25 @@ type AdminUpdateGroupResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroup
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminUpdateGroupResponse) GetJSON200() *AdminGroup {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateGroupResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminUpdateGroupResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -9261,11 +11946,25 @@ type AdminListGroupMembersResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminGroupMemberPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListGroupMembersResponse) GetJSON200() *AdminGroupMemberPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListGroupMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminListGroupMembersResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -9302,11 +12001,46 @@ type AdminAddGroupMemberResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminGroupMembership
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *RpcStatus
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminAddGroupMemberResponse) GetJSON201() *AdminGroupMembership {
 	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminAddGroupMemberResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAddGroupMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminAddGroupMemberResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminAddGroupMemberResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r AdminAddGroupMemberResponse) GetJSON413() *RpcStatus {
+	return r.JSON413
 }
 
 // GetBody returns the raw response body bytes
@@ -9341,6 +12075,20 @@ func (r AdminAddGroupMemberResponse) ContentType() string {
 type AdminRemoveGroupMemberResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminRemoveGroupMemberResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRemoveGroupMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9375,6 +12123,34 @@ func (r AdminRemoveGroupMemberResponse) ContentType() string {
 type AdminAssignGroupRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminRoleAssignment
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminAssignGroupRoleResponse) GetJSON201() *AdminRoleAssignment {
+	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAssignGroupRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminAssignGroupRoleResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminAssignGroupRoleResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -9411,11 +12187,18 @@ type AdminListOrganizationsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganizationPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListOrganizationsResponse) GetJSON200() *AdminOrganizationPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListOrganizationsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9452,11 +12235,25 @@ type AdminCreateOrganizationResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminOrganization
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateOrganizationResponse) GetJSON201() *AdminOrganization {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminCreateOrganizationResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetBody returns the raw response body bytes
@@ -9491,6 +12288,20 @@ func (r AdminCreateOrganizationResponse) ContentType() string {
 type AdminDeleteOrganizationResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminDeleteOrganizationResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetBody returns the raw response body bytes
@@ -9527,11 +12338,25 @@ type AdminGetOrganizationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganization
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetOrganizationResponse) GetJSON200() *AdminOrganization {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminGetOrganizationResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -9568,11 +12393,32 @@ type AdminUpdateOrganizationResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminOrganization
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminUpdateOrganizationResponse) GetJSON200() *AdminOrganization {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminUpdateOrganizationResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateOrganizationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminUpdateOrganizationResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetBody returns the raw response body bytes
@@ -9604,16 +12450,457 @@ func (r AdminUpdateOrganizationResponse) ContentType() string {
 	return ""
 }
 
+type AdminListOrganizationInvitationsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminOrganizationInvitationPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListOrganizationInvitationsResponse) GetJSON200() *AdminOrganizationInvitationPage {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListOrganizationInvitationsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminListOrganizationInvitationsResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListOrganizationInvitationsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListOrganizationInvitationsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListOrganizationInvitationsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListOrganizationInvitationsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminCreateOrganizationInvitationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminOrganizationInvitation
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RpcStatus
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON201() *AdminOrganizationInvitation {
+	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r AdminCreateOrganizationInvitationResponse) GetJSON429() *RpcStatus {
+	return r.JSON429
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminCreateOrganizationInvitationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminCreateOrganizationInvitationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminCreateOrganizationInvitationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminCreateOrganizationInvitationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminRevokeOrganizationInvitationResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRevokeOrganizationInvitationResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminRevokeOrganizationInvitationResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminRevokeOrganizationInvitationResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminRevokeOrganizationInvitationResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminRevokeOrganizationInvitationResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminRevokeOrganizationInvitationResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminListOrganizationMembersResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminOrganizationMemberPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListOrganizationMembersResponse) GetJSON200() *AdminOrganizationMemberPage {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListOrganizationMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminListOrganizationMembersResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListOrganizationMembersResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListOrganizationMembersResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListOrganizationMembersResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListOrganizationMembersResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminAddOrganizationMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminOrganizationMember
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *RpcStatus
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON201() *AdminOrganizationMember {
+	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r AdminAddOrganizationMemberResponse) GetJSON422() *RpcStatus {
+	return r.JSON422
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminAddOrganizationMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminAddOrganizationMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminAddOrganizationMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminAddOrganizationMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminRemoveOrganizationMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRemoveOrganizationMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminRemoveOrganizationMemberResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminRemoveOrganizationMemberResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminRemoveOrganizationMemberResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminRemoveOrganizationMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminRemoveOrganizationMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminRemoveOrganizationMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminRemoveOrganizationMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminUpdateOrganizationMemberResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminOrganizationMember
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON200() *AdminOrganizationMember {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminUpdateOrganizationMemberResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminUpdateOrganizationMemberResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminUpdateOrganizationMemberResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminUpdateOrganizationMemberResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminUpdateOrganizationMemberResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type AdminListAdditionalRolesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRoleNameList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListAdditionalRolesResponse) GetJSON200() *AdminRoleNameList {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListAdditionalRolesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9648,6 +12935,34 @@ func (r AdminListAdditionalRolesResponse) ContentType() string {
 type AdminAddAdditionalRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAddAdditionalRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminAddAdditionalRoleResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminAddAdditionalRoleResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminAddAdditionalRoleResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -9682,6 +12997,13 @@ func (r AdminAddAdditionalRoleResponse) ContentType() string {
 type AdminRemoveAdditionalRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRemoveAdditionalRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9716,6 +13038,30 @@ func (r AdminRemoveAdditionalRoleResponse) ContentType() string {
 type AdminListPermissionsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Items []struct {
+			Name   string `json:"name"`
+			Status string `json:"status"`
+		} `json:"items"`
+	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListPermissionsResponse) GetJSON200() *struct {
+	Items []struct {
+		Name   string `json:"name"`
+		Status string `json:"status"`
+	} `json:"items"`
+} {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListPermissionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9752,6 +13098,8 @@ type IdentityAdminServiceListRealmsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1RealmPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -9759,6 +13107,11 @@ type IdentityAdminServiceListRealmsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceListRealmsResponse) GetJSON200() *V1RealmPage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceListRealmsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -9798,15 +13151,15 @@ func (r IdentityAdminServiceListRealmsResponse) ContentType() string {
 type IdentityAdminServiceDeleteRealmResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *V1Empty
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
 
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r IdentityAdminServiceDeleteRealmResponse) GetJSON200() *V1Empty {
-	return r.JSON200
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceDeleteRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -9848,6 +13201,8 @@ type IdentityAdminServiceGetRealmResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1Realm
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -9855,6 +13210,11 @@ type IdentityAdminServiceGetRealmResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceGetRealmResponse) GetJSON200() *V1Realm {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceGetRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -9894,6 +13254,20 @@ func (r IdentityAdminServiceGetRealmResponse) ContentType() string {
 type AdminGetRealmBrandingResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminRealmBranding
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminGetRealmBrandingResponse) GetJSON200() *AdminRealmBranding {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetRealmBrandingResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9928,6 +13302,20 @@ func (r AdminGetRealmBrandingResponse) ContentType() string {
 type AdminListRealmEmailTemplatesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *map[string]AdminEmailTemplate
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListRealmEmailTemplatesResponse) GetJSON200() *map[string]AdminEmailTemplate {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListRealmEmailTemplatesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -9962,6 +13350,27 @@ func (r AdminListRealmEmailTemplatesResponse) ContentType() string {
 type AdminGetRealmEmailTemplateResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminEmailTemplate
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminGetRealmEmailTemplateResponse) GetJSON200() *AdminEmailTemplate {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetRealmEmailTemplateResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminGetRealmEmailTemplateResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -10006,6 +13415,14 @@ type AdminMoveRealmUsersResponse struct {
 		NotCopied     []string            `json:"not_copied"`
 		Organizations []string            `json:"organizations"`
 	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -10019,6 +13436,26 @@ func (r AdminMoveRealmUsersResponse) GetJSON200() *struct {
 	Organizations []string            `json:"organizations"`
 } {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminMoveRealmUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminMoveRealmUsersResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminMoveRealmUsersResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminMoveRealmUsersResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -10061,6 +13498,14 @@ type AdminReplaceSamlKeyResponse struct {
 		NewCertificateSha256 *string `json:"new_certificate_sha256,omitempty"`
 		Step                 *string `json:"step,omitempty"`
 	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
@@ -10072,6 +13517,26 @@ func (r AdminReplaceSamlKeyResponse) GetJSON200() *struct {
 	Step                 *string `json:"step,omitempty"`
 } {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminReplaceSamlKeyResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminReplaceSamlKeyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminReplaceSamlKeyResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminReplaceSamlKeyResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -10106,6 +13571,40 @@ func (r AdminReplaceSamlKeyResponse) ContentType() string {
 type AdminRotateRealmSigningKeyResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		GracePeriodSecs int64  `json:"grace_period_secs"`
+		Message         string `json:"message"`
+	}
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminRotateRealmSigningKeyResponse) GetJSON200() *struct {
+	GracePeriodSecs int64  `json:"grace_period_secs"`
+	Message         string `json:"message"`
+} {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminRotateRealmSigningKeyResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRotateRealmSigningKeyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminRotateRealmSigningKeyResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetBody returns the raw response body bytes
@@ -10142,11 +13641,39 @@ type IdentityAdminServiceSuspendRealmResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1Realm
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceSuspendRealmResponse) GetJSON200() *V1Realm {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceSuspendRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r IdentityAdminServiceSuspendRealmResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r IdentityAdminServiceSuspendRealmResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r IdentityAdminServiceSuspendRealmResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -10183,11 +13710,39 @@ type IdentityAdminServiceUnsuspendRealmResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1Realm
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON200() *V1Realm {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r IdentityAdminServiceUnsuspendRealmResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -10219,9 +13774,195 @@ func (r IdentityAdminServiceUnsuspendRealmResponse) ContentType() string {
 	return ""
 }
 
+type AdminListCrossRealmPoliciesResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *CrossRealmPolicyList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListCrossRealmPoliciesResponse) GetJSON200() *CrossRealmPolicyList {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListCrossRealmPoliciesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListCrossRealmPoliciesResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListCrossRealmPoliciesResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListCrossRealmPoliciesResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListCrossRealmPoliciesResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminCreateCrossRealmPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *CrossRealmPolicy
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminCreateCrossRealmPolicyResponse) GetJSON201() *CrossRealmPolicy {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminCreateCrossRealmPolicyResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateCrossRealmPolicyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminCreateCrossRealmPolicyResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminCreateCrossRealmPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminCreateCrossRealmPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminCreateCrossRealmPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminCreateCrossRealmPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
+type AdminDeleteCrossRealmPolicyResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteCrossRealmPolicyResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminDeleteCrossRealmPolicyResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminDeleteCrossRealmPolicyResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminDeleteCrossRealmPolicyResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminDeleteCrossRealmPolicyResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminDeleteCrossRealmPolicyResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminDeleteCrossRealmPolicyResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type AdminPatchUserRequiredActionsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *V1User
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminPatchUserRequiredActionsResponse) GetJSON200() *V1User {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminPatchUserRequiredActionsResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminPatchUserRequiredActionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10258,11 +13999,18 @@ type AdminListRolesResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRolePage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListRolesResponse) GetJSON200() *AdminRolePage {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListRolesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10299,11 +14047,39 @@ type AdminCreateRoleResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminRole
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *RpcStatus
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminCreateRoleResponse) GetJSON201() *AdminRole {
 	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminCreateRoleResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminCreateRoleResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r AdminCreateRoleResponse) GetJSON413() *RpcStatus {
+	return r.JSON413
 }
 
 // GetBody returns the raw response body bytes
@@ -10338,6 +14114,27 @@ func (r AdminCreateRoleResponse) ContentType() string {
 type AdminDeleteRoleResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminDeleteRoleResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminDeleteRoleResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -10374,11 +14171,25 @@ type AdminGetRoleResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRole
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminGetRoleResponse) GetJSON200() *AdminRole {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminGetRoleResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -10415,11 +14226,53 @@ type AdminUpdateRoleResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRole
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+	// JSON413 the response for an HTTP 413 `application/json` response
+	JSON413 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminUpdateRoleResponse) GetJSON200() *AdminRole {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
+}
+
+// GetJSON413 returns the response for an HTTP 413 `application/json` response
+func (r AdminUpdateRoleResponse) GetJSON413() *RpcStatus {
+	return r.JSON413
 }
 
 // GetBody returns the raw response body bytes
@@ -10454,6 +14307,20 @@ func (r AdminUpdateRoleResponse) ContentType() string {
 type AdminListRoleMembersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminRoleMemberPage
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListRoleMembersResponse) GetJSON200() *AdminRoleMemberPage {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListRoleMembersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10485,11 +14352,70 @@ func (r AdminListRoleMembersResponse) ContentType() string {
 	return ""
 }
 
+type AdminRevokeSessionResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminRevokeSessionResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRevokeSessionResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminRevokeSessionResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminRevokeSessionResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminRevokeSessionResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminRevokeSessionResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminRevokeSessionResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type IdentityAdminServiceListUsersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1UserPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10497,6 +14423,16 @@ type IdentityAdminServiceListUsersResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceListUsersResponse) GetJSON200() *V1UserPage {
 	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r IdentityAdminServiceListUsersResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceListUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10538,6 +14474,8 @@ type IdentityAdminServiceCreateUserResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *V1User
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10545,6 +14483,11 @@ type IdentityAdminServiceCreateUserResponse struct {
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r IdentityAdminServiceCreateUserResponse) GetJSON201() *V1User {
 	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceCreateUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10584,6 +14527,41 @@ func (r IdentityAdminServiceCreateUserResponse) ContentType() string {
 type AdminBulkUsersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminBulkUsersAnswer
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON409 the response for an HTTP 409 `application/json` response
+	JSON409 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminBulkUsersResponse) GetJSON200() *AdminBulkUsersAnswer {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminBulkUsersResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminBulkUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminBulkUsersResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON409 returns the response for an HTTP 409 `application/json` response
+func (r AdminBulkUsersResponse) GetJSON409() *RpcStatus {
+	return r.JSON409
 }
 
 // GetBody returns the raw response body bytes
@@ -10618,6 +14596,41 @@ func (r AdminBulkUsersResponse) ContentType() string {
 type AdminExportUsersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminUserExport
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON429 the response for an HTTP 429 `application/json` response
+	JSON429 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminExportUsersResponse) GetJSON200() *AdminUserExport {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminExportUsersResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminExportUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminExportUsersResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON429 returns the response for an HTTP 429 `application/json` response
+func (r AdminExportUsersResponse) GetJSON429() *RpcStatus {
+	return r.JSON429
 }
 
 // GetBody returns the raw response body bytes
@@ -10652,6 +14665,20 @@ func (r AdminExportUsersResponse) ContentType() string {
 type AdminImportUsersResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminImportUsersAnswer
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminImportUsersResponse) GetJSON200() *AdminImportUsersAnswer {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminImportUsersResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10686,8 +14713,15 @@ func (r AdminImportUsersResponse) ContentType() string {
 type IdentityAdminServiceDeleteUserResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceDeleteUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10729,6 +14763,8 @@ type IdentityAdminServiceGetUserResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1User
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10736,6 +14772,11 @@ type IdentityAdminServiceGetUserResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceGetUserResponse) GetJSON200() *V1User {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceGetUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10777,6 +14818,8 @@ type IdentityAdminServiceUpdateUserResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1User
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10784,6 +14827,11 @@ type IdentityAdminServiceUpdateUserResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceUpdateUserResponse) GetJSON200() *V1User {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceUpdateUserResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10825,6 +14873,8 @@ type IdentityAdminServiceSendPasswordEmailResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1SendPasswordEmailResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -10832,6 +14882,11 @@ type IdentityAdminServiceSendPasswordEmailResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r IdentityAdminServiceSendPasswordEmailResponse) GetJSON200() *V1SendPasswordEmailResponse {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r IdentityAdminServiceSendPasswordEmailResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -10871,6 +14926,20 @@ func (r IdentityAdminServiceSendPasswordEmailResponse) ContentType() string {
 type AdminListUserPermissionsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminUserPermissionList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListUserPermissionsResponse) GetJSON200() *AdminUserPermissionList {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListUserPermissionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -10905,6 +14974,41 @@ func (r AdminListUserPermissionsResponse) ContentType() string {
 type AdminGrantUserPermissionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminUserPermission
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminGrantUserPermissionResponse) GetJSON201() *AdminUserPermission {
+	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminGrantUserPermissionResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGrantUserPermissionResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminGrantUserPermissionResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminGrantUserPermissionResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -10939,6 +15043,20 @@ func (r AdminGrantUserPermissionResponse) ContentType() string {
 type AdminRevokeUserPermissionResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminRevokeUserPermissionResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminRevokeUserPermissionResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
 }
 
 // GetBody returns the raw response body bytes
@@ -10975,11 +15093,25 @@ type AdminListUserAssignmentsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *AdminRoleAssignmentList
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r AdminListUserAssignmentsResponse) GetJSON200() *AdminRoleAssignmentList {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListUserAssignmentsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminListUserAssignmentsResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -11016,11 +15148,39 @@ type AdminAssignUserRoleResponse struct {
 	HTTPResponse *http.Response
 	// JSON201 the response for an HTTP 201 `application/json` response
 	JSON201 *AdminRoleAssignment
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON403 the response for an HTTP 403 `application/json` response
+	JSON403 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
 }
 
 // GetJSON201 returns the response for an HTTP 201 `application/json` response
 func (r AdminAssignUserRoleResponse) GetJSON201() *AdminRoleAssignment {
 	return r.JSON201
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminAssignUserRoleResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminAssignUserRoleResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON403 returns the response for an HTTP 403 `application/json` response
+func (r AdminAssignUserRoleResponse) GetJSON403() *RpcStatus {
+	return r.JSON403
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminAssignUserRoleResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -11052,11 +15212,75 @@ func (r AdminAssignUserRoleResponse) ContentType() string {
 	return ""
 }
 
+type AdminListUserSessionsResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminSessionPage
+	// JSON400 the response for an HTTP 400 `application/json` response
+	JSON400 *RpcStatus
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListUserSessionsResponse) GetJSON200() *AdminSessionPage {
+	return r.JSON200
+}
+
+// GetJSON400 returns the response for an HTTP 400 `application/json` response
+func (r AdminListUserSessionsResponse) GetJSON400() *RpcStatus {
+	return r.JSON400
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListUserSessionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminListUserSessionsResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetBody returns the raw response body bytes
+func (r AdminListUserSessionsResponse) GetBody() []byte {
+	return r.Body
+}
+
+// Status returns HTTPResponse.Status
+func (r AdminListUserSessionsResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r AdminListUserSessionsResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+// ContentType is a convenience method to retrieve the Content-Type value from the HTTP response headers
+func (r AdminListUserSessionsResponse) ContentType() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Header.Get("Content-Type")
+	}
+	return ""
+}
+
 type RbacAdminServiceListUserConsentsResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1ListUserConsentsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -11064,6 +15288,11 @@ type RbacAdminServiceListUserConsentsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RbacAdminServiceListUserConsentsResponse) GetJSON200() *V1ListUserConsentsResponse {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RbacAdminServiceListUserConsentsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -11103,15 +15332,15 @@ func (r RbacAdminServiceListUserConsentsResponse) ContentType() string {
 type RbacAdminServiceRevokeConsentResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	// JSON200 the response for an HTTP 200 `application/json` response
-	JSON200 *V1RevokeConsentResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
 
-// GetJSON200 returns the response for an HTTP 200 `application/json` response
-func (r RbacAdminServiceRevokeConsentResponse) GetJSON200() *V1RevokeConsentResponse {
-	return r.JSON200
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RbacAdminServiceRevokeConsentResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -11153,6 +15382,8 @@ type RbacAdminServiceResolveEffectivePermissionsResponse struct {
 	HTTPResponse *http.Response
 	// JSON200 the response for an HTTP 200 `application/json` response
 	JSON200 *V1ResolveEffectivePermissionsResponse
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
 	// JSONDefault the response for an HTTP default `application/json` response
 	JSONDefault *RpcStatus
 }
@@ -11160,6 +15391,11 @@ type RbacAdminServiceResolveEffectivePermissionsResponse struct {
 // GetJSON200 returns the response for an HTTP 200 `application/json` response
 func (r RbacAdminServiceResolveEffectivePermissionsResponse) GetJSON200() *V1ResolveEffectivePermissionsResponse {
 	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r RbacAdminServiceResolveEffectivePermissionsResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetJSONDefault returns the response for an HTTP default `application/json` response
@@ -11199,6 +15435,24 @@ func (r RbacAdminServiceResolveEffectivePermissionsResponse) ContentType() strin
 type AdminListWebhooksResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Webhooks []AdminWebhook `json:"webhooks"`
+	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListWebhooksResponse) GetJSON200() *struct {
+	Webhooks []AdminWebhook `json:"webhooks"`
+} {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListWebhooksResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -11233,6 +15487,27 @@ func (r AdminListWebhooksResponse) ContentType() string {
 type AdminCreateWebhookResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON201 the response for an HTTP 201 `application/json` response
+	JSON201 *AdminWebhook
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *RpcStatus
+}
+
+// GetJSON201 returns the response for an HTTP 201 `application/json` response
+func (r AdminCreateWebhookResponse) GetJSON201() *AdminWebhook {
+	return r.JSON201
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminCreateWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r AdminCreateWebhookResponse) GetJSON422() *RpcStatus {
+	return r.JSON422
 }
 
 // GetBody returns the raw response body bytes
@@ -11267,6 +15542,20 @@ func (r AdminCreateWebhookResponse) ContentType() string {
 type AdminDeleteWebhookResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminDeleteWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminDeleteWebhookResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -11301,6 +15590,27 @@ func (r AdminDeleteWebhookResponse) ContentType() string {
 type AdminGetWebhookResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminWebhook
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminGetWebhookResponse) GetJSON200() *AdminWebhook {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminGetWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminGetWebhookResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
 }
 
 // GetBody returns the raw response body bytes
@@ -11335,6 +15645,34 @@ func (r AdminGetWebhookResponse) ContentType() string {
 type AdminUpdateWebhookResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *AdminWebhook
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+	// JSON404 the response for an HTTP 404 `application/json` response
+	JSON404 *RpcStatus
+	// JSON422 the response for an HTTP 422 `application/json` response
+	JSON422 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminUpdateWebhookResponse) GetJSON200() *AdminWebhook {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminUpdateWebhookResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
+}
+
+// GetJSON404 returns the response for an HTTP 404 `application/json` response
+func (r AdminUpdateWebhookResponse) GetJSON404() *RpcStatus {
+	return r.JSON404
+}
+
+// GetJSON422 returns the response for an HTTP 422 `application/json` response
+func (r AdminUpdateWebhookResponse) GetJSON422() *RpcStatus {
+	return r.JSON422
 }
 
 // GetBody returns the raw response body bytes
@@ -11369,6 +15707,24 @@ func (r AdminUpdateWebhookResponse) ContentType() string {
 type AdminListWebhookDeliveriesResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
+	// JSON200 the response for an HTTP 200 `application/json` response
+	JSON200 *struct {
+		Deliveries []AdminWebhookDelivery `json:"deliveries"`
+	}
+	// JSON401 the response for an HTTP 401 `application/json` response
+	JSON401 *RpcStatus
+}
+
+// GetJSON200 returns the response for an HTTP 200 `application/json` response
+func (r AdminListWebhookDeliveriesResponse) GetJSON200() *struct {
+	Deliveries []AdminWebhookDelivery `json:"deliveries"`
+} {
+	return r.JSON200
+}
+
+// GetJSON401 returns the response for an HTTP 401 `application/json` response
+func (r AdminListWebhookDeliveriesResponse) GetJSON401() *RpcStatus {
+	return r.JSON401
 }
 
 // GetBody returns the raw response body bytes
@@ -11536,11 +15892,13 @@ func (c *ClientWithResponses) AdminVerifyAuditWithResponse(ctx context.Context, 
 
 // AdminBackupCreateWithResponse Create a backup
 //
+// An administrator of a realm gets that realm. An administrator of the system realm gets the realm that `realm` names, or every realm without it. So does the bearer of a backup token (`hearth backup token`), which needs no `X-Realm-ID` header.
+//
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/backup (the `AdminBackupCreate` operationId).
-func (c *ClientWithResponses) AdminBackupCreateWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminBackupCreateResponse, error) {
-	rsp, err := c.AdminBackupCreate(ctx, reqEditors...)
+func (c *ClientWithResponses) AdminBackupCreateWithResponse(ctx context.Context, params *AdminBackupCreateParams, reqEditors ...RequestEditorFn) (*AdminBackupCreateResponse, error) {
+	rsp, err := c.AdminBackupCreate(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -11549,11 +15907,13 @@ func (c *ClientWithResponses) AdminBackupCreateWithResponse(ctx context.Context,
 
 // AdminBackupRestoreWithBodyWithResponse Restore from a backup
 //
+// The archive must carry a signature that `security.backup.verify_key` in hearth.yaml verifies; a server with `--dev` also takes one without it. An administrator of a realm restores only that realm.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/backup/restore (the `AdminBackupRestore` operationId).
-func (c *ClientWithResponses) AdminBackupRestoreWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminBackupRestoreResponse, error) {
-	rsp, err := c.AdminBackupRestoreWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) AdminBackupRestoreWithBodyWithResponse(ctx context.Context, params *AdminBackupRestoreParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminBackupRestoreResponse, error) {
+	rsp, err := c.AdminBackupRestoreWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -11714,15 +16074,30 @@ func (c *ClientWithResponses) AdminClusterStatusWithResponse(ctx context.Context
 	return ParseAdminClusterStatusResponse(rsp)
 }
 
+// AdminClusterTransferLeadershipWithBodyWithResponse Step the Raft leader down
+//
+// Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
+func (c *ClientWithResponses) AdminClusterTransferLeadershipWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminClusterTransferLeadershipResponse, error) {
+	rsp, err := c.AdminClusterTransferLeadershipWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminClusterTransferLeadershipResponse(rsp)
+}
+
 // AdminClusterTransferLeadershipWithResponse Step the Raft leader down
 //
 // Steps this node down so another voter wins the next election. This is not a targeted transfer: the pinned Raft library cannot choose the winner, so a body naming target_node_id is refused with 422, and a body with any other field is refused with 400.
 //
-// Returns a wrapper object for the known response body format(s).
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/cluster/transfer-leadership (the `AdminClusterTransferLeadership` operationId).
-func (c *ClientWithResponses) AdminClusterTransferLeadershipWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminClusterTransferLeadershipResponse, error) {
-	rsp, err := c.AdminClusterTransferLeadership(ctx, reqEditors...)
+func (c *ClientWithResponses) AdminClusterTransferLeadershipWithResponse(ctx context.Context, body AdminClusterTransferLeadershipJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminClusterTransferLeadershipResponse, error) {
+	rsp, err := c.AdminClusterTransferLeadership(ctx, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -11878,15 +16253,30 @@ func (c *ClientWithResponses) AdminRemoveGroupMemberWithResponse(ctx context.Con
 	return ParseAdminRemoveGroupMemberResponse(rsp)
 }
 
-// AdminAssignGroupRoleWithResponse Assign a role to a group
+// AdminAssignGroupRoleWithBodyWithResponse Assign a role to a group
 //
-// Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
 //
-// Returns a wrapper object for the known response body format(s).
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
-func (c *ClientWithResponses) AdminAssignGroupRoleWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminAssignGroupRoleResponse, error) {
-	rsp, err := c.AdminAssignGroupRole(ctx, id, reqEditors...)
+func (c *ClientWithResponses) AdminAssignGroupRoleWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminAssignGroupRoleResponse, error) {
+	rsp, err := c.AdminAssignGroupRoleWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminAssignGroupRoleResponse(rsp)
+}
+
+// AdminAssignGroupRoleWithResponse Assign a role to a group
+//
+// Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/groups/{id}/roles (the `AdminAssignGroupRole` operationId).
+func (c *ClientWithResponses) AdminAssignGroupRoleWithResponse(ctx context.Context, id string, body AdminAssignGroupRoleJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAssignGroupRoleResponse, error) {
+	rsp, err := c.AdminAssignGroupRole(ctx, id, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -11994,6 +16384,150 @@ func (c *ClientWithResponses) AdminUpdateOrganizationWithResponse(ctx context.Co
 		return nil, err
 	}
 	return ParseAdminUpdateOrganizationResponse(rsp)
+}
+
+// AdminListOrganizationInvitationsWithResponse List the invitations of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/organizations/{id}/invitations (the `AdminListOrganizationInvitations` operationId).
+func (c *ClientWithResponses) AdminListOrganizationInvitationsWithResponse(ctx context.Context, id string, params *AdminListOrganizationInvitationsParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationInvitationsResponse, error) {
+	rsp, err := c.AdminListOrganizationInvitations(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListOrganizationInvitationsResponse(rsp)
+}
+
+// AdminCreateOrganizationInvitationWithBodyWithResponse Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *ClientWithResponses) AdminCreateOrganizationInvitationWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error) {
+	rsp, err := c.AdminCreateOrganizationInvitationWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateOrganizationInvitationResponse(rsp)
+}
+
+// AdminCreateOrganizationInvitationWithResponse Invite a person to an organization by email
+//
+// Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/invitations (the `AdminCreateOrganizationInvitation` operationId).
+func (c *ClientWithResponses) AdminCreateOrganizationInvitationWithResponse(ctx context.Context, id string, body AdminCreateOrganizationInvitationJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateOrganizationInvitationResponse, error) {
+	rsp, err := c.AdminCreateOrganizationInvitation(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateOrganizationInvitationResponse(rsp)
+}
+
+// AdminRevokeOrganizationInvitationWithResponse Revoke an invitation
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/organizations/{id}/invitations/{invitation_id} (the `AdminRevokeOrganizationInvitation` operationId).
+func (c *ClientWithResponses) AdminRevokeOrganizationInvitationWithResponse(ctx context.Context, id string, invitationId openapi_types.UUID, reqEditors ...RequestEditorFn) (*AdminRevokeOrganizationInvitationResponse, error) {
+	rsp, err := c.AdminRevokeOrganizationInvitation(ctx, id, invitationId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminRevokeOrganizationInvitationResponse(rsp)
+}
+
+// AdminListOrganizationMembersWithResponse List the members of an organization
+//
+// Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/organizations/{id}/members (the `AdminListOrganizationMembers` operationId).
+func (c *ClientWithResponses) AdminListOrganizationMembersWithResponse(ctx context.Context, id string, params *AdminListOrganizationMembersParams, reqEditors ...RequestEditorFn) (*AdminListOrganizationMembersResponse, error) {
+	rsp, err := c.AdminListOrganizationMembers(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListOrganizationMembersResponse(rsp)
+}
+
+// AdminAddOrganizationMemberWithBodyWithResponse Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminAddOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error) {
+	rsp, err := c.AdminAddOrganizationMemberWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminAddOrganizationMemberResponse(rsp)
+}
+
+// AdminAddOrganizationMemberWithResponse Add a user of the realm to an organization
+//
+// The user is a member at once and gets no email. To ask a person first, create an invitation.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/organizations/{id}/members (the `AdminAddOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminAddOrganizationMemberWithResponse(ctx context.Context, id string, body AdminAddOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminAddOrganizationMemberResponse, error) {
+	rsp, err := c.AdminAddOrganizationMember(ctx, id, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminAddOrganizationMemberResponse(rsp)
+}
+
+// AdminRemoveOrganizationMemberWithResponse Remove a member from an organization
+//
+// The roles that the user held in this organization go too.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/organizations/{id}/members/{user_id} (the `AdminRemoveOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminRemoveOrganizationMemberWithResponse(ctx context.Context, id string, userId string, reqEditors ...RequestEditorFn) (*AdminRemoveOrganizationMemberResponse, error) {
+	rsp, err := c.AdminRemoveOrganizationMember(ctx, id, userId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminRemoveOrganizationMemberResponse(rsp)
+}
+
+// AdminUpdateOrganizationMemberWithBodyWithResponse Change the organization role of a member
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminUpdateOrganizationMemberWithBodyWithResponse(ctx context.Context, id string, userId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error) {
+	rsp, err := c.AdminUpdateOrganizationMemberWithBody(ctx, id, userId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminUpdateOrganizationMemberResponse(rsp)
+}
+
+// AdminUpdateOrganizationMemberWithResponse Change the organization role of a member
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with PATCH /admin/organizations/{id}/members/{user_id} (the `AdminUpdateOrganizationMember` operationId).
+func (c *ClientWithResponses) AdminUpdateOrganizationMemberWithResponse(ctx context.Context, id string, userId string, body AdminUpdateOrganizationMemberJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminUpdateOrganizationMemberResponse, error) {
+	rsp, err := c.AdminUpdateOrganizationMember(ctx, id, userId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminUpdateOrganizationMemberResponse(rsp)
 }
 
 // AdminListAdditionalRolesWithResponse List a member's extra org roles
@@ -12232,6 +16766,66 @@ func (c *ClientWithResponses) IdentityAdminServiceUnsuspendRealmWithResponse(ctx
 	return ParseIdentityAdminServiceUnsuspendRealmResponse(rsp)
 }
 
+// AdminListCrossRealmPoliciesWithResponse List the trust policies of a realm
+//
+// A policy says what the operators of the server may do in this realm. A realm without a policy allows everything.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/realms/{realm_id}/cross-realm-policies (the `AdminListCrossRealmPolicies` operationId).
+func (c *ClientWithResponses) AdminListCrossRealmPoliciesWithResponse(ctx context.Context, realmId string, reqEditors ...RequestEditorFn) (*AdminListCrossRealmPoliciesResponse, error) {
+	rsp, err := c.AdminListCrossRealmPolicies(ctx, realmId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListCrossRealmPoliciesResponse(rsp)
+}
+
+// AdminCreateCrossRealmPolicyWithBodyWithResponse Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+func (c *ClientWithResponses) AdminCreateCrossRealmPolicyWithBodyWithResponse(ctx context.Context, realmId string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminCreateCrossRealmPolicyResponse, error) {
+	rsp, err := c.AdminCreateCrossRealmPolicyWithBody(ctx, realmId, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateCrossRealmPolicyResponse(rsp)
+}
+
+// AdminCreateCrossRealmPolicyWithResponse Add a trust policy to a realm
+//
+// Limits what the operators of the server may do in the realm. When the realm has a policy, an operator needs a token from `hearth admin token`.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/realms/{realm_id}/cross-realm-policies (the `AdminCreateCrossRealmPolicy` operationId).
+func (c *ClientWithResponses) AdminCreateCrossRealmPolicyWithResponse(ctx context.Context, realmId string, body AdminCreateCrossRealmPolicyJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminCreateCrossRealmPolicyResponse, error) {
+	rsp, err := c.AdminCreateCrossRealmPolicy(ctx, realmId, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminCreateCrossRealmPolicyResponse(rsp)
+}
+
+// AdminDeleteCrossRealmPolicyWithResponse Remove a trust policy from a realm
+//
+// An operator needs a token from `hearth admin token`, made on the stopped server.
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/realms/{realm_id}/cross-realm-policies/{policy_id} (the `AdminDeleteCrossRealmPolicy` operationId).
+func (c *ClientWithResponses) AdminDeleteCrossRealmPolicyWithResponse(ctx context.Context, realmId string, policyId string, reqEditors ...RequestEditorFn) (*AdminDeleteCrossRealmPolicyResponse, error) {
+	rsp, err := c.AdminDeleteCrossRealmPolicy(ctx, realmId, policyId, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminDeleteCrossRealmPolicyResponse(rsp)
+}
+
 // AdminPatchUserRequiredActionsWithBodyWithResponse Patch required actions for a user
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
@@ -12368,7 +16962,22 @@ func (c *ClientWithResponses) AdminListRoleMembersWithResponse(ctx context.Conte
 	return ParseAdminListRoleMembersResponse(rsp)
 }
 
-// IdentityAdminServiceListUsersWithResponse Users
+// AdminRevokeSessionWithResponse End a session
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with DELETE /admin/sessions/{id} (the `AdminRevokeSession` operationId).
+func (c *ClientWithResponses) AdminRevokeSessionWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminRevokeSessionResponse, error) {
+	rsp, err := c.AdminRevokeSession(ctx, id, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminRevokeSessionResponse(rsp)
+}
+
+// IdentityAdminServiceListUsersWithResponse List or search the users of the realm
+//
+// The filters go together. A query parameter that is not known is ignored.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -12405,6 +17014,8 @@ func (c *ClientWithResponses) IdentityAdminServiceCreateUserWithResponse(ctx con
 
 // AdminBulkUsersWithBodyWithResponse Bulk create or disable users
 //
+// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
+//
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/users/bulk (the `AdminBulkUsers` operationId).
@@ -12417,6 +17028,8 @@ func (c *ClientWithResponses) AdminBulkUsersWithBodyWithResponse(ctx context.Con
 }
 
 // AdminBulkUsersWithResponse Bulk create or disable users
+//
+// An entry that fails gets an error in `results`, and the other entries continue. `create` reads `users`, `disable` reads `user_ids`.
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -12518,7 +17131,8 @@ func (c *ClientWithResponses) IdentityAdminServiceUpdateUserWithResponse(ctx con
 
 // IdentityAdminServiceSendPasswordEmailWithResponse Emails the user a single-use link to choose a password: the welcome
 // email with a set-password link when the user has no password, the reset
-// email when the user has one. It counts against the user's reset limit.
+// email when the user has one. In a realm without passwords the link signs
+// the user in once. It counts against the user's reset limit.
 //
 // Returns a wrapper object for the known response body format(s).
 //
@@ -12544,15 +17158,30 @@ func (c *ClientWithResponses) AdminListUserPermissionsWithResponse(ctx context.C
 	return ParseAdminListUserPermissionsResponse(rsp)
 }
 
-// AdminGrantUserPermissionWithResponse Grant a permission directly to a user
+// AdminGrantUserPermissionWithBodyWithResponse Grant a permission directly to a user
 //
-// Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
 //
-// Returns a wrapper object for the known response body format(s).
+// Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
 // Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
-func (c *ClientWithResponses) AdminGrantUserPermissionWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminGrantUserPermissionResponse, error) {
-	rsp, err := c.AdminGrantUserPermission(ctx, id, reqEditors...)
+func (c *ClientWithResponses) AdminGrantUserPermissionWithBodyWithResponse(ctx context.Context, id string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*AdminGrantUserPermissionResponse, error) {
+	rsp, err := c.AdminGrantUserPermissionWithBody(ctx, id, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminGrantUserPermissionResponse(rsp)
+}
+
+// AdminGrantUserPermissionWithResponse Grant a permission directly to a user
+//
+// A sub-admin may grant only a permission it holds; `granted_by` is the caller.
+//
+// Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
+//
+// Corresponds with POST /admin/users/{id}/permissions (the `AdminGrantUserPermission` operationId).
+func (c *ClientWithResponses) AdminGrantUserPermissionWithResponse(ctx context.Context, id string, body AdminGrantUserPermissionJSONRequestBody, reqEditors ...RequestEditorFn) (*AdminGrantUserPermissionResponse, error) {
+	rsp, err := c.AdminGrantUserPermission(ctx, id, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -12617,6 +17246,19 @@ func (c *ClientWithResponses) AdminAssignUserRoleWithResponse(ctx context.Contex
 	return ParseAdminAssignUserRoleResponse(rsp)
 }
 
+// AdminListUserSessionsWithResponse List the sessions of a user
+//
+// Returns a wrapper object for the known response body format(s).
+//
+// Corresponds with GET /admin/users/{id}/sessions (the `AdminListUserSessions` operationId).
+func (c *ClientWithResponses) AdminListUserSessionsWithResponse(ctx context.Context, id string, params *AdminListUserSessionsParams, reqEditors ...RequestEditorFn) (*AdminListUserSessionsResponse, error) {
+	rsp, err := c.AdminListUserSessions(ctx, id, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseAdminListUserSessionsResponse(rsp)
+}
+
 // RbacAdminServiceListUserConsentsWithResponse List all active consents for a user.
 //
 // Returns a wrapper object for the known response body format(s).
@@ -12659,8 +17301,8 @@ func (c *ClientWithResponses) RbacAdminServiceResolveEffectivePermissionsWithRes
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /admin/webhooks (the `AdminListWebhooks` operationId).
-func (c *ClientWithResponses) AdminListWebhooksWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*AdminListWebhooksResponse, error) {
-	rsp, err := c.AdminListWebhooks(ctx, reqEditors...)
+func (c *ClientWithResponses) AdminListWebhooksWithResponse(ctx context.Context, params *AdminListWebhooksParams, reqEditors ...RequestEditorFn) (*AdminListWebhooksResponse, error) {
+	rsp, err := c.AdminListWebhooks(ctx, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -12719,7 +17361,7 @@ func (c *ClientWithResponses) AdminGetWebhookWithResponse(ctx context.Context, i
 	return ParseAdminGetWebhookResponse(rsp)
 }
 
-// AdminUpdateWebhookWithBodyWithResponse Replace a webhook
+// AdminUpdateWebhookWithBodyWithResponse Change a webhook
 //
 // Takes any type of body and a specified content type, and returns a wrapper object for the known response body format(s).
 //
@@ -12732,7 +17374,7 @@ func (c *ClientWithResponses) AdminUpdateWebhookWithBodyWithResponse(ctx context
 	return ParseAdminUpdateWebhookResponse(rsp)
 }
 
-// AdminUpdateWebhookWithResponse Replace a webhook
+// AdminUpdateWebhookWithResponse Change a webhook
 //
 // Takes a body of the `application/json` content type, and returns a wrapper object for the known response body format(s).
 //
@@ -12750,8 +17392,8 @@ func (c *ClientWithResponses) AdminUpdateWebhookWithResponse(ctx context.Context
 // Returns a wrapper object for the known response body format(s).
 //
 // Corresponds with GET /admin/webhooks/{id}/deliveries (the `AdminListWebhookDeliveries` operationId).
-func (c *ClientWithResponses) AdminListWebhookDeliveriesWithResponse(ctx context.Context, id string, reqEditors ...RequestEditorFn) (*AdminListWebhookDeliveriesResponse, error) {
-	rsp, err := c.AdminListWebhookDeliveries(ctx, id, reqEditors...)
+func (c *ClientWithResponses) AdminListWebhookDeliveriesWithResponse(ctx context.Context, id string, params *AdminListWebhookDeliveriesParams, reqEditors ...RequestEditorFn) (*AdminListWebhookDeliveriesResponse, error) {
+	rsp, err := c.AdminListWebhookDeliveries(ctx, id, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -12778,6 +17420,13 @@ func ParseApplicationAdminServiceListApplicationsResponse(rsp *http.Response) (*
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -12812,6 +17461,13 @@ func ParseApplicationAdminServiceCreateApplicationResponse(rsp *http.Response) (
 		}
 		response.JSON201 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -12840,6 +17496,13 @@ func ParseApplicationAdminServiceDeleteApplicationResponse(rsp *http.Response) (
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -12874,6 +17537,13 @@ func ParseApplicationAdminServiceGetApplicationResponse(rsp *http.Response) (*Ap
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -12906,6 +17576,13 @@ func ParseApplicationAdminServiceUpdateApplicationResponse(rsp *http.Response) (
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -12940,6 +17617,13 @@ func ParseApplicationAdminServiceRegenerateApplicationSecretResponse(rsp *http.R
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -12963,6 +17647,19 @@ func ParseAdminUnassignRoleResponse(rsp *http.Response) (*AdminUnassignRoleRespo
 	response := &AdminUnassignRoleResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -12989,8 +17686,19 @@ func ParseAdminListAuditEventsResponse(rsp *http.Response) (*AdminListAuditEvent
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 400:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 
@@ -13010,6 +17718,26 @@ func ParseAdminVerifyAuditResponse(rsp *http.Response) (*AdminVerifyAuditRespons
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			EventCount int64 `json:"event_count"`
+			Ok         bool  `json:"ok"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -13026,6 +17754,44 @@ func ParseAdminBackupCreateResponse(rsp *http.Response) (*AdminBackupCreateRespo
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -13040,6 +17806,79 @@ func ParseAdminBackupRestoreResponse(rsp *http.Response) (*AdminBackupRestoreRes
 	response := &AdminBackupRestoreResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminRestoreAnswer
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 507:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON507 = &dest
+
 	}
 
 	return response, nil
@@ -13072,6 +17911,10 @@ func ParseAdminBootstrapResponse(rsp *http.Response) (*AdminBootstrapResponse, e
 			// `/ui/admin/login`.
 			AdminPassword *string `json:"admin_password,omitempty"`
 
+			// AdminTotpSecret TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+			// Non-empty **only** on the **first** bootstrap call.
+			AdminTotpSecret *string `json:"admin_totp_secret,omitempty"`
+
 			// Quickstart Ready-to-copy shell commands with the actual realm ID and token
 			// interpolated for convenience. Only populated in --dev mode.
 			Quickstart *string `json:"quickstart,omitempty"`
@@ -13095,6 +17938,10 @@ func ParseAdminBootstrapResponse(rsp *http.Response) (*AdminBootstrapResponse, e
 			// alongside `system_access_token` for cross-realm admin API calls.
 			SystemRealmId *string `json:"system_realm_id,omitempty"`
 
+			// TotpSecret TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+			// Non-empty **only** on the **first** bootstrap call.
+			TotpSecret *string `json:"totp_secret,omitempty"`
+
 			// UserId UUID of the admin user in the dev realm.
 			UserId *string `json:"user_id,omitempty"`
 		}
@@ -13103,8 +17950,12 @@ func ParseAdminBootstrapResponse(rsp *http.Response) (*AdminBootstrapResponse, e
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -13122,6 +17973,48 @@ func ParseAdminClusterBootstrapResponse(rsp *http.Response) (*AdminClusterBootst
 	response := &AdminClusterBootstrapResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			LeaderId *int64 `json:"leader_id"`
+			NodeId   int64  `json:"node_id"`
+			Term     int64  `json:"term"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -13147,6 +18040,13 @@ func ParseAdminClusterListMembersResponse(rsp *http.Response) (*AdminClusterList
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
@@ -13207,6 +18107,13 @@ func ParseAdminClusterAddMemberResponse(rsp *http.Response) (*AdminClusterAddMem
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
@@ -13282,6 +18189,13 @@ func ParseAdminClusterRemoveMemberResponse(rsp *http.Response) (*AdminClusterRem
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -13348,6 +18262,13 @@ func ParseAdminClusterPromoteMemberResponse(rsp *http.Response) (*AdminClusterPr
 			return nil, err
 		}
 		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
@@ -13416,6 +18337,13 @@ func ParseAdminClusterReplaceMemberResponse(rsp *http.Response) (*AdminClusterRe
 		}
 		response.JSON400 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
 		var dest AdminClusterError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -13475,6 +18403,37 @@ func ParseAdminClusterStatusResponse(rsp *http.Response) (*AdminClusterStatusRes
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminClusterStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -13489,6 +18448,62 @@ func ParseAdminClusterTransferLeadershipResponse(rsp *http.Response) (*AdminClus
 	response := &AdminClusterTransferLeadershipResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			// Deprecated: this property has been marked as deprecated upstream, but no `x-deprecated-reason` was set
+			ExactTarget bool  `json:"exact_target"`
+			NewLeaderId int64 `json:"new_leader_id"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 503:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON503 = &dest
+
 	}
 
 	return response, nil
@@ -13514,6 +18529,13 @@ func ParseAdminListGroupsResponse(rsp *http.Response) (*AdminListGroupsResponse,
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 
@@ -13541,8 +18563,19 @@ func ParseAdminCreateGroupResponse(rsp *http.Response) (*AdminCreateGroupRespons
 		}
 		response.JSON201 = &dest
 
-	case rsp.StatusCode == 409:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 
@@ -13560,6 +18593,26 @@ func ParseAdminDeleteGroupResponse(rsp *http.Response) (*AdminDeleteGroupRespons
 	response := &AdminDeleteGroupResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -13586,8 +18639,19 @@ func ParseAdminGetGroupResponse(rsp *http.Response) (*AdminGetGroupResponse, err
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -13615,8 +18679,19 @@ func ParseAdminUpdateGroupResponse(rsp *http.Response) (*AdminUpdateGroupRespons
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -13644,8 +18719,19 @@ func ParseAdminListGroupMembersResponse(rsp *http.Response) (*AdminListGroupMemb
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -13673,17 +18759,40 @@ func ParseAdminAddGroupMemberResponse(rsp *http.Response) (*AdminAddGroupMemberR
 		}
 		response.JSON201 = &dest
 
-	case rsp.StatusCode == 400:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
-	case rsp.StatusCode == 413:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
 
 	}
 
@@ -13703,6 +18812,26 @@ func ParseAdminRemoveGroupMemberResponse(rsp *http.Response) (*AdminRemoveGroupM
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -13717,6 +18846,37 @@ func ParseAdminAssignGroupRoleResponse(rsp *http.Response) (*AdminAssignGroupRol
 	response := &AdminAssignGroupRoleResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminRoleAssignment
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -13742,6 +18902,13 @@ func ParseAdminListOrganizationsResponse(rsp *http.Response) (*AdminListOrganiza
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 
@@ -13769,8 +18936,19 @@ func ParseAdminCreateOrganizationResponse(rsp *http.Response) (*AdminCreateOrgan
 		}
 		response.JSON201 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
 	}
 
@@ -13788,6 +18966,26 @@ func ParseAdminDeleteOrganizationResponse(rsp *http.Response) (*AdminDeleteOrgan
 	response := &AdminDeleteOrganizationResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	}
 
 	return response, nil
@@ -13814,8 +19012,19 @@ func ParseAdminGetOrganizationResponse(rsp *http.Response) (*AdminGetOrganizatio
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -13843,11 +19052,361 @@ func ParseAdminUpdateOrganizationResponse(rsp *http.Response) (*AdminUpdateOrgan
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 400:
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminListOrganizationInvitationsResponse parses an HTTP response from a AdminListOrganizationInvitationsWithResponse call
+func ParseAdminListOrganizationInvitationsResponse(rsp *http.Response) (*AdminListOrganizationInvitationsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListOrganizationInvitationsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminOrganizationInvitationPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminCreateOrganizationInvitationResponse parses an HTTP response from a AdminCreateOrganizationInvitationWithResponse call
+func ParseAdminCreateOrganizationInvitationResponse(rsp *http.Response) (*AdminCreateOrganizationInvitationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminCreateOrganizationInvitationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminOrganizationInvitation
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminRevokeOrganizationInvitationResponse parses an HTTP response from a AdminRevokeOrganizationInvitationWithResponse call
+func ParseAdminRevokeOrganizationInvitationResponse(rsp *http.Response) (*AdminRevokeOrganizationInvitationResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminRevokeOrganizationInvitationResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
 		break // No content-type
 
-	case rsp.StatusCode == 403:
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminListOrganizationMembersResponse parses an HTTP response from a AdminListOrganizationMembersWithResponse call
+func ParseAdminListOrganizationMembersResponse(rsp *http.Response) (*AdminListOrganizationMembersResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListOrganizationMembersResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminOrganizationMemberPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminAddOrganizationMemberResponse parses an HTTP response from a AdminAddOrganizationMemberWithResponse call
+func ParseAdminAddOrganizationMemberResponse(rsp *http.Response) (*AdminAddOrganizationMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminAddOrganizationMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminOrganizationMember
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminRemoveOrganizationMemberResponse parses an HTTP response from a AdminRemoveOrganizationMemberWithResponse call
+func ParseAdminRemoveOrganizationMemberResponse(rsp *http.Response) (*AdminRemoveOrganizationMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminRemoveOrganizationMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminUpdateOrganizationMemberResponse parses an HTTP response from a AdminUpdateOrganizationMemberWithResponse call
+func ParseAdminUpdateOrganizationMemberResponse(rsp *http.Response) (*AdminUpdateOrganizationMemberResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminUpdateOrganizationMemberResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminOrganizationMember
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 
@@ -13875,6 +19434,13 @@ func ParseAdminListAdditionalRolesResponse(rsp *http.Response) (*AdminListAdditi
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -13893,6 +19459,40 @@ func ParseAdminAddAdditionalRoleResponse(rsp *http.Response) (*AdminAddAdditiona
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -13909,6 +19509,19 @@ func ParseAdminRemoveAdditionalRoleResponse(rsp *http.Response) (*AdminRemoveAdd
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -13923,6 +19536,28 @@ func ParseAdminListPermissionsResponse(rsp *http.Response) (*AdminListPermission
 	response := &AdminListPermissionsResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Items []struct {
+				Name   string `json:"name"`
+				Status string `json:"status"`
+			} `json:"items"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -13948,6 +19583,13 @@ func ParseIdentityAdminServiceListRealmsResponse(rsp *http.Response) (*IdentityA
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -13975,12 +19617,15 @@ func ParseIdentityAdminServiceDeleteRealmResponse(rsp *http.Response) (*Identity
 	}
 
 	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1Empty
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
-		response.JSON200 = &dest
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -14015,6 +19660,13 @@ func ParseIdentityAdminServiceGetRealmResponse(rsp *http.Response) (*IdentityAdm
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -14040,6 +19692,23 @@ func ParseAdminGetRealmBrandingResponse(rsp *http.Response) (*AdminGetRealmBrand
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminRealmBranding
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14056,6 +19725,23 @@ func ParseAdminListRealmEmailTemplatesResponse(rsp *http.Response) (*AdminListRe
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest map[string]AdminEmailTemplate
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14070,6 +19756,30 @@ func ParseAdminGetRealmEmailTemplateResponse(rsp *http.Response) (*AdminGetRealm
 	response := &AdminGetRealmEmailTemplateResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminEmailTemplate
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -14104,14 +19814,33 @@ func ParseAdminMoveRealmUsersResponse(rsp *http.Response) (*AdminMoveRealmUsersR
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
-	case rsp.StatusCode == 409:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 
@@ -14145,14 +19874,33 @@ func ParseAdminReplaceSamlKeyResponse(rsp *http.Response) (*AdminReplaceSamlKeyR
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 400:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 409:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 
@@ -14170,6 +19918,40 @@ func ParseAdminRotateRealmSigningKeyResponse(rsp *http.Response) (*AdminRotateRe
 	response := &AdminRotateRealmSigningKeyResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			GracePeriodSecs int64  `json:"grace_period_secs"`
+			Message         string `json:"message"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	}
 
 	return response, nil
@@ -14196,14 +19978,33 @@ func ParseIdentityAdminServiceSuspendRealmResponse(rsp *http.Response) (*Identit
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
-	case rsp.StatusCode == 409:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
 
 	}
 
@@ -14231,14 +20032,156 @@ func ParseIdentityAdminServiceUnsuspendRealmResponse(rsp *http.Response) (*Ident
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 403:
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminListCrossRealmPoliciesResponse parses an HTTP response from a AdminListCrossRealmPoliciesWithResponse call
+func ParseAdminListCrossRealmPoliciesResponse(rsp *http.Response) (*AdminListCrossRealmPoliciesResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListCrossRealmPoliciesResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest CrossRealmPolicyList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminCreateCrossRealmPolicyResponse parses an HTTP response from a AdminCreateCrossRealmPolicyWithResponse call
+func ParseAdminCreateCrossRealmPolicyResponse(rsp *http.Response) (*AdminCreateCrossRealmPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminCreateCrossRealmPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest CrossRealmPolicy
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminDeleteCrossRealmPolicyResponse parses an HTTP response from a AdminDeleteCrossRealmPolicyWithResponse call
+func ParseAdminDeleteCrossRealmPolicyResponse(rsp *http.Response) (*AdminDeleteCrossRealmPolicyResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminDeleteCrossRealmPolicyResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
 		break // No content-type
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 409:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -14256,6 +20199,30 @@ func ParseAdminPatchUserRequiredActionsResponse(rsp *http.Response) (*AdminPatch
 	response := &AdminPatchUserRequiredActionsResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest V1User
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -14281,6 +20248,13 @@ func ParseAdminListRolesResponse(rsp *http.Response) (*AdminListRolesResponse, e
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	}
 
@@ -14308,14 +20282,33 @@ func ParseAdminCreateRoleResponse(rsp *http.Response) (*AdminCreateRoleResponse,
 		}
 		response.JSON201 = &dest
 
-	case rsp.StatusCode == 400:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
-	case rsp.StatusCode == 409:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 413:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
 
 	}
 
@@ -14333,6 +20326,33 @@ func ParseAdminDeleteRoleResponse(rsp *http.Response) (*AdminDeleteRoleResponse,
 	response := &AdminDeleteRoleResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
 	}
 
 	return response, nil
@@ -14359,8 +20379,19 @@ func ParseAdminGetRoleResponse(rsp *http.Response) (*AdminGetRoleResponse, error
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -14388,17 +20419,47 @@ func ParseAdminUpdateRoleResponse(rsp *http.Response) (*AdminUpdateRoleResponse,
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 400:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
 
-	case rsp.StatusCode == 413:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 413:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON413 = &dest
 
 	}
 
@@ -14416,6 +20477,66 @@ func ParseAdminListRoleMembersResponse(rsp *http.Response) (*AdminListRoleMember
 	response := &AdminListRoleMembersResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminRoleMemberPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminRevokeSessionResponse parses an HTTP response from a AdminRevokeSessionWithResponse call
+func ParseAdminRevokeSessionResponse(rsp *http.Response) (*AdminRevokeSessionResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminRevokeSessionResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -14441,6 +20562,20 @@ func ParseIdentityAdminServiceListUsersResponse(rsp *http.Response) (*IdentityAd
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -14475,6 +20610,13 @@ func ParseIdentityAdminServiceCreateUserResponse(rsp *http.Response) (*IdentityA
 		}
 		response.JSON201 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -14500,6 +20642,44 @@ func ParseAdminBulkUsersResponse(rsp *http.Response) (*AdminBulkUsersResponse, e
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminBulkUsersAnswer
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 409:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON409 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14516,6 +20696,47 @@ func ParseAdminExportUsersResponse(rsp *http.Response) (*AdminExportUsersRespons
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminUserExport
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 429:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON429 = &dest
+
+	case rsp.StatusCode == 200:
+		// Content-type (application/x-ndjson) unsupported
+
+	}
+
 	return response, nil
 }
 
@@ -14530,6 +20751,23 @@ func ParseAdminImportUsersResponse(rsp *http.Response) (*AdminImportUsersRespons
 	response := &AdminImportUsersResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminImportUsersAnswer
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil
@@ -14551,6 +20789,13 @@ func ParseIdentityAdminServiceDeleteUserResponse(rsp *http.Response) (*IdentityA
 	switch {
 	case rsp.StatusCode == 204:
 		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -14585,6 +20830,13 @@ func ParseIdentityAdminServiceGetUserResponse(rsp *http.Response) (*IdentityAdmi
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -14617,6 +20869,13 @@ func ParseIdentityAdminServiceUpdateUserResponse(rsp *http.Response) (*IdentityA
 			return nil, err
 		}
 		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -14651,6 +20910,13 @@ func ParseIdentityAdminServiceSendPasswordEmailResponse(rsp *http.Response) (*Id
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -14676,6 +20942,23 @@ func ParseAdminListUserPermissionsResponse(rsp *http.Response) (*AdminListUserPe
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminUserPermissionList
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14692,6 +20975,44 @@ func ParseAdminGrantUserPermissionResponse(rsp *http.Response) (*AdminGrantUserP
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminUserPermission
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14706,6 +21027,26 @@ func ParseAdminRevokeUserPermissionResponse(rsp *http.Response) (*AdminRevokeUse
 	response := &AdminRevokeUserPermissionResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
 	}
 
 	return response, nil
@@ -14732,8 +21073,19 @@ func ParseAdminListUserAssignmentsResponse(rsp *http.Response) (*AdminListUserAs
 		}
 		response.JSON200 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -14761,14 +21113,80 @@ func ParseAdminAssignUserRoleResponse(rsp *http.Response) (*AdminAssignUserRoleR
 		}
 		response.JSON201 = &dest
 
-	case rsp.StatusCode == 400:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
 
-	case rsp.StatusCode == 403:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
 
-	case rsp.StatusCode == 404:
-		break // No content-type
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseAdminListUserSessionsResponse parses an HTTP response from a AdminListUserSessionsWithResponse call
+func ParseAdminListUserSessionsResponse(rsp *http.Response) (*AdminListUserSessionsResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &AdminListUserSessionsResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminSessionPage
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
 
 	}
 
@@ -14796,6 +21214,13 @@ func ParseRbacAdminServiceListUserConsentsResponse(rsp *http.Response) (*RbacAdm
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -14822,12 +21247,15 @@ func ParseRbacAdminServiceRevokeConsentResponse(rsp *http.Response) (*RbacAdminS
 	}
 
 	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
-		var dest V1RevokeConsentResponse
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
-		response.JSON200 = &dest
+		response.JSON401 = &dest
 
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
@@ -14862,6 +21290,13 @@ func ParseRbacAdminServiceResolveEffectivePermissionsResponse(rsp *http.Response
 		}
 		response.JSON200 = &dest
 
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && true:
 		var dest RpcStatus
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -14887,6 +21322,25 @@ func ParseAdminListWebhooksResponse(rsp *http.Response) (*AdminListWebhooksRespo
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Webhooks []AdminWebhook `json:"webhooks"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14901,6 +21355,30 @@ func ParseAdminCreateWebhookResponse(rsp *http.Response) (*AdminCreateWebhookRes
 	response := &AdminCreateWebhookResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
+		var dest AdminWebhook
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON201 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
 	}
 
 	return response, nil
@@ -14919,6 +21397,26 @@ func ParseAdminDeleteWebhookResponse(rsp *http.Response) (*AdminDeleteWebhookRes
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case rsp.StatusCode == 204:
+		break // No content-type
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14933,6 +21431,30 @@ func ParseAdminGetWebhookResponse(rsp *http.Response) (*AdminGetWebhookResponse,
 	response := &AdminGetWebhookResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminWebhook
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
 	}
 
 	return response, nil
@@ -14951,6 +21473,37 @@ func ParseAdminUpdateWebhookResponse(rsp *http.Response) (*AdminUpdateWebhookRes
 		HTTPResponse: rsp,
 	}
 
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest AdminWebhook
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
 	return response, nil
 }
 
@@ -14965,6 +21518,25 @@ func ParseAdminListWebhookDeliveriesResponse(rsp *http.Response) (*AdminListWebh
 	response := &AdminListWebhookDeliveriesResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest struct {
+			Deliveries []AdminWebhookDelivery `json:"deliveries"`
+		}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 401:
+		var dest RpcStatus
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON401 = &dest
+
 	}
 
 	return response, nil

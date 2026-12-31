@@ -3,13 +3,14 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditError, AuditMetadata, CreateAuditEvent};
-use crate::core::{RealmId, SessionId, Timestamp, UserId};
+use crate::core::{ClientId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
+use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin, SignInMethod,
-    UserStatus,
+    AuthTime, MfaProof, Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin,
+    SignInMethod, UserStatus,
 };
 use crate::storage::{Precondition, RowWrite};
 
@@ -32,10 +33,12 @@ pub(super) struct CreatedIndexWalk {
 
 pub(super) const SESSION_CACHE_MAX: usize = 4096;
 
+pub(super) type SignInTime = (Option<Timestamp>, AuthTime);
+
 pub(super) enum Admission<'a> {
     SignIn,
     App {
-        signed_in_at: Option<Timestamp>,
+        signed_in: SignInTime,
         approved_in: Option<&'a SessionId>,
     },
 }
@@ -60,6 +63,15 @@ impl EmbeddedIdentityEngine {
         Ok(self
             .load_session_row(realm_id, session_id)?
             .map(|(session, _)| session))
+    }
+
+    pub(super) fn session_or_agreed_absence(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        self.row_or_agreed_absence(realm_id, keys::encode_session_id(session_id))?;
+        self.load_session_raw(realm_id, session_id)
     }
 
     pub(super) fn load_session_row(
@@ -559,8 +571,8 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
-        signed_in_at: Option<Timestamp>,
+        mfa_proof: MfaProof,
+        signed_in: SignInTime,
         access_generation: uuid::Uuid,
         approved_in: Option<&SessionId>,
         ip_address: Option<String>,
@@ -584,7 +596,7 @@ impl EmbeddedIdentityEngine {
                 ..SessionContext::default()
             },
             &Admission::App {
-                signed_in_at,
+                signed_in,
                 approved_in,
             },
         )
@@ -597,6 +609,19 @@ impl EmbeddedIdentityEngine {
             }
             other => other,
         })
+    }
+
+    fn check_session_quota(&self, realm_id: &RealmId) -> Result<(), IdentityError> {
+        let max = self
+            .get_realm(realm_id)?
+            .and_then(|realm| realm.config().quotas.as_ref()?.max_sessions);
+        match max {
+            Some(max) => {
+                let prefix = keys::session_id_scan_prefix();
+                self.check_resource_quota(realm_id, "sessions", &prefix, max)
+            }
+            None => Ok(()),
+        }
     }
 
     pub(super) fn create_session_gated(
@@ -613,15 +638,7 @@ impl EmbeddedIdentityEngine {
                 self.access_generation_rows(realm_id, user_id)?;
             self.require_active_realm(realm_id)?;
 
-            if let Some(realm) = self.get_realm(realm_id)? {
-                if let Some(quotas) = &realm.config().quotas {
-                    if let Some(max) = quotas.max_sessions {
-                        let prefix = keys::session_id_scan_prefix();
-                        self.check_resource_quota(realm_id, "sessions", &prefix, max)?;
-                    }
-                }
-            }
-
+            self.check_session_quota(realm_id)?;
             self.check_provider_sign_in(realm_id, user_id, context)?;
 
             if matches!(admission, Admission::SignIn) {
@@ -636,19 +653,26 @@ impl EmbeddedIdentityEngine {
                     );
                     return Err(IdentityError::Unauthorized);
                 }
-                self.check_session_mfa_policy(realm_id, user_id, context)?;
+                self.check_mfa_policy(realm_id, user_id, None, context.mfa_proof)?;
             }
 
             if proved_under != generation {
+                self.audit_refused_session(realm_id, user_id, context, admission, "access_ended");
                 return Err(IdentityError::Unauthorized);
             }
             let (user, user_row) = self
                 .load_user_row(realm_id, user_id)?
                 .ok_or(IdentityError::UserNotFound)?;
-            match user.status() {
-                UserStatus::Active => {}
-                UserStatus::PendingVerification => return Err(IdentityError::UserNotVerified),
-                UserStatus::Disabled => return Err(IdentityError::Unauthorized),
+            let refusal = match user.status() {
+                UserStatus::Active => None,
+                UserStatus::PendingVerification => {
+                    Some(("account_unverified", IdentityError::UserNotVerified))
+                }
+                UserStatus::Disabled => Some(("account_disabled", IdentityError::Unauthorized)),
+            };
+            if let Some((reason, error)) = refusal {
+                self.audit_refused_session(realm_id, user_id, context, admission, reason);
+                return Err(error);
             }
 
             let mut change = RowChange {
@@ -679,13 +703,14 @@ impl EmbeddedIdentityEngine {
                     self.new_session(realm_id, user_id, context, origin)?
                 }
                 Admission::App {
-                    signed_in_at,
+                    signed_in: (signed_in_at, auth_time),
                     approved_in,
                 } => {
                     let (origin, browser_row) = self.app_session_origin(realm_id, *approved_in)?;
                     change.conditions.extend(browser_row);
                     self.new_session(realm_id, user_id, context, origin)?
                         .with_sign_in_time(*signed_in_at)
+                        .with_auth_time(*auth_time)
                 }
             };
             if self.persist_new_session(realm_id, user_id, context, &session, &change)? {
@@ -707,6 +732,29 @@ impl EmbeddedIdentityEngine {
                     return Err(Self::rows_differ_from_leader());
                 }
             }
+        }
+    }
+
+    fn audit_refused_session(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        context: &SessionContext,
+        admission: &Admission<'_>,
+        reason: &str,
+    ) {
+        let told_by_the_callback = context.mfa_proof == crate::identity::MfaProof::None
+            && matches!(
+                context.sign_in,
+                SignInMethod::Federated | SignInMethod::FederatedBy(_)
+            );
+        if told_by_the_callback || !matches!(admission, Admission::SignIn) {
+            return;
+        }
+        if let Some(method) = context.sign_in.label() {
+            let account = Account::Known(user_id);
+            let address = context.ip_address.as_deref();
+            self.audit_failed_sign_in(realm_id, account, Step::First(method), reason, address);
         }
     }
 
@@ -789,6 +837,35 @@ impl EmbeddedIdentityEngine {
         revoked.and(audited).finish()
     }
 
+    fn name_of_opened_app(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<String>, IdentityError> {
+        let prefix = keys::encode_session_grant_family_prefix(session_id);
+        let families = self
+            .storage
+            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .map_err(Self::storage_err)?;
+        for entry in &families {
+            let Ok(family_id) = std::str::from_utf8(&entry.key[prefix.len()..]) else {
+                continue;
+            };
+            let family = self
+                .storage
+                .get(realm_id, &keys::encode_grant_family(family_id))
+                .map_err(Self::storage_err)?
+                .and_then(|row| serde_json::from_slice::<StoredGrantFamily>(&row).ok());
+            let Some(client_id) = family.and_then(|family| family.client_id) else {
+                continue;
+            };
+            if let Some(client) = self.get_client(realm_id, &client_id)? {
+                return Ok(Some(client.client_name().to_string()));
+            }
+        }
+        Ok(None)
+    }
+
     pub(super) fn sessions_of_user(
         &self,
         realm_id: &RealmId,
@@ -826,19 +903,37 @@ impl EmbeddedIdentityEngine {
         Ok(all)
     }
 
-    fn check_session_mfa_policy(
+    pub(super) fn check_grant_mfa_policy(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        context: &SessionContext,
+        client_id: Option<&ClientId>,
+        proof: MfaProof,
     ) -> Result<(), IdentityError> {
-        if !context.mfa_proof.satisfies_mfa_required()
-            && self.effective_mfa_requirement(realm_id, user_id, None)?
+        self.check_mfa_policy(realm_id, user_id, client_id, proof)
+            .map_err(|e| match e {
+                IdentityError::MfaRequired => IdentityError::InvalidGrant {
+                    reason: "a second factor is now required; the user has to sign in again"
+                        .to_string(),
+                },
+                other => other,
+            })
+    }
+
+    pub(super) fn check_mfa_policy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_id: Option<&ClientId>,
+        proof: MfaProof,
+    ) -> Result<(), IdentityError> {
+        if !proof.satisfies_mfa_required()
+            && self.effective_mfa_requirement(realm_id, user_id, client_id)?
         {
             return Err(IdentityError::MfaRequired);
         }
 
-        if !context.mfa_proof.satisfies_webauthn_required() {
+        if !proof.satisfies_webauthn_required() {
             if let Some(realm) = self.get_realm(realm_id)? {
                 if realm.config().webauthn_required.unwrap_or(false) {
                     return Err(IdentityError::MfaRequired);
@@ -1140,6 +1235,14 @@ impl SessionEngine for EmbeddedIdentityEngine {
             .map(|arc| (*arc).clone()))
     }
 
+    fn session_to_end(
+        &self,
+        realm_id: &RealmId,
+        session_id: &SessionId,
+    ) -> Result<Option<Session>, IdentityError> {
+        self.session_or_agreed_absence(realm_id, session_id)
+    }
+
     fn require_new_sign_in(
         &self,
         realm_id: &RealmId,
@@ -1231,6 +1334,22 @@ impl SessionEngine for EmbeddedIdentityEngine {
             page.offset,
             page.limit,
         ))
+    }
+
+    fn names_of_opened_apps(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+    ) -> Result<HashMap<SessionId, String>, IdentityError> {
+        let mut names = HashMap::new();
+        for session in self.sessions_of_user(realm_id, user_id)? {
+            if session.is_app() {
+                if let Some(name) = self.name_of_opened_app(realm_id, session.id())? {
+                    names.insert(session.id().clone(), name);
+                }
+            }
+        }
+        Ok(names)
     }
 
     fn count_live_sessions(&self) -> Result<u64, IdentityError> {

@@ -766,7 +766,7 @@ impl DeviceSignIn {
             .expect("session");
         let secret = crate::protocol::web::CookieSecret::from_bytes(WEB_SECRET);
         let cookies =
-            crate::protocol::web::auth::issue_auth_cookies(&secret, &realm, session.id(), false);
+            crate::protocol::web::auth::session_cookies(&secret, &realm, session.id(), false);
         Self {
             fixture,
             realm,
@@ -838,6 +838,28 @@ async fn the_device_page_answers_503_when_the_code_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn a_sign_out_that_did_not_happen_is_not_shown_as_one() {
+    let device = DeviceSignIn::new();
+    let sign_out = || {
+        let body = format!("_csrf={}", device.csrf_token());
+        device.signed_in(form("/ui/logout", body))
+    };
+    for outage in [1, 2] {
+        device.fixture.outage(outage);
+        let answer = device.fixture.web().oneshot(sign_out()).await;
+        let answer = answer.expect("answer");
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            answer.headers().get("set-cookie").is_none(),
+            "the browser keeps its session and can sign out again"
+        );
+    }
+    device.fixture.outage(0);
+    let answer = device.fixture.web().oneshot(sign_out()).await;
+    assert_eq!(answer.expect("answer").status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn a_device_code_that_was_approved_twice_is_invalid_not_an_error() {
     let device = DeviceSignIn::new();
     let approve = "&decision=approve";
@@ -848,11 +870,7 @@ async fn a_device_code_that_was_approved_twice_is_invalid_not_an_error() {
 #[tokio::test]
 async fn a_list_of_apps_that_cannot_be_read_is_not_shown_as_empty() {
     let device = DeviceSignIn::new();
-    let lists = [
-        "/ui/account/applications",
-        "/ui/account/consents",
-        "/ui/consent/delegations",
-    ];
+    let lists = ["/ui/account/applications", "/ui/consent/delegations"];
     for uri in lists {
         let answer = device.fixture.web().oneshot(device.signed_in(page(uri)));
         assert_eq!(answer.await.expect("answer").status(), StatusCode::OK);

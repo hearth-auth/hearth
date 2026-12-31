@@ -178,6 +178,7 @@ impl World {
                 MfaProof::None,
                 Some(session.id()),
                 None,
+                false,
             )
             .expect("authorize")
             .code()
@@ -344,16 +345,14 @@ fn the_token_of_an_app_for_itself_lives_as_long_as_configured() {
     let claims = w.engine.client_access_claims(
         &w.realm,
         &id,
+        300,
         tokens::Audience::single("hearth"),
         w.now_secs(),
         None,
         Vec::new(),
         None,
     );
-    assert_eq!(
-        claims.exp - claims.iat,
-        TokenConfig::default().access_token_ttl_secs
-    );
+    assert_eq!(claims.exp - claims.iat, 300);
 }
 
 fn device_tokens(

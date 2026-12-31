@@ -143,6 +143,7 @@ pub(super) async fn verify_with_password(
     realm: &Realm,
     token: FormSecret,
     form: VerifyEmailForm,
+    form_action: &str,
 ) -> Result<UserId, Refusal> {
     let chooses_new = !form.new_password.is_empty() || !form.new_password_confirm.is_empty();
     if !chooses_new && form.password.is_empty() {
@@ -169,7 +170,7 @@ pub(super) async fn verify_with_password(
     match gate().admitted(work).await {
         Ok(verified) => verified.map_err(Refusal::from),
         Err(KdfGateError::Overloaded { retry_after }) => Err(Refusal::Page(
-            super::kdf_shed_html_response(state, retry_after, None),
+            super::kdf_shed_html_response(state, retry_after, Some(form_action.to_string())),
         )),
         Err(KdfGateError::Join(_)) => Err(Refusal::Page(
             StatusCode::INTERNAL_SERVER_ERROR.into_response(),
@@ -219,7 +220,7 @@ async fn verify_registered(
         .await;
     match &verified {
         Ok(_) => state.abuse_guards.record_login_success(guard_ip),
-        Err(IdentityError::VerificationTokenInvalid) => {}
+        Err(IdentityError::VerificationTokenInvalid | IdentityError::KdfOverloaded { .. }) => {}
         Err(_) => {
             state.identity.record_ip_login_attempt(realm.id(), ip).await;
             state.abuse_guards.record_login_failure(guard_ip);

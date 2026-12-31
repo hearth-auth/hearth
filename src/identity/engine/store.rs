@@ -85,7 +85,7 @@ impl EmbeddedIdentityEngine {
         );
         pruned += prune_rate_tracker(
             &mut self.registration_ip_rate_trackers.lock_unpoisoned(),
-            |t| t.last_failure_micros,
+            RecentFailures::last_micros,
             now - Self::REGISTRATION_RATE_WINDOW_MICROS * 2,
         );
         pruned += prune_rate_tracker(
@@ -277,6 +277,10 @@ impl EngineControl for EmbeddedIdentityEngine {
             }
         }
         self.sweep_rate_tracker_rows(realm_id, now, only, &mut stats);
+        if only.is_empty() && self.storage.accepts_writes() && keys::is_system_realm(realm_id) {
+            let now_secs = shared_now.as_micros() / 1_000_000;
+            self.revoked_jti_cache.retain(|_, &exp| exp > now_secs);
+        }
         if only.is_empty() {
             stats.rate_trackers_pruned += self.prune_in_memory_rate_trackers(now);
             self.forget_attempt_failures(realm_id, now, &mut stats);

@@ -21,6 +21,12 @@ pub trait RecordEngine: Send + Sync {
         overwrite: bool,
     ) -> Result<ImportOutcome, IdentityError>;
 
+    fn check_importable_hash(
+        &self,
+        realm_id: &RealmId,
+        phc_string: &str,
+    ) -> Result<(), IdentityError>;
+
     fn import_user(
         &self,
         realm_id: &RealmId,
@@ -103,6 +109,13 @@ pub trait RecordEngine: Send + Sync {
         factor: &MfaFactorExport,
         overwrite: bool,
     ) -> Result<crate::core::ImportOutcome, IdentityError>;
+
+    fn preview_records(
+        &self,
+        realm_id: &RealmId,
+        records: ImportRecords<'_>,
+        overwrite: bool,
+    ) -> Vec<Result<ImportOutcome, IdentityError>>;
 
     fn import_records(
         &self,
@@ -189,7 +202,8 @@ pub trait RecordEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         plaintext_json: &[u8],
-    ) -> Result<(), IdentityError>;
+        overwrite: bool,
+    ) -> Result<ImportOutcome, IdentityError>;
 
     fn export_all_scim_mappings(
         &self,

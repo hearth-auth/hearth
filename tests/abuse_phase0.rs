@@ -349,14 +349,14 @@ async fn a40_only_probe_routes_skip_host_check() {
 #[test]
 fn a40_session_cookie_hardening_attributes() {
     use hearth::core::{RealmId, SessionId};
-    use hearth::protocol::web::auth::{issue_auth_cookies, SESSION_COOKIE};
+    use hearth::protocol::web::auth::{session_cookies, SESSION_COOKIE};
     use hearth::protocol::web::CookieSecret;
 
     let secret = CookieSecret::random();
     let realm = RealmId::generate();
     let session = SessionId::generate();
 
-    let secure = issue_auth_cookies(&secret, &realm, &session, true);
+    let secure = session_cookies(&secret, &realm, &session, true);
     let sc = secure.session_cookie;
     assert!(
         sc.starts_with(&format!("{SESSION_COOKIE}=")),
@@ -379,7 +379,7 @@ fn a40_session_cookie_hardening_attributes() {
         "session cookie must set Secure over TLS: {sc}"
     );
 
-    let insecure = issue_auth_cookies(&secret, &realm, &session, false);
+    let insecure = session_cookies(&secret, &realm, &session, false);
     let ic = insecure.session_cookie;
     assert!(
         ic.contains("HttpOnly"),
@@ -455,22 +455,4 @@ async fn a47_unknown_fields_in_request_body_rejected() {
         "an unknown field must be rejected by deny_unknown_fields with 422, \
          not accepted or silently ignored"
     );
-}
-
-#[test]
-#[ignore = "A-1 unified AbuseGuard facade blocked on HEA-1114 (facade not yet built)"]
-fn a1_abuse_guard_deny_decision_rejects_request() {
-    unimplemented!("A-1 AbuseGuard facade pending (HEA-1114)");
-}
-
-#[test]
-#[ignore = "A-51 external attestation blocked on HEA-1114 (shipping not yet started)"]
-fn a51_tampered_row_between_attestations_detected() {
-    unimplemented!("A-51 external attestation pending (HEA-1114)");
-}
-
-#[test]
-#[ignore = "A-51 external attestation blocked on HEA-1114 (shipping not yet started)"]
-fn a51_missing_prior_attestation_fails_closed() {
-    unimplemented!("A-51 external attestation pending (HEA-1114)");
 }

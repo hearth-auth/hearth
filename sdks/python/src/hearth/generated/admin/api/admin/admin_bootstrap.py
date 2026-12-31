@@ -9,6 +9,7 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.admin_bootstrap_response_200 import AdminBootstrapResponse200
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -24,14 +25,15 @@ def _get_kwargs() -> dict[str, Any]:
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminBootstrapResponse200 | Any | None:
+) -> AdminBootstrapResponse200 | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminBootstrapResponse200.from_dict(response.json())
 
         return response_200
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if client.raise_on_unexpected_status:
@@ -42,7 +44,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminBootstrapResponse200 | Any]:
+) -> Response[AdminBootstrapResponse200 | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -53,8 +55,8 @@ def _build_response(
 
 def sync_detailed(
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminBootstrapResponse200 | Any]:
+    client: AuthenticatedClient,
+) -> Response[AdminBootstrapResponse200 | RpcStatus]:
     """Dev bootstrap (--dev mode only)
 
      Seeds a realm and admin user on first call. Returns tokens on every call.
@@ -68,7 +70,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminBootstrapResponse200 | Any]
+        Response[AdminBootstrapResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs()
@@ -82,8 +84,8 @@ def sync_detailed(
 
 def sync(
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminBootstrapResponse200 | Any | None:
+    client: AuthenticatedClient,
+) -> AdminBootstrapResponse200 | RpcStatus | None:
     """Dev bootstrap (--dev mode only)
 
      Seeds a realm and admin user on first call. Returns tokens on every call.
@@ -97,7 +99,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminBootstrapResponse200 | Any
+        AdminBootstrapResponse200 | RpcStatus
     """
 
     return sync_detailed(
@@ -107,8 +109,8 @@ def sync(
 
 async def asyncio_detailed(
     *,
-    client: AuthenticatedClient | Client,
-) -> Response[AdminBootstrapResponse200 | Any]:
+    client: AuthenticatedClient,
+) -> Response[AdminBootstrapResponse200 | RpcStatus]:
     """Dev bootstrap (--dev mode only)
 
      Seeds a realm and admin user on first call. Returns tokens on every call.
@@ -122,7 +124,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminBootstrapResponse200 | Any]
+        Response[AdminBootstrapResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs()
@@ -134,8 +136,8 @@ async def asyncio_detailed(
 
 async def asyncio(
     *,
-    client: AuthenticatedClient | Client,
-) -> AdminBootstrapResponse200 | Any | None:
+    client: AuthenticatedClient,
+) -> AdminBootstrapResponse200 | RpcStatus | None:
     """Dev bootstrap (--dev mode only)
 
      Seeds a realm and admin user on first call. Returns tokens on every call.
@@ -149,7 +151,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminBootstrapResponse200 | Any
+        AdminBootstrapResponse200 | RpcStatus
     """
 
     return (

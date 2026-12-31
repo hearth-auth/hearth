@@ -76,6 +76,7 @@ impl EmbeddedIdentityEngine {
                         resource: None,
                         mode: ScopeMode::Reissue,
                         narrowed: false,
+                        user_follows: false,
                         tool_groups: &config.tool_groups,
                     },
                 )
@@ -432,6 +433,9 @@ impl EmbeddedIdentityEngine {
         let mut any_created = false;
         for (index, request) in requests.iter().enumerate() {
             let result = self.create_user(realm_id, request);
+            if let Err(e) = &result {
+                e.refuse_repeat()?;
+            }
             any_created |= result
                 .as_ref()
                 .map_or_else(IdentityError::change_is_done, |_| true);
@@ -469,8 +473,11 @@ impl EmbeddedIdentityEngine {
                 .and_then(|disabled| {
                     any_disabled = true;
                     disabled.finish().map(drop)
-                })
-                .map_err(|e| e.to_string());
+                });
+            if let Err(e) = &result {
+                e.refuse_repeat()?;
+            }
+            let result = result.map_err(|e| e.to_string());
             results.push(BulkResult { index, result });
         }
         if any_disabled {
@@ -512,41 +519,26 @@ impl EmbeddedIdentityEngine {
             .map_err(Self::storage_err)
     }
 
+    pub(super) fn delegations_of_user(
+        &self,
+        realm_id: &RealmId,
+        user_sub: &str,
+    ) -> Result<Vec<StoredDelegationGrant>, IdentityError> {
+        let prefix = keys::delegation_grant_user_prefix(user_sub);
+        self.delegations_under(realm_id, &prefix)
+    }
+
     pub(super) fn load_live_delegation_grants(
         &self,
         realm_id: &RealmId,
         user_sub: &str,
     ) -> Result<Vec<DelegationGrantEntry>, IdentityError> {
-        let prefix = keys::delegation_grant_user_prefix(user_sub);
-        let end = keys::prefix_end(&prefix);
-        let index_entries = self
-            .storage
-            .scan(realm_id, &prefix, &end)
-            .map_err(Self::storage_err)?;
-        let now_micros = self.clock.now().as_micros();
-        let mut out = Vec::with_capacity(index_entries.len());
-        for entry in &index_entries {
-            let key_str = String::from_utf8_lossy(&entry.key);
-            let delegation_id = match key_str.rsplit(':').next() {
-                Some(id) => id.to_string(),
-                None => continue,
-            };
-            let primary_key = keys::encode_delegation_grant(&delegation_id);
-            let Some(bytes) = self
-                .storage
-                .get(realm_id, &primary_key)
-                .map_err(Self::storage_err)?
-            else {
-                continue;
-            };
-            let grant: StoredDelegationGrant =
-                serde_json::from_slice(&bytes).map_err(|e| IdentityError::Serialization {
-                    reason: e.to_string(),
-                })?;
-            if grant.revoked || grant.expires_at.as_micros() <= now_micros {
-                continue;
-            }
-            out.push(DelegationGrantEntry {
+        let now = self.clock.now();
+        let mut grants = self.delegations_of_user(realm_id, user_sub)?;
+        grants.retain(|grant| !grant.revoked && grant.expires_at > now);
+        Ok(grants
+            .into_iter()
+            .map(|grant| DelegationGrantEntry {
                 delegation_id: grant.delegation_id,
                 actor_sub: grant.actor_sub,
                 granted_scopes: grant
@@ -556,9 +548,8 @@ impl EmbeddedIdentityEngine {
                     .collect(),
                 created_at: grant.created_at,
                 expires_at: grant.expires_at,
-            });
-        }
-        Ok(out)
+            })
+            .collect())
     }
 
     pub(super) fn revoke_user_delegation_grant(
@@ -575,7 +566,10 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::DelegationGrantNotFound);
         }
         if grant.revoked {
-            return Ok(());
+            return self
+                .storage
+                .await_writes_so_far()
+                .map_err(Self::storage_err);
         }
         self.revoke_delegation_tree(realm_id, grant, "self")
     }
@@ -586,6 +580,9 @@ impl EmbeddedIdentityEngine {
         actor: &ClientId,
         subject: &TokenClaims,
     ) -> Result<bool, IdentityError> {
+        if self.actor_was_revoked(realm_id, actor, subject)? {
+            return Ok(true);
+        }
         let Some(jti) = &subject.jti else {
             return Ok(false);
         };
@@ -601,9 +598,17 @@ impl EmbeddedIdentityEngine {
         parent_jti: &str,
     ) -> Result<Vec<StoredDelegationGrant>, IdentityError> {
         let prefix = keys::delegation_grant_parent_prefix(parent_jti);
+        self.delegations_under(realm_id, &prefix)
+    }
+
+    fn delegations_under(
+        &self,
+        realm_id: &RealmId,
+        prefix: &[u8],
+    ) -> Result<Vec<StoredDelegationGrant>, IdentityError> {
         let rows = self
             .storage
-            .scan(realm_id, &prefix, &keys::prefix_end(&prefix))
+            .scan(realm_id, prefix, &keys::prefix_end(prefix))
             .map_err(Self::storage_err)?;
         let mut grants = Vec::with_capacity(rows.len());
         for row in &rows {

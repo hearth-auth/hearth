@@ -270,6 +270,7 @@ async fn an_overloaded_server_sends_the_browser_back_to_the_page_it_came_from() 
         max_in_flight: 1,
         max_queue_wait: Duration::from_millis(20),
         retry_after: Duration::from_secs(1),
+        ..KdfGateConfig::default()
     }));
     let mut rig = rig(open_registration(), false).await;
     let (held, holding) = tokio::sync::oneshot::channel::<()>();

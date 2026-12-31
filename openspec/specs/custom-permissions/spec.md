@@ -74,7 +74,7 @@ Every role SHALL have a `scope_kind` of `realm`, `organization` or `any`. A YAML
 - **THEN** it offers the realm's `organization` and `any` roles, and no `realm` role
 
 ### Requirement: Additional organization roles are validated when added
-An organization membership MAY carry additional roles, served over REST as `GET` and `POST /admin/organizations/{id}/members/{user_id}/roles` and `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`. When an additional role is added, the server SHALL check, at call time and not at config load, that the name resolves to a role in the realm. Adding one SHALL emit `OrgMemberAdditionalRoleAdded`, and removing one SHALL emit `OrgMemberAdditionalRoleRemoved`, each with the actor, organization, user and role name. An additional role SHALL contribute its permissions only when the token's `oid` names that organization.
+An organization membership MAY carry additional roles, served over REST as `GET` and `POST /admin/organizations/{id}/members/{user_id}/roles` and `DELETE /admin/organizations/{id}/members/{user_id}/roles/{role_name}`. When an additional role is added, the server SHALL check, at call time and not at config load, that the name resolves to a role in the realm, and SHALL answer `404` otherwise, and that the role's `scope_kind` is `organization` or `any`, and SHALL answer `400` otherwise. Adding one SHALL emit `OrgMemberAdditionalRoleAdded`, and removing one SHALL emit `OrgMemberAdditionalRoleRemoved`, each with the actor, organization, user and role name. An additional role SHALL contribute its permissions only when the token's `oid` names that organization.
 
 #### Scenario: An unknown role name
 - **WHEN** an admin adds `no_such_role` as an additional role of a membership
@@ -115,7 +115,7 @@ On create and update the map SHALL also hold at most 50 entries. The map SHALL s
 - **THEN** the import of that user is refused
 
 ### Requirement: Requested scopes must be declared by the client
-When a client's `declared_scopes` is not empty, a requested scope that is not an OIDC standard scope and is not in `declared_scopes` SHALL fail with `invalid_scope`. OIDC standard scopes SHALL NOT need a declaration. A client with an empty `declared_scopes` MAY request any scope. The check SHALL run at the authorization endpoint and at the client-credentials, JWT-bearer and device-authorization grants. `declared_scopes` holds permission names, bundle names and OIDC standard scopes. Managed clients and clients created by Dynamic Client Registration follow the same rules for the same trust level.
+When a client's `declared_scopes` is not empty, a requested scope that is not an OIDC standard scope and is not in `declared_scopes` SHALL fail with `invalid_scope`. OIDC standard scopes SHALL NOT need a declaration. A client with an empty `declared_scopes` MAY request any scope. An agent that signs in on its own (`client_credentials`) MAY request only the scopes in its list, OIDC standard scopes included, and with an empty list none. In a token exchange, the scope of the subject token is the limit. The check SHALL run at the authorization endpoint and at the client-credentials, JWT-bearer and device-authorization grants. `declared_scopes` holds permission names, bundle names and OIDC standard scopes. Dynamic Client Registration stores no `declared_scopes`, and gives such a client no grant that works without a user.
 
 #### Scenario: An undeclared bundle
 - **WHEN** a client whose `declared_scopes` is `[read:docs, openid]` requests `write:docs`
@@ -255,13 +255,19 @@ A realm SHALL shape its tokens only through `realms.<id>.claims.mappings`, a lis
 
 A claim whose winning mapping is `omit` SHALL be absent from the output. It SHALL NOT be emitted as `null` or as an empty value. A realm with no `claims:` block SHALL use the default profile.
 
+A mapping SHALL NOT state a role or a group that the user does not hold. For the claim `roles` Hearth SHALL accept only the sources `roles_from_assignments`, `role_subset` and `omit`, and for the claim `groups` only `groups_from_memberships` and `omit`. It SHALL refuse a file with another source for one of them, and the error SHALL name the realm, the claim and the allowed sources.
+
 #### Scenario: Suppressing a default claim
-- **WHEN** a realm declares `{ claim: groups, source: omit }`
+- **WHEN** a realm declares `{ claim: groups, source: { source: omit } }`
 - **THEN** its tokens carry no `groups` key
 
 #### Scenario: A constant claim
-- **WHEN** a realm declares `{ claim: tier, source: constant, value: gold, first_party_only: true }`
+- **WHEN** a realm declares `{ claim: tier, source: { source: constant, value: gold }, first_party_only: true }`
 - **THEN** a first-party client's access token carries `"tier": "gold"` at the top level
+
+#### Scenario: A constant as a role
+- **WHEN** a realm maps `{ claim: roles, source: { source: constant, value: admin } }`
+- **THEN** Hearth refuses the file and names the realm, the claim `roles` and the allowed sources
 
 ### Requirement: Canonical user fields and user attributes are separate sources
 The `canonical_user_field` source SHALL read only the closed set of canonical user fields: `email`, `display_name`, `first_name`, `last_name`, `preferred_username`, `nickname`, `picture`, `website`, `gender`, `birthdate`, `locale`, `zoneinfo`, `phone_number`, `address`, `updated_at`. A realm SHALL NOT extend this set from YAML. `preferred_username` SHALL yield the user's email. The user record holds no value for `nickname`, `picture`, `website`, `gender`, `birthdate`, `locale`, `zoneinfo`, `phone_number` or `address`, so these fields SHALL yield nothing and the claim is omitted. The `user_attribute` source SHALL read only the user's attribute map, and SHALL NOT fall back to a canonical field. When the attribute key is missing, the claim SHALL be omitted, not emitted as `null`.
@@ -311,7 +317,7 @@ For each claim name `C` and each target `T` (`access_token`, `id_token`, `userin
 When a YAML mapping's gates fail, evaluation SHALL fall back to the default mapping for the same claim. It SHALL NOT suppress the claim. Each target SHALL be evaluated independently, so a claim may come from different mappings in different targets.
 
 #### Scenario: A per-client override with fallback
-- **WHEN** a realm maps `{ claim: roles, source: role_subset, prefix: "customer.", allowed_clients: [customer-portal] }`
+- **WHEN** a realm maps `{ claim: roles, source: { source: role_subset, prefix: "customer." }, allowed_clients: [customer-portal] }`
 - **THEN** the `customer-portal` client receives the filtered `roles`, every other first-party client receives the default `roles`, and third-party clients receive no `roles`
 
 #### Scenario: An override that leaves out a target
@@ -634,10 +640,10 @@ The user's connected applications SHALL be listed at `/ui/admin/realms/{realm}/u
 - **THEN** the Effective tab lists `docs.share`
 
 ### Requirement: Application pages show and edit trust level and declared scopes
-The application detail page SHALL show the client's `trust_level` and `declared_scopes`. The application edit page SHALL let an admin change the `trust_level` (`first_party` or `third_party`) and the `declared_scopes` (a space-separated list).
+The application detail page SHALL show the client's `trust_level` and `declared_scopes`. The application edit page SHALL let an admin change the `trust_level` (`first_party` or `third_party`) and the `declared_scopes` (a space-separated list). This holds for an application that `hearth.yaml` does not declare; for a declared one, the console SHALL refuse the change with a message that names `hearth.yaml`, and SHALL change nothing.
 
 #### Scenario: Making a client third-party
-- **WHEN** an admin sets `trust_level` to `third_party` on the edit page and saves
+- **WHEN** an admin sets `trust_level` to `third_party` on the edit page of an application that `hearth.yaml` does not declare, and saves
 - **THEN** the detail page shows the client as third-party
 
 ### Requirement: The realm claims page lists the realm's mappings
@@ -646,4 +652,62 @@ The application detail page SHALL show the client's `trust_level` and `declared_
 #### Scenario: A realm with one mapping
 - **WHEN** a realm declares `{ claim: department, source: user_attribute, attribute: dept }`
 - **THEN** the claims page lists `department` with its source and its `first_party_only` value
+
+### Requirement: Users see what a scope means
+The consent page, the device page and the lists of a user's applications SHALL show, beside the name of each scope, the `display_name` and the `description` of its bundle. The texts SHALL come from the protected resource that the consent is for, or from the realm when it names none. The OIDC standard scopes SHALL have fixed texts. A scope that is not declared, or no longer, SHALL show its name.
+
+#### Scenario: A scope bundle on the consent page
+- **WHEN** a third-party client asks for `read:docs`, declared with the `display_name` "Read your documents"
+- **THEN** the consent page shows "Read your documents" and `read:docs`
+
+#### Scenario: One application, two resources
+- **WHEN** a user approved an application for the realm and for a protected resource
+- **THEN** the list of applications shows each scope with the text of the place it was approved for
+
+#### Scenario: A scope that is no longer declared
+- **WHEN** the operator removes a bundle that a user consented to
+- **THEN** the list of applications shows the scope's name
+
+### Requirement: Users see which resource an approval is for
+When the approval is for a protected resource, the consent page and the device page SHALL show that resource's `display_name`, or its URI when the resource is no longer declared.
+
+#### Scenario: Consent for a protected resource
+- **WHEN** a client asks for consent with a `resource` declared with the `display_name` "Acme Tools"
+- **THEN** the page shows "for Acme Tools"
+
+### Requirement: Text from outside changes nothing beside it
+On these pages the name of an application, the name of a resource and the texts of a scope SHALL be isolated from the direction of the text around them, and a long name SHALL break into lines. The scope's name and the buttons SHALL stay visible.
+
+#### Scenario: A name of the longest accepted length
+- **WHEN** an application with a name of 256 characters without a space asks for consent
+- **THEN** the page shows the whole name, the scopes and both buttons within the width of the screen
+
+### Requirement: The consent page shows what an approval records
+The page that asks for consent, in the browser and for a device, SHALL show everything that the approval stores in the disclosure set: beside each requested scope every permission it resolves to, with its display name; and every claim that would be released to the client, with its targets. It SHALL name the organization that the consent is for. When the user already gave this client a consent that the server would look up for the request, the page SHALL mark every permission and claim that this consent does not cover as new, and SHALL mark a scope as previously granted only when the consent covers all of its permissions.
+
+#### Scenario: A bundle got a permission more
+- **WHEN** a user consented to `read:docs = [docs.read]`, and the operator adds `docs.list` to the bundle, and the client asks again
+- **THEN** the page shows `docs.list` marked as new, and `read:docs` is not marked as previously granted
+
+#### Scenario: A new claim
+- **WHEN** the operator adds a mapper that releases `salary` to a client that holds consent, and the client asks again
+- **THEN** the page shows `salary` marked as new
+
+#### Scenario: A device
+- **WHEN** a user enters the code of a device whose client asks for `read:docs`
+- **THEN** the page shows the permissions of `read:docs` and the claims
+
+### Requirement: Approving nothing is a refusal
+When a request names at least one scope and the user approves with no scope selected, Hearth SHALL treat this as a denial: it stores no consent and answers the application with `access_denied`.
+
+#### Scenario: No scope selected
+- **WHEN** a user clears every scope on the consent page and chooses "Approve"
+- **THEN** the application gets `access_denied` and no consent is stored
+
+### Requirement: The names of Hearth's own token fields are reserved
+Config load SHALL reject a mapping whose target is `token_type`, `fid` or `org_groups`, like a mapping to a Tier 1 name.
+
+#### Scenario: A mapper targets `token_type`
+- **WHEN** a realm maps `token_type` to a constant
+- **THEN** config load fails and names the claim
 

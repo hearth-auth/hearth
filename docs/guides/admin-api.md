@@ -2,7 +2,7 @@
 
 The Admin REST API is a bearer-token-authenticated HTTP API served at the root `/admin` prefix. It is distinct from the admin UI at `/ui/admin/` — the REST API is intended for automation, provisioning scripts, and SIEM integrations.
 
-**Authentication:** All admin endpoints require an `Authorization: Bearer <token>` header. The token must belong to a user with the `hearth.admin` permission in the target realm. Pass the realm in the `X-Realm-ID` header (UUID or slug).
+**Authentication:** All admin endpoints require an `Authorization: Bearer <token>` header. The token must belong to a user of the target realm with the `hearth.admin` permission; a narrower admin permission such as `hearth.users.admin` is enough where the text says so. Pass the realm in the `X-Realm-ID` header, as a UUID: a realm name gets `400`. To get a token, see [Get an admin token for a realm](api-reference.md#get-an-admin-token-for-a-realm).
 
 **When a role change takes effect:** Each call counts only the permissions that the token carries and that the user still holds in the whole realm. An administrator who loses an admin permission gets `403` from the next call on, also with a token issued before; the user stays signed in to other apps. In a cluster this holds on each node as soon as it has applied the change. A permission the user gets later counts from the next token on. When Hearth cannot read the user's permissions, it answers `503`. The same rules apply to SCIM and to `POST /register` with an admin token.
 
@@ -88,7 +88,7 @@ is locked out of the console too, until another operator takes them out of some.
 
 `GET /admin/users`
 
-Returns a paginated list of users, in user-ID order. To read every user, follow `next_cursor` until it is `null`. The cursor names the last user of the previous page, so a user deleted or created during the walk does not make the walk skip another user.
+Returns a paginated list of users, in user-ID order. To read every user, follow `next_cursor` until it is `null` or missing. The cursor names the last user of the previous page, so a user deleted or created during the walk does not make the walk skip another user.
 
 With a field filter (`username`, `status`, `attr`), one request reads at most 10,000 users: the users of the realm, or with `status` only the users with that status. When it reaches that limit before the page is full, it answers the matches it found, possibly none, with a `next_cursor`. A short or empty page with a `next_cursor` is not the end: follow the cursor. An `email` filter reads one user through the email index.
 
@@ -103,7 +103,7 @@ A `cursor` that this endpoint did not return gets `400`. With `search`, the curs
 | `search` | Search across email and display name using the [admin search grammar](admin-table-search.md) (substring by default; 1 or 2 characters match the start of the email; exact with `"…"`; glob with `*`/`?`, which needs 3 characters in a row or a start, else `400`) |
 | `email` | Exact email match (case-insensitive) |
 | `username` | Substring match on `display_name` (case-insensitive) |
-| `status` | Status filter: `active`, `disabled`, or `pending_verification` |
+| `status` | Status filter: `active`, `disabled`, or `pending_verification` (the answers use other names, see [Get user](#get-user)) |
 | `attr` | Attribute filter — see below |
 
 **Response:**
@@ -115,8 +115,10 @@ A `cursor` that this endpoint did not return gets `400`. With `search`, the curs
       "id": "<uuid>",
       "email": "alice@example.com",
       "display_name": "Alice Example",
-      "status": "active",
-      "attributes": { "department": "engineering", "employee_id": "E-1234" }
+      "status": "USER_STATUS_ACTIVE",
+      "attributes": { "department": "engineering", "employee_id": "E-1234" },
+      "created_at": 1715000000000000,
+      "updated_at": 1715000100000000
     }
   ],
   "next_cursor": "<opaque-string-or-null>"
@@ -177,8 +179,7 @@ Returns a single user record by UUID.
   "display_name": "Alice Example",
   "first_name": "Alice",
   "last_name": "Example",
-  "status": "active",
-  "email_verified": true,
+  "status": "USER_STATUS_ACTIVE",
   "required_actions": ["UPDATE_PASSWORD"],
   "attributes": { "department": "engineering" },
   "created_at": 1715000000000000,
@@ -186,7 +187,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`status` is `USER_STATUS_ACTIVE`, `USER_STATUS_DISABLED` or `USER_STATUS_PENDING_VERIFICATION`. `created_at` and `updated_at` are microseconds since the Unix epoch. `first_name`, `last_name`, `required_actions` and `attributes` are omitted from the response when they are empty. Possible values of `required_actions`: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, `COMPLETE_PROFILE`.
 
 ---
 
@@ -194,7 +195,9 @@ Returns a single user record by UUID.
 
 `POST /admin/users`
 
-Creates a new user. Body fields: `email` (required), `display_name`, `first_name`, `last_name`, `password`, `status`, `attributes`.
+Creates a new user. Body fields: `email` (required), `display_name`, `first_name`, `last_name`, `attributes`. Send `display_name`, or a first or last name: Hearth then makes the display name from them. Any other field gets `422`.
+
+The new user is active and has no password: [send a password email](#send-a-password-email), or use the [bulk import](#bulk-import) for a user who brings a password hash. To disable the user, update the `status` afterwards.
 
 ---
 
@@ -202,7 +205,7 @@ Creates a new user. Body fields: `email` (required), `display_name`, `first_name
 
 `PATCH /admin/users/{id}`
 
-Partially updates a user. All body fields are optional; omitted fields are unchanged.
+Partially updates a user. Body fields: `email`, `display_name`, `first_name`, `last_name`, `status`, `attributes`, `clear_attributes`. All are optional; omitted fields are unchanged. `status` takes the names that the answers use, for example `"status": "USER_STATUS_DISABLED"`.
 
 To update custom attributes, pass the full replacement map:
 
@@ -215,7 +218,7 @@ To update custom attributes, pass the full replacement map:
 }
 ```
 
-Attributes are replaced atomically — the entire map is overwritten with the provided value. To keep a key, send it again: read the user first. To clear all attributes, pass `"clear_attributes": true`; an empty map (`"attributes": {}`) changes nothing.
+Attributes are replaced atomically — the entire map is overwritten with the provided value. To keep a key, send it again: read the user first. To clear all attributes, pass `"clear_attributes": true`; an empty map (`"attributes": {}`) changes nothing. When the realm [requires an attribute](#schema-enforced-mode), the new map must hold it, and clearing is refused with `400`.
 
 When `status` takes an account out of `pending_verification` for the first time and its address was
 never verified, the password, second factors, passkeys and provider links set until then are removed,
@@ -249,7 +252,9 @@ Emails the user a single-use link to choose a password. Use it after you create 
 - A user with no password gets the `welcome` email. Its set-password link lives for the realm's `auth.token.set_password_token_ttl` (default `72h`).
 - A user with a password gets the password reset email. Its link lives for `auth.token.password_reset_token_ttl` (default `30m`).
 
-The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, under `onboarding.base_url` (or the server's public URL). A new link replaces the user's earlier one. The request counts against the per-address reset limit, which self-service "forgot password" also uses: 3 links per 15 minutes.
+In a realm that does not allow `password` but allows `magic_link` or `passkey`, every user gets the `welcome` email with a link that signs in once and asks for no password. Where `magic_link` is off, the person sets up a passkey before the session starts. That link lives for `set_password_token_ttl`.
+
+Otherwise the link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, under `onboarding.base_url` (or the server's public URL). A new link replaces the user's earlier one. The request counts against the per-address reset limit, which self-service "forgot password" also uses: 3 links per 15 minutes.
 
 **Response (200 OK):**
 
@@ -266,7 +271,7 @@ The link opens the realm's reset page, `/ui/realms/{realm}/reset-password`, unde
 | `400` | The ID is not a UUID |
 | `403` | The caller lacks `hearth.users.admin`, or the user outranks the caller |
 | `404` | No such user in the realm |
-| `409` | The realm does not allow password sign-in (`realms.<name>.auth.allowed_auth_methods`) |
+| `409` | The realm allows sign-in only through a provider (`realms.<name>.auth.allowed_auth_methods`) |
 | `429` | The per-address reset limit, or an outbound email cap (A-4, A-50) |
 | `502` | The email transport refused the message |
 | `503` | No email transport is configured |
@@ -310,8 +315,21 @@ The import refuses an entry when its hash:
 
 - is in another format (for example unsalted MD5, or `$argon2i$`);
 - is malformed;
-- asks for a work factor above the ceilings that sign-in applies: bcrypt cost 17; Argon2 `m` 1 GiB, `t` 64, `p` 16; scrypt `ln` 20, `r` 32, `p` 16; PBKDF2 2,000,000 rounds;
+- has a work factor above the import limit (see the table);
 - is a PBKDF2 hash with a digest shorter than 16 bytes.
+
+The import limits are:
+
+| Format | Import limit |
+|---|---|
+| `$argon2id$` | 8 times the memory and 8 times the work of Hearth's default hash: `m` at most 155,648 (KiB), and `m` × `t` at most 311,296 (for example `m=65536,t=4` or `m=19456,t=16`); `t` at most 64, `p` at most 16 |
+| bcrypt | cost 13 |
+| `$scrypt$` | N × `r` × `p` at most that of `ln=17,r=8,p=1`, `r` at most 32, `p` at most 16 |
+| `$pbkdf2-sha256$` | 1,200,000 iterations with a digest of up to 32 bytes, 600,000 with a digest of up to 64 bytes; a salt and a digest of at most 64 bytes |
+
+When the realm's own Argon2id cost (`password_memory_cost` and `password_time_cost`, from the realm or from `auth`) is higher than one of these limits, the import also accepts Argon2id hashes up to that cost.
+
+The error names the parameter and the limit. Import such a user without `password_hash`, and send the user a password email. The limit applies to new imports only: a user whose stored hash is above it still signs in, and a restore of a Hearth backup keeps every hash.
 
 The check reads the hash only and runs no key derivation.
 
@@ -324,7 +342,7 @@ The check reads the hash only and runs no key derivation.
   "total": 2,
   "results": [
     {"email": "ada@example.com", "id": "0b6f...", "error": null},
-    {"email": "bob@example.com", "error": "password_hash: invalid input: bcrypt cost 18 exceeds the maximum ..."}
+    {"email": "bob@example.com", "error": "invalid input: password_hash: bcrypt cost 14 is above the import limit of 13; ..."}
   ]
 }
 ```
@@ -337,7 +355,7 @@ An entry that fails gets an error in `results` and no user. The other entries co
 
 `GET /admin/users/export`
 
-Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`.
+Returns the users of the realm in one answer: a JSON object with `count` and `users`, or one user per line with `?format=ndjson`. Any other `format` gets `400`. The token needs `hearth.export` in addition to `hearth.users.admin` or `hearth.admin`. At most 10 exports per hour and administrator (`security.backup.export_rate_limit`).
 
 It takes the filters `email`, `username`, `status` and `attr` of [list users](#list-users), combined with AND. Any other parameter, `search` included, gets `400`: an export never drops a filter silently.
 
@@ -358,7 +376,7 @@ Adds or removes required actions on a specific user. The body uses a diff model 
 }
 ```
 
-Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, and `ENROLL_EMAIL_OTP`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
+Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, and `COMPLETE_PROFILE`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
 
 **Response (200 OK):** The updated user object (same shape as `GET /admin/users/{id}`).
 
@@ -476,7 +494,7 @@ To replace the attribute map:
 }
 ```
 
-`attributes` replaces the whole map. To clear all attributes, send `"attributes": {}`.
+`attributes` replaces the whole map. To clear all attributes, send `"attributes": {}`. When the realm [requires an attribute](#schema-enforced-mode), the new map must hold it, so clearing is refused with `400`.
 
 ---
 
@@ -488,6 +506,29 @@ Answers `204 No Content`. Deletes the organization and its membership records, p
 invitations and SCIM `externalId` mappings. The member users are not deleted.
 
 ---
+
+### Organization members and invitations
+
+These routes need `hearth.realm.admin` or `hearth.admin`. `role` is `owner`, `admin` or `member`.
+
+| Method and path | What it does |
+|---|---|
+| `GET /admin/organizations/{id}/members` | Lists the members (`user_id`, `role`, `joined_at`), with `cursor` and `limit` |
+| `POST /admin/organizations/{id}/members` | Adds a user of the realm. Body: `{"user_id": "<uuid>", "role": "member"}` |
+| `PATCH /admin/organizations/{id}/members/{user_id}` | Changes the role. Body: `{"role": "admin"}` |
+| `DELETE /admin/organizations/{id}/members/{user_id}` | Removes the member, with the roles that the user holds in this organization |
+| `GET /admin/organizations/{id}/invitations` | Lists the invitations (`id`, `email`, `role`, `status`, `created_at`, `expires_at`) |
+| `POST /admin/organizations/{id}/invitations` | Invites an address. Body: `{"email": "alex@example.com", "role": "member"}` |
+| `DELETE /admin/organizations/{id}/invitations/{invitation_id}` | Revokes a pending invitation |
+
+```bash
+curl -X POST https://auth.example.com/admin/organizations/<org-id>/members \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "<user-id>", "role": "member"}'
+```
+
+An invitation goes out by e-mail. `email_sent` in the answer is `false` when no mail could be sent, for example because the realm has no mail settings. The answer never holds the link. The last owner of an organization can be neither removed nor given another role. A caller cannot change the membership of a user who holds an admin permission that the caller lacks (`403`).
 
 ### Extra organization roles
 
@@ -524,9 +565,9 @@ When no `attribute_definitions` are configured for the realm, any well-formed ke
 When `attribute_definitions.users` or `attribute_definitions.organizations` is declared in the realm YAML, the identity engine enforces additional rules:
 
 - **Unknown keys rejected** — any key not listed in `attribute_definitions` returns `400 Invalid attribute`.
-- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`.
-- **Enum values validated** — `type: enum` attributes reject values not in `enum_values`.
-- **Update semantics** — on update, omitting a required key leaves the existing value unchanged (required enforcement only applies at create time).
+- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`. A user attribute that also has `ask_user: true` may be missing: the user is created with the required action `COMPLETE_PROFILE` and fills in the value at the first sign-in.
+- **Values checked against the type** — an `enum` rejects values not in `enum_values`, a `number` accepts only a number such as `3` or `-1.5` (not `1,000`), and a `boolean` accepts only `true` and `false`. The check covers every attribute in a create or update, so correct older values that do not fit before you change the attributes of that record.
+- **Update semantics** — an update replaces the whole map, so a map without a required key returns `400`. With `ask_user: true`, it does so only when the user has the value already. An update that sends no `attributes` changes and checks nothing.
 
 ### Configuring attribute schemas
 
@@ -546,7 +587,7 @@ realms:
         - key: employee_id
           label: Employee ID
           type: string
-          required: true           # must be present on user create
+          required: true           # must be present on create and in each new map
 
         - key: tier
           label: Subscription Tier
@@ -576,16 +617,16 @@ realms:
 
 See `hearth.example.yaml` for a commented full example with all four type variants.
 
-### Type hints
+### Types
 
-All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and performs lightweight validation:
+All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and which values are accepted at create and update:
 
 | Type | Admin UI input | Extra validation |
 |---|---|---|
 | `string` | `<input type="text">` | None beyond length limit |
-| `number` | `<input type="number">` | None (value stored as string) |
-| `boolean` | Checkbox | None (stored as `"true"` or `"false"`) |
-| `enum` | `<select>` | Value must be in `enum_values` |
+| `number` | `<input type="number">` | Must be a number, such as `3` or `-1.5` |
+| `boolean` | `<select>` | Must be `true` or `false` |
+| `enum` | `<select>` | Value must be in `enum_values`. Without `enum_values`, every value is accepted |
 
 ---
 
@@ -623,7 +664,7 @@ Creates a new OAuth client. Body fields:
 | `access_token_authorization` | — | Authorization mode: `"EMBEDDED"` (default), `"INTROSPECTION"`, `"DECISION"` |
 | `trust_level` | — | `"first_party"` or `"third_party"` (default); any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
-The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.md#token-authorization-modes) for semantics.
+The `access_token_authorization` field controls how resource servers resolve permissions for tokens issued to this client. See [Token Authorization Modes](rbac.mdx#token-authorization-modes) for semantics.
 
 > **Security note:** Dynamic Client Registration (`POST /register`) refuses a body with `trust_level` and always stores `"third_party"`. Only a caller with `hearth.admin` can grant `"first_party"` trust via this endpoint.
 
@@ -660,7 +701,7 @@ Returns a single client by UUID.
 
 Updates a client. All fields are optional; omitted fields are unchanged. An application that is
 declared in `hearth.yaml` answers `409` and does not change: edit the file instead.
-`PUT` on this path returns **405 Method Not Allowed** (audit 2026-08-28 §4.12#19).
+`PUT` on this path returns **405 Method Not Allowed**.
 
 | Field | Description |
 |---|---|
@@ -671,7 +712,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list. Each entry is validated by the same rules as `redirect_uris` (absolute; `https`, or `http` for loopback; native custom schemes; no fragment; no wildcard); an invalid entry is refused with `400`. |
 | `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |
-| `require_consent` | Whether to show the OAuth consent screen |
+| `require_consent` | Whether to show the OAuth consent screen. It follows `trust_level`: a third-party client always shows it, so `false` gets `400` there, and a first-party client never does |
 | `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 
@@ -749,9 +790,9 @@ To provision a realm:
    leaves the file and comes back.
 4. To permanently delete a realm, remove it from `hearth.yaml` and restart. Hearth archives it automatically. Then call `DELETE /admin/realms/{id}` to purge the archived realm's data.
 
-→ See [Configuration reference](configuration-reference.md#realmsname) for the full `realms.<name>` YAML schema.
+→ See [Configuration reference](configuration-reference.md#per-realm-fields) for the full `realms.<name>` YAML schema.
 
-**Authentication:** Realm admin endpoints need a **system-realm** token — the system realm is the nil UUID, `00000000-0000-0000-0000-000000000000` — that carries `hearth.admin` or `hearth.realm.admin`, sent with that UUID as `X-Realm-ID`. A per-realm admin token cannot list or delete realms.
+**Authentication:** Realm admin endpoints need a **system-realm** token — the system realm is the nil UUID, `00000000-0000-0000-0000-000000000000` — that carries `hearth.admin` or `hearth.realm.admin`, sent with that UUID as `X-Realm-ID`. An admin token of another realm reaches only its own realm: `GET /admin/realms` then lists that one realm.
 
 On a running server, mint one in the admin console. Sign in at `/ui/admin/login` with an
 operator-console account that holds the `realm.admin` role and open **API Tokens**
@@ -795,7 +836,8 @@ systemctl start hearth
 GET /admin/realms?limit=N&cursor=C
 ```
 
-Returns a page of realm records.
+Returns a page of realm records. A realm whose [trust policy](./api-reference.md#trust-policies)
+limits the operators is in the list too.
 
 ```bash
 curl -s \
@@ -814,11 +856,10 @@ curl -s \
       "name": "my-realm",
       "status": "REALM_STATUS_ACTIVE",
       "config": {},
-      "created_at": "1720000000000000",
-      "updated_at": "1720000000000000"
+      "created_at": 1720000000000000,
+      "updated_at": 1720000000000000
     }
-  ],
-  "next_cursor": null
+  ]
 }
 ```
 
@@ -828,7 +869,9 @@ curl -s \
 | `name` | string | Realm slug (URL-safe name used in `/realms/{name}/…` routes) |
 | `status` | string | `"REALM_STATUS_ACTIVE"` or `"REALM_STATUS_SUSPENDED"`. Archived and in-progress-deletion realms also appear as `"REALM_STATUS_SUSPENDED"` — the internal archived state is tracked server-side only. |
 | `config` | object | Per-realm overrides (session TTL, Argon2 cost). Empty object means server defaults apply. |
-| `created_at` / `updated_at` | string (int64 microseconds) | Unix epoch in microseconds |
+| `created_at` / `updated_at` | integer | Unix epoch in microseconds |
+
+`next_cursor` is missing on the last page.
 
 ### Get realm
 
@@ -941,7 +984,7 @@ curl -s -X DELETE \
 | Status | Meaning |
 |--------|---------|
 | `204` | Realm permanently deleted |
-| `403` | Not your realm, or the target realm's cross-realm trust policy names the system realm without granting `hearth.admin`, or has expired |
+| `403` | Not your realm, or the target realm has a [trust policy](api-reference.md#trust-policies) and none in force grants `hearth.admin` |
 | `404` | Realm not found |
 | `409` | Realm is not archived — remove it from `hearth.yaml` and restart first |
 

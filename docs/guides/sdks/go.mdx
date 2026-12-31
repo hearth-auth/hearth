@@ -13,9 +13,13 @@ Get your first protected HTTP endpoint in under 5 minutes using the Hearth Go SD
 
 ## Install
 
+Name the package, not only the module: `go get` of the module alone leaves out the dependencies of the SDK, and the build then fails with `missing go.sum entry`. The Gin and Echo adapters are packages of their own: `.../sdks/go/v6/hearth/gin` and `.../sdks/go/v6/hearth/echo`.
+
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6
+go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
 ```
+
+The SDK needs Go 1.26.3 or later.
 
 ## Start Hearth locally
 
@@ -27,6 +31,9 @@ make dev
 curl -X POST http://127.0.0.1:8420/admin/bootstrap
 # → { "realm_id": "…", "access_token": "…", "refresh_token": "…" }
 ```
+
+Without the repository and a Rust toolchain, start the published program as in
+[Getting Started](../getting-started.mdx#1-run-hearth).
 
 ## Initialize the client
 
@@ -53,21 +60,20 @@ Use `BeginLogin` / `CompleteLogin` to handle the OAuth callback in two calls. Th
 
 ```go
 import (
-    "context"
     "fmt"
     "net/http"
 
     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
-client := hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
+var client = hearth.NewClient(
+    "http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<client_id>", "<client_secret>"),
 )
 
 // Login handler — generate PKCE and build the authorization URL
 func loginHandler(w http.ResponseWriter, r *http.Request) {
-    ctx := context.Background()
-    result, err := client.BeginLogin(ctx, "http://localhost:8080/callback", "openid profile email")
+    result, err := client.BeginLogin(r.Context(), "http://localhost:8080/callback", "openid profile email")
     if err != nil {
         http.Error(w, err.Error(), 500)
         return
@@ -78,15 +84,19 @@ func loginHandler(w http.ResponseWriter, r *http.Request) {
     http.Redirect(w, r, result.AuthorizationURL, http.StatusFound)
 }
 
-// Callback handler — exchange the code for tokens
+// Callback handler — check state, then the error, then exchange the code for tokens
 func callbackHandler(w http.ResponseWriter, r *http.Request) {
-    ctx := context.Background()
     state := getSession(r, "state")
     if state == "" || r.URL.Query().Get("state") != state {
         http.Error(w, "state mismatch", 400)
         return
     }
-    tokens, err := client.CompleteLogin(ctx,
+    // For example access_denied: the user pressed Deny. There is no code to exchange.
+    if r.URL.Query().Get("error") != "" {
+        http.Error(w, "the sign-in was refused", http.StatusForbidden)
+        return
+    }
+    tokens, err := client.CompleteLogin(r.Context(),
         r.URL.Query().Get("code"),
         getSession(r, "code_verifier"),
         "http://localhost:8080/callback",
@@ -129,11 +139,20 @@ r.GET("/login", func(c *gin.Context) {
 
 r.GET("/callback", func(c *gin.Context) {
     state, err := c.Cookie("state")
-    if err != nil || c.Query("state") != state {
+    if err != nil || state == "" || c.Query("state") != state {
         c.String(http.StatusBadRequest, "state mismatch")
         return
     }
-    cv, _ := c.Cookie("code_verifier")
+    // For example access_denied: the user pressed Deny. There is no code to exchange.
+    if c.Query("error") != "" {
+        c.String(http.StatusForbidden, "the sign-in was refused")
+        return
+    }
+    cv, err := c.Cookie("code_verifier")
+    if err != nil {
+        c.String(http.StatusBadRequest, "no login in progress")
+        return
+    }
     tokens, err := client.CompleteLogin(c.Request.Context(),
         c.Query("code"), cv, "http://localhost:8080/callback",
     )
@@ -176,8 +195,12 @@ e.GET("/login", func(c *echo.Context) error {
 
 e.GET("/callback", func(c *echo.Context) error {
     state, err := c.Cookie("state")
-    if err != nil || c.QueryParam("state") != state.Value {
+    if err != nil || state.Value == "" || c.QueryParam("state") != state.Value {
         return c.String(http.StatusBadRequest, "state mismatch")
+    }
+    // For example access_denied: the user pressed Deny. There is no code to exchange.
+    if c.QueryParam("error") != "" {
+        return c.String(http.StatusForbidden, "the sign-in was refused")
     }
     cv, err := c.Cookie("code_verifier")
     if err != nil {
@@ -200,6 +223,25 @@ See the [Echo adapter guide](./go-echo.md) for group middleware and error handli
 
 All three paths use the same `BeginLogin`/`CompleteLogin` calls; only the handler signature and cookie/session access differ.
 
+### Sign in to an organization
+
+`BeginLoginWith` takes further options. `Organization` is the organization's ID or its slug:
+
+```go
+result, err := client.BeginLoginWith(ctx, "http://localhost:8080/callback", hearth.LoginOptions{
+    Scopes:       []string{"openid", "profile", "email"},
+    Organization: "acme",
+})
+```
+
+The access token then carries the organization's ID as `oid`, and `InOrg` checks it. Without
+`Organization` the token has no `oid`. A user who is not a member of the organization comes back to
+the callback with `error=access_denied`. See
+[Sign in to an organization](../organizations.mdx#sign-in-to-an-organization).
+
+`Prompt` sets the OpenID Connect `prompt` parameter (`login`, `none`, `consent`), and `Resource` is
+the URI of the API that the access token is for.
+
 ## Verify tokens
 
 `VerifyToken` performs full Ed25519/EdDSA local signature verification with JWKS
@@ -212,6 +254,7 @@ import (
     "context"
     "errors"
     "fmt"
+    "os"
 
     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
@@ -223,7 +266,7 @@ func main() {
         hearth.WithAudience("https://api.example.com"),
     )
 
-    claims, err := client.VerifyToken(ctx, accessToken)
+    claims, err := client.VerifyToken(ctx, os.Args[1]) // the access token
     if err != nil {
         var expired *hearth.TokenExpiredError
         var invalid *hearth.TokenInvalidError
@@ -345,6 +388,9 @@ for {
 ```go
 err := client.RequestMagicLink(ctx, "user@example.com")
 // err is nil whether or not the email is registered (enumeration resistance)
+
+// The sign-in ends in your application instead of on the account page:
+err = client.RequestMagicLinkTo(ctx, "user@example.com", authorizationURL)
 ```
 
 HTTP 429 is surfaced as `*hearth.APIError` with `StatusCode == 429`.
@@ -377,7 +423,8 @@ if client.InGroup(ctx, accessToken, "engineering") {
 }
 
 // Returns true if the token verifies and its oid claim equals this org ID.
-if client.InOrg(ctx, accessToken, "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f") // the org's id {
+// The last argument is the org's ID, not its slug.
+if client.InOrg(ctx, accessToken, "6f1d0c1e-3b9a-4c2e-9d7f-1a2b3c4d5e6f") {
     renderAcmeContent()
 }
 ```
@@ -448,7 +495,8 @@ requireRead := hearth.RequirePermission(client, "docs.read", hearth.MiddlewareCo
 
 Introspection serves **confidential clients only**: Hearth answers a public client with
 `401 invalid_client`, and `Client.Introspect` returns a `*ConfigurationError` without sending a
-request when `ClientSecret` is empty.
+request when `ClientSecret` is empty. `RequirePermission` panics with a `*ConfigurationError` when
+`ClientID` or `ClientSecret` is empty, so the mistake shows at startup.
 
 </TabItem>
 <TabItem value="gin" label="Gin">
@@ -511,7 +559,8 @@ See the [Echo adapter guide](./go-echo.md) for group middleware, error hooks, an
 
 ## Error handling
 
-Non-2xx responses return `*hearth.APIError`:
+Non-2xx responses return `*hearth.APIError`. When Hearth issues no tokens because the user has pending actions,
+the call returns `*hearth.RequiredActionError` with their names in place of it:
 
 ```go
 import (
@@ -551,6 +600,12 @@ user, err := admin.CreateUser(ctx, hearth.CreateUserRequest{
 page, err := admin.ListUsers(ctx, hearth.ListOptions{Limit: 50})
 // page.Items []hearth.User, page.NextCursor *string
 
+// Give a user a role. OrgID limits it to one organization, for a role made with
+// ScopeKind "organization" or "any".
+made, err := admin.AssignUserRole(ctx, userID, hearth.AssignUserRoleRequest{RoleID: roleID})
+assignments, err := admin.ListUserRoles(ctx, userID) // direct ones, not through a group
+err = admin.UnassignRole(ctx, made.Id.String())
+
 // Organizations and a member's extra organization roles
 org, err := admin.CreateOrganization(ctx, hearth.CreateOrganizationRequest{
     Slug:        "acme",
@@ -561,9 +616,28 @@ roles, err := admin.ListMemberRoles(ctx, org.Id.String(), userID) // []string
 err = admin.RemoveMemberRole(ctx, org.Id.String(), userID, "billing-admin")
 ```
 
+For the token, see [Get an admin token for a realm](../api-reference.md#get-an-admin-token-for-a-realm).
+
 `ListOrganizations`, `GetOrganization`, `UpdateOrganization` and
-`DeleteOrganization` complete the set. Organization membership itself has no
-REST route.
+`DeleteOrganization` complete the set.
+
+Members and invitations of an organization:
+
+```go
+// At once, without an email. The role is owner, admin or member.
+member, err := admin.AddMember(ctx, orgID, hearth.AddMemberRequest{UserId: userID, Role: "member"})
+member, err = admin.UpdateMember(ctx, orgID, userID, hearth.UpdateMemberRequest{Role: "admin"})
+members, err := admin.ListMembers(ctx, orgID, hearth.ListOptions{Limit: 50}) // members.Items
+err = admin.RemoveMember(ctx, orgID, userID)                                 // 409 for the last owner
+
+// Hearth sends the link by email and never returns it
+invitation, err := admin.CreateInvitation(ctx, orgID, hearth.CreateInvitationRequest{
+    Email: "bob@example.com",
+    Role:  "member",
+})
+invitations, err := admin.ListInvitations(ctx, orgID, hearth.ListOptions{})
+err = admin.RevokeInvitation(ctx, orgID, invitation.Id.String())
+```
 
 `AdminClient` is a thin layer over the client in `sdks/go/generated/admin`,
 generated from `docs/api/openapi.json` by `oapi-codegen` (`make sdk-admin-gen`)

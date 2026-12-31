@@ -9,6 +9,7 @@ use serde::Deserialize;
 
 use crate::abuse::device_approval::{DeviceApprovalDecision, DeviceApprovalGuard};
 use crate::core::{ClientId, RealmId};
+use crate::identity::user_code::USER_CODE_LENGTH;
 use crate::identity::{ConsentKey, IdentityError, SessionContext};
 use crate::protocol::client_info::PeerAddr;
 
@@ -22,6 +23,7 @@ use super::register::captcha_client_ip;
 #[derive(Debug, Deserialize)]
 pub struct DeviceApproveParams {
     pub flash: Option<String>,
+    pub user_code: Option<String>,
 }
 
 #[derive(Template)]
@@ -39,6 +41,7 @@ pub struct DeviceApproveTemplate {
     pub realm_theme_url: Option<String>,
     pub inline_theme_css: Option<String>,
     pub pending: Option<(DevicePendingView, ConsentView)>,
+    pub shown_code: String,
 }
 
 pub struct DevicePendingView {
@@ -54,6 +57,24 @@ pub struct DeviceApproveForm {
     pub csrf_token: Option<String>,
     #[serde(default)]
     pub decision: Option<String>,
+}
+
+fn bare_code(typed: &str) -> String {
+    typed
+        .chars()
+        .filter(char::is_ascii_alphanumeric)
+        .map(|c| c.to_ascii_uppercase())
+        .collect()
+}
+
+fn grouped_code(code: &str) -> String {
+    match code.split_at_checked(USER_CODE_LENGTH / 2) {
+        Some((head, tail)) if !tail.is_empty() => {
+            let tail: String = tail.chars().take(USER_CODE_LENGTH / 2).collect();
+            format!("{head}-{tail}")
+        }
+        _ => code.to_string(),
+    }
 }
 
 pub async fn device_approve_form(
@@ -85,7 +106,7 @@ pub async fn device_approve_form(
     render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
-        user_email: Some(session.user_email.clone()),
+        user_email: Some(session.label()),
         is_admin: admin,
         flash,
         csrf: session.csrf.clone(),
@@ -95,6 +116,7 @@ pub async fn device_approve_form(
         realm_theme_url: state.realm_theme_url(),
         inline_theme_css: state.inline_theme_css(),
         pending: None,
+        shown_code: grouped_code(&bare_code(params.user_code.as_deref().unwrap_or_default())),
     })
 }
 
@@ -115,7 +137,8 @@ pub async fn device_approve_form_scoped(
         }
         Err(to_sign_in) => to_sign_in,
         Ok(_) => {
-            let page = format!("/ui/realms/{realm_name}/device");
+            let code = bare_code(params.user_code.as_deref().unwrap_or_default());
+            let page = format!("/ui/realms/{realm_name}/device?user_code={code}");
             let to = form_urlencoded::Serializer::new(String::new())
                 .append_pair("return_to", &page)
                 .finish();
@@ -153,9 +176,9 @@ pub async fn device_approve_submit(
         decision => return device_approval_refusal(decision),
     }
 
-    let code = form.user_code.trim().to_uppercase();
+    let code = bare_code(&form.user_code);
 
-    if code.is_empty() || code.len() > 8 {
+    if code.is_empty() || code.len() > USER_CODE_LENGTH {
         let decision = state.device_approval_guard.record_failure(&guard_key);
         if decision != DeviceApprovalDecision::Allow {
             return device_approval_refusal(decision);
@@ -179,7 +202,7 @@ pub async fn device_approve_submit(
         Err(e) => return device_lookup_failed(&e),
     };
     if let Some(client_id) = client_id.as_ref() {
-        if let Some(refusal) = device_mfa_use_gate(&state, &session, client_id).await {
+        if let Some(refusal) = device_mfa_use_gate(&state, &session, client_id, &code).await {
             return refusal;
         }
     }
@@ -321,6 +344,7 @@ async fn device_mfa_use_gate(
     state: &Arc<WebState>,
     session: &super::auth::UiSession,
     client_id: &ClientId,
+    code: &str,
 ) -> Option<Response> {
     match super::second_factor::must_sign_in_again(
         state,
@@ -347,7 +371,7 @@ async fn device_mfa_use_gate(
         tracing::warn!(error = %e, "device_approve: revoking an unproved session failed");
         return Some(super::handlers_common::server_error());
     }
-    Some(Redirect::to("/ui/device").into_response())
+    Some(Redirect::to(&format!("/ui/device?user_code={code}")).into_response())
 }
 
 async fn confirm_device(
@@ -388,10 +412,10 @@ async fn confirm_device(
         Ok(consent) => consent,
         Err(e) => return device_lookup_failed(&e),
     };
-    render(&DeviceApproveTemplate {
+    let mut resp = render(&DeviceApproveTemplate {
         chrome: true,
         active: "",
-        user_email: Some(session.user_email.clone()),
+        user_email: Some(session.label()),
         is_admin: is_admin(state, session),
         flash: None,
         csrf: session.csrf.clone(),
@@ -408,7 +432,10 @@ async fn confirm_device(
             },
             consent,
         )),
-    })
+        shown_code: grouped_code(code),
+    });
+    super::super::security::allow_image(&mut resp, client.client_logo_url());
+    resp
 }
 
 async fn deny_device(

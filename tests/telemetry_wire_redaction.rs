@@ -159,3 +159,15 @@ fn redacted_headers_keeps_names_and_drops_values() {
         "a benign header value must be kept: {rendered}"
     );
 }
+
+#[test]
+fn a_refused_request_body_does_not_put_its_values_in_the_log() {
+    let out = capture_under_production_filter("trace", || {
+        tracing::trace!(
+            target: "axum::rejection",
+            body = format!("password: invalid type: integer `{SECRET}`, expected a string"),
+            "rejecting request"
+        );
+    });
+    assert!(!out.contains(SECRET), "a rejected body was logged: {out}");
+}

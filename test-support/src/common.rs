@@ -273,21 +273,28 @@ impl TestHarness {
     }
 
     pub async fn server_with_agent_auth() -> Result<Self, TestHarnessError> {
-        Self::agent_server(true, Arc::new(SystemClock)).await
+        Self::agent_server(true, 1_000, Arc::new(SystemClock)).await
     }
 
     pub async fn server_with_agent_auth_and_clock(
         clock: Arc<dyn Clock>,
     ) -> Result<Self, TestHarnessError> {
-        Self::agent_server(true, clock).await
+        Self::agent_server(true, 1_000, clock).await
     }
 
     pub async fn server_with_agents_switched_off() -> Result<Self, TestHarnessError> {
-        Self::agent_server(false, Arc::new(SystemClock)).await
+        Self::agent_server(false, 1_000, Arc::new(SystemClock)).await
+    }
+
+    pub async fn server_with_agent_request_limit(
+        requests_per_minute: u64,
+    ) -> Result<Self, TestHarnessError> {
+        Self::agent_server(true, requests_per_minute, Arc::new(SystemClock)).await
     }
 
     async fn agent_server(
         agents_enabled: bool,
+        agent_requests_per_minute: u64,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, TestHarnessError> {
         let temp_dir = tempfile::tempdir().map_err(hearth::storage::StorageError::Io)?;
@@ -301,6 +308,7 @@ impl TestHarness {
         let identity_config = IdentityConfig {
             credential: CredentialConfig::fast_for_testing(),
             agents_enabled,
+            agent_requests_per_minute,
             ..IdentityConfig::default()
         };
         let audit_engine = Arc::new(EmbeddedAuditEngine::new(
@@ -330,7 +338,8 @@ impl TestHarness {
                 Arc::clone(&clock),
             )))
             .with_agent_identity(agents_enabled)
-            .with_agent_approval(agents_enabled),
+            .with_agent_approval(agents_enabled)
+            .with_agent_advanced(agents_enabled),
         );
         let router = hearth::protocol::http::router(app_state);
 
@@ -559,6 +568,48 @@ pub fn declare_scopes(rbac: &dyn RbacEngine, realm: &hearth::core::RealmId, scop
         .expect("declare scopes");
 }
 
+pub fn holds_since_an_older_version(
+    rbac: &dyn RbacEngine,
+    realm: &hearth::core::RealmId,
+    request: &hearth::rbac::AssignRoleRequest,
+) {
+    let assignment = hearth::rbac::RoleAssignment {
+        id: hearth::rbac::AssignmentId::generate(),
+        realm_id: realm.clone(),
+        subject: request.subject.clone(),
+        role_id: request.role_id.clone(),
+        scope: request.scope.clone(),
+        assigned_at: hearth::core::Timestamp::from_micros(0),
+        assigned_by: None,
+    };
+    rbac.import_assignment(realm, &assignment, false)
+        .expect("an assignment that an older version stored");
+}
+
+pub fn holds_an_extra_role_since_an_older_version(
+    rbac: &dyn RbacEngine,
+    realm: &hearth::core::RealmId,
+    org: &hearth::core::OrganizationId,
+    user: &hearth::core::UserId,
+    role: &str,
+) {
+    let role_id = rbac
+        .get_role_by_name(realm, role)
+        .expect("look the role up")
+        .expect("the role exists")
+        .id;
+    let grant = hearth::rbac::OrganizationRoleGrant {
+        org_id: org.clone(),
+        user_id: user.clone(),
+        role_name: role.to_owned(),
+        role_id: Some(role_id),
+    };
+    let records = hearth::rbac::RbacImportRecords::OrganizationRoles(std::slice::from_ref(&grant));
+    for stored in rbac.import_records(realm, records, false) {
+        stored.expect("an extra role that an older version stored");
+    }
+}
+
 pub fn issuing_app(
     identity: &dyn IdentityEngine,
     realm: &hearth::core::RealmId,
@@ -655,8 +706,8 @@ pub fn new_member() -> hearth::identity::InvitationAcceptor {
         display_name: "New Member".to_string(),
         first_name: String::new(),
         last_name: String::new(),
-        password: hearth::identity::CleartextPassword::from_string(
+        password: Some(hearth::identity::CleartextPassword::from_string(
             "quartz lantern 4717 meadow orbit".to_string(),
-        ),
+        )),
     })
 }

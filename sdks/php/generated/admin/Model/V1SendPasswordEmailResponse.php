@@ -18,7 +18,8 @@ class V1SendPasswordEmailResponse implements AdditionalPropertiesInterface
     /**
      * Which password email Hearth sent.
      * 
-     *  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+     *  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+     * in a realm without passwords, with a link that signs in once.
      *  - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
      *
      * @var string|null
@@ -27,7 +28,8 @@ class V1SendPasswordEmailResponse implements AdditionalPropertiesInterface
     /**
      * Which password email Hearth sent.
      * 
-     *  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+     *  - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+     * in a realm without passwords, with a link that signs in once.
      *  - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
      *
      * @return string|null
@@ -39,7 +41,8 @@ class V1SendPasswordEmailResponse implements AdditionalPropertiesInterface
     /**
     * Which password email Hearth sent.
     
-    - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.
+    - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,
+    in a realm without passwords, with a link that signs in once.
     - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email.
     *
     * @param string|null $kind

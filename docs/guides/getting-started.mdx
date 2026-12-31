@@ -5,7 +5,7 @@ import TabItem from '@theme/TabItem';
 
 **Goal:** First authenticated request in your app. **Time:** ~5 minutes.
 
-**Prerequisites:** `docker` and a package manager for your stack (`npm` / Go toolchain / `pip`). For the setup steps you also need `curl` and `jq`.
+**Prerequisites:** the `hearth` program or Docker on Linux (step 1), and a package manager for your stack (`npm` / Go toolchain / `pip`). You need no Rust toolchain.
 
 :::tip[SDK reference]
 Step 3 adds browser login with the TypeScript SDK; step 4 checks permissions from TypeScript, Go, and Python backends. For deeper coverage — RBAC hooks, middleware patterns, and the Admin API — see the [SDK overview](/docs/sdks/overview).
@@ -15,30 +15,49 @@ Step 3 adds browser login with the TypeScript SDK; step 4 checks permissions fro
 
 ## 1. Run Hearth
 
-**From source (recommended)** — no Docker required; works on Linux, Mac, and Windows:
+Make a new folder and save this as `hearth.yaml` in it. It declares a realm, your app and one user to sign in with:
+
+```yaml
+realms:
+  dev-realm:
+    auth:
+      mfa_required: false   # for this throwaway realm only: Hearth asks every user for a second factor by default
+    applications:
+      quickstart:
+        name: Quickstart
+        trust_level: first_party   # your own app: no consent page, and its tokens carry permissions
+        redirect_uris: ["http://localhost:3000/callback"]
+        cors_origins: ["http://localhost:3000"]   # a browser app needs this, see step 3
+    seed_users:
+      - email: dev@example.com
+        display_name: Dev User
+        password: "quickstart-dev-password"
+        roles: [realm.admin]
+```
+
+Then start Hearth in that folder, in one of these ways.
+
+**The published program** (Linux, Mac, Windows) — download it for your platform from the [Releases page](https://github.com/hearth-auth/hearth/releases); [README → Install](https://github.com/hearth-auth/hearth/blob/main/README.md#install) shows how to check its signature. On Linux x86-64:
 
 ```bash
-cargo run --features dev-endpoints -- serve --dev
-# or:  make dev
+curl -fsSL -o hearth https://github.com/hearth-auth/hearth/releases/latest/download/hearth-linux-amd64
+chmod +x hearth
+./hearth serve --dev
 ```
+
+`serve` reads `hearth.yaml` from the current folder.
 
 **Docker on Linux** — `--network=host` gives the container access to the host's loopback, which `--dev` requires:
 
 ```bash
-docker run --rm --network=host ghcr.io/hearth-auth/hearth:latest serve --dev
+docker run --rm --network=host \
+  -v "$PWD/hearth.yaml:/etc/hearth/hearth.yaml:ro" \
+  ghcr.io/hearth-auth/hearth:latest serve --dev -c /etc/hearth/hearth.yaml
 ```
 
-> **Known gap — the image is not anonymously pullable today.** Re-checked 2026-09-21: an
-> unauthenticated manifest fetch for `ghcr.io/hearth-auth/hearth` returns **401** for every tag,
-> so the command above fails before it starts. Run `docker login ghcr.io` with a token carrying
-> `read:packages`, or use the from-source path above — it needs no Docker and is the recommended
-> route anyway — or the signed release binaries ([README → Install](../../README.md#install)).
-> The Helm chart (`oci://ghcr.io/hearth-auth/charts/hearth`) is private for the same reason.
-> Still private when re-checked for the 2026-09-28 GA audit. Tracked as remediation task 3.4.
+> **Docker on Mac / Windows:** `--network=host` is not equivalent to the host loopback on Docker Desktop, so `--dev` cannot be reached in a container. Use the published program.
 
-> **Docker on Mac / Windows:** `--network=host` is not equivalent to the host loopback on Docker Desktop, so `--dev` cannot bind correctly in a single container. Use the Docker Compose stack instead — see [`deploy/README.md`](../../deploy/README.md). Note that the Compose stack does not expose the `--dev` bootstrap endpoint; set up your first realm via the Admin API.
-
-`--dev` uses a throwaway data directory, enables the bootstrap endpoint (only in a binary built with the opt-in `dev-endpoints` cargo feature — `make dev` and the command above are; the published container image and a plain `cargo build` are not, and log a warning saying so), and starts the built-in **mailcatcher** (captured email at `http://127.0.0.1:8420/dev/mail`). With a bare `cargo run --features dev-endpoints -- serve --dev`, **data does not persist across restarts** — the store lives in a temp directory removed on exit. `make dev` is different: it sets `HEARTH_DEV_DATA_DIR=./data/dev`, so that store *does* survive restarts; `make dev-reset` wipes it.
+`--dev` uses a throwaway data directory and starts the built-in **mailcatcher** (captured email at `http://127.0.0.1:8420/dev/mail`; the log shows its password). **Data does not persist across restarts**: the store lives in a temp directory removed on exit, and the next start creates the realm, the app and the user again from the file.
 
 Confirm it is up:
 
@@ -48,17 +67,36 @@ curl -fsS http://127.0.0.1:8420/readyz
 ```
 
 :::tip[Production deployment]
-For Docker Compose, systemd, or Helm, see [`deploy/README.md`](../../deploy/README.md).
+`--dev` is for your own computer only, and so is a password in `hearth.yaml`. For Docker Compose, systemd, or Helm, see [`deploy/README.md`](https://github.com/hearth-auth/hearth/blob/main/deploy/README.md).
 :::
 
 ---
 
-## 2. Bootstrap a realm and register your app
+## 2. Note the values that your app needs
 
-Create a dev realm with an admin token, then register a public OAuth client for your app. Both are one-time **setup** — not application code.
+| Value | In this guide |
+|---|---|
+| Server URL | `http://127.0.0.1:8420`, not `localhost`: the SDKs compare it with the issuer that Hearth reports |
+| Realm name | `dev-realm` |
+| Client ID | `507f8f70-b1c5-5253-91b6-be18543a7d29` |
+| User to sign in with | `dev@example.com`, password `quickstart-dev-password` |
+
+Hearth derives the client ID from the names of the realm and the app (`dev-realm` and `quickstart`), so it is the same on every computer. For an app with other names, the admin console shows it under **Realms → the realm → Applications**.
+
+`quickstart` is a public client: it has no secret, and PKCE protects the sign-in.
+
+### From the Hearth repository
+
+If you build Hearth yourself, the `dev-endpoints` feature adds a dev console and an endpoint that makes a realm with an administrator. The published program and image do not have them and answer `404`. Start the server without the `hearth.yaml` of step 1:
 
 ```bash
-# Create the dev realm + an admin token
+make dev
+# or:  cargo run --features dev-endpoints -- serve --dev
+```
+
+`make dev` keeps its data in `./data/dev`; `make dev-reset` wipes it. Create the realm `dev-realm` and register the app (needs `jq`):
+
+```bash
 BOOTSTRAP=$(curl -fsS -X POST http://127.0.0.1:8420/admin/bootstrap)
 REALM_ID=$(echo "$BOOTSTRAP" | jq -r .realm_id)
 ADMIN_TOKEN=$(echo "$BOOTSTRAP" | jq -r .access_token)
@@ -68,20 +106,26 @@ CLIENT_ID=$(curl -fsS -X POST http://127.0.0.1:8420/clients \
   -H "Authorization: Bearer $ADMIN_TOKEN" \
   -H "X-Realm-ID: $REALM_ID" \
   -H "Content-Type: application/json" \
-  -d '{"client_name":"quickstart","redirect_uris":["http://localhost:3000/callback"]}' \
+  -d '{"client_name":"quickstart","redirect_uris":["http://localhost:3000/callback"],"trust_level":"first_party"}' \
   | jq -r .client_id)
 
-echo "REALM_ID:  $REALM_ID"
+# A browser app only: let its pages call Hearth. POST /clients does not take this field.
+curl -fsS -X PATCH "http://127.0.0.1:8420/admin/applications/$CLIENT_ID" \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"cors_origins":["http://localhost:3000"]}'
+
 echo "CLIENT_ID: $CLIENT_ID"
 ```
 
-Your app (step 3) needs three values: the **realm slug** — `dev-realm` in `--dev` mode — the **`CLIENT_ID`** printed above, and the server URL `http://localhost:8420`.
+Use this client ID in step 3. `http://127.0.0.1:8420/dev` shows the accounts of the realm and signs you in with one click.
 
-:::warning[Dev-only endpoint]
-`/admin/bootstrap` returns `404 Not Found` outside `--dev` mode. In production, create realms and register clients via `hearth.yaml` or the Admin API — never bootstrap.
-:::
+### In production
 
-### The first admin in production
+Declare realms in `hearth.yaml`. Register apps there too, or through the Admin API with a [token for the realm](api-reference.md#get-an-admin-token-for-a-realm).
+
+#### The first admin in production
 
 A new production data directory has no admin. Until one exists, the server logs a `WARN` at
 every start:
@@ -107,7 +151,7 @@ created in the system realm. Then set `onboarding.enabled: false` to close the f
 
 ## 3. Add login to your app
 
-Logging a user in is the OAuth 2.0 authorization-code + PKCE flow: send the user to Hearth to authenticate, then exchange the returned `code` for tokens on your callback route. The TypeScript SDK uses the `createHearthAuth` browser facade; every server SDK uses `beginLogin` to build the redirect URL and `completeLogin` to exchange the code. Every tab uses the realm slug `dev-realm`, the `CLIENT_ID` from step 2, redirect URI `http://localhost:3000/callback`, and server `http://localhost:8420`.
+Logging a user in is the OAuth 2.0 authorization-code + PKCE flow: send the user to Hearth to authenticate, then exchange the returned `code` for tokens on your callback route. The TypeScript SDK uses the `createHearthAuth` browser facade; every server SDK uses `beginLogin` to build the redirect URL and `completeLogin` to exchange the code. Every tab uses the realm name `dev-realm`, the client ID from step 2, redirect URI `http://localhost:3000/callback`, and server `http://127.0.0.1:8420`.
 
 <Tabs groupId="lang">
 <TabItem value="ts" label="TypeScript" default>
@@ -122,7 +166,7 @@ npm install @hearth-auth/sdk
 import { HearthApiClient, createHearthAuth } from '@hearth-auth/sdk';
 
 const client = new HearthApiClient({
-  baseUrl: 'http://localhost:8420/realms/dev-realm',
+  baseUrl: 'http://127.0.0.1:8420/realms/dev-realm',
   realmId: 'dev-realm',
 });
 
@@ -130,19 +174,26 @@ const client = new HearthApiClient({
 const auth = createHearthAuth(client, {
   clientId:    '<client-id>',
   redirectUri: 'http://localhost:3000/callback',
-  hearthUrl:   'http://localhost:8420',
+  hearthUrl:   'http://127.0.0.1:8420',
   realmSlug:   'dev-realm',
 });
 
 await auth.startLogin();
 ```
 
+Your page calls Hearth from another origin, so the app must list the origin of the page in `cors_origins`, as step 1 does. Without it the user signs in, and then the browser blocks the token request: `handleCallback` throws `TypeError: Failed to fetch`. An app that signs users in from a server does not need it.
+
 **Callback page** — exchange the code and store tokens:
 
 ```ts
 const p = new URLSearchParams(window.location.search);
-await auth.handleCallback(p.get('code')!, p.get('state')!);
-// Tokens are now stored and auto-refreshed.
+try {
+  await auth.handleCallback(p.get('code') ?? '', p.get('state') ?? '');
+  // Tokens are now stored and auto-refreshed.
+} catch (err) {
+  // For example `access_denied`, when the user pressed Deny.
+  console.error('sign-in failed', err);
+}
 ```
 
 </TabItem>
@@ -164,7 +215,7 @@ import { HearthClient } from '@hearth-auth/sdk';
 import { Router } from 'express';
 
 const client = new HearthClient({
-  issuerUrl: 'http://localhost:8420',
+  issuerUrl: 'http://127.0.0.1:8420',
   realmId:   '<realm-name>',
   clientId:  '<client-id>',
 });
@@ -186,6 +237,10 @@ router.get('/login', async (req, res) => {
 router.get('/callback', async (req, res) => {
   if (!req.session.oauthState || req.query.state !== req.session.oauthState) {
     return res.status(400).send('state mismatch');
+  }
+  if (req.query.error) {
+    // For example `access_denied`, when the user pressed Deny.
+    return res.status(400).json({ error: req.query.error });
   }
   const tokens = await client.completeLogin(
     req.query.code as string,
@@ -247,8 +302,13 @@ export async function GET(request: NextRequest) {
   if (!state || !verifier || params.get('state') !== state) {
     return NextResponse.json({ error: 'state mismatch' }, { status: 400 });
   }
+  const code = params.get('code');
+  if (!code) {
+    // For example `access_denied`, when the user pressed Deny.
+    return NextResponse.json({ error: params.get('error') ?? 'no code' }, { status: 400 });
+  }
   const tokens = await client.completeLogin(
-    params.get('code')!,
+    code,
     verifier,
     `${process.env.NEXT_PUBLIC_APP_URL}/auth/callback`,
   );
@@ -271,7 +331,9 @@ See the [Next.js guide](/docs/sdks/typescript-nextjs) for Pages Router and Edge 
 <TabItem value="go" label="Go">
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6
+go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
+# Gin:   go get github.com/hearth-auth/hearth/sdks/go/v6/hearth/gin
+# Echo:  go get github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo
 ```
 
 The login handler generates PKCE and redirects the browser to Hearth; the callback exchanges the code for tokens. The core `BeginLogin`/`CompleteLogin` calls are identical across all frameworks — the tabs below show how to wire them into each router's handler style.
@@ -287,7 +349,7 @@ import (
     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
 )
 
-client := hearth.NewClient("http://localhost:8420", "<realm-name>",
+client := hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 
@@ -308,12 +370,21 @@ func callbackHandler(w http.ResponseWriter, r *http.Request) {
         http.Error(w, "state mismatch", http.StatusBadRequest)
         return
     }
-    tokens, _ := client.CompleteLogin(r.Context(),
+    if reason := r.URL.Query().Get("error"); reason != "" {
+        // For example "access_denied", when the user pressed Deny.
+        http.Error(w, "sign-in failed: "+reason, http.StatusBadRequest)
+        return
+    }
+    tokens, err := client.CompleteLogin(r.Context(),
         r.URL.Query().Get("code"),
         getSession(r, "code_verifier"),
         "http://localhost:3000/callback",
     )
-    // use tokens.AccessToken
+    if err != nil {
+        http.Error(w, "sign-in failed", http.StatusBadGateway)
+        return
+    }
+    setSession(r, "access_token", tokens.AccessToken)
 }
 ```
 
@@ -328,7 +399,7 @@ import (
     "github.com/gin-gonic/gin"
 )
 
-client := hearth.NewClient("http://localhost:8420", "<realm-name>",
+client := hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 r := gin.Default()
@@ -347,10 +418,19 @@ r.GET("/callback", func(c *gin.Context) {
         c.String(http.StatusBadRequest, "state mismatch")
         return
     }
+    if reason := c.Query("error"); reason != "" {
+        // For example "access_denied", when the user pressed Deny.
+        c.String(http.StatusBadRequest, "sign-in failed: %s", reason)
+        return
+    }
     cv, _ := c.Cookie("code_verifier")
-    tokens, _ := client.CompleteLogin(c.Request.Context(),
+    tokens, err := client.CompleteLogin(c.Request.Context(),
         c.Query("code"), cv, "http://localhost:3000/callback",
     )
+    if err != nil {
+        c.String(http.StatusBadGateway, "sign-in failed")
+        return
+    }
     c.JSON(200, gin.H{"access_token": tokens.AccessToken})
 })
 ```
@@ -368,7 +448,7 @@ import (
     "github.com/labstack/echo/v5"
 )
 
-client := hearth.NewClient("http://localhost:8420", "<realm-name>",
+client := hearth.NewClient("http://127.0.0.1:8420", "<realm-name>",
     hearth.WithClientCredentials("<client-id>", ""),
 )
 e := echo.New()
@@ -386,13 +466,20 @@ e.GET("/callback", func(c *echo.Context) error {
     if err != nil || c.QueryParam("state") != state.Value {
         return c.String(http.StatusBadRequest, "state mismatch")
     }
+    if reason := c.QueryParam("error"); reason != "" {
+        // For example "access_denied", when the user pressed Deny.
+        return c.String(http.StatusBadRequest, "sign-in failed: "+reason)
+    }
     cv, err := c.Cookie("code_verifier")
     if err != nil {
         return c.String(http.StatusBadRequest, "no login in progress")
     }
-    tokens, _ := client.CompleteLogin(c.Request().Context(),
+    tokens, err := client.CompleteLogin(c.Request().Context(),
         c.QueryParam("code"), cv.Value, "http://localhost:3000/callback",
     )
+    if err != nil {
+        return c.String(http.StatusBadGateway, "sign-in failed")
+    }
     return c.JSON(200, map[string]any{"access_token": tokens.AccessToken})
 })
 ```
@@ -423,7 +510,7 @@ from hearth import HearthClient
 app = Flask(__name__)
 app.secret_key = "<random-secret>"  # signs the session cookie
 client = HearthClient(
-    base_url="http://localhost:8420",
+    base_url="http://127.0.0.1:8420",
     realm_id="<realm-name>",
     client_id="<client-id>",
 )
@@ -446,6 +533,9 @@ def callback():
     state = session.pop("oauth_state", None)
     if not state or request.args.get("state") != state:
         return "state mismatch", 400
+    if "error" in request.args:
+        # For example "access_denied", when the user pressed Deny.
+        return {"error": request.args["error"]}, 400
     tokens = client.complete_login(
         code=request.args["code"],
         code_verifier=session["code_verifier"],
@@ -466,7 +556,7 @@ from starlette.middleware.sessions import SessionMiddleware  # needs itsdangerou
 app = FastAPI()
 app.add_middleware(SessionMiddleware, secret_key="<random-secret>")
 client = HearthClient(
-    base_url="http://localhost:8420",
+    base_url="http://127.0.0.1:8420",
     realm_id="<realm-name>",
     client_id="<client-id>",
 )
@@ -479,9 +569,12 @@ def login(request: Request):
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-def callback(request: Request, code: str, state: str):
+def callback(request: Request, state: str = "", code: str = "", error: str = ""):
     if not state or state != request.session.pop("oauth_state", None):
         return JSONResponse({"error": "state mismatch"}, status_code=400)
+    if error:
+        # For example "access_denied", when the user pressed Deny.
+        return JSONResponse({"error": error}, status_code=400)
     tokens = client.complete_login(
         code=code,
         code_verifier=request.session["code_verifier"],
@@ -502,7 +595,7 @@ from django.http import JsonResponse
 from hearth import HearthClient
 
 client = HearthClient(
-    base_url="http://localhost:8420",
+    base_url="http://127.0.0.1:8420",
     realm_id="<realm-name>",
     client_id="<client-id>",
 )
@@ -517,6 +610,9 @@ def callback(request):
     state = request.session.pop("oauth_state", None)
     if not state or request.GET.get("state") != state:
         return JsonResponse({"error": "state mismatch"}, status=400)
+    if "error" in request.GET:
+        # For example "access_denied", when the user pressed Deny.
+        return JsonResponse({"error": request.GET["error"]}, status=400)
     tokens = client.complete_login(
         code=request.GET["code"],
         code_verifier=request.session["code_verifier"],
@@ -537,10 +633,12 @@ See the [Django adapter guide](/docs/sdks/python-django) for `MIDDLEWARE` wiring
 # 1. Generate an S256 PKCE pair, then open the login URL in a browser.
 VERIFIER=$(openssl rand -hex 32)
 CHALLENGE=$(printf '%s' "$VERIFIER" | openssl dgst -sha256 -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
-echo "http://localhost:8420/realms/dev-realm/authorize?response_type=code&client_id=$CLIENT_ID&redirect_uri=http://localhost:3000/callback&scope=openid&state=xyz&code_challenge=$CHALLENGE&code_challenge_method=S256"
+CLIENT_ID=507f8f70-b1c5-5253-91b6-be18543a7d29   # from step 2
+echo "http://127.0.0.1:8420/realms/dev-realm/authorize?response_type=code&client_id=$CLIENT_ID&redirect_uri=http://localhost:3000/callback&scope=openid&state=xyz&code_challenge=$CHALLENGE&code_challenge_method=S256"
 
-# 2. After logging in, exchange the ?code= you were redirected with.
-curl -fsS -X POST http://localhost:8420/token -H "X-Realm-ID: $REALM_ID" \
+# 2. After logging in, exchange the ?code= of the address you were redirected to.
+CODE="<code>"
+curl -fsS -X POST http://127.0.0.1:8420/realms/dev-realm/token \
   --data-urlencode grant_type=authorization_code \
   --data-urlencode code=$CODE \
   --data-urlencode client_id=$CLIENT_ID \
@@ -567,7 +665,14 @@ If your Node.js server owns the OAuth callback route (Next.js API routes, Expres
 
 Fetch Hearth's public signing keys from the JWKS endpoint and verify incoming Bearer tokens cryptographically. The Hearth SDKs provide middleware for the most common frameworks.
 
-The following examples guard a route and check that the caller has the `hearth.admin` permission.
+The following examples guard a route and check that the caller has the `hearth.admin` permission. The user of step 1 has it through the role `realm.admin`. The samples read their settings from the environment:
+
+```bash
+export HEARTH_URL=http://127.0.0.1:8420
+export HEARTH_REALM_ID=dev-realm
+export HEARTH_ISSUER_URL=http://127.0.0.1:8420/realms/dev-realm
+export HEARTH_BASE_URL=http://127.0.0.1:8420/realms/dev-realm
+```
 
 <Tabs groupId="lang">
 <TabItem value="ts" label="TypeScript" default>
@@ -610,7 +715,7 @@ const client = new HearthClient({
 // In any Node.js handler — `bearer` is the token from the Authorization header:
 const claims = await client.verifyToken(bearer);   // verifies Ed25519 via cached JWKS
 if (!claims.hasPermission('hearth.admin')) {
-  res.status(403).end();
+  return res.status(403).end();
 }
 ```
 
@@ -751,7 +856,7 @@ See the [Echo adapter guide](/docs/sdks/go-echo) for group middleware and error 
 
 ```python
 import os
-from fastapi import HTTPException
+from fastapi import Header, HTTPException
 from hearth import HearthClient
 
 # HEARTH_BASE_URL is the realm's address: https://<host>/realms/<realm>
@@ -759,7 +864,7 @@ client = HearthClient(base_url=os.environ["HEARTH_BASE_URL"], realm_id=os.enviro
 
 def require_permission(permission: str):
     """Generic dependency — verifies the token, then checks its permission claim."""
-    def check(authorization: str):
+    def check(authorization: str = Header("")):
         token = authorization.removeprefix("Bearer ")
         if not client.has_permission(token, permission):
             raise HTTPException(status_code=403, detail="Forbidden")
@@ -774,7 +879,7 @@ def require_permission(permission: str):
 import os
 from functools import wraps
 from flask import Flask, request, abort, g
-from hearth import HearthClient
+from hearth import HearthClient, HearthSdkError, JWKSFetchError
 
 app = Flask(__name__)
 # HEARTH_BASE_URL is the realm's address: https://<host>/realms/<realm>
@@ -785,7 +890,12 @@ def require_permission(permission: str):
         @wraps(f)
         def wrapped(*args, **kwargs):
             token = request.headers.get('Authorization', '').removeprefix('Bearer ')
-            claims = client.verify_token(token)
+            try:
+                claims = client.verify_token(token)
+            except JWKSFetchError:
+                abort(503)   # Hearth's keys cannot be fetched: the token may be good
+            except HearthSdkError:
+                abort(401)
             if not claims.hasPermission(permission):
                 abort(403)
             g.hearth_claims = claims

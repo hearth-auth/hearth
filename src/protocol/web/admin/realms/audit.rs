@@ -4,6 +4,8 @@ use crate::audit::{AuditError, AuditEvent};
 
 use super::*;
 use crate::identity::audit_prune::realm_retention;
+use crate::protocol::admin_auth::ExportRateLimitOutcome;
+use crate::rbac::Permission;
 
 pub struct AuditRow {
     pub event: crate::audit::AuditEvent,
@@ -304,29 +306,17 @@ pub struct AuditFilterParams {
     pub limit: Option<usize>,
     #[serde(default)]
     pub format: Option<String>,
+    #[serde(default)]
+    pub agent_id: Option<String>,
+    #[serde(default)]
+    pub tool: Option<String>,
 }
 
 fn parse_date_to_timestamp(date_str: &str) -> Option<crate::core::Timestamp> {
-    let parts: Vec<&str> = date_str.split('-').collect();
-    if parts.len() != 3 {
-        return None;
-    }
-    let year: i64 = parts[0].parse().ok()?;
-    let month: i64 = parts[1].parse().ok()?;
-    let day: i64 = parts[2].parse().ok()?;
-    if !(1970..=9999).contains(&year) || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let mut m = month;
-    let mut y = year;
-    if m <= 2 {
-        m += 12;
-        y -= 1;
-    }
-    let days = 365 * y + y / 4 - y / 100 + y / 400 + (153 * (m - 3) + 2) / 5 + day - 719_469;
-    Some(crate::core::Timestamp::from_micros(
-        days * 86_400 * 1_000_000,
-    ))
+    use time::format_description::well_known::Iso8601;
+    let day = time::Date::parse(date_str, &Iso8601::DATE).ok()?;
+    let seconds = day.midnight().assume_utc().unix_timestamp();
+    (seconds >= 0).then(|| crate::core::Timestamp::from_micros(seconds * 1_000_000))
 }
 
 #[derive(Template)]
@@ -339,6 +329,9 @@ struct AuditListTemplate {
     form_start_date: String,
     form_end_date: String,
     form_limit: String,
+    form_agent_id: String,
+    form_tool: String,
+    export_query: String,
     available_actions: Vec<(&'static str, &'static str)>,
     flash_message: Option<String>,
     chrome: bool,
@@ -369,9 +362,17 @@ pub async fn admin_audit_list(
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
     let limit = params.limit.unwrap_or(50).min(200);
-    let query = audit_filter_query(target.id(), &params, limit);
+    let export_query = export_query(&params);
+    let query = match audit_filter_query(&state, target.id(), &params, limit) {
+        Ok(query) => query,
+        Err(reason) => {
+            let page = format!("/ui/admin/realms/{}/audit?{export_query}", target.0.name());
+            let answer = super::handlers_common::bad_request(&reason);
+            return ([("HX-Redirect", page)], answer).into_response();
+        }
+    };
 
-    match state.audit.recent(&query) {
+    match crate::audit::recent(&state.audit, query).await {
         Ok(events) => {
             let rows = build_audit_rows(&state, &target, events).await;
             if htmx.0 {
@@ -385,6 +386,9 @@ pub async fn admin_audit_list(
                     form_start_date: params.start_date.unwrap_or_default(),
                     form_end_date: params.end_date.unwrap_or_default(),
                     form_limit: limit.to_string(),
+                    form_agent_id: params.agent_id.unwrap_or_default(),
+                    form_tool: params.tool.unwrap_or_default(),
+                    export_query,
                     available_actions: crate::audit::AuditAction::all()
                         .into_iter()
                         .map(|a| (a.as_str(), action_label(&a)))
@@ -411,35 +415,62 @@ pub async fn admin_audit_list(
     }
 }
 
+fn export_query(params: &AuditFilterParams) -> String {
+    let mut query = form_urlencoded::Serializer::new(String::new());
+    for (name, value) in [
+        ("actor", &params.actor),
+        ("action", &params.action),
+        ("start_date", &params.start_date),
+        ("end_date", &params.end_date),
+        ("agent_id", &params.agent_id),
+        ("tool", &params.tool),
+    ] {
+        if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
+            query.append_pair(name, value);
+        }
+    }
+    query.finish()
+}
+
 fn audit_filter_query(
+    state: &WebState,
     realm_id: &RealmId,
     params: &AuditFilterParams,
     limit: usize,
-) -> crate::audit::AuditQuery {
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
-    let start_time = params
-        .start_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(parse_date_to_timestamp);
-    let end_time = params
-        .end_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
-    crate::audit::AuditQuery {
+) -> Result<crate::audit::AuditQuery, String> {
+    let date = |name: &str, value: &Option<String>| {
+        let value = value.as_deref().filter(|s| !s.is_empty());
+        value
+            .map(|day| {
+                parse_date_to_timestamp(day)
+                    .ok_or_else(|| format!("{name} must be a date such as 2026-05-01, not '{day}'"))
+            })
+            .transpose()
+    };
+    let action = params.action.as_deref().filter(|s| !s.is_empty());
+    let actor = params.actor.as_deref().map(str::trim);
+    let operators = RealmId::new(uuid::Uuid::nil());
+    Ok(crate::audit::AuditQuery {
         realm_id: realm_id.clone(),
-        start_time,
-        end_time,
-        actor: params.actor.clone().filter(|s| !s.is_empty()),
-        action,
+        start_time: date("start_date", &params.start_date)?,
+        end_time: date("end_date", &params.end_date)?.map(|t| t.add_micros(86_400 * 1_000_000)),
+        actor: actor
+            .filter(|s| !s.is_empty())
+            .map(|actor| {
+                let realms = [realm_id, &operators];
+                crate::protocol::audit_log::actor_named(&state.identity, &realms, actor)
+            })
+            .transpose()?,
+        action: action.map(str::parse).transpose()?,
         limit: Some(limit),
-        agent_id: None,
-        tool: None,
-    }
+        agent_id: crate::protocol::audit_log::agent_filter(params.agent_id.as_deref())?,
+        tool: crate::protocol::audit_log::tool_filter(params.tool.as_deref()),
+    })
+}
+
+fn refused_filter(reason: &str) -> Response {
+    let body = serde_json::json!({ "error": "invalid_request", "error_description": reason });
+    (StatusCode::BAD_REQUEST, axum::response::Json(body)).into_response()
 }
 
 pub async fn admin_audit_verify_integrity(
@@ -462,6 +493,9 @@ pub async fn admin_audit_verify_integrity(
             form_start_date: String::new(),
             form_end_date: String::new(),
             form_limit: "50".to_string(),
+            form_agent_id: String::new(),
+            form_tool: String::new(),
+            export_query: String::new(),
             available_actions: crate::audit::AuditAction::all()
                 .into_iter()
                 .map(|a| (a.as_str(), action_label(&a)))
@@ -487,6 +521,9 @@ pub async fn admin_audit_verify_integrity(
             form_start_date: String::new(),
             form_end_date: String::new(),
             form_limit: "50".to_string(),
+            form_agent_id: String::new(),
+            form_tool: String::new(),
+            export_query: String::new(),
             available_actions: crate::audit::AuditAction::all()
                 .into_iter()
                 .map(|a| (a.as_str(), action_label(&a)))
@@ -521,37 +558,16 @@ pub async fn admin_api_audit_events(
     AxumPath(_realm_name): AxumPath<String>,
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
-    let start_time = params
-        .start_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(parse_date_to_timestamp);
-    let end_time = params
-        .end_date
-        .as_deref()
-        .filter(|s| !s.is_empty())
-        .and_then(|d| parse_date_to_timestamp(d).map(|t| t.add_micros(86_400 * 1_000_000)));
-
     let limit = params.limit.unwrap_or(200).min(1000);
-    let query = crate::audit::AuditQuery {
-        realm_id: target.id().clone(),
-        start_time,
-        end_time,
-        actor: params.actor.filter(|s| !s.is_empty()),
-        action,
-        limit: Some(limit),
-        agent_id: None,
-        tool: None,
+    let query = match audit_filter_query(&state, target.id(), &params, limit) {
+        Ok(query) => query,
+        Err(reason) => return refused_filter(&reason),
     };
 
     let result = if query.start_time.is_none() {
-        state.audit.recent(&query)
+        crate::audit::recent(&state.audit, query).await
     } else {
-        state.audit.query(&query)
+        crate::audit::off_thread::query(&state.audit, query).await
     };
     match result {
         Ok(events) => {
@@ -575,27 +591,27 @@ pub async fn admin_audit_export(
     RequireAdmin(session): RequireAdmin,
     target: TargetRealm,
     AxumPath(_realm_name): AxumPath<String>,
+    headers: axum::http::HeaderMap,
     Query(params): Query<AuditFilterParams>,
 ) -> Response {
-    let export_id = uuid::Uuid::new_v4().to_string();
-    crate::protocol::audit_log::record(
-        state.audit.as_ref(),
-        &crate::audit::CreateAuditEvent {
-            realm_id: target.id().clone(),
-            actor: session.user_id.as_uuid().to_string(),
-            action: crate::audit::AuditAction::RealmExportWatermarked,
-            resource_type: "export".to_string(),
-            resource_id: export_id.clone(),
-            metadata: Some(crate::audit::AuditMetadata::of(&serde_json::json!({
-                "export_id": export_id,
-                "export_type": "audit",
-            }))),
-        },
-    );
+    if crate::protocol::web::security::sent_by_another_site(&headers) {
+        let page = super::handlers_common::ForbiddenTemplate {
+            detail: "Start the export from the audit page of this console.",
+            is_admin: true,
+            ..super::handlers_common::ForbiddenTemplate::new(Some(session.user_email.clone()))
+        };
+        return super::templates::render_status(&page, StatusCode::FORBIDDEN);
+    }
+    let mut query = match audit_filter_query(&state, target.id(), &params, 0) {
+        Ok(query) => query,
+        Err(reason) => return refused_filter(&reason),
+    };
+    query.limit = params.limit;
+    if let Err(refusal) = begin_export(&state, &session, &target.0, "audit") {
+        return refusal;
+    }
 
     let use_csv = params.format.as_deref() == Some("csv");
-    let mut query = audit_filter_query(target.id(), &params, 0);
-    query.limit = params.limit;
     let mut pages = crate::audit::off_thread::export(&state.audit, query);
     let first = match pages.next().await {
         Some(Ok(page)) => page,
@@ -632,6 +648,51 @@ pub async fn admin_audit_export(
         .header("Content-Disposition", disposition)
         .body(axum::body::Body::from_stream(body))
         .unwrap_or_else(|_| super::handlers_common::server_error())
+}
+
+pub(in crate::protocol::web::admin) fn begin_export(
+    state: &WebState,
+    session: &super::auth::UiSession,
+    realm: &Realm,
+    export_type: &str,
+) -> Result<(), Response> {
+    use super::handlers_common::{server_error, too_many_requests, ForbiddenTemplate};
+
+    let held = state
+        .rbac
+        .resolve_uncapped(&session.user_id, &session.realm_id, None)
+        .map_err(|e| {
+            tracing::warn!(error = %e, "the export permission could not be read");
+            server_error()
+        })?;
+    if !crate::protocol::admin_auth::may_export(held.permissions.iter().map(Permission::as_str)) {
+        let page = ForbiddenTemplate {
+            detail:
+                "An export needs the permission hearth.export. The role hearth.export holds it.",
+            is_admin: true,
+            ..ForbiddenTemplate::new(Some(session.user_email.clone()))
+        };
+        return Err(super::templates::render_status(
+            &page,
+            StatusCode::FORBIDDEN,
+        ));
+    }
+    let now = state.clock.now().as_micros();
+    if state.export_rate_limiter.check(&session.user_id, now) == ExportRateLimitOutcome::Exceeded {
+        return Err(too_many_requests(
+            state,
+            "You reached the number of exports per hour. Try again later.",
+        ));
+    }
+    crate::protocol::http::emit_export_watermark(
+        state.audit.as_ref(),
+        realm.id(),
+        &session.user_id.as_uuid().to_string(),
+        export_type,
+        Some(realm.name()),
+        &uuid::Uuid::new_v4().to_string(),
+    );
+    Ok(())
 }
 
 const CSV_HEAD: &str = "id,timestamp,action,actor,resource_type,resource_id,metadata\n";
@@ -747,9 +808,15 @@ struct PruneEvent {
     complete: bool,
 }
 
-fn csv_append_field(out: &mut String, value: &str) {
+pub(in crate::protocol::web::admin) fn csv_append_field(out: &mut String, value: &str) {
+    let guard = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        "'"
+    } else {
+        ""
+    };
     if value.contains([',', '"', '\n', '\r']) {
         out.push('"');
+        out.push_str(guard);
         for ch in value.chars() {
             if ch == '"' {
                 out.push('"');
@@ -758,6 +825,7 @@ fn csv_append_field(out: &mut String, value: &str) {
         }
         out.push('"');
     } else {
+        out.push_str(guard);
         out.push_str(value);
     }
 }

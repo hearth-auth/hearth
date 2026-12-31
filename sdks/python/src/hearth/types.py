@@ -20,12 +20,18 @@ T = TypeVar("T")
 AccessTokenAuthorizationMode = Literal["embedded", "introspection", "decision"]
 
 
-class BootstrapResponse(BaseModel):
-    admin_token: str
+class _SecretAnswer(BaseModel):
+    """An answer with secrets: a validation error must not quote the answer."""
+
+    model_config = ConfigDict(hide_input_in_errors=True)
+
+
+class BootstrapResponse(_SecretAnswer):
+    admin_token: str = Field(repr=False)
     realm_id: str
     user_id: str
-    access_token: str
-    refresh_token: str
+    access_token: str = Field(repr=False)
+    refresh_token: str = Field(repr=False)
 
 
 class User(BaseModel):
@@ -121,17 +127,17 @@ class LoginBeginResult(BaseModel):
     """Full PKCE authorization URL — redirect the browser here."""
     state: str
     """Random CSRF-protection value — verify against the callback ``state`` param."""
-    code_verifier: str
+    code_verifier: str = Field(repr=False)
     """PKCE code verifier — pass to ``complete_login`` on the callback route."""
 
 
-class TokenResponse(BaseModel):
-    access_token: str
+class TokenResponse(_SecretAnswer):
+    access_token: str = Field(repr=False)
     token_type: str
     expires_in: int
-    refresh_token: str | None = None
+    refresh_token: str | None = Field(default=None, repr=False)
     scope: str | None = None
-    id_token: str | None = None
+    id_token: str | None = Field(default=None, repr=False)
 
 
 class UserInfoResponse(BaseModel):
@@ -174,7 +180,7 @@ def _proto_trust_level(value: str | None) -> str | None:
     return _PROTO_TRUST_LEVEL.get(value, value)
 
 
-class OAuthClient(BaseModel):
+class OAuthClient(_SecretAnswer):
     """An OAuth client.
 
     Every client route (``POST /clients`` and ``/admin/applications``) answers
@@ -287,7 +293,7 @@ class Role(BaseModel):
     permissions: list[str] = []
     #: Names of the roles this role inherits from.
     parent_roles: list[str] = []
-    #: ``realm`` or ``org``.
+    #: ``realm``, ``organization`` or ``any``.
     scope_kind: str | None = None
     status: str | None = None
     #: Declared in ``hearth.yaml`` (read-only through the API).
@@ -305,6 +311,9 @@ class CreateRoleRequest(BaseModel):
     description: str | None = None
     permissions: list[str] | None = None
     parent_roles: list[str] | None = None
+    #: Where the role can be assigned: ``realm`` (the default), ``organization``
+    #: or ``any``.
+    scope_kind: str | None = None
 
 
 class UpdateRoleRequest(BaseModel):
@@ -314,6 +323,46 @@ class UpdateRoleRequest(BaseModel):
     description: str | None = None
     permissions: list[str] | None = None
     parent_roles: list[str] | None = None
+    #: ``realm``, ``organization`` or ``any``.
+    scope_kind: str | None = None
+
+
+class RoleSubject(BaseModel):
+    """Who holds a role: a user or a group."""
+
+    #: ``user`` or ``group``.
+    type: str
+    id: str
+
+
+class RoleScope(BaseModel):
+    """Where a role holds: the whole realm or one organization."""
+
+    #: ``realm`` or ``org``.
+    type: str
+    #: Set when ``type`` is ``org``.
+    org_id: str | None = None
+
+
+class RoleAssignment(BaseModel):
+    """One role that a user or a group holds."""
+
+    id: str
+    realm_id: str
+    subject: RoleSubject
+    role_id: str
+    scope: RoleScope
+    #: Microseconds since the Unix epoch.
+    assigned_at: int
+    assigned_by: str | None = None
+
+
+class AssignUserRoleRequest(BaseModel):
+    """Request body for POST /admin/users/{id}/roles."""
+
+    role_id: str
+    #: Without it, the role holds in the whole realm.
+    org_id: str | None = None
 
 
 class Group(BaseModel):
@@ -393,9 +442,54 @@ class UpdateOrganizationRequest(BaseModel):
     attributes: dict[str, str] | None = None
 
 
-# OrgMember and AddOrgMemberRequest were removed with the org-membership
-# methods: Hearth serves no `/admin/orgs` route (audit 2026-08-28 §25.19).
-# Organizations are administered at `/admin/organizations` (Organization).
+class OrganizationMember(BaseModel):
+    """A member of an organization."""
+
+    user_id: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+    #: Microseconds since the Unix epoch.
+    joined_at: int
+
+
+class AddMemberRequest(BaseModel):
+    """Request body for POST /admin/organizations/{id}/members."""
+
+    user_id: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+
+
+class UpdateMemberRequest(BaseModel):
+    """Request body for PATCH /admin/organizations/{id}/members/{user_id}."""
+
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+
+
+class OrganizationInvitation(BaseModel):
+    """An invitation to an organization."""
+
+    id: str
+    email: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
+    #: ``pending``, ``accepted``, ``revoked`` or ``expired``.
+    status: str
+    #: Microseconds since the Unix epoch.
+    created_at: int
+    #: Microseconds since the Unix epoch.
+    expires_at: int
+    #: Whether the email went out; only in the answer that made the invitation.
+    email_sent: bool | None = None
+
+
+class CreateInvitationRequest(BaseModel):
+    """Request body for POST /admin/organizations/{id}/invitations."""
+
+    email: str
+    #: ``owner``, ``admin`` or ``member``.
+    role: str
 
 
 class Jwk(BaseModel):
@@ -408,15 +502,36 @@ class Jwk(BaseModel):
 
 
 class JwksDocument(BaseModel):
+    """The realm's access-token keys.
+
+    A key of another kind, such as the RSA key for ID tokens, is left out.
+    """
+
     keys: list[Jwk]
+
+    @field_validator("keys", mode="before")
+    @classmethod
+    def _only_ed25519(cls, keys: Any) -> Any:
+        if not isinstance(keys, list):
+            return keys
+        return [
+            key
+            for key in keys
+            if isinstance(key, Jwk)
+            or (
+                isinstance(key, dict)
+                and key.get("kty") == "OKP"
+                and key.get("crv") == "Ed25519"
+            )
+        ]
 
 
 class IntrospectRequest(BaseModel):
     """Parameters for RFC 7662 token introspection (POST /realms/{realm_id}/introspect)."""
 
-    token: str
+    token: str = Field(repr=False)
     client_id: str
-    client_secret: str | None = None
+    client_secret: str | None = Field(default=None, repr=False)
     token_type_hint: str | None = None
 
 
@@ -468,7 +583,7 @@ class CheckPermissionResponse(BaseModel):
 class PkcePair(BaseModel):
     """RFC 7636 S256 PKCE pair — verifier is secret, challenge is sent to server."""
 
-    code_verifier: str
+    code_verifier: str = Field(repr=False)
     code_challenge: str
 
 
@@ -477,10 +592,10 @@ class PkcePair(BaseModel):
 # ---------------------------------------------------------------------------
 
 
-class DeviceAuthorizationResponse(BaseModel):
+class DeviceAuthorizationResponse(_SecretAnswer):
     """Response from the device authorization endpoint (RFC 8628)."""
 
-    device_code: str
+    device_code: str = Field(repr=False)
     user_code: str
     verification_uri: str
     expires_in: int

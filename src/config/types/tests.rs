@@ -309,6 +309,47 @@ fn parse_duration_empty() {
 }
 
 #[test]
+fn the_passkey_prompt_comes_from_the_realm_then_the_global_value_then_every_login() {
+    use crate::identity::PasskeyPrompt::{EveryLogin, Interval, Off};
+    for (global, realm, expected) in [
+        ("{}", "{}", EveryLogin),
+        ("{}", "{ passkey_prompt: off }", Off),
+        ("{}", "{ passkey_prompt: interval }", Interval { days: 7 }),
+        ("{ passkey_prompt: off }", "{}", Off),
+        (
+            "{ passkey_prompt: off }",
+            "{ passkey_prompt: every_login }",
+            EveryLogin,
+        ),
+        (
+            "{ passkey_prompt: interval, passkey_prompt_interval_days: 30 }",
+            "{}",
+            Interval { days: 30 },
+        ),
+        (
+            "{ passkey_prompt: interval, passkey_prompt_interval_days: 30 }",
+            "{ passkey_prompt_interval_days: 2 }",
+            Interval { days: 2 },
+        ),
+    ] {
+        let global: AuthConfig = serde_norway::from_str(global).expect("global auth");
+        let auth: RealmAuthYaml = serde_norway::from_str(realm).expect("realm auth");
+        let realm = RealmYamlConfig {
+            auth: Some(auth),
+            ..RealmYamlConfig::default()
+        };
+        let config = realm.to_realm_config("test", &global, None).expect("valid");
+        assert_eq!(config.passkey_prompt, Some(expected), "{realm:?}");
+    }
+}
+
+#[test]
+fn an_unknown_passkey_prompt_policy_is_refused() {
+    let err = serde_norway::from_str::<AuthConfig>("passkey_prompt: sometimes").unwrap_err();
+    assert!(err.to_string().contains("every_login"), "{err}");
+}
+
+#[test]
 fn auth_config_yaml_parsing() {
     let yaml = "session_ttl: '24h'\npassword_memory_cost: 65536\n";
     let cfg: AuthConfig = serde_norway::from_str(yaml).expect("parse");
@@ -330,6 +371,8 @@ fn realm_yaml_config_merge() {
         session_idle_timeout_secs: None,
         session_absolute_timeout_secs: None,
         webauthn_required: None,
+        passkey_prompt: None,
+        passkey_prompt_interval_days: None,
         webauthn_resident_key: None,
         webauthn_user_verification: None,
     };
@@ -482,4 +525,17 @@ fn an_agent_capability_that_no_file_names_is_off_in_production() {
     assert_eq!(switches("{ identity: true }", false), [true, false, false]);
     assert_eq!(switches("{ identity: false }", true), [false; 3]);
     assert_eq!(switches("{}", true), [true; 3]);
+}
+
+#[test]
+fn an_agent_may_send_a_thousand_requests_a_minute_unless_the_file_says_otherwise() {
+    for (yaml, expected) in [
+        ("{}", 1_000),
+        ("{ capabilities: { identity: true } }", 1_000),
+        ("{ requests_per_minute: 50 }", 50),
+    ] {
+        let agents: AgentAuthConfig = serde_norway::from_str(yaml).expect("YAML");
+        assert_eq!(agents.requests_per_minute, expected, "{yaml}");
+    }
+    assert_eq!(AgentAuthConfig::default().requests_per_minute, 1_000);
 }

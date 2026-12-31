@@ -9,8 +9,8 @@ use hearth::identity::hibp::{HibpError, HibpTransport};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
     CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, RealmConfig, UpdateUserRequest,
-    UserStatus,
+    EmbeddedIdentityEngine, IdentityConfig, IdentityEngine, KdfPermit, RealmConfig,
+    UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::link_token::{link_binding, LINK_TOKEN_COOKIE};
 use hearth::protocol::web::{self, CookieSecret, WebState};
@@ -781,21 +781,64 @@ async fn setup_page_reads_the_stashed_token() {
     );
 }
 
-#[tokio::test]
-async fn setup_says_that_a_password_is_leaked_and_accepts_the_next_one() {
-    let rig = build_rig(false);
-    let dir = &rig.data_dir;
-    let token = hearth::identity::onboarding::ensure_setup_token(
+fn setup_token(rig: &Rig) -> String {
+    hearth::identity::onboarding::ensure_setup_token(
         rig.identity.as_ref(),
         rig.rbac.as_ref(),
-        dir,
+        &rig.data_dir,
         None,
         None,
         None,
         true,
     )
     .expect("setup token")
-    .expect("fresh instance issues one");
+    .expect("fresh instance issues one")
+}
+
+async fn setup_while_every_admin_permit_is_held() -> (Rig, String, String, Vec<KdfPermit>) {
+    let rig = build_rig(false);
+    let token = setup_token(&rig);
+    let cookie = stash(&rig.app, "/ui/setup", &token).await;
+    let body = format!(
+        "link_binding={}&admin_email=a%40b.test&admin_display_name=A&admin_password={NEW_PASSWORD}",
+        binding(&token)
+    );
+    let admin = hearth::identity::admin_gate();
+    let mut held = Vec::new();
+    while admin.available_permits() > 0 {
+        held.push(admin.admit().await.expect("an admin permit"));
+    }
+    (rig, cookie, body, held)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_setup_that_waits_for_its_turn_does_not_stop_the_server() {
+    let (rig, cookie, body, held) = setup_while_every_admin_permit_is_held().await;
+    let submit = post_form(&rig.app, "/ui/setup", Some(&cookie), &body);
+    let release = async {
+        tokio::task::yield_now().await;
+        drop(held);
+    };
+    let (accepted, ()) = tokio::join!(submit, release);
+    assert_eq!(header_str(accepted.headers(), "location"), "/ui/setup/sent");
+}
+
+#[tokio::test]
+async fn a_setup_that_gets_no_turn_can_be_sent_again() {
+    let (rig, cookie, body, held) = setup_while_every_admin_permit_is_held().await;
+    let shed = post_form(&rig.app, "/ui/setup", Some(&cookie), &body).await;
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(header_str(shed.headers(), "retry-after"), "1");
+
+    drop(held);
+    let accepted = post_form(&rig.app, "/ui/setup", Some(&cookie), &body).await;
+    assert_eq!(header_str(accepted.headers(), "location"), "/ui/setup/sent");
+}
+
+#[tokio::test]
+async fn setup_says_that_a_password_is_leaked_and_accepts_the_next_one() {
+    let rig = build_rig(false);
+    let token = setup_token(&rig);
     let cookie = stash(&rig.app, "/ui/setup", &token).await;
     let submit = async |password: &str| {
         let body = format!(

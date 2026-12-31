@@ -212,6 +212,7 @@ async fn identity_config(
     }
 
     install_admission_gates(config);
+    install_login_provider_policy(config)?;
 
     let base_credential = config.base_credential_config(pepper);
     info!(
@@ -232,6 +233,7 @@ async fn identity_config(
             .capabilities
             .switches(config.dev_mode)
             .identity,
+        agent_requests_per_minute: config.agent_auth.requests_per_minute,
         key_encryption_key: storage_kek,
         cluster_node_id: config.cluster.as_ref().map(|cluster| cluster.node_id),
         ..IdentityConfig::default()
@@ -260,6 +262,19 @@ async fn identity_config(
     Ok(identity_config)
 }
 
+fn install_login_provider_policy(config: &Config) -> Result<(), hearth::config::ConfigError> {
+    let named = &config.security.login_providers;
+    named.policy()?.install();
+    if !named.allowed_networks.is_empty() || named.ca_file.is_some() {
+        info!(
+            allowed_networks = ?named.allowed_networks,
+            ca_file = ?named.ca_file,
+            "calls to login providers may reach the networks named under security.login_providers"
+        );
+    }
+    Ok(())
+}
+
 fn install_admission_gates(config: &Config) {
     let kdf_gate_cfg = config.security.resolve_kdf_gate();
     hearth::identity::init_gate(kdf_gate_cfg);
@@ -267,8 +282,14 @@ fn install_admission_gates(config: &Config) {
         max_in_flight = kdf_gate_cfg.max_in_flight,
         max_queue_wait_ms =
             u64::try_from(kdf_gate_cfg.max_queue_wait.as_millis()).unwrap_or(u64::MAX),
+        trusted_max_queue_wait_ms =
+            u64::try_from(kdf_gate_cfg.trusted_max_queue_wait.as_millis()).unwrap_or(u64::MAX),
+        nice = kdf_gate_cfg.nice,
         "kdf admission gate installed from security.password.kdf"
     );
+    if kdf_gate_cfg.nice > 0 && !cfg!(target_os = "linux") {
+        warn!("security.password.kdf.nice has no effect on this platform");
+    }
 
     let user_create_gate_cfg = config.operational.user_create.resolve();
     hearth::identity::init_user_create_gate(user_create_gate_cfg);
@@ -330,6 +351,9 @@ fn rate_limit_config(rate_limiting: Option<&GlobalRateLimitYaml>) -> RateLimitCo
                     .unwrap_or(i64::MAX)
                     .saturating_mul(1_000_000)
             }),
+        registrations_per_hour: rl
+            .and_then(|r| r.registration_per_hour)
+            .unwrap_or(defaults.registrations_per_hour),
     }
 }
 
@@ -352,6 +376,7 @@ mod tests {
             );
             assert_eq!(config.ip_max_attempts, defaults.ip_max_attempts);
             assert_eq!(config.ip_window_micros, defaults.ip_window_micros);
+            assert_eq!(config.registrations_per_hour, 10);
         }
     }
 
@@ -366,6 +391,7 @@ mod tests {
                 max_attempts: Some(40),
                 window_seconds: Some(15),
             }),
+            registration_per_hour: Some(25),
             ..GlobalRateLimitYaml::default()
         };
         let config = rate_limit_config(Some(&section));
@@ -373,6 +399,7 @@ mod tests {
         assert_eq!(config.lockout_duration_micros, 90_000_000);
         assert_eq!(config.ip_max_attempts, 40);
         assert_eq!(config.ip_window_micros, 15_000_000);
+        assert_eq!(config.registrations_per_hour, 25);
     }
 
     #[test]

@@ -722,7 +722,7 @@ async fn logging_out_ends_a_required_action_flow() {
         .expect("an existing session");
     let (_, ra) = start_verify_email_flow(&rig, "d2-logout@example.com").await;
 
-    let issued = web::auth::issue_auth_cookies(
+    let issued = web::auth::session_cookies(
         &CookieSecret::from_bytes(COOKIE_SECRET),
         &rig.realm_id,
         session.id(),

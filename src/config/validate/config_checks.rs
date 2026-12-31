@@ -1,16 +1,44 @@
-use crate::config::types::{Config, ValidationIssue};
+use crate::config::types::{BackupSecurityYaml, Config, ValidationIssue};
 use crate::telemetry::ObservabilityConfig;
 
 use super::{
     config_error_to_issue, is_loopback_str, validate_argon2_ceilings, validate_argon2_costs_all,
     validate_auth_password_costs, validate_cidr_policies, validate_cluster_all,
-    validate_trusted_proxies, validate_webauthn_preference, DEMO_FORBIDDEN_IN_PROD,
-    KEK_REQUIRED_IN_PROD, TLS_REQUIRED_IN_PROD,
+    validate_passkey_prompt_interval, validate_trusted_proxies, validate_webauthn_preference,
+    DEMO_FORBIDDEN_IN_PROD, KEK_REQUIRED_IN_PROD, TLS_REQUIRED_IN_PROD,
 };
 
 const MAX_TIMEOUT_SECS: u64 = 36_500 * 86_400;
 
 impl Config {
+    fn validate_captcha(&self, issues: &mut Vec<ValidationIssue>) {
+        let Some(captcha) = &self.security.captcha else {
+            return;
+        };
+        let mut refuse = |field: &str, reason: &str| {
+            issues.push(ValidationIssue {
+                field: format!("security.captcha.turnstile{field}"),
+                reason: reason.to_string(),
+            });
+        };
+        let Some(turnstile) = &captcha.turnstile else {
+            return refuse(
+                "",
+                "is required with provider: turnstile: it holds the site key and the secret key",
+            );
+        };
+        if turnstile.site_key.trim().is_empty() {
+            refuse(".site_key", "must not be empty");
+        }
+        if turnstile.secret_key.is_none() && turnstile.secret().is_none() {
+            refuse(
+                ".secret_key",
+                "is required, here or in HEARTH_TURNSTILE_SECRET_KEY: without it every \
+                 challenge fails",
+            );
+        }
+    }
+
     pub(super) fn validate_server_and_storage(&self, issues: &mut Vec<ValidationIssue>) {
         if self.server.port == 0 {
             issues.push(ValidationIssue {
@@ -63,6 +91,16 @@ impl Config {
                 reason,
             });
         }
+        for (name, sha256) in &self.security.backup.tokens {
+            if let Err(reason) = BackupSecurityYaml::token_hash(name, sha256) {
+                issues.push(ValidationIssue {
+                    field: format!("security.backup.tokens.{name}"),
+                    reason: reason.to_string(),
+                });
+            }
+        }
+
+        self.validate_captcha(issues);
 
         if std::env::var_os("HEARTH_KEK").is_some_and(|v| v.to_str().is_none()) {
             issues.push(ValidationIssue {
@@ -234,6 +272,12 @@ impl Config {
         if let Err(e) = self.security.validate_kdf_admission() {
             issues.push(config_error_to_issue(&e));
         }
+        if let Err(e) = self.security.validate_device_cookies() {
+            issues.push(config_error_to_issue(&e));
+        }
+        if let Err(e) = self.security.login_providers.policy() {
+            issues.push(config_error_to_issue(&e));
+        }
         if !(1..=32).contains(&self.security.max_act_chain_depth) {
             issues.push(ValidationIssue {
                 field: "security.max_act_chain_depth".to_string(),
@@ -267,6 +311,11 @@ impl Config {
         validate_webauthn_preference(
             "auth.webauthn_user_verification",
             self.auth.webauthn_user_verification.as_deref(),
+            issues,
+        );
+        validate_passkey_prompt_interval(
+            "auth.passkey_prompt_interval_days",
+            self.auth.passkey_prompt_interval_days,
             issues,
         );
 

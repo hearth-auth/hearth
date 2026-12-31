@@ -315,6 +315,7 @@ def test_asgi_answers_401_with_a_bearer_challenge_without_a_token(mode):
         permission="admin.write",
         mode=mode,
         client_id="cid",
+        client_secret="secret",
     )
     status, headers = asyncio.run(_asgi_response(mw, None))
     assert status == 401
@@ -329,6 +330,7 @@ def test_wsgi_answers_401_with_a_bearer_challenge_without_a_token(mode):
         permission="admin.write",
         mode=mode,
         client_id="cid",
+        client_secret="secret",
     )
     status, headers = _wsgi_response(mw, None)
     assert status.startswith("401")

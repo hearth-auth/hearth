@@ -108,6 +108,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("passkey-login-admin", WEB, ("POST", "/admin/login/passkey-complete", "passkey_login_complete_admin"), "/ui/admin/login/passkey-complete", Session, Always),
     ep("magic-link", WEB, ("POST", "/magic-link", "magic_link_redeem"), "/ui/magic-link", Session, Always),
     ep("magic-link-realm", WEB, ("POST", "/realms/{realm}/magic-link", "magic_link_redeem_scoped"), "/ui/realms/{realm}/magic-link", Session, Always),
+    ep("accept-invitation", WEB, ("POST", "/accept-invitation", "accept_invitation_submit"), "/ui/accept-invitation", Session, Always),
+    ep("accept-invitation-realm", WEB, ("POST", "/realms/{realm}/accept-invitation", "accept_invitation_submit_scoped"), "/ui/realms/{realm}/accept-invitation", Session, Always),
     ep("totp-step", WEB, ("POST", "/mfa-challenge", "mfa_challenge_submit"), "/ui/mfa-challenge", Session, Always),
     ep("email-otp-step", WEB, ("POST", "/mfa-otp-challenge", "mfa_otp_challenge_submit"), "/ui/mfa-otp-challenge", Session, Always),
     ep("passkey-step", WEB, ("POST", "/mfa-passkey-challenge/complete", "mfa_passkey_challenge_complete"), "/ui/mfa-passkey-challenge/complete", Session, Always),
@@ -115,6 +117,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("ra-verify-email-page", WEB, ("GET", "/required-action/VERIFY_EMAIL", "verify_email_page"), "/required-action/VERIFY_EMAIL", Session, Always),
     ep("ra-verify-email-confirm", WEB, ("POST", "/required-action/VERIFY_EMAIL/confirm", "verify_email_confirm_submit"), "/required-action/VERIFY_EMAIL/confirm", Session, Always),
     ep("ra-update-password", WEB, ("POST", "/required-action/UPDATE_PASSWORD", "update_password_submit"), "/required-action/UPDATE_PASSWORD", Session, Always),
+    ep("ra-complete-profile-page", WEB, ("GET", "/required-action/COMPLETE_PROFILE", "complete_profile_page"), "/required-action/COMPLETE_PROFILE", Session, Always),
+    ep("ra-complete-profile", WEB, ("POST", "/required-action/COMPLETE_PROFILE", "complete_profile_submit"), "/required-action/COMPLETE_PROFILE", Session, Always),
     ep("ra-email-otp-page", WEB, ("GET", "/required-action/ENROLL_EMAIL_OTP", "enroll_email_otp_page"), "/required-action/ENROLL_EMAIL_OTP", Session, Always),
     ep("ra-email-otp-verify", WEB, ("POST", "/required-action/ENROLL_EMAIL_OTP/verify", "enroll_email_otp_verify_submit"), "/required-action/ENROLL_EMAIL_OTP/verify", Session, Always),
     ep("ra-enroll-mfa-page", WEB, ("GET", "/required-action/enroll-mfa", "enroll_mfa_page"), "/required-action/enroll-mfa", Session, Always),
@@ -183,6 +187,10 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
     (
         "BackupAction::Keygen",
         "creates an archive-signing key pair",
+    ),
+    (
+        "BackupAction::Token",
+        "creates a key that only POST /admin/backup takes; no session, no token of a user",
     ),
     ("BackupAction::Verify", "checks an archive signature"),
     ("BackupAction::Inspect", "reads an archive"),
@@ -306,6 +314,13 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /organizations/{id} admin_get_organization",
             "PATCH /organizations/{id} admin_update_organization",
             "DELETE /organizations/{id} admin_delete_organization",
+            "GET /organizations/{id}/members admin_list_members",
+            "POST /organizations/{id}/members admin_add_member",
+            "PATCH /organizations/{id}/members/{user_id} admin_update_member",
+            "DELETE /organizations/{id}/members/{user_id} admin_remove_member",
+            "GET /organizations/{id}/invitations admin_list_invitations",
+            "POST /organizations/{id}/invitations admin_create_invitation",
+            "DELETE /organizations/{id}/invitations/{invitation_id} admin_revoke_invitation",
             "GET /organizations/{id}/members/{user_id}/roles admin_list_additional_roles",
             "POST /organizations/{id}/members/{user_id}/roles admin_add_additional_role",
             "DELETE /organizations/{id}/members/{user_id}/roles/{role_name} admin_remove_additional_role",
@@ -429,8 +444,10 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /device_authorization device_authorization",
             "OPTIONS /device_authorization preflight",
             "GET /userinfo userinfo",
+            "OPTIONS /userinfo preflight",
             "POST /userinfo userinfo",
             "GET /v1/me/permissions me_permissions",
+            "OPTIONS /v1/me/permissions preflight",
             "POST /oauth/authorize oauth_decide_permission",
             "GET /oauth/consents self_list_consents",
             "DELETE /oauth/consents/{client_id} self_revoke_consent",
@@ -463,6 +480,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
         "src/protocol/http.rs",
         &[
+            "ANY /scim/v2/ unknown_address",
             "GET /dev/probe-user dev_probe_user",
             "POST /dev/seed-password dev_seed_password",
         ],
@@ -472,7 +490,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /ServiceProviderConfig service_provider_config",
             "GET /ResourceTypes resource_types",
+            "GET /ResourceTypes/{id} resource_type",
             "GET /Schemas schemas",
+            "GET /Schemas/{id} schema",
             "POST /Users create_user",
             "GET /Users list_users",
             "GET /Users/{id} get_user",
@@ -485,6 +505,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "PUT /Groups/{id} replace_group",
             "DELETE /Groups/{id} delete_group",
             "PATCH /Groups/{id} patch_group",
+            "ANY / unknown_address",
+            "ANY /{*rest} unknown_address",
         ],
     ),
     (
@@ -519,6 +541,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /verify-email verify_email",
             "POST /verify-email verify_email_submit",
             "GET /login login_form",
+            "POST /login/magic-link magic_link_request",
             "GET /login/passkey-begin passkey_login_begin",
             "GET /mfa-challenge mfa_challenge_form",
             "GET /mfa-recovery mfa_recovery_form",
@@ -529,7 +552,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /forgot-password forgot_password_form",
             "POST /forgot-password forgot_password_submit",
             "GET /accept-invitation accept_invitation_page",
-            "POST /accept-invitation accept_invitation_submit",
             "GET /forgot-password/sent forgot_password_sent",
             "GET /reset-password reset_password_form",
             "POST /reset-password reset_password_submit",
@@ -538,6 +560,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /register register_submit",
             "GET /register/sent register_sent",
             "GET /realms/{realm}/login login_form_scoped",
+            "POST /realms/{realm}/login/magic-link magic_link_request_scoped",
             "GET /realms/{realm}/login/passkey-begin passkey_login_begin_scoped",
             "GET /realms/{realm}/register register_form_scoped",
             "POST /realms/{realm}/register register_submit_scoped",
@@ -553,7 +576,6 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /realms/{realm}/verify-email verify_email_scoped",
             "POST /realms/{realm}/verify-email verify_email_submit_scoped",
             "GET /realms/{realm}/accept-invitation accept_invitation_page_scoped",
-            "POST /realms/{realm}/accept-invitation accept_invitation_submit_scoped",
             "GET /admin/login admin_login_form",
             "GET /admin/login/passkey-begin passkey_login_begin_admin",
             "GET /admin/change-email admin_change_link",
@@ -576,6 +598,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/totp/disable totp_disable",
             "GET /account/totp/recovery-codes.txt totp_download_recovery_codes",
             "POST /account/totp/regenerate-codes totp_regenerate_codes",
+            "GET /passkey-prompt page",
+            "POST /passkey-prompt submit",
             "POST /account/passkeys/step-up-begin passkey_step_up_begin",
             "POST /account/passkeys/register-begin passkey_register_begin",
             "POST /account/passkeys/register-complete passkey_register_complete",
@@ -596,6 +620,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /account/applications/{client_id}/revoke revoke_consent",
             "GET /consent/delegations delegations_index",
             "POST /consent/delegations/{delegation_id}/revoke revoke_delegation",
+            "POST /consent/delegations/actors/{client_id}/revoke revoke_actor",
             "GET /account/email email_page",
             "POST /account/email email_submit",
             "GET /account/linked-accounts linked_accounts_index",
@@ -739,6 +764,15 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /admin/realms/{realm}/webhooks/{id}/edit admin_webhook_edit_submit",
             "POST /admin/realms/{realm}/webhooks/{id}/delete admin_webhook_delete",
             "POST /admin/realms/{realm}/webhooks/{id}/test admin_webhook_test",
+            "GET /admin/realms/{realm}/agents admin_agents_list",
+            "GET /admin/realms/{realm}/agents/new admin_agent_new_form",
+            "POST /admin/realms/{realm}/agents/new admin_agent_new_submit",
+            "GET /admin/realms/{realm}/agents/{id} admin_agent_detail",
+            "POST /admin/realms/{realm}/agents/{id}/suspend admin_agent_suspend",
+            "POST /admin/realms/{realm}/agents/{id}/reactivate admin_agent_reactivate",
+            "POST /admin/realms/{realm}/agents/{id}/revoke admin_agent_revoke",
+            "POST /admin/realms/{realm}/agents/{id}/secret admin_agent_new_secret",
+            "POST /admin/realms/{realm}/agents/{id}/delete admin_agent_delete",
             "GET /admin/realms/{realm}/approvals admin_approvals_queue",
             "GET /admin/realms/{realm}/approvals/{id} admin_approval_detail",
             "POST /admin/realms/{realm}/approvals/{id}/approve admin_approval_approve",
@@ -1138,7 +1172,10 @@ fn takes_the_admin_check(sources: &[String], handler: &str) -> bool {
     handler != "closure"
         && first_argument(sources, handler)
             .rsplit_once(": ")
-            .is_some_and(|(_, kind)| kind.starts_with("Admin<"))
+            .is_some_and(|(_, kind)| {
+                kind.starts_with("Admin<")
+                    || handler == "admin_backup_create" && kind == "AdminOrBackupToken"
+            })
 }
 
 fn takes_the_console_check(sources: &[String], handler: &str) -> bool {
@@ -1340,6 +1377,8 @@ const SESSION_ONLY: &[&str] = &[
     "passkey-login-realm",
     "magic-link",
     "magic-link-realm",
+    "accept-invitation",
+    "accept-invitation-realm",
     "totp-step",
     "email-otp-step",
     "passkey-step",
@@ -1349,6 +1388,8 @@ const SESSION_ONLY: &[&str] = &[
     "ra-verify-email-page",
     "ra-verify-email-confirm",
     "ra-update-password",
+    "ra-complete-profile-page",
+    "ra-complete-profile",
     "ra-email-otp-page",
     "ra-email-otp-verify",
     "ra-enroll-mfa-page",
@@ -1371,6 +1412,8 @@ const SECOND_FACTOR_STEPS: &[&str] = &[
 const FACTOR_ENROLMENTS: &[&str] = &["ra-email-otp-verify", "ra-enroll-mfa", "ra-enroll-passkey"];
 
 const AFTER_FACTOR: &[&str] = &["ra-email-otp-page", "ra-enroll-mfa-page"];
+
+const ACCOUNT_OPENERS: &[&str] = &["accept-invitation", "accept-invitation-realm"];
 
 const OPERATOR: &[&str] = &[
     "password-login-admin",
@@ -1395,52 +1438,7 @@ const MACHINE_GRANTS: &[&str] = &[
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
 
-const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token[refresh_token]", Invariant::MfaPolicy, "#767"),
-    ("token[refresh_token, org]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token-realm[refresh_token]", Invariant::MfaPolicy, "#767"),
-    (
-        "token-realm[refresh_token, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-];
+const TRACKED: &[(&str, Invariant, &str)] = &[];
 
 const NO_ORG: &str = "issues in realm context: no organization is named";
 const NO_CLIENT: &str = "acts for no OAuth client";
@@ -1450,6 +1448,7 @@ const PASSKEY_UV: &str = "a user-verified passkey is a multi-factor proof by its
 const DEV_ONLY: &str = "dev-endpoints builds only; never in a release build";
 const SYSTEM_REALM: &str = "the system realm cannot be suspended";
 const ENROLS_FACTOR: &str = "the entry point enrols the second factor";
+const NO_ACCOUNT_YET: &str = "the entry point creates the account that it signs in";
 const FACTOR_PROVED: &str = "the login proved a second factor before this entry point";
 const NO_SIGN_IN: &str = "an admin API call for an agent: no user signs in";
 const STEP_UP: &str = "the form asks for the password and the second factor itself";
@@ -1511,12 +1510,10 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::OrgStatus if case.org() => Applies,
         Invariant::OrgStatus => Na(NO_ORG),
         Invariant::UserStatus if machine => Na(NO_USER),
+        Invariant::UserStatus if ACCOUNT_OPENERS.contains(&e) => Na(NO_ACCOUNT_YET),
         Invariant::UserStatus => Applies,
         Invariant::ClientStatus
-            if SESSION_ONLY.contains(&e)
-                || e == "admin-api-token"
-                || AGENT_TOKENS.contains(&e)
-                || grant == Some("urn:hearth:grant-type:magic-link") =>
+            if SESSION_ONLY.contains(&e) || e == "admin-api-token" || AGENT_TOKENS.contains(&e) =>
         {
             Na(NO_CLIENT)
         }

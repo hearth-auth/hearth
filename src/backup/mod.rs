@@ -12,6 +12,7 @@ mod stream;
 mod synced_writer;
 #[cfg(test)]
 mod tests;
+mod token;
 mod types;
 mod unexported;
 
@@ -19,7 +20,7 @@ pub use archive::{ArchiveReader, ArchiveWriter, BackupArchive, MemberVisitor};
 pub use error::BackupError;
 pub use export::{unwrap_dek, wrap_dek, BackupExporter, ExportOptions, SnapshotExporter};
 pub use import::{
-    BackupImporter, CheckedArchive, Conflict, EntityCounts, ImportOptions, ImportReport,
+    BackupImporter, CheckedArchive, Conflict, Conflicts, EntityCounts, ImportOptions, ImportReport,
     RealmOutcome, RestoreMode, ReturnedRecord,
 };
 pub use online::{
@@ -34,5 +35,6 @@ pub use signature::{
 pub use stream::{
     decrypt_member, encrypt_member, DecryptReader, EncryptWriter, CHUNK_LEN as MEMBER_CHUNK_LEN,
 };
+pub use token::{new_backup_token, BackupTokenHolder, BackupTokens};
 pub use types::{BackupManifest, DekWrappingParams, RealmManifest, RecordCounts, MANIFEST_VERSION};
 pub use unexported::{UnexportedFamily, UNEXPORTED_FAMILIES};

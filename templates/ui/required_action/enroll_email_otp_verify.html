@@ -45,7 +45,7 @@
       <p>Didn't receive the code?
         <form method="post" action="/required-action/ENROLL_EMAIL_OTP/send" class="inline">
           {% match csrf %}{% when Some with (c) %}<input type="hidden" name="_csrf" value="{{ c }}">{% when None %}{% endmatch %}
-          <button type="submit" class="font-medium text-accent hover:underline">Send again</button>
+          <button type="submit" class="font-medium text-accent hover:underline">Send a new code</button>
         </form>
       </p>
     </div>

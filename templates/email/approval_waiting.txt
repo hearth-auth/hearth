@@ -1,0 +1,10 @@
+An agent or an app asks for your approval before it uses a tool for you at {{ product_name }}.
+
+See what it asks, and approve or deny it:
+{{ approvals_url }}
+
+If you do nothing, the request ends by itself and the tool is not used. If you did not expect this, deny the request.
+{% if support_email.is_some() %}
+Need help? Contact {{ support_email.as_deref().unwrap_or_default() }}
+{% endif %}
+{% if custom_footer_text.is_some() %}{{ custom_footer_text.as_deref().unwrap_or_default() }}{% endif %}

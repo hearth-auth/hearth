@@ -1354,7 +1354,7 @@
     },
     "/admin/users/{id}/password-email": {
       "post": {
-        "summary": "Emails the user a single-use link to choose a password: the welcome\nemail with a set-password link when the user has no password, the reset\nemail when the user has one. It counts against the user's reset limit.",
+        "summary": "Emails the user a single-use link to choose a password: the welcome\nemail with a set-password link when the user has no password, the reset\nemail when the user has one. In a realm without passwords the link signs\nthe user in once. It counts against the user's reset limit.",
         "operationId": "IdentityAdminService_SendPasswordEmail",
         "responses": {
           "200": {
@@ -1503,7 +1503,7 @@
           },
           {
             "name": "scope",
-            "description": "optional; empty means no narrowing",
+            "description": "optional; empty means no narrowing. A scope that does not exist, or a request of which none can be granted, is refused with 400 `invalid_scope`",
             "in": "query",
             "required": false,
             "type": "string"
@@ -2242,6 +2242,11 @@
         "follower_stamp": {
           "$ref": "#/definitions/v1FollowerStamp",
           "description": "The follower's clock when it answered, for the leader to echo in its\nnext AppendEntries."
+        },
+        "entry_bytes_held": {
+          "type": "string",
+          "format": "uint64",
+          "description": "How many bytes of the entry in entry_piece the follower holds, from its\nstart. The leader sends the next piece from there. Unset when the request\nhad no piece, and by a build that does not take pieces."
         }
       },
       "description": "AppendEntries RPC response.\nPayload is CBOR-encoded openraft::AppendEntriesResponse\u003cu64\u003e."
@@ -2694,6 +2699,10 @@
         "interval": {
           "type": "string",
           "format": "int64"
+        },
+        "verification_uri_complete": {
+          "type": "string",
+          "description": "`verification_uri` with the `user_code` in its query, for a link or a QR\ncode. The user still confirms the sign-in on the page."
         }
       },
       "description": "Response from a device authorization request (RFC 8628 s3.2)."
@@ -2701,6 +2710,39 @@
     "v1Empty": {
       "type": "object",
       "description": "Empty response type for delete RPCs."
+    },
+    "v1EntryPiece": {
+      "type": "object",
+      "properties": {
+        "term": {
+          "type": "string",
+          "format": "uint64",
+          "description": "The ID of the log entry: its term, the leader of that term and its index."
+        },
+        "node_id": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "index": {
+          "type": "string",
+          "format": "uint64"
+        },
+        "entry_bytes": {
+          "type": "string",
+          "format": "uint64",
+          "description": "Size of the whole encoded entry."
+        },
+        "offset": {
+          "type": "string",
+          "format": "uint64",
+          "description": "Where in the encoded entry the data starts."
+        },
+        "data": {
+          "type": "string",
+          "format": "byte"
+        }
+      },
+      "description": "Bytes of one CBOR-encoded log entry. The follower keeps them until it holds\nthe whole entry, and appends the entry with the request that completes it."
     },
     "v1FollowerStamp": {
       "type": "object",
@@ -2762,6 +2804,16 @@
         }
       },
       "description": "ForwardWrite RPC response.\nPayload is CBOR-encoded hearth::cluster::ForwardedWriteOutcome."
+    },
+    "v1GetLeaderContactResponse": {
+      "type": "object",
+      "properties": {
+        "has_leader": {
+          "type": "boolean",
+          "description": "Whether the node leads with the acknowledgement of a quorum, or has heard\nfrom such a leader within the leader lease. False on a leader that is\nstepping down, and once the node has voted for a new leader."
+        }
+      },
+      "description": "GetLeaderContact RPC response."
     },
     "v1GetNodeInfoResponse": {
       "type": "object",
@@ -3153,6 +3205,40 @@
         "require_pkce": {
           "type": "boolean",
           "description": "When true (the default), every authorization request from this client\nmust carry a PKCE S256 code_challenge. Only a confidential client can\nhave false; a public client always needs PKCE. Always set in a response."
+        },
+        "trust_level": {
+          "$ref": "#/definitions/v1ClientTrustLevel",
+          "description": "First-party (your own application) or third-party."
+        },
+        "require_consent": {
+          "type": "boolean",
+          "description": "Whether a user is asked for consent before this client gets a token."
+        },
+        "backchannel_logout_uri": {
+          "type": "string",
+          "description": "Where Hearth sends a logout token when a session of this client ends."
+        },
+        "frontchannel_logout_uri": {
+          "type": "string",
+          "description": "The page of this client that Hearth loads in the browser at sign-out."
+        },
+        "post_logout_redirect_uris": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The addresses this client may send a user to after sign-out."
+        },
+        "slug": {
+          "type": "string",
+          "description": "The name of this client in hearth.yaml and in claim rules."
+        },
+        "declared_scopes": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "The scopes this client may ask for. Empty means no limit of its own."
         }
       },
       "description": "A registered OAuth 2.0 client."
@@ -3280,7 +3366,7 @@
         "PASSWORD_EMAIL_KIND_RESET"
       ],
       "default": "PASSWORD_EMAIL_KIND_UNSPECIFIED",
-      "description": "Which password email Hearth sent.\n\n - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link.\n - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email."
+      "description": "Which password email Hearth sent.\n\n - PASSWORD_EMAIL_KIND_SETUP: The user has no password: the welcome email with a set-password link, or,\nin a realm without passwords, with a link that signs in once.\n - PASSWORD_EMAIL_KIND_RESET: The user has a password: the password-reset email."
     },
     "v1PermissionEntry": {
       "type": "object",
@@ -3583,6 +3669,10 @@
       ],
       "default": "SIGNING_KEY_CHECK_UNSPECIFIED",
       "description": "The outcome of a node's attempt to unwrap the system realm's global\nsigning key with its own key-encryption key.\n\n - SIGNING_KEY_CHECK_UNSPECIFIED: The node did not check: it is still starting, or it could not read its\nstorage.\n - SIGNING_KEY_CHECK_NOT_HELD: The node does not hold the key yet.\n - SIGNING_KEY_CHECK_UNWRAPPED: The node unwrapped the key.\n - SIGNING_KEY_CHECK_FAILED: The node holds the key and could not unwrap it: its key-encryption key\nis not the one that wrapped the key, or only one of the two is set."
+    },
+    "v1TakeLeadershipResponse": {
+      "type": "object",
+      "description": "TakeLeadership RPC response. Empty: the node has started its election. The\nleader sees the outcome in its own Raft state."
     },
     "v1TokenDecisionRequest": {
       "type": "object",

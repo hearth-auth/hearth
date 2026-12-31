@@ -1,6 +1,6 @@
 # Enterprise Integrations — Examples 34–38
 
-`hearth.yaml` snippets for SCIM provisioning, SAML SP registration, custom claim mappings,
+`hearth.yaml` snippets for SCIM provisioning, custom claim mappings,
 production observability, and storage tuning.
 Return to the [example index](./index.md) for a full list of all examples.
 
@@ -37,7 +37,7 @@ realms:
 - The SCIM base URL is `/realms/enterprise/scim/v2` once `bearer_token` is set.
   Configure this URL and the plaintext token in your IdP's SCIM provisioning settings.
 - `bearer_token` is stored as a SHA-256 hash; the plaintext value is never persisted.
-  Rotate it by updating the env var and restarting (or via the Admin API).
+  To rotate it, change the environment variable and restart Hearth.
 - Set `registration.mode: invite_only` (or `disabled`) so users cannot self-register and
   bypass the SCIM-controlled user lifecycle.
 
@@ -48,7 +48,7 @@ realms:
 Hearth no longer acts as a SAML Identity Provider, so `saml_service_providers` is gone and
 a configuration that sets it refuses to start. Connect applications to Hearth over OpenID
 Connect. Hearth still **consumes** SAML from your corporate IdP: see
-`realms.<name>.federation` with `type: saml` in the configuration reference.
+`realms.<name>.federation.providers` with `type: saml` in the configuration reference.
 
 ---
 
@@ -107,6 +107,8 @@ realms:
   defaults to `false`. Set them explicitly when the defaults are wrong for your use case.
 - `required_scopes` is an OR gate: the claim is included if the token has _any_ of the listed
   scopes. Use `allowed_clients` to restrict to specific client slugs.
+- Only first-party applications get a custom claim. For a third-party application, add
+  `first_party_only: false` to the mapping.
 - Tier-1 reserved claim names (`sub`, `iss`, `aud`, `exp`, `iat`, `jti`, `permissions` and others) cannot be mapped.
   Hearth rejects the configuration with an error on startup.
 
@@ -129,7 +131,7 @@ observability:
       x-honeycomb-team: "${HONEYCOMB_API_KEY}"   # omit if collector is unauthenticated
 
 metrics:
-  enabled: true             # expose Prometheus /metrics endpoint (default: true)
+  enabled: true             # expose Prometheus /metrics endpoint (default: false)
 
 onboarding:
   notification_email: "ops@example.com"   # emailed the setup URL on first boot
@@ -140,8 +142,7 @@ onboarding:
   (Jaeger, Honeycomb, Grafana Tempo, AWS X-Ray via ADOT, etc.).
 - `observability.log_format: json` is recommended in production; it makes structured fields
   (trace IDs, realm, user IDs) searchable in aggregators.
-- `metrics.enabled: true` is the default. The Prometheus scrape endpoint is at `/metrics`.
-  To disable it (e.g. when a sidecar scrapes instead), set `enabled: false`.
+- `metrics.enabled` is `false` by default. With `true`, Prometheus can scrape `/metrics`.
 - `onboarding.notification_email` is only used at first boot, before the admin account
   exists. Hearth emails the setup URL to this address so you can complete onboarding without
   tailing container logs.
@@ -155,7 +156,7 @@ or moving data to a non-default path.
 
 ```yaml
 storage:
-  data_dir: "/var/lib/hearth/data"   # default: "hearth-data" in the working directory
+  data_dir: "/var/lib/hearth/data"   # default: "./data" in the working directory
   fsync: true                         # must be true in production — WAL durability
   hot_tier_capacity: 100000           # max entries held in the in-process hot tier
   # hot_tier_max_memory: 268435456   # alternative: size cap in bytes (256 MiB here)

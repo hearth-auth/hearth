@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 
 pub(super) use super::sharded_cache::ClaimsCache;
 use super::sharded_cache::ShardedEpochMap;
-use crate::core::{Clock, EpochCell, RealmId, SessionId};
+use crate::core::{EpochCell, RealmId, SessionId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::types::{Realm, RealmStatus, Session, SessionLimits};
@@ -27,6 +27,8 @@ const LOCAL_BUMP_HOLD_MAX: Duration = Duration::from_millis(100);
 pub(super) const MAX_PARKED_LOCAL_EPOCHS: usize = 1024;
 
 const IDLE_RECHECK: Duration = Duration::from_secs(1);
+
+const BUMP_GRACE: Duration = Duration::from_millis(500);
 
 pub(super) type SessionCache = EpochCell<HashMap<(RealmId, SessionId), Arc<Session>>>;
 
@@ -95,7 +97,6 @@ struct Scan {
 
 pub(super) struct ControlPlane {
     storage: Arc<dyn StorageEngine>,
-    clock: Arc<dyn Clock>,
     caches: ControlCaches,
     applied: AtomicU64,
     target: AtomicU64,
@@ -106,6 +107,7 @@ pub(super) struct ControlPlane {
     parked_overflow_reported: AtomicBool,
     owed_bumps: AtomicU64,
     election_bump_due: AtomicBool,
+    rows_due: Mutex<Option<Instant>>,
     journal: Mutex<Journal>,
     reload_exclusive: Mutex<()>,
     worker: OnceLock<Thread>,
@@ -155,14 +157,9 @@ fn is_read_fence(err: &IdentityError) -> bool {
 }
 
 impl ControlPlane {
-    pub(super) fn new(
-        storage: Arc<dyn StorageEngine>,
-        clock: Arc<dyn Clock>,
-        caches: ControlCaches,
-    ) -> Arc<Self> {
+    pub(super) fn new(storage: Arc<dyn StorageEngine>, caches: ControlCaches) -> Arc<Self> {
         Arc::new(Self {
             storage,
-            clock,
             caches,
             applied: AtomicU64::new(0),
             target: AtomicU64::new(0),
@@ -173,6 +170,7 @@ impl ControlPlane {
             parked_overflow_reported: AtomicBool::new(false),
             owed_bumps: AtomicU64::new(0),
             election_bump_due: AtomicBool::new(false),
+            rows_due: Mutex::new(None),
             journal: Mutex::new(Journal::default()),
             reload_exclusive: Mutex::new(()),
             worker: OnceLock::new(),
@@ -244,6 +242,10 @@ impl ControlPlane {
         LocalBump { plane: self }
     }
 
+    pub(super) fn expect_a_bump_for_this_row(&self) {
+        lock(&self.rows_due).get_or_insert_with(|| Instant::now() + BUMP_GRACE);
+    }
+
     pub(super) fn owe_bump(&self) {
         self.owed_bumps.fetch_add(1, Ordering::AcqRel);
         owed_gauge_add(1);
@@ -297,15 +299,7 @@ impl ControlPlane {
                 election_guard.settle();
                 Ok(())
             }
-            Err(err) if crate::cluster::is_not_leader(&err) => {
-                self.settle_owed(owed);
-                if owed > 0 {
-                    tracing::info!(
-                        dropped = owed,
-                        "owed control epoch bumps dropped: this node is no longer the Raft \
-                         leader, and the new leader's election bump makes every node reload"
-                    );
-                }
+            Err(err) if owed == 0 && crate::cluster::is_not_leader(&err) => {
                 election_guard.settle();
                 Ok(())
             }
@@ -344,10 +338,9 @@ impl ControlPlane {
     }
 
     pub(super) fn apply(&self, op: Option<ControlOp>, epoch: Option<u64>) {
-        let now_secs = self.clock.now().as_micros() / 1_000_000;
         let mut journal = lock(&self.journal);
         if let Some(op) = op {
-            self.apply_to_caches(&op, now_secs);
+            self.apply_to_caches(&op);
             if journal.recording {
                 journal.ops.push(op);
             }
@@ -357,13 +350,9 @@ impl ControlPlane {
         }
     }
 
-    fn apply_to_caches(&self, op: &ControlOp, now_secs: i64) {
+    fn apply_to_caches(&self, op: &ControlOp) {
         match op {
-            ControlOp::RevokeJti { key, exp } => {
-                self.caches
-                    .revoked_jti
-                    .insert_retaining(key, *exp, |_, &e| e == i64::MAX || now_secs < e);
-            }
+            ControlOp::RevokeJti { key, exp } => self.caches.revoked_jti.insert(key, *exp),
             ControlOp::ForgetJti { key } => self.caches.revoked_jti.remove(key.as_str()),
             ControlOp::BlockJkt(jkt) => self.caches.blocked_jkt.insert(jkt, ()),
             ControlOp::UnblockJkt(jkt) => self.caches.blocked_jkt.remove(jkt.as_str()),
@@ -641,6 +630,7 @@ impl ControlPlane {
     fn reload_wanted(&self) -> bool {
         self.force.load(Ordering::Acquire)
             || self.target.load(Ordering::Acquire) > self.applied.load(Ordering::Acquire)
+            || lock(&self.rows_due).is_some_and(|due| due <= Instant::now())
     }
 
     fn pause_until(&self, deadline: Instant) -> bool {
@@ -697,8 +687,8 @@ impl ControlPlane {
                         error = %err,
                         owed = self.owed_bumps(),
                         retry_in_ms = u64::try_from(backoff.as_millis()).unwrap_or(u64::MAX),
-                        "could not make up an owed control epoch bump; other nodes do not yet \
-                         enforce the controls it is owed for"
+                        "could not make up an owed control epoch bump; this node cannot write \
+                         to the cluster"
                     );
                     if !self.pause_until(Instant::now() + backoff) {
                         return;
@@ -736,6 +726,7 @@ impl ControlPlane {
             }
             let forced = self.force.swap(false, Ordering::AcqRel);
             let reset = forced && self.reset.swap(false, Ordering::AcqRel);
+            let rows_due = lock(&self.rows_due).take();
             last_start = Some(Instant::now());
             let outcome = catch_unwind(AssertUnwindSafe(|| {
                 self.reload_inner(self.storage.as_ref(), reset)
@@ -754,6 +745,9 @@ impl ControlPlane {
                     );
                 }
                 Err(err) => {
+                    if let Some(due) = rows_due {
+                        lock(&self.rows_due).get_or_insert(due);
+                    }
                     if forced {
                         if reset {
                             self.reset.store(true, Ordering::Release);

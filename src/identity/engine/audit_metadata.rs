@@ -1,5 +1,7 @@
 use serde::Serialize;
 
+use crate::identity::types::ToolCaller;
+
 #[derive(Serialize)]
 pub(super) struct Change<T> {
     pub old: T,
@@ -92,6 +94,11 @@ pub(super) struct InvitationAccepted {
 }
 
 #[derive(Serialize)]
+pub(super) struct OfOrganization {
+    pub org_id: String,
+}
+
+#[derive(Serialize)]
 pub(super) struct InvitationRole {
     pub org_id: String,
     pub role: String,
@@ -99,11 +106,46 @@ pub(super) struct InvitationRole {
 
 #[derive(Serialize)]
 pub(super) struct Approval<'a> {
-    pub agent_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub user_id: Option<String>,
     pub tool: &'a str,
     pub action: &'a str,
+}
+
+pub(super) fn agent_id(caller: &ToolCaller) -> Option<String> {
+    match caller {
+        ToolCaller::Agent(id) => Some(id.to_string()),
+        ToolCaller::App(_) => None,
+    }
+}
+
+pub(super) fn client_id(caller: &ToolCaller) -> Option<String> {
+    match caller {
+        ToolCaller::Agent(_) => None,
+        ToolCaller::App(id) => Some(id.as_uuid().to_string()),
+    }
+}
+
+#[derive(Serialize)]
+pub(super) struct ToolInvocation<'a> {
+    pub actor: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_id: Option<String>,
+    pub on_behalf_of: Option<&'a str>,
+    pub delegation_chain: Vec<String>,
+    pub tool: &'a str,
+    pub action: &'a str,
+    pub outcome: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<&'a str>,
+    pub token_jti: Option<&'a str>,
+    pub dpop_jkt: Option<&'a str>,
 }
 
 #[derive(Serialize)]

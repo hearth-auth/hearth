@@ -56,7 +56,7 @@ You'll run three processes:
 ## Prerequisites
 
 - Rust toolchain (to build Hearth from source).
-- Node.js 20.20 or later (for both Node sub-projects).
+- Node.js 22 or later (for both Node sub-projects).
 - Three free local ports: **8420** (Hearth), **9090** (upstream IdP),
   **3000** (client).
 - An https tunnel for port 9090 — [`cloudflared`](https://developers.cloudflare.com/cloudflare-tunnel/)
@@ -433,9 +433,8 @@ public https issuer and needs no tunnel.
 
 ## Further reading
 
-- **Federation feature spec**:
-  [`docs/gaps/FEATURE_GAPS.md §5`](../../docs/gaps/FEATURE_GAPS.md)
-  — file map, architectural notes, remaining enhancements.
+- **Federation guide**:
+  [`docs/guides/federation.md`](../../docs/guides/federation.md).
 - **Server-side implementation**:
   [`src/identity/federation/`](../../src/identity/federation/) — the
   connector trait, generic OIDC impl, GitHub impl, state primitives.

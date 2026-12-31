@@ -12,7 +12,7 @@ use hearth::identity::{
     DeviceAuthorizationRequest, EmbeddedIdentityEngine, IdentityConfig, IdentityError, MfaProof,
     RegisterClientRequest, SessionContext,
 };
-use hearth::protocol::web::auth::{issue_auth_cookies, CookieSecret, CSRF_COOKIE};
+use hearth::protocol::web::auth::{session_cookies, CookieSecret, CSRF_COOKIE};
 use hearth::protocol::web::{self, WebState};
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -111,7 +111,7 @@ fn rig_with_proof(mfa_proof: MfaProof) -> Rig {
         data_dir,
     ));
     let secret = CookieSecret::random();
-    let cookies = issue_auth_cookies(&secret, &realm, session.id(), false);
+    let cookies = session_cookies(&secret, &realm, session.id(), false);
     let session_pair = cookies.session_cookie.split(';').next().unwrap_or("");
     let cookies = format!("{session_pair}; {CSRF_COOKIE}={CSRF}");
     let state = WebState::new(
@@ -197,6 +197,37 @@ impl Rig {
             .map(|v| v.to_str().unwrap().to_string());
         let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
         (status, location, String::from_utf8_lossy(&body).to_string())
+    }
+
+    async fn open(&self, uri: &str) -> (StatusCode, String) {
+        let resp = web::router(self.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &self.cookies)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let status = resp.status();
+        let body = to_bytes(resp.into_body(), 1 << 20).await.unwrap();
+        (status, String::from_utf8_lossy(&body).to_string())
+    }
+
+    async fn location_of(&self, uri: &str) -> Option<String> {
+        let resp = web::router(self.state.clone())
+            .oneshot(
+                Request::builder()
+                    .uri(uri)
+                    .header(header::COOKIE, &self.cookies)
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let to = resp.headers().get(header::LOCATION)?;
+        Some(to.to_str().unwrap().to_string())
     }
 
     async fn poll(&self, client: &ClientId, device_code: &str) -> Result<(), IdentityError> {
@@ -359,10 +390,10 @@ async fn an_mfa_required_device_client_is_not_approved_from_an_unproved_session(
         .post(&format!("user_code={user_code}&decision=approve"))
         .await;
     assert!(status.is_redirection(), "refusal redirects; got {status}");
-    assert_ne!(
-        location.as_deref(),
-        Some("/ui/device?flash=approved"),
-        "an unproved session must not approve an MFA-required client"
+    assert_eq!(
+        location,
+        Some(format!("/ui/device?user_code={user_code}")),
+        "an unproved session must not approve an MFA-required client, and the code stays"
     );
     assert!(
         rig.poll(&client, &device_code).await.is_err(),
@@ -470,5 +501,85 @@ async fn approving_wrong_codes_counts_like_any_other_wrong_code() {
         answers.last(),
         Some(&StatusCode::TOO_MANY_REQUESTS),
         "{answers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_link_with_the_code_fills_the_form_and_approves_nothing() {
+    let rig = rig();
+    let (client, device_code, user_code) = rig.start().await;
+    let grouped = format!("{}-{}", &user_code[..4], &user_code[4..]);
+    for page in ["/ui/device", "/ui/realms/default/device"] {
+        let (status, html) = rig.open(&format!("{page}?user_code={user_code}")).await;
+        assert_eq!(status, StatusCode::OK, "{page}");
+        assert!(html.contains(&format!("value=\"{grouped}\"")), "{html}");
+        assert!(!html.contains(CLIENT_NAME), "the person goes on: {html}");
+    }
+    assert!(
+        matches!(
+            rig.poll(&client, &device_code).await,
+            Err(IdentityError::AuthorizationPending)
+        ),
+        "opening the link must not approve the device"
+    );
+}
+
+#[tokio::test]
+async fn a_code_in_a_link_is_shown_as_text() {
+    let rig = rig();
+    let (status, html) = rig
+        .open("/ui/device?user_code=%22%3E%3Cscript%3Ealert(1)%3C%2Fscript%3E")
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(html.contains("value=\"SCRI-PTAL\""), "{html}");
+}
+
+#[tokio::test]
+async fn a_typed_code_may_have_other_case_spaces_and_dashes() {
+    let rig = rig();
+    let (client, device_code, user_code) = rig.start().await;
+    let (head, tail) = user_code.split_at(4);
+    for typed in [
+        format!("{head}-{tail}"),
+        format!("+{}+{}+", head.to_lowercase(), tail.to_lowercase()),
+        format!("{head}%E2%80%93{tail}"),
+    ] {
+        let (status, _, html) = rig.post(&format!("user_code={typed}")).await;
+        assert_eq!(status, StatusCode::OK, "{typed}");
+        assert!(html.contains(CLIENT_NAME), "{typed}");
+        assert!(html.contains(&format!("{head}-{tail}")), "{typed}: {html}");
+    }
+    let (_, location, _) = rig
+        .post(&format!("user_code={head}-{tail}&decision=approve"))
+        .await;
+    assert_eq!(location.as_deref(), Some("/ui/device?flash=approved"));
+    rig.poll(&client, &device_code)
+        .await
+        .expect("the approved device collects its tokens");
+}
+
+#[tokio::test]
+async fn the_device_page_of_another_realm_keeps_the_code_through_the_sign_in() {
+    let rig = rig();
+    rig.state
+        .identity
+        .create_realm(&CreateRealmRequest {
+            name: "other".to_string(),
+            config: None,
+        })
+        .await
+        .expect("realm");
+    let to = rig
+        .location_of("/ui/realms/other/device?user_code=ABCD-EFGH")
+        .await
+        .expect("to the sign-in page");
+    let (page, query) = to.split_once('?').expect("a query");
+    assert_eq!(page, "/ui/realms/other/login");
+    let back = form_urlencoded::parse(query.as_bytes())
+        .find(|(name, _)| name == "return_to")
+        .map(|(_, value)| value.into_owned());
+    assert_eq!(
+        back.as_deref(),
+        Some("/ui/realms/other/device?user_code=ABCDEFGH")
     );
 }

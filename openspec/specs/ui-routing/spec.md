@@ -15,7 +15,7 @@ Every realm-scoped admin URL MUST have the form `/ui/admin/realms/{realm_name}/{
 - **THEN** the form posts to a URL under `/ui/admin/realms/acme/`, and the change applies to realm `acme`
 
 #### Scenario: Onboarding wizard step
-- **WHEN** the onboarding wizard moves from creating realm `acme` to registering its first application
+- **WHEN** an operator continues from the realm step of the onboarding wizard with realm `acme`, which `hearth.yaml` declares
 - **THEN** the next step is `/ui/admin/onboarding/app?realm=acme`
 
 ### Requirement: R-2 System-scoped admin URLs carry no realm
@@ -27,7 +27,7 @@ Admin pages that operate on system-wide state, or that span all realms, MUST liv
 | `/ui/admin/realms` | list of all realms |
 | `/ui/admin/admin-users` | system-realm operators (a system-realm view, see R-3) |
 | `/ui/admin/admin-users/new` | create a system-realm operator |
-| `/ui/admin/settings/...` | global config editor |
+| `/ui/admin/settings/...` | check, compare and download a copy of `hearth.yaml`; no route writes the file |
 | `/ui/admin/api/config/reload` | config reload |
 | `/ui/admin/api/nav/realms` | sidebar realm tree |
 | `/ui/admin/test-email` | email transport test |
@@ -57,19 +57,23 @@ A system-realm view operates on the realm whose UUID is `RealmId::nil()`. The `T
 - **THEN** the page operates on the system realm
 
 ### Requirement: R-4 Realm names exclude admin route keywords
-A realm name MUST NOT collide with any first-segment sub-resource keyword used under `/ui/admin/realms/{name}/...`. Realm-name validation SHALL reject these names at realm-create time:
+A realm name MUST NOT collide with any first-segment sub-resource keyword used under `/ui/admin/realms/{name}/...`. Realm-name validation SHALL reject these names when `hearth.yaml` is checked:
 
-`admins`, `api`, `applications`, `audit`, `claims`, `delete`, `groups`, `new`, `organizations`, `permissions`, `rbac`, `sessions`, `settings`, `status`, `test-email`, `users`
+`abuse`, `admins`, `agents`, `api`, `applications`, `approvals`, `audit`, `claims`, `config`, `delete`, `groups`, `identity-providers`, `new`, `organizations`, `permissions`, `rbac`, `sessions`, `settings`, `status`, `test-email`, `users`, `webhooks`
 
 The set SHALL be closed. Adding a new sub-resource keyword to the route map MUST also add it to this set.
 
 #### Scenario: A reserved name
-- **WHEN** an operator creates a realm named `users`
-- **THEN** the request is rejected because the name is reserved
+- **WHEN** `hearth.yaml` declares a realm named `users` or `agents`
+- **THEN** `hearth config validate` and the start refuse the file because the name is reserved
 
 #### Scenario: Every route keyword is reserved
 - **WHEN** a route exists whose first segment under `/ui/admin/realms/{name}/` is a literal keyword
 - **THEN** that keyword is in the reserved set
+
+#### Scenario: Regression — route keywords missing from the reserved set
+- **WHEN** `hearth.yaml` declares a realm named `webhooks`, `config`, `identity-providers`, `abuse` or `approvals`
+- **THEN** `hearth config validate` and the start refuse the file because the name is reserved
 
 ### Requirement: R-5, R-9 The target realm resolves from the sentinel or the path only
 The `TargetRealm` extractor MUST resolve in exactly this order:
@@ -139,4 +143,91 @@ No admin template MAY emit a URL that matches the regex `/ui/admin/(users|groups
 #### Scenario: Crawl of the admin console
 - **WHEN** a crawler follows every link and form action on the admin pages
 - **THEN** no URL matches `/ui/admin/(users|groups|organizations|applications|sessions|audit|rbac|permissions)(\/|$)`
+
+### Requirement: A hosted form can be sent again after an error
+A hosted sign-in, second-factor, set-up or registration page that shows its form again after an error SHALL carry a valid form token, so that the next correct input is accepted.
+
+#### Scenario: Right password after a wrong one
+- **WHEN** a user enters a wrong password, and then the right one on the page that follows
+- **THEN** the user is signed in
+
+#### Scenario: Right code after a wrong one
+- **WHEN** a user enters a wrong e-mail code or a wrong first TOTP code, and then the right one on the page that follows
+- **THEN** the code is accepted
+
+#### Scenario: Corrected registration
+- **WHEN** the two passwords of a registration differ, and the user corrects them on the page that follows
+- **THEN** the registration goes through
+
+### Requirement: The overload page leads back
+When Hearth refuses a password or recovery code because it is too busy, it SHALL answer `503` with `Retry-After` and a link to the page the user came from, with the same realm and `return_to`. The pages that change the address, unlink a provider or link one while signed in, and the page for a new admin token, SHALL show their form again, with `Retry-After`, instead. The refusal SHALL NOT use up a single-use ticket.
+
+#### Scenario: Overload at a realm's sign-in page
+- **WHEN** the server refuses a sign-in at `/ui/realms/acme/login` because it is too busy
+- **THEN** the page links to `/ui/realms/acme/login` with the same `return_to`
+
+#### Scenario: Overload while linking an outside sign-in
+- **WHEN** the server is too busy to check the password that links an outside sign-in
+- **THEN** the same confirmation page opens again and accepts the password
+
+### Requirement: Only operators see the console and server-wide data
+An operator is an account of the system realm that holds `hearth.admin`. Every page SHALL show the console's menu to operators only. The dashboard SHALL show totals over all realms, configuration warnings and dropped realms to operators only.
+
+#### Scenario: An administrator of an ordinary realm
+- **WHEN** a user who holds `hearth.admin` in realm `acme` opens the dashboard
+- **THEN** the page shows no link into `/ui/admin`, no total, no configuration warning and no dropped realm
+
+#### Scenario: An operator
+- **WHEN** a system-realm user who holds `hearth.admin` opens the dashboard
+- **THEN** the page shows the console's menu, the totals, the configuration warnings and the dropped realms
+
+### Requirement: The config editor does not write the file
+The console's config editor SHALL offer to edit, check, compare and download a copy of `hearth.yaml`, and SHALL have no route that writes the file on the server. The page, the comparison and the download SHALL show a literal secret, every header value of `observability.otlp.headers` and the user part of every URL as `<hidden-secret>` and a `${VAR}` reference as it is written. Hearth SHALL refuse to load a file in which a value holds `<hidden-secret>`. The answer to a check SHALL NOT hold the value of an environment variable or of a hidden secret.
+
+#### Scenario: An operator downloads the file
+- **WHEN** `hearth.yaml` holds a literal `client_secret` and an operator downloads it from the console
+- **THEN** the download holds `<hidden-secret>` in its place, and the file on the server is unchanged
+
+#### Scenario: A checked document refers to a server secret
+- **WHEN** a document that puts `${HEARTH_KEK}` in a field that echoes its value is checked
+- **THEN** the answer names the field and says that the value is not valid, without the value
+
+### Requirement: The check names the realms that the file would archive
+The answer to a check and the comparison SHALL name each active or suspended realm that the edited file does not declare, when the file has a `realms` block, and SHALL say that Hearth archives such a realm.
+
+#### Scenario: A realm is missing from the edited file
+- **WHEN** realms `alpha` and `bravo` exist and an operator checks a file that declares only `alpha`
+- **THEN** the answer names `bravo`
+
+### Requirement: The setup wizard creates no realm
+The first step of the setup wizard SHALL show how to declare a realm in `hearth.yaml` and SHALL create no realm. The application step SHALL answer `404` for a realm that does not exist.
+
+#### Scenario: The realm is not loaded yet
+- **WHEN** an operator continues with realm `acme` before Hearth has loaded a file that declares it
+- **THEN** the answer is `404`, says to declare the realm in `hearth.yaml`, and no realm exists
+
+### Requirement: Pages of a switched-off agent capability do not exist
+When `agent_auth.capabilities.identity` is off, every page under `/ui/admin/realms/{realm_name}/agents` MUST answer `404`. When `agent_auth.capabilities.approval` is off, every page under `/ui/account/approvals` and `/ui/admin/realms/{realm_name}/approvals` MUST answer `404`. No page and no realm navigation SHALL link to a page that is switched off. `/ui/consent/delegations` SHALL be served in every configuration, because ordinary applications can exchange tokens too. While `identity` is off, the account page SHALL link to it only for a user who has an active delegation.
+
+#### Scenario: Approvals are switched off
+- **WHEN** `approval` is off and a user opens `/ui/account`, or an operator opens the realm navigation
+- **THEN** neither links to approvals
+- **AND** `/ui/account/approvals` and `/ui/admin/realms/acme/approvals` answer `404`
+
+#### Scenario: Agents are switched off and an application acts for the user
+- **WHEN** `identity` is off and an application holds a delegation of the user
+- **THEN** the account page links to `/ui/consent/delegations`, and the user can revoke it there
+
+### Requirement: Operators manage agents in the console
+The console SHALL list the agents of a realm at `/ui/admin/realms/{realm_name}/agents`, in pages and with a filter by status. Each row SHALL show the name, the owner by name, the status, the creation time and, for an agent that is not served, the reason. An operator SHALL be able to create an agent there, with an owner given by e-mail address or organization slug, and to suspend, reactivate, revoke and delete it and to issue a new client secret. A client secret MUST be shown once, to the session that made it. Each change MUST be recorded in the audit log with the operator as the actor. The pages of the application that is an agent's login SHALL link to the agent. The approval pages of the console SHALL show the name of the agent and the e-mail address of the user, and link to the agent.
+
+#### Scenario: An agent is created in the console
+- **WHEN** an operator submits the form for a new agent
+- **THEN** the page of the agent shows its client ID and its secret
+- **AND** the same page opened again does not show the secret
+- **AND** an `AgentCreated` event names the operator
+
+#### Scenario: The owner is unknown
+- **WHEN** no user of the realm has the e-mail address, and no organization has the slug
+- **THEN** no agent is created, and the form is shown again with the reason and the typed values
 

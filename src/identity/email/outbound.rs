@@ -24,6 +24,7 @@ pub(crate) enum EmailFlow {
     ProviderLink,
     AccountExists,
     EmailChange,
+    Invitation,
 }
 
 impl EmailFlow {
@@ -36,6 +37,7 @@ impl EmailFlow {
             Self::ProviderLink => "provider_link",
             Self::AccountExists => "account_exists",
             Self::EmailChange => "email_change",
+            Self::Invitation => "invitation",
         }
     }
 }
@@ -187,15 +189,18 @@ mod tests {
         let rig = rig();
         rig.service.send_magic_link_off_request_path(
             check(&rig, AbuseGuards::disabled()),
-            link("magic@example.com", "https://h.test/magic"),
+            || Some(link("magic@example.com", "https://h.test/magic")),
+            Duration::from_secs(900),
         );
         rig.service.send_password_reset_off_request_path(
             check(&rig, AbuseGuards::disabled()),
             link("reset@example.com", "https://h.test/reset"),
+            Duration::from_secs(1_800),
         );
         rig.service.send_verification_off_request_path(
             check(&rig, AbuseGuards::disabled()),
             link("verify@example.com", "https://h.test/verify"),
+            || panic!("the mail was sent"),
         );
 
         let sent = rig.sent.0.lock().unwrap();
@@ -228,13 +233,36 @@ mod tests {
             audit: Arc::clone(&guarded.audit),
             realm_id: guarded.realm_id.clone(),
         };
-        rig.service
-            .send_magic_link_off_request_path(guarded, link("a@example.com", "https://h.test/1"));
-        rig.service
-            .send_magic_link_off_request_path(again, link("b@example.com", "https://h.test/2"));
+        rig.service.send_magic_link_off_request_path(
+            guarded,
+            || Some(link("a@example.com", "https://h.test/1")),
+            Duration::from_secs(900),
+        );
+        rig.service.send_magic_link_off_request_path(
+            again,
+            || Some(link("b@example.com", "https://h.test/2")),
+            Duration::from_secs(900),
+        );
 
         let sent = rig.sent.0.lock().unwrap();
         assert_eq!(sent.len(), 1, "the second send is past the hard cap");
         assert_eq!(sent[0].to, "a@example.com");
+    }
+
+    #[tokio::test]
+    async fn the_link_of_a_requested_mail_is_made_off_the_request_path() {
+        let rig = rig();
+        let (made_on, on) = std::sync::mpsc::channel();
+        rig.service.send_magic_link_off_request_path(
+            check(&rig, AbuseGuards::disabled()),
+            move || {
+                made_on.send(std::thread::current().id()).unwrap();
+                None
+            },
+            Duration::from_secs(900),
+        );
+        let made_on = on.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_ne!(made_on, std::thread::current().id());
+        assert!(rig.sent.0.lock().unwrap().is_empty());
     }
 }

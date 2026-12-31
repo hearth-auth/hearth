@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use askama::Template;
-use axum::extract::{Form, State};
+use axum::extract::{Form, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Redirect, Response};
 use serde::Deserialize;
@@ -11,7 +11,6 @@ use crate::core::{RealmId, Timestamp, UserId};
 use crate::identity::email::SignInChange;
 use crate::identity::error::IdentityError;
 use crate::identity::ra_token;
-use crate::identity::totp::generate_provisioning_uri;
 use crate::identity::{FactorEnrolment, RequiredAction, SecondFactor};
 use crate::identity::{RecoveryCodes, SessionContext, TotpEnrollment};
 use crate::protocol::client_info::PeerAddr;
@@ -21,9 +20,9 @@ use super::super::WebState;
 
 use super::passkey::render_enroll_passkey_page;
 use super::{
-    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, ra_claims_user_id,
-    ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie, skip_satisfied_action,
-    unless_pending, validated_ra_session_at,
+    advance_flow, clear_persisted_action, client_context, mfa_requirement_for, no_open_sign_in,
+    ra_claims_user_id, ra_form_ok, ra_form_refused, ra_form_token, read_ra_cookie,
+    skip_satisfied_action, unless_pending, validated_ra_session_at,
 };
 
 const WRONG_CODE: &str =
@@ -37,6 +36,7 @@ struct EnrollMfaPageTemplate {
     provisioning_uri: String,
     qr_svg: String,
     recovery_codes: Vec<String>,
+    passkey_instead: bool,
     chrome: bool,
     active: &'static str,
     user_email: Option<String>,
@@ -61,7 +61,7 @@ pub struct EnrollMfaForm {
 pub(super) enum EnrollMfaStatus {
     Satisfied,
     NeedsPasskey,
-    NeedsTotp,
+    NeedsTotp { or_passkey: bool },
     ReplacesTotp,
     ProveOld(SecondFactor),
     NothingOffered { required: bool },
@@ -101,7 +101,7 @@ async fn set_up_in_progress(
         .get_user(realm, user_id)?
         .ok_or(IdentityError::UserNotFound)?;
     Ok(Some(TotpEnrollment {
-        provisioning_uri: generate_provisioning_uri(&secret_base32, user.email(), "Hearth"),
+        account: user.email().to_string(),
         secret_base32,
         recovery_codes: RecoveryCodes::new(codes),
     }))
@@ -113,9 +113,17 @@ async fn wrong_code_page(
     realm: &RealmId,
     user_id: &UserId,
     claims: &ra_token::RaClaims,
+    passkey_instead: bool,
 ) -> Response {
     match set_up_in_progress(state, realm, user_id, claims).await {
-        Ok(Some(set_up)) => set_up_page(state, headers, set_up, Some(WRONG_CODE)),
+        Ok(Some(set_up)) => set_up_page(
+            state,
+            headers,
+            realm,
+            set_up,
+            passkey_instead,
+            Some(WRONG_CODE),
+        ),
         Ok(None) => Redirect::to("/required-action/enroll-mfa").into_response(),
         Err(e) => {
             tracing::warn!(error = %e, "enroll_mfa_submit: set-up lookup failed");
@@ -145,6 +153,9 @@ pub(super) async fn enroll_mfa_status(
         .map_err(|e| {
             tracing::warn!(error = %e, "enroll_mfa_status: factor lookup failed");
         })?;
+    if claims.oidc_params.is_none() && factors.lacks_the_way_in(claims.opened_by()) {
+        return Ok(EnrollMfaStatus::NeedsPasskey);
+    }
     if factors.holds_a_factor_beside(claims.opened_by(), claims.proof()) {
         return Ok(EnrollMfaStatus::Satisfied);
     }
@@ -154,7 +165,9 @@ pub(super) async fn enroll_mfa_status(
         }
     }
     match factors.enrolment() {
-        Some(FactorEnrolment::Totp) => Ok(EnrollMfaStatus::NeedsTotp),
+        Some(FactorEnrolment::Totp) => Ok(EnrollMfaStatus::NeedsTotp {
+            or_passkey: factors.passkey_instead_of_new_app(),
+        }),
         Some(FactorEnrolment::Passkey) => Ok(EnrollMfaStatus::NeedsPasskey),
         Some(FactorEnrolment::EmailOtp) | None => {
             let client_id = claims.oidc_params.as_ref().map(|o| o.client_id.as_str());
@@ -188,6 +201,7 @@ fn enroll_mfa_error_page(
         provisioning_uri: String::new(),
         qr_svg: String::new(),
         recovery_codes: Vec::new(),
+        passkey_instead: false,
         chrome: false,
         active: "",
         user_email: None,
@@ -206,7 +220,9 @@ fn enroll_mfa_error_page(
 fn set_up_page(
     state: &Arc<WebState>,
     headers: &HeaderMap,
+    realm: &RealmId,
     enrollment: TotpEnrollment,
+    passkey_instead: bool,
     error: Option<&str>,
 ) -> Response {
     let status = if error.is_some() {
@@ -214,12 +230,14 @@ fn set_up_page(
     } else {
         StatusCode::OK
     };
+    let provisioning_uri = enrollment.provisioning_uri(&state.product_name_for(realm));
     let tmpl = EnrollMfaPageTemplate {
         error: error.map(str::to_string),
-        qr_svg: super::account::generate_qr_svg(&enrollment.provisioning_uri),
+        qr_svg: super::account::generate_qr_svg(&provisioning_uri),
         secret_base32: enrollment.secret_base32,
-        provisioning_uri: enrollment.provisioning_uri,
+        provisioning_uri,
         recovery_codes: enrollment.recovery_codes.as_slice().to_vec(),
+        passkey_instead,
         chrome: false,
         active: "",
         user_email: None,
@@ -242,50 +260,60 @@ async fn enroll_mfa_gate(
     claims: ra_token::RaClaims,
     headers: &HeaderMap,
     client: &SessionContext,
+    with_passkey: bool,
     now: Timestamp,
-) -> Option<Response> {
+) -> Result<bool, Response> {
     let reason = match enroll_mfa_status(state, realm, user_id, &claims).await {
-        Err(()) => return Some(handlers_common::server_error()),
-        Ok(EnrollMfaStatus::NeedsTotp | EnrollMfaStatus::ReplacesTotp) => return None,
+        Err(()) => return Err(handlers_common::server_error()),
+        Ok(EnrollMfaStatus::NeedsTotp { or_passkey: true }) if with_passkey => {
+            return Err(render_enroll_passkey_page(state, headers, true));
+        }
+        Ok(EnrollMfaStatus::NeedsTotp { or_passkey }) => return Ok(or_passkey),
+        Ok(EnrollMfaStatus::ReplacesTotp) => return Ok(false),
         Ok(EnrollMfaStatus::ProveOld(factor)) => {
             let page = match factor {
                 SecondFactor::WithdrawnPasskey => super::old_factor::PASSKEY_PAGE,
                 _ => super::old_factor::CODE_PAGE,
             };
-            return Some(Redirect::to(page).into_response());
+            return Err(Redirect::to(page).into_response());
         }
         Ok(EnrollMfaStatus::NeedsPasskey) => {
-            return Some(render_enroll_passkey_page(state, headers));
+            return Err(render_enroll_passkey_page(state, headers, false));
         }
         Ok(EnrollMfaStatus::NothingOffered { required: true }) => {
-            return Some(nothing_offered_page(state, headers));
+            return Err(nothing_offered_page(state, headers));
         }
         Ok(EnrollMfaStatus::NothingOffered { required: false }) => "method_not_offered",
         Ok(EnrollMfaStatus::Satisfied) => "mfa_already_enrolled",
     };
-    Some(
-        skip_satisfied_action(
-            state,
-            realm,
-            user_id,
-            claims,
-            RequiredAction::EnrollMfa,
-            reason,
-            client,
-            state.is_secure_request(headers),
-            now,
-        )
-        .await,
+    Err(skip_satisfied_action(
+        state,
+        realm,
+        user_id,
+        claims,
+        RequiredAction::EnrollMfa,
+        reason,
+        client,
+        state.is_secure_request(headers),
+        now,
     )
+    .await)
+}
+
+#[derive(Debug, Default, Deserialize)]
+pub struct EnrollMfaQuery {
+    #[serde(default)]
+    pub with: Option<String>,
 }
 
 pub async fn enroll_mfa_page(
     State(state): State<Arc<WebState>>,
     PeerAddr(peer_addr): PeerAddr,
     headers: HeaderMap,
+    Query(query): Query<EnrollMfaQuery>,
 ) -> Response {
     let Some(token_str) = read_ra_cookie(&headers) else {
-        return handlers_common::bad_request("No active required-action session");
+        return no_open_sign_in();
     };
 
     let Some(realm_str) = ra_token::extract_realm_unchecked(&token_str) else {
@@ -320,19 +348,21 @@ pub async fn enroll_mfa_page(
     }
 
     let client = client_context(&state, &headers, peer_addr);
-    if let Some(resp) = enroll_mfa_gate(
+    let passkey_instead = match enroll_mfa_gate(
         &state,
         &realm,
         &user_id,
         claims.clone(),
         &headers,
         &client,
+        query.with.as_deref() == Some("passkey"),
         now,
     )
     .await
     {
-        return resp;
-    }
+        Ok(passkey_instead) => passkey_instead,
+        Err(resp) => return resp,
+    };
 
     let enroll_result = match replacement_in_flow(&state, &realm, &user_id, &claims).await {
         Ok(Some(replacement)) => Ok(replacement),
@@ -341,7 +371,7 @@ pub async fn enroll_mfa_page(
     };
 
     match enroll_result {
-        Ok(enrollment) => set_up_page(&state, &headers, enrollment, None),
+        Ok(enrollment) => set_up_page(&state, &headers, &realm, enrollment, passkey_instead, None),
         Err(IdentityError::MfaAlreadyEnabled) => {
             let secure = state.is_secure_request(&headers);
             skip_satisfied_action(
@@ -423,13 +453,14 @@ pub async fn enroll_mfa_submit(
     if let Some(next) = unless_pending(&claims, RequiredAction::EnrollMfa) {
         return next;
     }
-    let replacing = match enroll_mfa_status(&state, &realm, &user_id, &claims).await {
+    let status = match enroll_mfa_status(&state, &realm, &user_id, &claims).await {
         Ok(EnrollMfaStatus::ProveOld(_)) => {
             return Redirect::to("/required-action/enroll-mfa").into_response();
         }
-        Ok(status) => matches!(status, EnrollMfaStatus::ReplacesTotp),
+        Ok(status) => status,
         Err(()) => return handlers_common::server_error(),
     };
+    let replacing = matches!(status, EnrollMfaStatus::ReplacesTotp);
     let code = form.code.trim();
     let identity = &state.identity;
     let (verify_result, change) = if replacing {
@@ -447,12 +478,23 @@ pub async fn enroll_mfa_submit(
 
     let access_generation = match verify_result {
         Err(IdentityError::InvalidMfaCode) => {
-            return wrong_code_page(&state, &headers, &realm, &user_id, &claims).await;
+            let or_passkey = matches!(status, EnrollMfaStatus::NeedsTotp { or_passkey: true });
+            return wrong_code_page(&state, &headers, &realm, &user_id, &claims, or_passkey).await;
         }
         Err(IdentityError::MfaNotEnabled) => {
             return Redirect::to("/required-action/enroll-mfa").into_response();
         }
-        Err(IdentityError::InvalidToken) => return Redirect::to("/ui/login").into_response(),
+        Err(IdentityError::InvalidToken) => {
+            let login_page = super::super::auth::login_page_of(&state, &realm).await;
+            return Redirect::to(&login_page).into_response();
+        }
+        Err(IdentityError::KdfOverloaded { retry_after }) => {
+            return super::super::handlers::kdf_shed_html_response(
+                &state,
+                retry_after,
+                Some("/required-action/enroll-mfa".to_string()),
+            );
+        }
         Err(e) => {
             tracing::warn!(error = %e, "enroll_mfa_submit: verify_totp_enrollment failed");
             return enroll_mfa_error_page(

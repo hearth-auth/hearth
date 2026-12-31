@@ -169,6 +169,11 @@ class _Guard:
         self._mode = mode
         self._client_id = client_id or client._client_id
         self._client_secret = client_secret or client._client_secret
+        if mode == "introspection" and not (self._client_id and self._client_secret):
+            raise ConfigurationError(
+                "introspection mode needs a client_id and a client_secret",
+                field="client_secret",
+            )
         self._organization_id = organization_id
         self._resource = resource
         self._audience = audience or client._audience
@@ -259,6 +264,7 @@ class _Guard:
                     "permissions": live.permissions or [],
                     "roles": live.roles or [],
                     "groups": live.groups or [],
+                    "org_groups": [],  # the answer has none
                 }
             )
 
@@ -275,7 +281,9 @@ class _Guard:
 class RequirePermissionMiddleware:
     """ASGI middleware that enforces a Hearth permission check on every HTTP request.
 
-    Non-HTTP connections (WebSocket, lifespan) pass through without checks.
+    Non-HTTP connections (WebSocket, lifespan) pass through without checks: a
+    browser cannot send an ``Authorization`` header with a WebSocket. Call
+    ``client.verify_token`` in the WebSocket handler.
 
     :param app: The downstream ASGI application.
     :param client: An authenticated :class:`~hearth.client.HearthClient`.
@@ -287,7 +295,8 @@ class RequirePermissionMiddleware:
         client's own.
     :param organization_id: Accept only tokens issued in this organization.
     :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
-    :raises ConfigurationError: when *mode* is unknown.
+    :raises ConfigurationError: when *mode* is unknown, or is ``introspection``
+        without a client ID and secret.
     """
 
     def __init__(
@@ -357,7 +366,8 @@ class WsgiPermissionMiddleware:
         client's own.
     :param organization_id: Accept only tokens issued in this organization.
     :param resource: Accept only tokens whose ``aud`` names this RFC 8707 resource.
-    :raises ConfigurationError: when *mode* is unknown.
+    :raises ConfigurationError: when *mode* is unknown, or is ``introspection``
+        without a client ID and secret.
     """
 
     def __init__(

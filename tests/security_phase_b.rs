@@ -14,7 +14,7 @@ use hearth::identity::{
 };
 use hearth::protocol::admin_auth::TOKEN_RATE_LIMIT;
 use hearth::protocol::http::{router as http_router, AppState};
-use hearth::protocol::web::auth::{issue_auth_cookies, CookieSecret};
+use hearth::protocol::web::auth::{session_cookies, CookieSecret};
 use hearth::protocol::web::{self, WebState};
 use hearth::rbac::EmbeddedRbacEngine;
 use hearth::storage::{EmbeddedStorageEngine, StorageConfig};
@@ -239,7 +239,7 @@ fn session_cookie_has_secure_flag_when_tls_on() {
     let realm_id = RealmId::new(Uuid::new_v4());
     let session_id = SessionId::new(Uuid::new_v4());
 
-    let cookies = issue_auth_cookies(&secret, &realm_id, &session_id, true);
+    let cookies = session_cookies(&secret, &realm_id, &session_id, true);
 
     assert!(
         cookies.session_cookie.contains("; Secure"),
@@ -259,7 +259,7 @@ fn session_cookie_no_secure_flag_when_tls_off() {
     let realm_id = RealmId::new(Uuid::new_v4());
     let session_id = SessionId::new(Uuid::new_v4());
 
-    let cookies = issue_auth_cookies(&secret, &realm_id, &session_id, false);
+    let cookies = session_cookies(&secret, &realm_id, &session_id, false);
 
     assert!(
         !cookies.session_cookie.contains("; Secure"),

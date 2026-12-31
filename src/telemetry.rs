@@ -124,6 +124,7 @@ const WIRE_DUMP_CAPS: &[&str] = &[
     "hyper=warn",
     "hyper_util=warn",
     "rustls=warn",
+    "axum::rejection=off",
 ];
 
 const NOISY_DEFAULTS: &str = "globset=warn,tower=warn";
@@ -176,16 +177,20 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
             tracing_subscriber::registry()
                 .with(filter)
                 .with(otel_layer)
-                .with(tracing_subscriber::fmt::layer().event_format(DevFormatter {
-                    ansi,
-                    clock: SystemClock,
-                }))
+                .with(
+                    tracing_subscriber::fmt::layer()
+                        .with_ansi(ansi)
+                        .event_format(DevFormatter {
+                            ansi,
+                            clock: SystemClock,
+                        }),
+                )
                 .init();
         } else {
             tracing_subscriber::registry()
                 .with(filter)
                 .with(otel_layer)
-                .with(tracing_subscriber::fmt::layer())
+                .with(tracing_subscriber::fmt::layer().with_ansi(ansi))
                 .init();
         }
     } else if json {
@@ -196,15 +201,19 @@ pub fn init(config: &ObservabilityConfig) -> TracingGuard {
     } else if use_pretty {
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer().event_format(DevFormatter {
-                ansi,
-                clock: SystemClock,
-            }))
+            .with(
+                tracing_subscriber::fmt::layer()
+                    .with_ansi(ansi)
+                    .event_format(DevFormatter {
+                        ansi,
+                        clock: SystemClock,
+                    }),
+            )
             .init();
     } else {
         tracing_subscriber::registry()
             .with(filter)
-            .with(tracing_subscriber::fmt::layer())
+            .with(tracing_subscriber::fmt::layer().with_ansi(ansi))
             .init();
     }
 

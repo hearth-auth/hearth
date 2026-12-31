@@ -68,6 +68,24 @@ test.describe('Admin audit log', () => {
     await expect(exportLink.first()).toBeVisible({ timeout: 5_000 });
   });
 
+  test('an export link carries the filters that are set now', async ({ page }) => {
+    const seed = loadSeed();
+    await page.goto(auditUrl(seed.realmName, '?tool=before'), { waitUntil: 'networkidle' });
+    await page.fill('#tool', 'search & find');
+    await page.selectOption('#action', { index: 1 });
+    const action = await page.locator('#action').inputValue();
+
+    const link = page.getByRole('link', { name: 'Export CSV' });
+    await link.evaluate((a) => a.addEventListener('click', (e) => e.preventDefault()));
+    await link.click();
+
+    const target = new URL((await link.getAttribute('href'))!, BASE_URL).searchParams;
+    expect(target.get('tool')).toBe('search & find');
+    expect(target.get('action')).toBe(action);
+    expect(target.get('format')).toBe('csv');
+    expect(target.has('limit')).toBe(false);
+  });
+
   test('audit page renders after a group-create action', async ({ page }) => {
     const seed = loadSeed();
 

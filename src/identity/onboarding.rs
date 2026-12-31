@@ -7,6 +7,8 @@ use subtle::ConstantTimeEq;
 
 use crate::core::RealmId;
 use crate::identity::email::{EmailError, EmailService};
+use crate::identity::facade::off_thread;
+use crate::identity::kdf_gate::{admin_gate, with_a_permit};
 use crate::identity::{
     CleartextPassword, CreateUserRequest, IdentityEngine, IdentityError, UserId, UserStatus,
 };
@@ -129,6 +131,19 @@ pub fn ensure_setup_token(
     notification_email: Option<&str>,
     dev_mode: bool,
 ) -> Result<Option<String>, OnboardingError> {
+    let token = setup_token(engine, rbac, data_dir, dev_mode)?;
+    if let Some(token) = &token {
+        log_and_notify_setup_url(token, base_url, email_service, notification_email, dev_mode);
+    }
+    Ok(token)
+}
+
+pub fn setup_token(
+    engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
+    data_dir: &Path,
+    dev_mode: bool,
+) -> Result<Option<String>, OnboardingError> {
     let path = setup_token_path(data_dir);
 
     if !dev_mode && setup_is_closed(engine, rbac)? {
@@ -137,31 +152,29 @@ pub fn ensure_setup_token(
     }
 
     if path.exists() {
-        let token = read_setup_token_file(&path)?;
-        log_and_notify_setup_url(
-            &token,
-            base_url,
-            email_service,
-            notification_email,
-            dev_mode,
-        );
-        return Ok(Some(token));
+        return read_setup_token_file(&path).map(Some);
     }
 
     if never_set_up(engine)? {
         let token = generate_setup_token()?;
         write_setup_token_file(&path, &token)?;
-        log_and_notify_setup_url(
-            &token,
-            base_url,
-            email_service,
-            notification_email,
-            dev_mode,
-        );
         return Ok(Some(token));
     }
 
+    if !dev_mode {
+        tracing::warn!("{}", no_active_administrator(data_dir));
+    }
     Ok(None)
+}
+
+fn no_active_administrator(data_dir: &Path) -> &'static str {
+    if data_dir.join(VERIFICATION_URL_FILENAME).exists() {
+        "the first administrator has not confirmed the email address yet; the link for it is in \
+         the email and in the file .verification_url in the data directory"
+    } else {
+        "this server has no active administrator and its setup page is closed; to make one, stop \
+         the server and run `hearth admin create`"
+    }
 }
 
 fn log_and_notify_setup_url(
@@ -323,6 +336,7 @@ pub struct OnboardingService {
     email: Arc<EmailService>,
     data_dir: PathBuf,
     dev_mode: bool,
+    enabled: bool,
 }
 
 impl OnboardingService {
@@ -339,7 +353,14 @@ impl OnboardingService {
             email,
             data_dir,
             dev_mode: false,
+            enabled: true,
         }
+    }
+
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     #[must_use]
@@ -353,7 +374,8 @@ impl OnboardingService {
     }
 
     fn is_closed(&self) -> Result<bool, OnboardingError> {
-        Ok(!self.dev_mode && setup_is_closed(self.identity.as_ref(), self.rbac.as_ref())?)
+        Ok(!self.enabled
+            || (!self.dev_mode && setup_is_closed(self.identity.as_ref(), self.rbac.as_ref())?))
     }
 
     pub fn verify_setup_token(&self, supplied: &str) -> Result<(), OnboardingError> {
@@ -424,6 +446,24 @@ impl OnboardingService {
         })
     }
 
+    pub async fn complete_setup_off_thread(
+        self: &Arc<Self>,
+        (admin_email, admin_display_name): (String, String),
+        admin_password: CleartextPassword,
+        verification_base_url: String,
+    ) -> Result<SetupOutcome, OnboardingError> {
+        let service = Arc::clone(self);
+        off_thread("complete_setup", None, move || {
+            Ok(service.complete_setup(
+                &admin_email,
+                &admin_display_name,
+                &admin_password,
+                &verification_base_url,
+            ))
+        })
+        .await?
+    }
+
     fn waiting_admin(
         &self,
         email: &str,
@@ -434,7 +474,9 @@ impl OnboardingService {
         let waits = UserStatus::PendingVerification;
         if let Some(user) = self.identity.get_user_by_email(&realm_id, email)? {
             if user.status() == waits {
-                self.identity.set_password(&realm_id, user.id(), password)?;
+                with_a_permit(admin_gate(), || {
+                    self.identity.set_password(&realm_id, user.id(), password)
+                })?;
                 return Ok(user.id().clone());
             }
         }
@@ -443,9 +485,10 @@ impl OnboardingService {
             display_name: display_name.to_string(),
             ..Default::default()
         };
-        let user = self
-            .identity
-            .create_user_with_password(&realm_id, &request, password, waits)?;
+        let user = with_a_permit(admin_gate(), || {
+            self.identity
+                .create_user_with_password(&realm_id, &request, password, waits)
+        })?;
         Ok(user.id().clone())
     }
 
@@ -472,6 +515,16 @@ mod tests {
     fn setup_token_path_is_hidden_file_in_data_dir() {
         let p = setup_token_path(Path::new("/var/lib/hearth"));
         assert_eq!(p, PathBuf::from("/var/lib/hearth/.setup_token"));
+    }
+
+    #[test]
+    fn a_waiting_administrator_is_told_where_the_link_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(no_active_administrator(dir.path()).contains("hearth admin create"));
+        std::fs::write(dir.path().join(VERIFICATION_URL_FILENAME), "url").expect("write");
+        let told = no_active_administrator(dir.path());
+        assert!(told.contains(VERIFICATION_URL_FILENAME), "{told}");
+        assert!(!told.contains("hearth admin create"), "{told}");
     }
 
     #[test]

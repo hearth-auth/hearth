@@ -49,6 +49,7 @@ fn sweep_auth_codes_deletes_expired() {
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
         auth_time: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
     let key = keys::encode_oauth_code("hash1");
@@ -88,6 +89,7 @@ fn sweep_auth_codes_keeps_valid() {
         mfa_proof: crate::identity::MfaProof::None,
         scope_narrowed: false,
         auth_time: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
     let key = keys::encode_oauth_code("hash2");
@@ -123,6 +125,7 @@ fn sweep_device_codes_deletes_expired() {
         amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
 
@@ -166,6 +169,7 @@ fn sweep_device_codes_keeps_valid() {
         amr_values: Vec::new(),
         resource: None,
         signed_in_at: None,
+        auth_time_source: crate::identity::AuthTime::default(),
         browser_address: None,
     };
 
@@ -190,6 +194,7 @@ fn sweep_pending_tickets_deletes_expired() {
     let clock = fake_clock(T0 + 2 * ONE_HOUR);
 
     let ticket = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
@@ -231,6 +236,7 @@ fn sweep_pending_tickets_keeps_valid() {
     let clock = fake_clock(T0 + TEN_MINUTES / 2);
 
     let ticket = PendingAuthorizationRequest {
+        scope_narrowed: false,
         dpop_jkt: None,
         organization: None,
         realm_id: realm.clone(),
@@ -398,6 +404,7 @@ fn sweep_respects_max_per_type() {
             authorizing_session_id: None,
             issued_session_id: None,
             auth_time: None,
+            auth_time_source: crate::identity::AuthTime::default(),
             access_generation: uuid::Uuid::nil(),
             code_hash: format!("expired_hash_{i}"),
             client_id: crate::core::ClientId::generate(),
@@ -1029,6 +1036,7 @@ fn seed_saml_state(s: &EmbeddedStorageEngine, realm: &RealmId, token: &str, crea
         idp_id: crate::core::IdpId::generate(),
         return_to: None,
         created_at: Timestamp::from_micros(created_at_secs * 1_000_000),
+        fresh: None,
     };
     let key = keys::encode_saml_state_key(token);
     s.put(
@@ -1315,6 +1323,7 @@ fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
             return_to: "/".to_string(),
             expires_at: Timestamp::from_micros(expires_at),
             apple_user_json: None,
+            fresh: None,
         })
         .expect("state");
         let state = keys::encode_federation_state_key(name);
@@ -1412,4 +1421,22 @@ fn a_row_that_is_renewed_between_the_read_and_the_delete_stays() {
 
     assert_eq!(deleted.expect("sweep"), 1);
     assert_eq!(reserved(&s, &realm), ["renewed"]);
+}
+
+#[test]
+fn a_repeat_mark_is_kept_for_a_day_and_then_deleted() {
+    let (s, _dir) = storage();
+    let realm = RealmId::generate();
+    let mark = |name: &str| [crate::core::REPEAT_MARK_KEY_PREFIX, name.as_bytes()].concat();
+    let a_day_later = fake_clock(T0 + 24 * ONE_HOUR + EXPIRY_MARGIN_MICROS);
+    s.put(&realm, &mark("old"), &T0.to_be_bytes()).expect("put");
+    s.put(&realm, &mark("new"), &(T0 + 1).to_be_bytes())
+        .expect("put");
+
+    let config = CleanupConfig::default();
+    let stats = sweep_expired(&realm, &s, &a_day_later, &config, &[]);
+    assert_eq!(stats.repeat_marks_deleted, 1);
+    assert_eq!(s.get(&realm, &mark("old")).expect("get"), None);
+    let kept = s.get(&realm, &mark("new")).expect("get");
+    assert_eq!(kept, Some((T0 + 1).to_be_bytes().to_vec()));
 }

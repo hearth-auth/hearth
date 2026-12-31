@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use super::*;
 
 #[derive(Template)]
@@ -263,7 +265,7 @@ pub async fn admin_user_edit_submit(
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
     headers: axum::http::HeaderMap,
-    form: EditUserForm,
+    mut form: EditUserForm,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -312,34 +314,52 @@ pub async fn admin_user_edit_submit(
         }
     };
     let still_waits = status.is_none_or(|status| status == UserStatus::PendingVerification);
-    if let Err(refusal) =
-        check_password(&state, target.id(), &uid, &form, sign_in, still_waits).await
-    {
-        return render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
+    let hashes = !form.password.is_empty();
+    let saved = async {
+        if let Err((refusal, retry_after)) =
+            check_password(&state, target.id(), &uid, &form, sign_in, still_waits).await
+        {
+            let page = render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
+            return shed_after(page, retry_after);
+        }
+        let identity = state.identity_as(&session);
+        let operators = state.operators(&identity, target.id(), &session);
+        match operators.update_user(&uid, &req).await {
+            Ok(updated) => {
+                finish_user_edit(
+                    &state,
+                    &session,
+                    &target.0,
+                    &updated,
+                    &mut form,
+                    sign_in.unproven && !still_waits,
+                    state.is_secure_request(&headers),
+                )
+                .await
+            }
+            Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
+            Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
+                let reason = e.to_string();
+                render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
+            }
+            Err(e) => {
+                let msg = edit_error_message(e);
+                render_edit_error(&state, &session, &target.0, &uid, &msg, &form).await
+            }
+        }
+    };
+    if !hashes {
+        return saved.await;
     }
-    let identity = state.identity_as(&session);
-    let operators = state.operators(&identity, target.id(), &session);
-    match operators.update_user(&uid, &req).await {
-        Ok(updated) => {
-            finish_user_edit(
-                &state,
-                &session,
-                &target.0,
-                &updated,
-                form,
-                sign_in.unproven && !still_waits,
-                state.is_secure_request(&headers),
-            )
-            .await
-        }
-        Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
-        Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
-            let reason = e.to_string();
-            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
-        }
+    match crate::identity::gate_for_realm(target.id())
+        .admitted(saved)
+        .await
+    {
+        Ok(answer) => answer,
         Err(e) => {
-            let msg = edit_error_message(e);
-            render_edit_error(&state, &session, &target.0, &uid, &msg, &form).await
+            let reason = format!("Nothing is saved: {e}");
+            let page = render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await;
+            shed_after(page, retry_after_of(&e.into()))
         }
     }
 }
@@ -349,7 +369,7 @@ async fn finish_user_edit(
     session: &super::auth::UiSession,
     realm: &Realm,
     updated: &User,
-    mut form: EditUserForm,
+    form: &mut EditUserForm,
     removes_sign_in: bool,
     secure: bool,
 ) -> Response {
@@ -374,7 +394,7 @@ async fn finish_user_edit(
             Err(e) => {
                 tracing::warn!(error = %e, user_id = %uid, want_admin, "admin role toggle failed");
                 let reason = format!("The admin rights were not changed: {e}");
-                return render_edit_error(state, session, realm, uid, &reason, &form).await;
+                return render_edit_error(state, session, realm, uid, &reason, form).await;
             }
         }
     }
@@ -387,7 +407,8 @@ async fn finish_user_edit(
         if let Err(e) = set {
             let msg = format!("The changes are saved, but the password is not set: {e}");
             form.opened = user_version(updated, want_admin);
-            return render_edit_error(state, session, realm, uid, &msg, &form).await;
+            let page = render_edit_error(state, session, realm, uid, &msg, form).await;
+            return shed_after(page, retry_after_of(&e));
         }
     }
     let url = format!("/ui/admin/realms/{}/users/{}", realm.name(), uid.as_uuid());
@@ -426,26 +447,49 @@ async fn check_password(
     form: &EditUserForm,
     sign_in: SignInHint,
     still_waits: bool,
-) -> Result<(), String> {
+) -> Result<(), (String, Option<Duration>)> {
+    let refused = |reason: &str| Err((reason.to_string(), None));
     if form.password.is_empty() {
         return Ok(());
     }
     if !sign_in.may_set_password {
-        return Err(
+        return refused(
             "This user already has a password or another way to sign in. Send a password email \
-             instead."
-                .to_string(),
+             instead.",
         );
     }
     if still_waits {
-        return Err("Choose another status to set a password for this user.".to_string());
+        return refused("Choose another status to set a password for this user.");
     }
     let password = CleartextPassword::new(form.password.as_bytes().to_vec());
     state
         .identity
         .check_new_password(realm_id, uid, password)
         .await
-        .map_err(|e| format!("Nothing is saved, because the new password is refused: {e}"))
+        .map_err(|e| {
+            let retry_after = retry_after_of(&e);
+            let reason = match retry_after {
+                Some(_) => format!("Nothing is saved: {e}"),
+                None => format!("Nothing is saved, because the new password is refused: {e}"),
+            };
+            (reason, retry_after)
+        })
+}
+
+fn retry_after_of(error: &IdentityError) -> Option<Duration> {
+    match error {
+        IdentityError::KdfOverloaded { retry_after } => Some(*retry_after),
+        _ => None,
+    }
+}
+
+fn shed_after(page: Response, retry_after: Option<Duration>) -> Response {
+    match retry_after {
+        Some(retry_after) => {
+            super::create::user_create_overloaded_page(page, retry_after.as_secs().max(1))
+        }
+        None => page,
+    }
 }
 
 #[derive(Debug, Deserialize)]
@@ -568,5 +612,24 @@ async fn render_edit_error(
             })
         }
         None => super::handlers_common::not_found("User not found"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_shed_answers_with_503_and_retry_after() {
+        let page = || StatusCode::OK.into_response();
+        let shed = IdentityError::KdfOverloaded {
+            retry_after: Duration::from_secs(3),
+        };
+        let answer = shed_after(page(), retry_after_of(&shed));
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(answer.headers()["retry-after"], "3");
+
+        let refused = shed_after(page(), retry_after_of(&IdentityError::PasswordReused));
+        assert_eq!(refused.status(), StatusCode::OK);
     }
 }

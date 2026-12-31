@@ -534,9 +534,23 @@ async fn magic_link_grant(
         h.audit_arc(),
         h.clock_arc(),
     )));
+    let link_app = h
+        .identity()
+        .register_client(
+            realm,
+            &hearth::identity::RegisterClientRequest {
+                client_name: "Link App".into(),
+                grant_types: vec!["authorization_code".into()],
+                redirect_uris: vec!["https://app.example.com/cb".into()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("application");
     let body = serde_json::json!({
         "grant_type": "urn:hearth:grant-type:magic-link",
         "token": token,
+        "client_id": link_app.client_id().as_uuid().to_string(),
     });
     let response = app
         .oneshot(
@@ -566,7 +580,7 @@ async fn magic_link_grant_refuses_a_user_who_holds_a_second_factor() {
         .expect("mint magic link");
 
     let (status, text) = magic_link_grant(&h, &realm, minted.token()).await;
-    assert_eq!(status, StatusCode::FORBIDDEN, "body: {text}");
+    assert_eq!(status, StatusCode::BAD_REQUEST, "body: {text}");
     assert!(
         !text.contains("access_token"),
         "no tokens may be issued: {text}"
@@ -845,9 +859,6 @@ async fn a_password_change_ends_a_sign_in_that_waits_for_the_second_factor() {
 
     let page = get(&app, "/ui/mfa-challenge", Some(&pending)).await;
     assert_eq!(page.status(), StatusCode::SEE_OTHER);
-    assert!(
-        location(&page).starts_with("/ui/login"),
-        "the sign-in starts again: {}",
-        location(&page)
-    );
+    let sign_in_page = format!("/ui/realms/{realm_name}/login");
+    assert_eq!(location(&page), sign_in_page, "the sign-in starts again");
 }

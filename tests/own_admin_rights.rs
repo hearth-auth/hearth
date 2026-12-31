@@ -393,6 +393,7 @@ async fn an_operator_cannot_take_the_own_admin_rights_away() {
         let child = CreateRoleRequest {
             name: "ops".into(),
             parent_roles: vec![admin_role.clone()],
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         let child = rbac.create_role(&f.system, &child).expect("child role").id;
@@ -622,6 +623,7 @@ async fn an_operator_over_a_token_limit_still_runs_the_console() {
         let request = CreateRoleRequest {
             name,
             permissions,
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         rbac.create_role(&f.system, &request).expect("role").id
@@ -718,6 +720,7 @@ fn own_role_holder(f: &Fixture, user: &UserId) {
     let role = CreateRoleRequest {
         name: "ops".into(),
         parent_roles: vec![f.realm_admin(&f.system)],
+        scope_kind: hearth::rbac::RoleScopeKind::Any,
         ..CreateRoleRequest::default()
     };
     let role = f.h.rbac().create_role(&f.system, &role).expect("role").id;
@@ -844,9 +847,9 @@ fn in_the_console() -> Vec<Removal> {
             |f, me, _| f.system_form(me, &format!("groups/{}/delete", ops_group(f)), "", false),
         ),
         in_console("edit the role", "rba:role:", own_role_holder, |f, me, _| {
-            let id = *f.realm_admin(&f.system).as_uuid();
-            let form = "name=realm.admin&permissions=&scope_kind=realm";
-            f.system_form(me, &format!("rbac/roles/{id}/edit"), form, false)
+            let form = "name=ops&permissions=&scope_kind=any";
+            let path = format!("rbac/roles/{}/edit", ops_role(f));
+            f.system_form(me, &path, form, false)
         }),
         in_console("delete the role", "rba:", own_role_holder, |f, me, _| {
             f.system_form(me, &format!("rbac/roles/{}/delete", ops_role(f)), "", false)
@@ -1003,6 +1006,7 @@ async fn the_check_before_a_role_change_sees_the_role_as_it_will_be_written() {
         let role = CreateRoleRequest {
             name: "child".into(),
             parent_roles: vec![f.realm_admin(&f.system)],
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         let role = rbac.create_role(&f.system, &role).expect("role").id;
@@ -1049,6 +1053,7 @@ impl InOrganization {
         let org = org.expect("organization").id().clone();
         let role = CreateRoleRequest {
             name: "editor".into(),
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         let role = f.h.rbac().create_role(&f.tenant, &role).expect("role").id;
@@ -1111,6 +1116,7 @@ fn leave(identity: &dyn IdentityEngine, o: &InOrganization, over_scim: bool) {
             expected_updated_at: None,
             add_members: Vec::new(),
             remove_members: vec![o.member.clone()],
+            audit: None,
         };
         let left = identity.update_scim_organization(realm, org, &change);
         left.expect("leave");

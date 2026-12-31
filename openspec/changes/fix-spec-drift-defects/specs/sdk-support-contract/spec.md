@@ -5,9 +5,9 @@ Every SDK SHALL expose one primary entry point, configured as below.
 
 | SDK | Entry point | Configuration | Checked at construction |
 |---|---|---|---|
-| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode` | `ConfigurationError` when `issuerUrl` is missing or is not a valid URL |
-| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)` | nothing |
-| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0)` | the parameters listed | nothing |
+| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL, is not secure or carries a query or a fragment, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
+| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, a plain-`http` base URL on a host that is not loopback, or a realm that differs from the one in the base URL |
+| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, a base URL that is insecure or carries a query or a fragment, a realm given as a UUID, or a realm that differs from the one in the base URL |
 | PHP | `new HearthClient($issuerUrl, $clientId, $clientSecret, $jwksTtl, $introspectionEndpoint, $httpTimeout = 10, $tokenAuthorizationMode, ...)` | the parameters listed, plus optional PSR-18 and PSR-17 objects | `ConfigurationException` when `issuerUrl` is empty |
 
 - The client ID is required for flows that need a client identity. The client secret is required for confidential-client flows.
@@ -57,39 +57,6 @@ Every SDK SHALL discover endpoint URLs from the realm's `/.well-known/openid-con
 #### Scenario: Regression — Go guesses the JWKS path
 - **WHEN** the Go SDK's discovery request fails, and the application calls `VerifyToken`
 - **THEN** the SDK returns `*DiscoveryError`, and requests no `/.well-known/jwks.json`
-
-### Requirement: JWKS cache rules
-Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cached, the SDK SHALL re-fetch the JWKS once. When the `kid` is still absent, the token is bad, and the SDK SHALL throw `TokenInvalidError`. The SDK SHALL use `JWKSFetchError` for a JWKS endpoint that is unreachable, or that answers with an error status or an invalid document, and never for an unknown `kid`. The cache lifetime differs per SDK:
-
-| SDK | Keys absent from the latest fetch | Cache lifetime |
-|---|---|---|
-| Go, Python | Kept | `Cache-Control: max-age` of the JWKS response, capped at 24 hours. The configured TTL (default 5 min) applies when the response has no `max-age`. |
-| PHP | Kept | The configured `jwksTtl` when set; otherwise `Cache-Control: max-age`; otherwise 5 min. Capped at 24 hours. |
-| TypeScript | Dropped: each fetch replaces the whole key set | The configured `jwksTtl` (ms), default 5 min. `Cache-Control` is not read. |
-
-#### Scenario: Key rotation
-- **WHEN** Hearth starts signing with a new key, and the SDK receives a token whose `kid` is not cached
-- **THEN** the SDK re-fetches the JWKS once, and verifies the token with the new key
-
-#### Scenario: Unknown kid after one re-fetch
-- **WHEN** a token's header `kid` is replaced with a `kid` that the JWKS does not publish
-- **THEN** the SDK re-fetches once, then throws `TokenInvalidError`, not `JWKSFetchError`
-
-#### Scenario: JWKS endpoint unreachable
-- **WHEN** the JWKS endpoint does not answer
-- **THEN** the SDK throws `JWKSFetchError`
-
-#### Scenario: Long max-age is capped
-- **WHEN** the Go, Python or PHP SDK gets a JWKS response with `Cache-Control: max-age=172800`
-- **THEN** the SDK fetches the JWKS again after at most 24 hours
-
-#### Scenario: TypeScript uses its own TTL
-- **WHEN** the TypeScript SDK gets a JWKS response with `Cache-Control: max-age=60`, and no `jwksTtl` is configured
-- **THEN** the SDK keeps the key set for 5 min
-
-#### Scenario: Regression — unreachable JWKS in TypeScript and PHP
-- **WHEN** the TypeScript or PHP SDK verifies a token, and the JWKS endpoint refuses the connection
-- **THEN** the SDK throws `JWKSFetchError` (PHP `JWKSFetchException`), not a raw fetch error or `NetworkException`
 
 ### Requirement: Decision-mode permission check
 Every SDK SHALL expose a decision check that posts to `POST /oauth/authorize` with the token as a bearer credential and the `permission` (plus optional `organization_id` and `resource`) in the body. The check SHALL fail closed: a network error, a 4xx or a 5xx answer is a deny. The result differs per SDK: TypeScript `authorize()` returns a `boolean`; Go `CheckPermission` returns a `*CheckPermissionResponse` and Python `check_permission` a `CheckPermissionResponse`, each with `allowed: false` on a failure; PHP `checkDecision()` returns the decision payload. The TypeScript check requires `realmId` in the client configuration.
@@ -142,7 +109,7 @@ The request is `POST {token_endpoint}` with body `grant_type=client_credentials&
 ### Requirement: Device authorization flow
 Every SDK MUST implement the device authorization flow (RFC 8628) for devices and CLI tools with limited input: `startDeviceFlow(scope?: string) → DeviceAuthorizationResponse`, plus a poll method.
 
-`startDeviceFlow` posts `client_id={clientId}[&scope={scope}]`, form-encoded, to the discovered `device_authorization_endpoint`. Hearth advertises that endpoint as `{issuer}/device_authorization`. `DeviceAuthorizationResponse` SHALL expose:
+`startDeviceFlow` posts `client_id={clientId}[&client_secret={clientSecret}][&scope={scope}]`, form-encoded, to the discovered `device_authorization_endpoint`. Hearth advertises that endpoint as `{issuer}/device_authorization`. `DeviceAuthorizationResponse` SHALL expose:
 
 | Field | Type | Notes |
 |---|---|---|
@@ -153,7 +120,7 @@ Every SDK MUST implement the device authorization flow (RFC 8628) for devices an
 | `expires_in` | int | Seconds until the device code expires |
 | `interval` | int | Minimum polling interval in seconds |
 
-Every poll posts `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={deviceCode}&client_id={clientId}`, form-encoded, to the discovered `token_endpoint`. The poll method has two shapes:
+Every poll posts `grant_type=urn:ietf:params:oauth:grant-type:device_code&device_code={deviceCode}&client_id={clientId}[&client_secret={clientSecret}]`, form-encoded, to the discovered `token_endpoint`. The TypeScript, Go and Python SDKs send the secret on both calls when one is configured; the PHP SDK sends `client_id` only. The poll method has two shapes:
 
 - **TypeScript and PHP** `pollDeviceToken(deviceCode, interval)` poll until the user decides. They MUST wait `interval` seconds between polls; on `authorization_pending`, keep polling without surfacing an error; on `slow_down`, add 5 s to the interval per occurrence, and keep polling.
 - **Go and Python** `PollDeviceToken(ctx, deviceCode)` and `poll_device_token(device_code, client_id=None)` make one poll per call. They return `nil` or `None` on `authorization_pending` or `slow_down`. The caller waits and calls again.
@@ -190,9 +157,9 @@ Every server-side SDK (TypeScript on Node.js, Go, Python, PHP) MUST provide HTTP
 1. Extracts the bearer token from `Authorization: Bearer <token>`.
 2. Verifies the token locally, through JWKS, by default. Introspection is opt-in.
 3. On success, injects the verified claims into the request context under a well-known key.
-4. On a missing or invalid token, answers `401 Unauthorized` with `WWW-Authenticate: Bearer realm="hearth"`.
+4. On a missing or invalid token, answers `401 Unauthorized` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`. In decision mode the Go and Python middleware MAY answer `403` for a token that Hearth does not accept, because the endpoint does not tell it from a missing permission. When the keys cannot be fetched, the TypeScript, Go and Python middleware answers `503` (see "One token check for every adapter"), and PHP answers `401`.
 5. On insufficient scope or role, answers `403 Forbidden`.
-6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized` and raise `RequiredActionError`, not a generic unauthorized error, with `requiredActions` filled from the token's `required_actions` claim. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
+6. On a token with `token_type === "required_action"`, MUST answer `401 Unauthorized`. The supported SDKs name the cause: Go hands a `RequiredActionError` with the pending actions to `OnRequiredAction`, TypeScript names it in `error_description`, and Python in the challenge (`error="required_action"`). PHP answers a plain `401`. Such a token MUST NOT be accepted for general API access. Hearth issues no such token; the check is defensive.
 7. Does not call `next` when authentication fails.
 
 The middleware SHALL follow the configured authorization mode: verify, introspect or decide. The browser code of `@hearth-auth/sdk` is exempt from the middleware requirement, but MUST provide equivalent helpers for SPA route guards.
@@ -211,7 +178,7 @@ The middleware SHALL follow the configured authorization mode: verify, introspec
 
 #### Scenario: Required-action token
 - **WHEN** a request carries a token with `token_type: "required_action"`
-- **THEN** the middleware answers `401`, and raises `RequiredActionError` with the token's `required_actions`
+- **THEN** the middleware answers `401`, and the handler does not run
 
 #### Scenario: Regression — Go middleware without a token
 - **WHEN** a request without an `Authorization` header reaches Go `RequirePermission`
@@ -222,6 +189,6 @@ The middleware SHALL follow the configured authorization mode: verify, introspec
 - **THEN** the handler can read the verified claims from the request context
 
 #### Scenario: Regression — Python middleware without a token
-- **WHEN** a request without an `Authorization` header, or with an invalid token, reaches `RequirePermissionMiddleware` or `WsgiPermissionMiddleware`
-- **THEN** it answers `401` with `WWW-Authenticate: Bearer realm="hearth"`, not `403`
+- **WHEN** a request without an `Authorization` header, or with an invalid token, reaches `RequirePermissionMiddleware` or `WsgiPermissionMiddleware` in embedded mode
+- **THEN** it answers `401` with a `WWW-Authenticate` header that starts with `Bearer realm="hearth"`, not `403`
 

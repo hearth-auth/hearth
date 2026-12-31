@@ -2,7 +2,9 @@
 
 ## Purpose
 The latency and throughput budgets of the hot path and the main flows, the conditions they are measured under, and the gate (if any) that enforces each one.
+
 ## Requirements
+
 ### Requirement: Budgets are single-node percentile targets
 Each latency budget in this capability SHALL be a p50 or p99 target for one named operation on a single node. Benches measure the budgets with `criterion`. A "cold path" budget SHALL apply to the first access of a record that is not in the hot tier. A throughput target SHALL be a per-core rate (ops/sec/core), unless the requirement names an aggregate rate at a stated concurrency. A budget that no gate enforces is still a target. Each requirement says which gate, if any, enforces it.
 
@@ -30,7 +32,7 @@ Bench gates SHALL report a budget breach as a failed job, and they SHALL NOT blo
 
 The regression threshold for every operation is +20%. No gate enforces it. At release, the release engineer reviews a regression of more than 20% against the recorded baseline. On a pull request, `scripts/check-bench-regression.sh` compares each bench's mean with the cached `main` baseline and emits a warning when a mean grows by more than 10%. It always exits 0.
 
-The `token_validation`, `user_lookup`, `oidc_exchange`, `oauth`, `admin` and `audit` benches assert no threshold. The `agent_credentials` and `point_lookup` benches assert thresholds, but no workflow and no make target runs them. The only load test in CI, `loadtest-smoke`, treats latency as advisory.
+The `token_validation`, `user_lookup`, `oidc_exchange`, `oauth`, `admin` and `audit` benches assert no threshold. The `point_lookup` bench asserts a threshold, but no workflow and no make target runs it. The only load test in CI, `loadtest-smoke`, treats latency as advisory.
 
 #### Scenario: A gate breaches on a pull request
 - **WHEN** a pull request changes `src/identity/**` and the `validate_token` gate measures p99 above its limit
@@ -184,13 +186,6 @@ No gate enforces these budgets. The `admin` and `audit` benches measure without 
 - **WHEN** a client queries 100K audit entries with a time-range filter
 - **THEN** p50 is below 10 ms and p99 is below 100 ms
 
-### Requirement: Agent API key verification budget
-`verify_agent_api_key` runs on every agent-authenticated request. It SHALL meet p99 < 1 ms. The `agent_credentials` bench asserts p99 ≤ 1 ms for a correct key on an agent with one active credential, but no workflow and no make target runs it.
-
-#### Scenario: Verifying a correct agent key
-- **WHEN** a correct API key is verified for an agent with one active credential
-- **THEN** p99 is below 1 ms
-
 ### Requirement: Single-node capacity targets
 A single node SHALL meet the capacity targets in the table below. No gate enforces any of them.
 
@@ -319,3 +314,19 @@ The compound revoke journey (`revoke_mint`, `revoke_precheck`, `revoke`, `revoke
 - **THEN** `make loadtest` exits with code 3
 - **AND** `make loadtest-smoke` reports the breach and exits 0
 
+### Requirement: Password-login goodput holds past saturation
+In the live load-test `login` journey, the served rate at twice the sustained rate SHALL be at least 90% of the sustained rate. The sustained rate is the highest offered step that the journey serves with no errors. A shed request (`503` from the KDF admission gate) SHALL count as not served. No gate enforces this budget; it is graded from the journey's report.
+
+#### Scenario: A node past saturation
+- **WHEN** a node sustains 40 password logins per second with no errors
+- **AND** the journey then offers 80 per second
+- **THEN** the node serves at least 36 password logins per second
+
+### Requirement: A login flood does not degrade other requests
+While the live load-test `login` journey offers twice the sustained rate, a concurrent `refresh` journey at half its own sustained rate SHALL keep its p99 latency within twice its p99 without the flood. Its failure rate SHALL stay at or below 1%. Concurrent `introspect` and `userinfo` journeys SHALL meet the same two conditions. No gate enforces this budget; it is graded from the journeys' reports.
+
+#### Scenario: Refresh during a login flood
+- **WHEN** the `refresh` journey runs at half its sustained rate with a p99 of 20 ms and no flood
+- **AND** a `login` flood at twice the login sustained rate starts on the same node
+- **THEN** the `refresh` journey's p99 stays at or below 40 ms
+- **AND** at most 1% of its requests fail

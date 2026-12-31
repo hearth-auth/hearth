@@ -104,7 +104,7 @@ if ($expected -eq $actual) { "OK" } else { throw "CHECKSUM MISMATCH" }
 ```bash
 docker pull ghcr.io/hearth-auth/hearth:v6.0.0
 
-# Dev mode — in-memory store, no data persistence (Linux only; --dev requires loopback bind)
+# Dev mode — throwaway data directory, no data persistence (Linux only; --dev requires loopback bind)
 docker run --rm --network=host ghcr.io/hearth-auth/hearth:v6.0.0 serve --dev
 curl -fsS http://127.0.0.1:8420/health   # → {"status":"ok"}
 ```
@@ -116,9 +116,14 @@ curl -fsS http://127.0.0.1:8420/health   # → {"status":"ok"}
 ```bash
 helm install hearth oci://ghcr.io/hearth-auth/charts/hearth \
   --version 6.0.0 \
-  --namespace auth \
-  --create-namespace
+  --namespace hearth \
+  -f my-values.yaml
 ```
+
+The pod does not start with the default values. First create the Secret `hearth-keys` with
+`HEARTH_MASTER_KEY` and `HEARTH_KEK` in the namespace, and make `my-values.yaml` from
+[`values-prod.yaml`](deploy/helm/hearth/values-prod.yaml). The steps are in
+[`deploy/README.md`](deploy/README.md#helm-kubernetes).
 
 The chart is cosign-signed (keyless OIDC). To verify:
 
@@ -138,7 +143,7 @@ For signature and SLSA provenance verification of binaries, see [docs/guides/ver
 
 ```bash
 cargo build --release --features dev-endpoints   # bootstrap is opt-in, never in a default build
-./target/release/hearth serve --dev          # in-memory store, binds 127.0.0.1:8420
+./target/release/hearth serve --dev          # throwaway data directory, binds 127.0.0.1:8420
 curl -fsS http://127.0.0.1:8420/readyz       # → {"status":"ready","storage":"ok"}
 curl -X POST http://127.0.0.1:8420/admin/bootstrap | jq .
 ```
@@ -183,7 +188,7 @@ A generic database has to serve every workload; an identity engine only has to s
 - **User profiles and credentials** — B-tree-like structures indexed by email, username, external ID, and realm for point lookups.
 - **Sessions** — time-partitioned, tuned for TTL-based expiration and recent-window scans.
 - **Roles, groups, and role assignments** — adjacency-list indexes that resolve in a single pass at token-issue time; effective permissions are baked into the JWT.
-- **Audit log** — append-only with a SHA-256 hash chain per realm.
+- **Audit log** — append-only with a keyed hash chain (HMAC-SHA256) per realm.
 
 A **hot/cold tier** holds the active working set in a lock-free in-process hash structure and transparently demotes inactive records to on-disk SSTs, so a single node can manage datasets larger than RAM while serving the active working set from memory. RAM grows sub-linearly with corpus — measured log-log exponent 0.8778 above the block-cache saturation point, not O(1) (see [Performance](#performance)).
 
@@ -219,7 +224,7 @@ Apache 2.0, self-hosted, no per-seat pricing, no vendor lock-in, no phone-home t
 - Cascading deletion across users, sessions, credentials, OAuth clients, role assignments, device codes, signing keys
 
 **Protocols**
-- OIDC Core 1.0 + Discovery 1.0 + Dynamic Client Registration (RFC 7591; RFC 7592 management endpoints are roadmap)
+- OIDC Core 1.0 + Discovery 1.0 + Dynamic Client Registration (RFC 7591)
 - Token Introspection (RFC 7662), Revocation (RFC 7009), RP-initiated logout
 - SAML 2.0 as a Service Provider (inbound federation from your corporate IdP — started from Hearth, or from the IdP's portal with `portal_sign_in: true`). Hearth is not a SAML IdP; applications connect over OIDC. Encrypted assertions and Single Logout are not supported — see [openspec/specs/saml-sp-profile/spec.md](openspec/specs/saml-sp-profile/spec.md)
 - SCIM 2.0 provisioning (Users, Groups, Service Provider Config)
@@ -229,8 +234,8 @@ Apache 2.0, self-hosted, no per-seat pricing, no vendor lock-in, no phone-home t
 **Operations**
 - Single binary (dynamically linked; no external runtime or database dependency)
 - Embedded WAL + memtable + SST storage with hot/cold tiering
-- TLS 1.3 + mTLS, SIGHUP cert hot-reload, HTTP→HTTPS redirect
-- Audit log with SHA-256 hash chain and per-realm integrity verification
+- TLS 1.2 and 1.3, mTLS, SIGHUP cert hot-reload, HTTP→HTTPS redirect
+- Audit log with a keyed hash chain (HMAC-SHA256) and per-realm integrity verification
 - Prometheus `/metrics`, `/healthz`, `/readyz` endpoints
 
 **Migration**
@@ -387,39 +392,54 @@ persistent storage, real email) is in [`deploy/`](deploy/).
 ```text
 hearth serve [--dev] [-c, --config <path>] [--port <u16>] [--bind <addr>] [-v]
 hearth realm create
-hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token <admin-bearer-token>
+hearth realm delete <name> --url <url> --token-env <var>
+hearth realm rotate-signing-key <name> --grace-period <7d|0s> --url <url> --token-env <var>
+hearth realm move-users <source> --to <realm> [--without-organizations] [--skip-existing] --url <url> --token-env <var>
+hearth realm copy-users <source> --to <realm> [--without-organizations] [--skip-existing] --url <url> --token-env <var>
+hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token-env <VAR> [--ca-cert <pem>]
 hearth migrate keycloak --file <export.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate auth0 --file <bundle.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate rotate-pepper --data-dir <path> --config <path> [--summary-only]
 hearth config validate [<path>]            # defaults to ./hearth.yaml
 hearth config example [-o <path>]          # print an annotated hearth.yaml
-hearth config reload [--config <path>] [--pid-file <path>]   # hot reload: SIGHUP via the PID file
+hearth config reload [--config <path>] [--dev] [--pid-file <path>]   # hot reload, prints the server's answer
 hearth backup create  [-o <archive>] [--realm <name|uuid>] [--include-audit] [--encrypt] [--sign-key <key.pem>]
                       [--data-dir <path>] [--config <hearth.yaml>]
-hearth backup restore -i <archive> [--realm <slug>] [--mode skip|overwrite|merge] [--dry-run]
+hearth backup restore -i <archive> [--realm <slug>] [--mode skip|overwrite|merge] [--dry-run] [--skip-verify]
                       [--allow-missing-signing-key] [--accept-broken-audit-chain]
-                      [--verify-key <base64url>] [--allow-unsigned]
+                      [--replace-system-signing-key] [--verify-key <base64url>] [--allow-unsigned]
                       [--data-dir <path>] [--config <hearth.yaml>]
 hearth backup verify  -i <archive>
 hearth backup inspect -i <archive>
 hearth backup sign    -i <archive> --key-file <key.pem> [-o <archive>]
 hearth backup keygen  -o <key.pem>
+hearth backup token   --name <name> -o <file>   # a token that only makes backups of a running server
 hearth rbac orphans list  [--realm <name|uuid>] [--data-dir <path>]
 hearth rbac orphans purge [--realm <name|uuid>] [--data-dir <path>] [--dry-run]
+hearth admin create --user <email> [--name <name>] [--data-dir <path>] [--config <hearth.yaml>]
+                    [--sole-cluster-node]
 hearth admin token --user <email> [--ttl <1m..1h>] [--data-dir <path>] [--config <hearth.yaml>]
                    [--sole-cluster-node]
+hearth cluster members list    --url <url> --token-env <var>
+hearth cluster members add     --node-id <id> --address <host:port> [--add-wait <time>] --url <url> --token-env <var>
+hearth cluster members promote --node-id <id> [--wait <time>] --url <url> --token-env <var>
+hearth cluster members remove  --node-id <id> --url <url> --token-env <var>
+hearth cluster members replace --dead <id> --new <id> --address <host:port> [--add-wait <time>] [--wait <time>]
+                               --url <url> --token-env <var>
 hearth completions <bash|elvish|fish|powershell|zsh>
 ```
 
-Run `hearth <command> --help` for the authoritative flag list; the block above is the full set of subcommands as of this revision.
+Run `hearth <command> --help` for the authoritative flag list; the block above is the full set of subcommands as of this revision. Each command with `--url` also takes `--ca-cert <pem>`.
 
 - **`serve`** starts the HTTP(S) server. `--dev` implies a throwaway data directory, relaxed validation, and the bootstrap endpoint.
-- **`realm create`** prints `{"realm_id": "<uuid>"}` on stdout. It's a pure UUID generator and does not require a running server.
-- **`app create`** registers an OAuth 2.0 client by POSTing to `/clients` on a running Hearth server. The server URL must be reachable over HTTP. `--token` is **mandatory** — client registration is a privileged operation, so pass an admin bearer token carrying `hearth.clients.admin` (or `hearth.admin`); in dev mode, the `access_token` from `POST /admin/bootstrap`.
+- **`realm create`** creates no realm: it prints `{"realm_id": "<uuid>"}` with a random UUID on stdout. To create a realm, declare it under `realms:` in `hearth.yaml` and reload.
+- **`realm delete` / `rotate-signing-key` / `move-users` / `copy-users`** and **`cluster members`** call the admin API of the running server at `--url`. `--token-env` names the environment variable that holds a system-realm token (see `admin token` below). See [Config-Driven Data Migration](docs/guides/config-migration.md) and [Clustering](docs/guides/clustering.md).
+- **`app create`** registers an OAuth 2.0 client by POSTing to `/clients` on a running Hearth server. Client registration is a privileged operation: put an admin bearer token of the realm that carries `hearth.clients.admin` (or `hearth.admin`) in an environment variable and name the variable with `--token-env`. `--ca-cert` names the CA of a server certificate that the Mozilla root CAs do not cover. A failure is printed on stderr with exit code 1.
 - **`migrate keycloak` / `migrate auth0`** import a realm export directly into the embedded store. Both operate on the data directory offline (no running server needed) — see [Migrating from Keycloak or Auth0](#migrating-from-keycloak-or-auth0).
-- **`config validate`** parses the YAML and validates every realm's permission registry without starting the server; exits 1 on any error. It does **not** check the `HEARTH_*` environment prerequisites — a config it accepts can still be refused by `serve` (for example when `HEARTH_MASTER_KEY` is unset on a fresh production data directory).
-- **`admin token`** prints a short-lived token for the system realm (the nil UUID) for an operator-console account holding `hearth.admin` — the production source of the `$SYSTEM_TOKEN` the realm and cluster admin API need. The token goes to stdout only and its issuance is audited. A cluster node's data directory is refused; see [System-realm tokens](docs/guides/clustering.md#system-realm-tokens).
-- **`backup` / `rbac orphans` / `migrate` / `admin token`** all open the store directly, so the server **must be stopped first** — the data directory carries an exclusive `LOCK`. See the [Backup guide](docs/guides/backup.md).
+- **`config validate`** parses the YAML and validates every realm's permission registry without starting the server; exits 1 on any error. It passes with a warning when `HEARTH_MASTER_KEY` is not set, but `serve` refuses to start a production data directory without it.
+- **`admin create`** creates an operator-console account and prints a link to set its password: the way back in when no operator is left. See [Disaster Recovery](docs/guides/disaster-recovery.md).
+- **`admin token`** prints a short-lived token for the system realm (the nil UUID) for an operator-console account holding `hearth.admin` — the production source of the `$SYSTEM_TOKEN` the realm and cluster admin API need. The token goes to stdout only and its issuance is audited. On a running server, create one in the console under **API Tokens** instead. A cluster node's data directory is refused; see [System-realm tokens](docs/guides/clustering.md#system-realm-tokens).
+- **`backup create` / `backup restore` / `rbac orphans` / `migrate` / `admin create` / `admin token`** open the store directly, so the server **must be stopped first** — the data directory carries an exclusive `LOCK`. See the [Backup guide](docs/guides/backup.md).
 
 ---
 
@@ -541,7 +561,10 @@ Operators opt in per deployment:
 server:
   bind_address: 0.0.0.0
   port: 8420
-  default_realm: public    # optional; only needed when you host >1 realm
+  default_realm: customers   # optional; only needed when you host >1 realm
+realms:
+  customers: {}
+  partners: {}
 ```
 
 Startup hard-fails if `server.default_realm` names a realm that doesn't exist after reconciliation — it's a config bug, not a runtime fallback. Leave it unset on a multi-realm deployment to force every user through an explicit `/ui/realms/<name>/...` URL.
@@ -556,10 +579,10 @@ Hearth administrators live in an invisible **system realm** — distinct from an
 
 - **Admin sign-in:** `GET /ui/admin/login`. The session cookie is bound to the system realm, not any app realm.
 - **Admin email verification:** `GET /ui/admin/verify-email?token=...` — the link embedded in the first-run setup email.
-- **The system realm is read-only through public APIs.** `realms: { system: {} }` in YAML is a config error at parse time (`src/config/validate.rs`). Fifteen engine entry points reject the reserved realm with a 403 `SystemRealmProtected` — by nil UUID where the request is id-addressed, and by the reserved name `system` where it is name-addressed: `create_realm`, `update_realm`, `delete_realm`, `create_user`, `create_user_attributed`, `register_user`, `register_client`, `create_organization`, `update_organization`, `create_agent`, `import_realm`, `import_user`, `import_client`, `seed_demo_users`, and realm reconciliation. **RBAC writes are gated at the protocol edge instead**, not in the engine: `reject_system_realm_write` guards the REST admin RBAC write routes (`src/protocol/http/admin.rs` and `src/protocol/http/admin/`), because the operator console legitimately writes system-realm roles through the engine directly. The realm does not appear in `list_realms()` or `search_realms()`, `get_realm_by_name("system")` returns `None`, and `/ui/realms/system/...` URLs return 404.
+- **The system realm is read-only through public APIs.** `realms: { system: {} }` in YAML is a config error at parse time (`src/config/validate.rs`). The engine rejects changes to the reserved realm with a 403 (`HEARTH_SYSTEM_REALM_PROTECTED`) — by nil UUID where the request is id-addressed, and by the reserved name `system` where it is name-addressed. Examples are creating or deleting the realm, self-registration, and creating clients, organizations or agents in it. **RBAC writes are gated at the protocol edge instead**, not in the engine: `reject_system_realm_write` guards the REST admin RBAC write routes (`src/protocol/http/admin.rs` and `src/protocol/http/admin/`), because the operator console legitimately writes system-realm roles through the engine directly. The realm does not appear in `list_realms()` or `search_realms()`, `get_realm_by_name("system")` returns `None`, and `/ui/realms/system/...` URLs return 404.
 - **Operators run the first-run setup exactly once**, regardless of how many application realms they've declared. The admin user is always placed in the system realm; tenant realms stay empty of operators.
 
-Admins administer tenant realms via a `?realm=<name>` query parameter on admin URLs, which persists for the session via the `hearth_ui_admin_target` cookie. Switching realms is done either by visiting `/ui/admin/realms` and clicking "Administer this realm" next to the target, or by typing `?realm=<name>` in the URL. The admin's session cookie is always bound to the system realm; the target realm is orthogonal.
+Admins administer a tenant realm under `/ui/admin/realms/<name>/...`; `/ui/admin/realms` lists the realms. The session cookie is always bound to the system realm; the target realm is in the URL.
 
 ---
 

@@ -188,7 +188,7 @@ impl Fixture {
             "POST",
             "/admin/roles",
             bearer,
-            Some(&json!({"name": name, "permissions": []})),
+            Some(&json!({"name": name, "permissions": [], "scope_kind": "any"})),
         )
         .await
     }
@@ -459,6 +459,7 @@ async fn full_admin_can_add_a_role_with_permissions_it_does_not_list() {
             &CreateRoleRequest {
                 name: "billing".into(),
                 permissions: vec![Permission::new("invoices.write").expect("permission")],
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
                 ..CreateRoleRequest::default()
             },
         )
@@ -480,8 +481,21 @@ async fn full_admin_can_add_a_role_with_permissions_it_does_not_list() {
 
 #[tokio::test]
 async fn renaming_roles_gives_nobody_a_role_the_caller_cannot_grant() {
-    for strong in ["hearth.users.admin", "realm.admin"] {
+    for parent in ["hearth.users.admin", "realm.admin"] {
+        let strong = "strong";
         let f = Fixture::new().await;
+        let parent_role = f.h.rbac().get_role_by_name(&f.realm, parent);
+        f.h.rbac()
+            .create_role(
+                &f.realm,
+                &CreateRoleRequest {
+                    name: strong.into(),
+                    parent_roles: vec![parent_role.expect("lookup").expect("seed role").id],
+                    scope_kind: hearth::rbac::RoleScopeKind::Any,
+                    ..CreateRoleRequest::default()
+                },
+            )
+            .expect("create role");
         let caller = f.admin("hearth.realm.admin");
         let org = f.org("rename");
         let member = f.user("member");
@@ -521,7 +535,7 @@ async fn renaming_roles_gives_nobody_a_role_the_caller_cannot_grant() {
                 .expect("resolve");
         assert!(
             held.permissions.is_empty(),
-            "{strong}: {:?}",
+            "{parent}: {:?}",
             held.permissions
         );
         let (_, list) = f.call("GET", &extra, &caller, None).await;
@@ -547,6 +561,7 @@ async fn a_superuser_past_the_first_page_still_stops_a_sub_admin() {
         let req = CreateRoleRequest {
             name,
             parent_roles,
+            scope_kind: hearth::rbac::RoleScopeKind::Any,
             ..CreateRoleRequest::default()
         };
         rbac.create_role(&f.realm, &req).expect("create role").id
@@ -684,4 +699,30 @@ async fn a_sub_admin_cannot_put_somebody_who_outranks_them_into_a_group() {
     let body = json!({"type": "user", "id": superuser.as_uuid().to_string()});
     let (status, answer) = f.call("POST", &uri, &full, Some(&body)).await;
     assert_eq!(status, StatusCode::CREATED, "full admin: {answer}");
+}
+
+#[tokio::test]
+async fn only_a_full_administrator_rotates_the_signing_key_of_the_realm() {
+    let f = Fixture::new().await;
+    let full = f.admin("realm.admin");
+    let uri = format!("/admin/realms/{}/rotate-signing-key", f.realm.as_uuid());
+
+    for role in ["hearth.realm.admin", "hearth.users.admin"] {
+        let sub_admin = f.admin(role);
+        for query in ["", "?grace_period_secs=3600"] {
+            let (status, body) = f
+                .call("POST", &format!("{uri}{query}"), &sub_admin, None)
+                .await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{role}: {body}");
+            assert_eq!(
+                body["error_description"], "hearth.admin permission required",
+                "{role}"
+            );
+        }
+    }
+    let (status, _) = f.call("GET", "/admin/users", &full, None).await;
+    assert_eq!(status, StatusCode::OK, "nobody was signed out");
+
+    let (status, body) = f.call("POST", &uri, &full, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
 }

@@ -69,6 +69,7 @@ impl Node {
         runtime.spawn(run_dispatcher(
             Arc::clone(&self.engine),
             Arc::clone(&self.clock) as Arc<dyn Clock>,
+            DeliveringNode::only_node(),
             rx,
             stopped,
         ));
@@ -113,6 +114,7 @@ impl Node {
                     event,
                     next_attempt: 1,
                     due_at: self.clock.now(),
+                    owner: None,
                 })
                 .expect("row"),
             )
@@ -130,7 +132,7 @@ impl Node {
 
     fn wait_until_nothing_is_pending(&self) {
         let deadline = Instant::now() + Duration::from_secs(20);
-        while !self.engine.list_pending().expect("list").is_empty() {
+        while !self.engine.list_pending().expect("list").rows.is_empty() {
             assert!(Instant::now() < deadline, "a delivery is still pending");
             std::thread::yield_now();
         }
@@ -139,7 +141,7 @@ impl Node {
     fn wait_until_attempt_waits(&self, next_attempt: u32) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
-            let pending = self.engine.list_pending().expect("list");
+            let pending = self.engine.list_pending().expect("list").rows;
             if pending.iter().any(|row| row.next_attempt == next_attempt) {
                 return;
             }
@@ -198,6 +200,7 @@ fn a_pending_delivery_of_a_disabled_webhook_is_dropped_at_the_start() {
             event: node.event(),
             next_attempt: 1,
             due_at: node.clock.now(),
+            owner: None,
         })
         .expect("save");
     node.engine
@@ -225,6 +228,7 @@ fn a_pending_delivery_ends_with_a_success_or_the_last_attempt() {
             event: node.event(),
             next_attempt,
             due_at: node.clock.now(),
+            owner: None,
         };
         node.engine.save_pending(&pending).expect("save");
         let delivery = make_delivery(
@@ -238,9 +242,9 @@ fn a_pending_delivery_ends_with_a_success_or_the_last_attempt() {
             node.clock.now(),
         );
         node.engine
-            .record_attempt(&delivery, &pending)
+            .record_attempt(&delivery, Some(&pending), &pending)
             .expect("record");
-        let left = node.engine.list_pending().expect("list").len();
+        let left = node.engine.list_pending().expect("list").rows.len();
         node.engine.drop_pending(&pending).expect("drop");
         left
     };
@@ -291,6 +295,7 @@ async fn first_failed_attempt(node: &Node) {
     run_dispatcher(
         Arc::clone(&node.engine),
         Arc::clone(&node.clock) as Arc<dyn Clock>,
+        DeliveringNode::only_node(),
         rx,
         stopped,
     )
@@ -310,7 +315,7 @@ async fn a_waiting_retry_uses_the_address_that_the_webhook_has_by_then() {
             &node.sub.realm_id,
             &node.sub.id,
             &UpdateWebhookRequest {
-                url: Some("https://10.9.8.7/new".to_string()),
+                url: Some("https://[10.9.8.7/new".to_string()),
                 ..UpdateWebhookRequest::default()
             },
         )
@@ -325,7 +330,7 @@ async fn a_waiting_retry_uses_the_address_that_the_webhook_has_by_then() {
         .map(|d| (d.attempt, d.error_message.unwrap_or_default()))
         .collect();
     let second = errors.iter().find(|(n, _)| *n == 2).expect("attempt 2");
-    assert!(second.1.contains("10.9.8.7"), "{errors:?}");
+    assert!(second.1.contains("unclosed"), "{errors:?}");
 }
 
 #[tokio::test(start_paused = true)]
@@ -352,6 +357,7 @@ fn an_attempt_that_ends_after_the_realm_is_removed_leaves_no_row() {
         event: node.event(),
         next_attempt: 1,
         due_at: node.clock.now(),
+        owner: None,
     };
     node.engine.save_pending(&pending).expect("save");
     node.storage
@@ -371,7 +377,7 @@ fn an_attempt_that_ends_after_the_realm_is_removed_leaves_no_row() {
         node.clock.now(),
     );
     node.engine
-        .record_attempt(&delivery, &pending)
+        .record_attempt(&delivery, Some(&pending), &pending)
         .expect("nothing to write");
     let left = node.rows_of_the_realm();
     assert_eq!(left.len(), 1, "only the webhook's own row: {left:?}");

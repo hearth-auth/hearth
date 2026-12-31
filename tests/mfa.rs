@@ -88,9 +88,11 @@ async fn mfa_enrollment_full_flow() {
         "secret should be present"
     );
     assert!(
-        enrollment.provisioning_uri.starts_with("otpauth://totp/"),
+        enrollment
+            .provisioning_uri("Hearth")
+            .starts_with("otpauth://totp/"),
         "URI should be otpauth: {}",
-        enrollment.provisioning_uri
+        enrollment.provisioning_uri("Hearth")
     );
     assert_eq!(
         enrollment.recovery_codes.len(),
