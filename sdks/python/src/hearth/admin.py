@@ -21,8 +21,11 @@ from .errors import ConfigurationError, HearthError
 from .generated.admin import models as _gen
 from .generated.admin.api.admin import (
     admin_add_additional_role,
+    admin_add_organization_member,
+    admin_assign_user_role,
     admin_create_group,
     admin_create_organization,
+    admin_create_organization_invitation,
     admin_create_role,
     admin_delete_group,
     admin_delete_organization,
@@ -32,11 +35,18 @@ from .generated.admin.api.admin import (
     admin_get_role,
     admin_list_additional_roles,
     admin_list_groups,
+    admin_list_organization_invitations,
+    admin_list_organization_members,
     admin_list_organizations,
     admin_list_roles,
+    admin_list_user_assignments,
     admin_remove_additional_role,
+    admin_remove_organization_member,
+    admin_revoke_organization_invitation,
+    admin_unassign_role,
     admin_update_group,
     admin_update_organization,
+    admin_update_organization_member,
     admin_update_role,
 )
 from .generated.admin.api.application_admin_service import (
@@ -70,19 +80,26 @@ from .generated.admin.api.identity_admin_service import (
 )
 from .generated.admin.client import Client as _GeneratedClient
 from .types import (
+    AddMemberRequest,
+    AssignUserRoleRequest,
     CreateClientRequest,
     CreateGroupRequest,
+    CreateInvitationRequest,
     CreateOrganizationRequest,
     CreateRoleRequest,
     CreateUserRequest,
     Group,
     OAuthClient,
     Organization,
+    OrganizationInvitation,
+    OrganizationMember,
     PageResponse,
     Realm,
     Role,
+    RoleAssignment,
     UpdateClientRequest,
     UpdateGroupRequest,
+    UpdateMemberRequest,
     UpdateOrganizationRequest,
     UpdateRoleRequest,
     UpdateUserRequest,
@@ -313,6 +330,27 @@ class AdminClient:
         """Delete a role."""
         self._send(admin_delete_role, _NO_CONTENT, id=role_id)
 
+    def list_user_roles(self, user_id: str) -> list[RoleAssignment]:
+        """List the roles assigned to the user directly, not through a group."""
+        resp = self._send(admin_list_user_assignments, _OK, id=user_id)
+        return [RoleAssignment(**item) for item in resp.json()["items"]]
+
+    def assign_user_role(
+        self, user_id: str, req: AssignUserRoleRequest
+    ) -> RoleAssignment:
+        """Give a user a role.
+
+        The server refuses a role with permissions that the caller does not
+        hold (``403``).
+        """
+        body = _gen.AdminAssignRoleRequest.from_dict(req.model_dump(exclude_none=True))
+        resp = self._send(admin_assign_user_role, _CREATED, id=user_id, body=body)
+        return RoleAssignment(**resp.json())
+
+    def unassign_role(self, assignment_id: str) -> None:
+        """Take a role away, by the ``id`` of its assignment."""
+        self._send(admin_unassign_role, _NO_CONTENT, id=assignment_id)
+
     # ------------------------------------------------------------------
     # Groups
     # ------------------------------------------------------------------
@@ -382,6 +420,78 @@ class AdminClient:
     def delete_organization(self, org_id: str) -> None:
         """Delete an organization."""
         self._send(admin_delete_organization, _NO_CONTENT, id=org_id)
+
+    def list_members(
+        self, org_id: str, cursor: str | None = None, limit: int | None = None
+    ) -> PageResponse[OrganizationMember]:
+        """List an organization's members with cursor-based pagination."""
+        resp = self._send(
+            admin_list_organization_members, _OK, id=org_id, **_page(cursor, limit)
+        )
+        return PageResponse[OrganizationMember](**resp.json())
+
+    def add_member(self, org_id: str, req: AddMemberRequest) -> OrganizationMember:
+        """Make a user of the realm a member at once, without an email.
+
+        ``create_invitation`` asks the person first.
+        """
+        body = _gen.AdminAddOrganizationMemberRequest.from_dict(req.model_dump())
+        resp = self._send(admin_add_organization_member, _CREATED, id=org_id, body=body)
+        return OrganizationMember(**resp.json())
+
+    def update_member(
+        self, org_id: str, user_id: str, req: UpdateMemberRequest
+    ) -> OrganizationMember:
+        """Change a member's organization role."""
+        body = _gen.AdminUpdateOrganizationMemberRequest.from_dict(req.model_dump())
+        resp = self._send(
+            admin_update_organization_member,
+            _OK,
+            id=org_id,
+            user_id=user_id,
+            body=body,
+        )
+        return OrganizationMember(**resp.json())
+
+    def remove_member(self, org_id: str, user_id: str) -> None:
+        """Remove a member, and the roles that the user held in the organization.
+
+        The last owner stays (``409``).
+        """
+        self._send(
+            admin_remove_organization_member, _NO_CONTENT, id=org_id, user_id=user_id
+        )
+
+    def list_invitations(
+        self, org_id: str, cursor: str | None = None, limit: int | None = None
+    ) -> PageResponse[OrganizationInvitation]:
+        """List an organization's invitations with cursor-based pagination."""
+        resp = self._send(
+            admin_list_organization_invitations, _OK, id=org_id, **_page(cursor, limit)
+        )
+        return PageResponse[OrganizationInvitation](**resp.json())
+
+    def create_invitation(
+        self, org_id: str, req: CreateInvitationRequest
+    ) -> OrganizationInvitation:
+        """Invite a person by email.
+
+        The link is only in the email; ``email_sent`` says whether it went out.
+        """
+        body = _gen.AdminCreateOrganizationInvitationRequest.from_dict(req.model_dump())
+        resp = self._send(
+            admin_create_organization_invitation, _CREATED, id=org_id, body=body
+        )
+        return OrganizationInvitation(**resp.json())
+
+    def revoke_invitation(self, org_id: str, invitation_id: str) -> None:
+        """Revoke an invitation."""
+        self._send(
+            admin_revoke_organization_invitation,
+            _NO_CONTENT,
+            id=org_id,
+            invitation_id=invitation_id,
+        )
 
     def list_member_roles(self, org_id: str, user_id: str) -> list[str]:
         """List a member's extra organization role names."""

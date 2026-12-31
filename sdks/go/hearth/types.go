@@ -404,6 +404,8 @@ type Role struct {
 	Permissions []string `json:"permissions,omitempty"`
 	// ParentRoles holds the IDs of the roles this role inherits from.
 	ParentRoles []string `json:"parent_roles,omitempty"`
+	// ScopeKind says where the role can be assigned: `realm`, `organization` or `any`.
+	ScopeKind string `json:"scope_kind,omitempty"`
 	// CreatedAt and UpdatedAt are Unix times in microseconds (time.UnixMicro).
 	CreatedAt int64 `json:"created_at,omitempty"`
 	UpdatedAt int64 `json:"updated_at,omitempty"`
@@ -416,6 +418,9 @@ type CreateRoleRequest struct {
 	Permissions []string `json:"permissions,omitempty"`
 	// ParentRoles holds the IDs (UUIDs) of the roles to inherit from.
 	ParentRoles []string `json:"parent_roles,omitempty"`
+	// ScopeKind says where the role can be assigned: `realm`, `organization` or
+	// `any`. Empty: `realm`.
+	ScopeKind string `json:"scope_kind,omitempty"`
 }
 
 // UpdateRoleRequest contains parameters for updating a role via the admin API.
@@ -426,6 +431,7 @@ type UpdateRoleRequest struct {
 	Description *string  `json:"description,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
 	ParentRoles []string `json:"parent_roles,omitempty"`
+	ScopeKind   *string  `json:"scope_kind,omitempty"`
 }
 
 // Group represents a realm-level group definition.
