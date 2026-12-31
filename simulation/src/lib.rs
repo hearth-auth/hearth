@@ -49,6 +49,7 @@ pub struct FaultConfig {
     pub fail_next_sync_dir: Arc<AtomicBool>,
     pub tear_next_write: Arc<AtomicBool>,
     pub fail_next_wal_header_sync: Arc<AtomicBool>,
+    pub fail_next_wal_rename: Arc<AtomicBool>,
     pub kill_countdown: Arc<AtomicU64>,
     pub kill_waits_for_marker: Arc<AtomicBool>,
     pub kill_at_marker: Arc<AtomicBool>,
@@ -77,6 +78,7 @@ impl Default for FaultConfig {
             fail_next_sync_dir: Arc::new(AtomicBool::new(false)),
             tear_next_write: Arc::new(AtomicBool::new(false)),
             fail_next_wal_header_sync: Arc::new(AtomicBool::new(false)),
+            fail_next_wal_rename: Arc::new(AtomicBool::new(false)),
             kill_countdown: Arc::new(AtomicU64::new(u64::MAX)),
             kill_waits_for_marker: Arc::new(AtomicBool::new(false)),
             kill_at_marker: Arc::new(AtomicBool::new(false)),
@@ -123,6 +125,10 @@ impl FaultConfig {
 
     pub fn arm_wal_header_sync_failure(&self) {
         self.fail_next_wal_header_sync.store(true, Ordering::SeqCst);
+    }
+
+    pub fn arm_wal_rename_failure(&self) {
+        self.fail_next_wal_rename.store(true, Ordering::SeqCst);
     }
 
     pub fn kill_after_ops(&self, n: u64) {
@@ -214,6 +220,7 @@ impl FaultConfig {
         self.tear_next_write.store(false, Ordering::SeqCst);
         self.fail_next_wal_header_sync
             .store(false, Ordering::SeqCst);
+        self.fail_next_wal_rename.store(false, Ordering::SeqCst);
         self.writes_before_failure.store(u64::MAX, Ordering::SeqCst);
         self.write_count.store(0, Ordering::SeqCst);
         self.kill_countdown.store(u64::MAX, Ordering::SeqCst);
@@ -570,6 +577,15 @@ impl Fs for FaultFs {
             disk.rename(from, to);
         }
         self.config.note_created(to);
+        let is_log = to.extension().is_some_and(|ext| ext == "wal");
+        if is_log
+            && self
+                .config
+                .fail_next_wal_rename
+                .swap(false, Ordering::SeqCst)
+        {
+            return Err(io::Error::other("injected WAL rename fault"));
+        }
         if self.config.fail_next_rename.swap(false, Ordering::SeqCst) {
             return Err(io::Error::other(
                 "injected rename fault (post-rename crash simulation)",
