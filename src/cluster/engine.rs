@@ -184,7 +184,7 @@ struct Forwarding {
 
 pub const MAX_CONCURRENT_FORWARDED_WRITES: usize = 256;
 
-pub const DEFAULT_MAX_WRITES_IN_FLIGHT: usize = 32;
+pub const DEFAULT_MAX_WRITES_IN_FLIGHT: usize = 128;
 
 const FORWARD_GRACE: Duration = Duration::from_millis(ClusterConfig::FORWARD_GRACE_MS);
 

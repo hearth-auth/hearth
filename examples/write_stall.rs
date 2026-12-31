@@ -205,7 +205,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let seconds: u32 = env_or("SECS", 20);
     let row_bytes: usize = env_or("ROW_BYTES", 1024);
     let wal_mib: u64 = env_or("WAL_MIB", 64);
-    let limit: usize = env_or("MAX_WRITES_IN_FLIGHT", 32);
+    let limit: usize = env_or("MAX_WRITES_IN_FLIGHT", 128);
     let tmp = tempfile::tempdir()?;
     let dir = std::env::var("DATA_DIR").map_or_else(|_| tmp.path().to_path_buf(), PathBuf::from);
 

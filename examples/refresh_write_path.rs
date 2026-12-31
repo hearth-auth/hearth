@@ -156,7 +156,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let step = Duration::from_secs(env_or("STEP_SECS", 10));
     let chains_n: usize = env_or("CHAINS", 4000);
     let workers: usize = env_or("WORKERS", 256);
-    let limit: usize = env_or("MAX_WRITES_IN_FLIGHT", 32);
+    let limit: usize = env_or("MAX_WRITES_IN_FLIGHT", 128);
     let tmp = tempfile::tempdir()?;
     let data_dir =
         std::env::var("DATA_DIR").map_or_else(|_| tmp.path().to_path_buf(), PathBuf::from);

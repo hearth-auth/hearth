@@ -16,9 +16,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
 - **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.
+- The log of the storage engine is shortened at 3/4 of `storage.wal_max_size_bytes`, while writes go on. Before, the server stopped all writes when the log was full, for up to 13 disk syncs.
+- The default of `storage.max_writes_in_flight` is 128. It was 32, which one short pause of a healthy disk could fill. A stalled disk can hold up to 128 waiting writes, about 20 MB more memory. A value in your `hearth.yaml` stays as it is.
+- A server with a steady load gives back most of the threads that a stalled disk added. It kept all of them until the load ended.
 
 ### Fixed
 
+- Fewer writes are refused with `503` and `HEARTH_CLUSTER_UNAVAILABLE` on a server that is not overloaded. The pauses of the storage engine filled `storage.max_writes_in_flight`, and more CPUs did not help. (#910, #937)
+- Token introspection does not stall every minute after many users were imported. A background job read one deleted row per imported user again each time. (#911)
 - The webhook routes of the admin API answer `503` with `Retry-After` and `HEARTH_CLUSTER_UNAVAILABLE`, `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN` or `HEARTH_DISK_FULL` when the server cannot store a change for the moment. They answered `500`.
 - When a change was made but its audit event has to wait, the answer is `503` with `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`. It could be `HEARTH_CLUSTER_UNAVAILABLE` or `HEARTH_DISK_FULL`, which say that nothing was written.
 - **Cluster:** a write of up to 4 MiB reaches a follower over a slow link. It was sent again and again without end, and nothing after it was copied.
