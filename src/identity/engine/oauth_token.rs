@@ -960,6 +960,11 @@ impl EmbeddedIdentityEngine {
                 reason: "assertion has expired".to_string(),
             });
         }
+        if assertion_claims.starts_after(now_secs) {
+            return Err(IdentityError::JwtBearerAssertionInvalid {
+                reason: "assertion is not valid yet (nbf)".to_string(),
+            });
+        }
 
         const MAX_ASSERTION_LIFETIME_SECS: i64 = 600;
         if assertion_claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {

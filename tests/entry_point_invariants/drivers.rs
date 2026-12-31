@@ -1241,6 +1241,7 @@ async fn token(fx: &Fx, path: &str, case: Case, v: Option<Violation>) -> bool {
                     exp: now + 60,
                     jti: Some(uuid::Uuid::new_v4().to_string()),
                     iat: Some(now),
+                    nbf: None,
                 })
                 .expect("sign assertion");
             (
