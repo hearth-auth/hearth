@@ -142,28 +142,25 @@ fn simulation_power_loss_at_every_change_keeps_acknowledged_writes() {
     }
 }
 
-#[test]
-fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes() {
-    let torn = tempfile::tempdir().expect("tempdir");
-    let realm = RealmId::generate();
-    let keys: Vec<String> = (0u8..5).map(|i| format!("key-{i}")).collect();
-    {
-        let engine = EmbeddedStorageEngine::open(config(torn.path())).expect("open");
-        for key in &keys {
-            engine.put(&realm, key.as_bytes(), b"value").expect("put");
+fn store_with_a_flushed_and_an_unflushed_half(dir: &Path, realm: &RealmId) -> Vec<String> {
+    let keys: Vec<String> = (0u8..6).map(|i| format!("key-{i}")).collect();
+    let engine = EmbeddedStorageEngine::open(config(dir)).expect("open");
+    for (i, key) in keys.iter().enumerate() {
+        if i == keys.len() / 2 {
+            engine.flush_memtable().expect("flush");
         }
+        engine.put(realm, key.as_bytes(), b"value").expect("put");
     }
-    let log = torn.path().join("hearth.wal");
-    let mut bytes = std::fs::read(&log).expect("read the log");
-    bytes.extend_from_slice(b"half a record");
-    std::fs::write(&log, bytes).expect("tear the log");
+    keys
+}
 
+fn assert_no_power_loss_during_a_start_loses_a_row(store: &Path, realm: &RealmId, keys: &[String]) {
     for unsynced in MODES {
         let mut started = false;
         let mut cuts = 0;
         while !started {
             let dir = tempfile::tempdir().expect("tempdir");
-            for entry in std::fs::read_dir(torn.path()).expect("read dir") {
+            for entry in std::fs::read_dir(store).expect("read dir") {
                 let entry = entry.expect("entry");
                 std::fs::copy(entry.path(), dir.path().join(entry.file_name())).expect("copy");
             }
@@ -174,30 +171,52 @@ fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes(
                 config(dir.path()),
                 Arc::clone(&fs) as Arc<dyn Fs>,
             )
-            .and_then(|engine| engine.put(&realm, b"after", b"value"))
+            .and_then(|engine| engine.put(realm, b"after", b"value"))
             .is_ok();
 
             let disk = disk_after(&fs);
             let engine = EmbeddedStorageEngine::open(config(disk.path()))
                 .unwrap_or_else(|e| panic!("{unsynced:?}, cut {cuts}: no start: {e}"));
-            for key in &keys {
+            for key in keys {
                 assert_eq!(
-                    engine.get(&realm, key.as_bytes()).expect("get"),
+                    engine.get(realm, key.as_bytes()).expect("get"),
                     Some(b"value".to_vec()),
                     "{unsynced:?}, cut {cuts}: {key}"
                 );
             }
             if started {
                 assert_eq!(
-                    engine.get(&realm, b"after").expect("get"),
+                    engine.get(realm, b"after").expect("get"),
                     Some(b"value".to_vec()),
-                    "{unsynced:?}, cut {cuts}: the write after the repair"
+                    "{unsynced:?}, cut {cuts}: the write after the start"
                 );
             }
             cuts += 1;
         }
-        assert!(cuts > 3, "the repair must change the disk, {cuts} cuts");
+        assert!(cuts > 3, "the start must change the disk, {cuts} cuts");
     }
+}
+
+#[test]
+fn simulation_power_loss_while_a_torn_log_is_repaired_keeps_acknowledged_writes() {
+    let torn = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let keys = store_with_a_flushed_and_an_unflushed_half(torn.path(), &realm);
+    let log = torn.path().join("hearth.wal");
+    let mut bytes = std::fs::read(&log).expect("read the log");
+    bytes.extend_from_slice(b"half a record");
+    std::fs::write(&log, bytes).expect("tear the log");
+
+    assert_no_power_loss_during_a_start_loses_a_row(torn.path(), &realm, &keys);
+}
+
+#[test]
+fn simulation_power_loss_while_a_start_gives_the_log_a_new_key_keeps_acknowledged_writes() {
+    let store = tempfile::tempdir().expect("tempdir");
+    let realm = RealmId::generate();
+    let keys = store_with_a_flushed_and_an_unflushed_half(store.path(), &realm);
+
+    assert_no_power_loss_during_a_start_loses_a_row(store.path(), &realm, &keys);
 }
 
 #[test]

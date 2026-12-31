@@ -251,7 +251,7 @@ incompatible, startup MUST fail with a clear error directing the operator to re-
 
 **Key rotation**: A new master key MUST bring a new KEK, in the same atomic replacement of `hearth.keys`. Every file written later uses the new KEK. The WAL is written again at open, the SST files by one full compaction, and the wrapped keys in `raft.db` in one transaction. The old KEK MUST stay in `hearth.keys` until no file needs it, and MUST be removed then. A lack of disk space for the SST files MUST NOT stop a start.
 
-**WAL encryption**: The WAL MUST use the same envelope encryption pattern, with a per-segment DEK. Each WAL segment has its own random DEK, wrapped by the same KEK as the SST files (the WAL is a shared, cross-realm log — it has no single owning realm).
+**WAL encryption**: The WAL MUST use the same envelope encryption pattern, with a per-segment DEK. Each WAL segment has its own random DEK, wrapped by the same KEK as the SST files (the WAL is a shared, cross-realm log — it has no single owning realm). The nonce is the record number, so every start MUST write the log again under a new DEK, with only the records that no SST holds yet. A lack of disk space for that MUST NOT stop a start.
 
 ### 6.4 Format Versioning
 

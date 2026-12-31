@@ -624,13 +624,13 @@ impl Wal {
 
         let file_size = repair_partial_header(path, &mut *file, file_size)?;
 
-        let (segment, count) = if file_size == 0 {
+        let (segment, first, count) = if file_size == 0 {
             let fresh = NewSegment::generate(&kek)?;
             segment::announce(listed, &fresh, first)?;
             file.write_all(&fresh.header_bytes())?;
             file.sync_all()?;
             segment::sync_parent(path, fs)?;
-            (fresh, 0)
+            (fresh, first, 0)
         } else {
             let mut data = fs.map_readonly(path)?;
             let migrate = !data.starts_with(&WAL_MAGIC);
@@ -650,19 +650,22 @@ impl Wal {
                     file.write_all(&data)?;
                     file.sync_all()?;
                 }
-                let segment = if current.kek_id() == kek.0 {
-                    current
-                } else {
-                    let fresh = NewSegment::generate(&kek)?;
-                    segment::announce(listed, &fresh, first)?;
-                    if segment::rebuild_if_possible(path, fs, &fresh, record_data, &current.dek)? {
-                        file = fs.open_append(path)?;
-                        fresh
-                    } else {
-                        current
-                    }
+                // INVARIANT: every start writes the log under a data key of its own. The nonce is
+                // the record number, and a copy of the data directory counts on from the same one.
+                let fresh = NewSegment::generate(&kek)?;
+                let flushed = segment::flushed_records(listed, first, scan.count)?;
+                let kept = KeptRecords {
+                    records: record_data,
+                    old_dek: &current.dek,
+                    flushed,
+                    first: first + flushed,
                 };
-                (segment, scan.count)
+                if segment::rebuild_if_possible(path, fs, listed, &fresh, &kept)? {
+                    file = fs.open_append(path)?;
+                    (fresh, kept.first, scan.count - flushed)
+                } else {
+                    (current, first, scan.count)
+                }
             } else {
                 tracing::warn!(
                     discarded_bytes = record_data.len() - scan.valid_len,
@@ -679,7 +682,7 @@ impl Wal {
                     &current.dek,
                 )?;
                 file = fs.open_append(path)?;
-                (fresh, scan.count)
+                (fresh, first, scan.count)
             }
         };
         file.seek(SeekFrom::End(0))?;
@@ -1308,7 +1311,7 @@ impl std::fmt::Debug for Wal {
 
 pub(crate) mod segment;
 
-use segment::{NewSegment, SegmentKeys};
+use segment::{KeptRecords, NewSegment, SegmentKeys};
 
 #[cfg(test)]
 mod tests;
