@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Tests for analyze.py on hand-written data with known answers.
+"""Tests for analyze.py and flood.py on hand-written data with known answers.
 
 Run: python3 loadtest/live/test_analyze.py
 """
@@ -12,6 +12,7 @@ import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import analyze  # noqa: E402
+import flood  # noqa: E402
 
 START = 1_000_000  # wall-clock second of the scenario start
 HEADER = ["metric_name", "timestamp", "metric_value", "extra_tags"]
@@ -179,6 +180,112 @@ class AnalyzeTest(unittest.TestCase):
         # A summary from before ended_at: the steps are as complete as before.
         r = self.run_analyze(budget=100)
         self.assertEqual([s.get("hold_complete") for s in r["steps"]], [None, None, None])
+
+    def test_error_free_rate_is_the_highest_step_served_without_an_error(self):
+        # Step 1 has 2% errors. The p99 budget does not matter for this rate.
+        self.assertEqual(self.run_analyze(budget=1)["error_free_rps"], 10)
+
+    def test_error_free_rate_needs_the_offered_load_to_start(self):
+        # 20 dropped of 100: the step has no failed journey, but it did not serve its rate.
+        with open(self.raw, "a", newline="") as f:
+            csv.writer(f).writerow(["dropped_iterations", START + 10, 20, ""])
+        self.assertIsNone(self.run_analyze(budget=100)["error_free_rps"])
+
+
+class FloodTest(unittest.TestCase):
+    """A login-flood run: step 0 refresh alone, step 1 refresh + flood, step 2 flood alone."""
+
+    SUSTAINED = {"login": 40, "refresh": 20}
+    RATES = {"login": [0, 80, 80], "refresh": [10, 10, 0]}
+
+    def grade(self, logins=(200, 380), quiet_ms=20.0, flood_ms=40.0, flood_ok=100, flood_failed=0,
+              dropped=0, cls="login_submit:503"):
+        """Holds are 10 s: 100 refreshes and 800 logins are offered in each."""
+        rows = []
+
+        def add(journey, step, n_ok, n_fail, ms):
+            ts = START + step * 15 + 10
+            tags = f"journey={journey}&step={step}&phase=hold"
+            for i in range(n_ok + n_fail):
+                rows.append(["journey_ms", ts, ms, journey, tags])
+                rows.append(["journey_ok", ts, int(i < n_ok), journey, tags])
+                if i >= n_ok:
+                    rows.append(["journey_fail", ts, 1, journey, f"{tags}&cls={cls}"])
+
+        add("refresh", 0, 100, 0, quiet_ms)
+        add("refresh", 1, flood_ok, flood_failed, flood_ms)
+        for step, served in enumerate(logins, start=1):
+            add("login", step, served, 800 - served, 300.0)
+        rows.append(["dropped_iterations", START + 25, dropped, "refresh", ""])
+        with tempfile.TemporaryDirectory() as d:
+            raw, summary = os.path.join(d, "raw.csv"), os.path.join(d, "summary.json")
+            with open(raw, "w", newline="") as f:
+                w = csv.writer(f)
+                w.writerow(["metric_name", "timestamp", "metric_value", "scenario", "extra_tags"])
+                w.writerows(rows)
+            with open(summary, "w") as f:
+                json.dump({"started_at": START * 1000, "ended_at": (START + 45) * 1000,
+                           "flood": {"sustained": self.SUSTAINED, "rates": self.RATES,
+                                     "hold_s": 10, "ramp_s": 5}}, f)
+            return flood.grade(raw, summary)
+
+    def test_both_budgets_met_at_their_limits(self):
+        # Spec: 40/s sustained, 80/s offered, at least 36/s served; p99 20 ms -> 40 ms.
+        r = self.grade(logins=(200, 360))
+        self.assertEqual(r["goodput"]["served_rps"], 36.0)
+        self.assertEqual(r["goodput"]["needed_rps"], 36.0)
+        self.assertTrue(r["goodput"]["met"])
+        self.assertEqual(r["side"]["refresh"]["quiet_p99_ms"], 20.0)
+        self.assertEqual(r["side"]["refresh"]["flood_p99_ms"], 40.0)
+        self.assertTrue(r["side"]["refresh"]["met"])
+        self.assertTrue(r["met"])
+
+    def test_goodput_counts_only_served_logins_of_the_flood_alone(self):
+        # Step 1's logins share the server with refresh and are not graded.
+        r = self.grade(logins=(400, 359))
+        self.assertEqual(r["goodput"]["served_rps"], 35.9)
+        self.assertFalse(r["goodput"]["met"])
+        self.assertFalse(r["met"])
+
+    def test_side_journey_p99_above_twice_the_quiet_p99_misses(self):
+        r = self.grade(flood_ms=40.1)
+        self.assertFalse(r["side"]["refresh"]["met"])
+        self.assertTrue(r["goodput"]["met"])
+        self.assertFalse(r["met"])
+
+    def test_side_journey_failures_above_one_percent_miss(self):
+        self.assertTrue(self.grade(flood_ok=99, flood_failed=1)["side"]["refresh"]["met"])
+        r = self.grade(flood_ok=98, flood_failed=2)["side"]["refresh"]
+        self.assertEqual(r["flood_failure_ratio"], 0.02)
+        self.assertFalse(r["met"])
+
+    def test_side_journeys_that_never_started_are_failures(self):
+        # k6 had no free VU for 5 of the 100: they are not in finished journeys.
+        r = self.grade(flood_ok=95, dropped=5)["side"]["refresh"]
+        self.assertEqual(r["flood_failure_ratio"], 0.05)
+        self.assertFalse(r["met"])
+
+    def test_a_side_journey_without_data_misses(self):
+        self.assertFalse(self.grade(flood_ok=0)["side"]["refresh"]["met"])
+
+    def test_an_overloaded_quiet_step_gives_no_verdict(self):
+        r = flood.side_verdict({"p99_ms": 500.0, "failure_ratio": 0.2}, {"p99_ms": 600.0, "failure_ratio": 0.0})
+        self.assertFalse(r["met"])
+        self.assertIn("without the flood", r["note"])
+        self.assertIn("**not graded**", flood.verdict_line("`refresh`", r, ""))
+
+    def test_logins_refused_by_something_other_than_the_gate_are_named(self):
+        self.assertIsNone(self.grade()["goodput"]["note"])
+        self.assertIsNone(self.grade(cls="login_page:e1050")["goodput"]["note"])
+        # 401: the login form again, which is how a per-IP or per-account limit answers.
+        r = self.grade(cls="login_submit:401")
+        self.assertIn("login_submit:401", r["goodput"]["note"])
+        self.assertFalse(r["goodput"]["met"])
+
+    def test_the_report_states_both_verdicts(self):
+        text = flood.markdown(self.grade(flood_ms=50.0))
+        self.assertIn("Login goodput past saturation: **met**", text)
+        self.assertIn("`refresh` during the flood: **missed**", text)
 
 
 if __name__ == "__main__":
