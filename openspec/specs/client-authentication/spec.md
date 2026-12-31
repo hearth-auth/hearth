@@ -248,10 +248,10 @@ The server SHALL accept the `jti` of a signed assertion once in a realm, whether
 - **THEN** the server refuses it as already used
 
 ### Requirement: A public client that presents a secret is refused
-Every endpoint that authenticates a client (`/token`, `/revoke`, `/introspect`, `/device_authorization`, `/as/par` and their realm twins) SHALL answer `401 {"error":"invalid_client"}` to a public client that presents a non-empty `client_secret`, in HTTP Basic or in the body. An empty secret counts as none.
+Every endpoint that authenticates a client (`/token`, `/revoke`, `/introspect`, `/device_authorization`, `/as/par` and their realm twins) SHALL answer `401 {"error":"invalid_client"}` to a public client that names itself and presents a non-empty `client_secret`, in HTTP Basic or in the body. An empty secret counts as none.
 
 #### Scenario: A public client sends a secret with a refresh
-- **WHEN** a public client posts `grant_type=refresh_token` with a `client_secret`
+- **WHEN** a public client posts `grant_type=refresh_token` with its `client_id` and a `client_secret`
 - **THEN** the response is `401 invalid_client`
 
 #### Scenario: A public client sends an empty secret

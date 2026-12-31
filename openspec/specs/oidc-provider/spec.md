@@ -800,7 +800,7 @@ The ID token of a device grant SHALL carry the claims that the realm's claim pro
 - **THEN** it is sent to the sign-in page of the device's realm
 
 ### Requirement: A signed-out browser signs in once
-A browser with no session in the realm of an authorization request counts as signed out, also when it has a session in another realm. The endpoint SHALL check the request first, except the request of a client that is named by the address of a metadata document, which it checks after the sign-in. With `prompt=none` it SHALL redirect to the client with `error=login_required`, for plain, pushed and signed requests. Otherwise it SHALL send the browser to the sign-in page, and one sign-in SHALL satisfy `prompt=login` and `max_age`.
+A browser with no session in the realm of an authorization request counts as signed out, also when it has a session in another realm. The endpoint SHALL check the request first, except a plain request without `prompt=none` from a client that is named by the address of a metadata document, which it checks after the sign-in. A `prompt=none` request from such a client that Hearth has not stored yet SHALL get `400`. With `prompt=none` it SHALL redirect to the client with `error=login_required`, for plain, pushed and signed requests. Otherwise it SHALL send the browser to the sign-in page, and one sign-in SHALL satisfy `prompt=login` and `max_age`.
 
 #### Scenario: A silent pushed request
 - **WHEN** a signed-out browser presents a pushed request that has `prompt=none`

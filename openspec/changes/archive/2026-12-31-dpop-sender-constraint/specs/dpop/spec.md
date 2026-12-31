@@ -70,7 +70,7 @@ code that is tied to a key MUST be redeemed with a proof from that key, or be re
 - **THEN** the tokens are issued
 
 ### Requirement: A request carries one proof
-A request with more than one `DPoP` header MUST be refused with `invalid_dpop_proof` (RFC 9449 §4.3).
+A request whose DPoP proof Hearth checks (the token and pushed-authorization endpoints, the admin and SCIM routes, and every request with a bound access token) MUST be refused with `invalid_dpop_proof` when it has more than one `DPoP` header (RFC 9449 §4.3). `POST /oauth/authorize` SHALL answer `{"allowed": false}` and dynamic registration `401` `unauthorized` instead.
 
 #### Scenario: Two proofs
 - **WHEN** a client sends two valid `DPoP` headers to `/token`
