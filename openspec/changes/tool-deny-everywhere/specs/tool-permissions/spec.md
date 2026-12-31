@@ -5,7 +5,9 @@ When a principal holds `tool.{name}.deny`, the resolved permissions MUST NOT con
 
 A `toolgroup.{other}.invoke` permission stays when only some of its tools are denied. A reader of the list SHALL therefore look at the denies first, as the tool check does.
 
-A token exchange SHALL carry the denies of the subject and of the actor. A deny SHALL count while a role or a grant holds it, also when the realm no longer declares the permission. A deny that a user holds in an organization SHALL count while that organization is the active one of the token, as the roles in it do. It SHALL stay in force for such a token while the organization is suspended, and after the user leaves it.
+A token exchange SHALL carry the denies of the subject token. The permissions of the actor SHALL NOT enter the new token, so its denies do not either. A deny SHALL count while a role or a grant holds it, also when the realm no longer declares the permission. A deny that a user holds in an organization SHALL count while that organization is the active one of the token, as the roles in it do. It SHALL stay in force for such a token while the organization is suspended. When the user leaves the organization, the roles in it end, and with them the denies that they gave: a token that already carries such a deny keeps it, and a later token has it no more, the same as after a new sign-in without that organization.
+
+The token of a third-party application carries only tool permissions that the application may use. Hearth MAY leave out a deny that touches none of them.
 
 #### Scenario: The decision endpoint
 - **WHEN** a user holds `tool.send_email.invoke` and `toolgroup.email_suite.deny`, and `email_suite` contains `send_email`
@@ -18,6 +20,11 @@ A token exchange SHALL carry the denies of the subject and of the actor. A deny 
 #### Scenario: The organization is suspended
 - **WHEN** a user holds `tool.send_email.invoke` in the realm and `tool.send_email.deny` in an organization, and the organization of the user's token is suspended
 - **THEN** the decision endpoint still answers `allowed: false` for `tool.send_email.invoke`
+
+#### Scenario: The user leaves the organization
+- **WHEN** a user holds `tool.send_email.invoke` in the realm and `tool.send_email.deny` through a role in an organization, and leaves the organization
+- **THEN** an access token that carries the deny is still refused for `send_email`
+- **AND** the user's next token carries no deny from that organization
 
 ### Requirement: Denies do not use up a token's permissions
 The limit on the number of permissions in a token SHALL count the permissions that grant something, not the tool denies. The limit on the size of a token SHALL still apply.

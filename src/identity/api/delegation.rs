@@ -1,4 +1,4 @@
-use crate::core::{RealmId, ResourceServerId};
+use crate::core::{ClientId, RealmId, ResourceServerId, UserId};
 use crate::identity::{types, IdentityError};
 
 pub trait DelegationEngine: Send + Sync {
@@ -73,6 +73,13 @@ pub trait DelegationEngine: Send + Sync {
         user_sub: &str,
     ) -> Result<(), IdentityError>;
 
+    fn revoke_delegations_of_actor(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        actor: &ClientId,
+    ) -> Result<(), IdentityError>;
+
     fn create_approval_request(
         &self,
         realm_id: &RealmId,
@@ -93,6 +100,13 @@ pub trait DelegationEngine: Send + Sync {
         request_id: &str,
     ) -> Result<(types::ApprovalRequest, Option<types::CapabilityTokenInfo>), IdentityError>;
 
+    fn get_approval_request_of_app(
+        &self,
+        realm_id: &RealmId,
+        claims: &crate::identity::tokens::TokenClaims,
+        request_id: &str,
+    ) -> Result<(types::ApprovalRequest, Option<types::CapabilityTokenInfo>), IdentityError>;
+
     fn approve_approval_request(
         &self,
         realm_id: &RealmId,
@@ -109,6 +123,12 @@ pub trait DelegationEngine: Send + Sync {
         reason: Option<String>,
     ) -> Result<types::ApprovalRequest, IdentityError>;
 
+    fn claim_approval_notice(
+        &self,
+        realm_id: &RealmId,
+        user_id: &crate::core::UserId,
+    ) -> Result<bool, IdentityError>;
+
     fn list_approval_requests(
         &self,
         realm_id: &RealmId,
@@ -124,7 +144,15 @@ pub trait DelegationEngine: Send + Sync {
         claims: &crate::identity::tokens::TokenClaims,
         capability_token: &str,
         call: &types::ToolCall,
-    ) -> Result<crate::core::AgentId, IdentityError>;
+    ) -> Result<types::ToolCaller, IdentityError>;
+
+    fn record_tool_call(
+        &self,
+        realm_id: &RealmId,
+        claims: &crate::identity::tokens::TokenClaims,
+        call: &types::ToolCall,
+        allowed: bool,
+    ) -> Result<Option<types::ToolCaller>, IdentityError>;
 
     fn issue_aat(
         &self,
@@ -145,8 +173,15 @@ pub trait DelegationEngine: Send + Sync {
         expected_aud: Option<&str>,
     ) -> Result<types::AatClaims, IdentityError>;
 
-    fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError>;
+    fn validate_aat_with_token(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        aat: &str,
+        expected_aud: Option<&str>,
+    ) -> Result<types::AatClaims, IdentityError>;
 
+    fn revoke_aat(&self, realm_id: &RealmId, jti: &str) -> Result<(), IdentityError>;
     fn issue_transaction_token(
         &self,
         realm_id: &RealmId,
@@ -157,5 +192,40 @@ pub trait DelegationEngine: Send + Sync {
         &self,
         realm_id: &RealmId,
         token: &str,
+    ) -> Result<types::TransactionTokenClaims, IdentityError>;
+
+    fn issue_agent_aat(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        request: &types::AgentAatRequest,
+    ) -> Result<types::AatResponse, IdentityError>;
+
+    fn derive_aat_for_agent(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        request: &types::DeriveAatRequest,
+    ) -> Result<types::AatResponse, IdentityError>;
+
+    fn revoke_own_aat(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        jti: &str,
+    ) -> Result<bool, IdentityError>;
+
+    fn issue_agent_transaction_token(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        request: &types::AgentTransactionRequest,
+    ) -> Result<types::TransactionTokenResponse, IdentityError>;
+
+    fn consume_own_transaction_token(
+        &self,
+        realm_id: &RealmId,
+        token: &crate::identity::tokens::TokenClaims,
+        transaction_token: &str,
     ) -> Result<types::TransactionTokenClaims, IdentityError>;
 }

@@ -9,7 +9,6 @@ from ...types import Response, UNSET
 from ... import errors
 
 from ...models.rpc_status import RpcStatus
-from ...models.v1_revoke_consent_response import V1RevokeConsentResponse
 from ...types import UNSET, Unset
 from typing import cast
 
@@ -41,11 +40,15 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> RpcStatus | V1RevokeConsentResponse:
-    if response.status_code == 200:
-        response_200 = V1RevokeConsentResponse.from_dict(response.json())
+) -> Any | RpcStatus:
+    if response.status_code == 204:
+        response_204 = cast(Any, None)
+        return response_204
 
-        return response_200
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
 
     response_default = RpcStatus.from_dict(response.json())
 
@@ -54,7 +57,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[RpcStatus | V1RevokeConsentResponse]:
+) -> Response[Any | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -67,9 +70,9 @@ def sync_detailed(
     user_id: str,
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
-) -> Response[RpcStatus | V1RevokeConsentResponse]:
+) -> Response[Any | RpcStatus]:
     """Revoke OAuth consent for a specific (user, client) pair.
 
     Args:
@@ -82,7 +85,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[RpcStatus | V1RevokeConsentResponse]
+        Response[Any | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -102,9 +105,9 @@ def sync(
     user_id: str,
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
-) -> RpcStatus | V1RevokeConsentResponse | None:
+) -> Any | RpcStatus | None:
     """Revoke OAuth consent for a specific (user, client) pair.
 
     Args:
@@ -117,7 +120,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        RpcStatus | V1RevokeConsentResponse
+        Any | RpcStatus
     """
 
     return sync_detailed(
@@ -132,9 +135,9 @@ async def asyncio_detailed(
     user_id: str,
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
-) -> Response[RpcStatus | V1RevokeConsentResponse]:
+) -> Response[Any | RpcStatus]:
     """Revoke OAuth consent for a specific (user, client) pair.
 
     Args:
@@ -147,7 +150,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[RpcStatus | V1RevokeConsentResponse]
+        Response[Any | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -165,9 +168,9 @@ async def asyncio(
     user_id: str,
     client_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     realm_id: str | Unset = UNSET,
-) -> RpcStatus | V1RevokeConsentResponse | None:
+) -> Any | RpcStatus | None:
     """Revoke OAuth consent for a specific (user, client) pair.
 
     Args:
@@ -180,7 +183,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        RpcStatus | V1RevokeConsentResponse
+        Any | RpcStatus
     """
 
     return (

@@ -1,8 +1,8 @@
-use crate::core::{OrganizationId, RealmId, Uri, UserId};
+use crate::core::{ClientId, OrganizationId, RealmId, Timestamp, Uri, UserId};
 use crate::identity::oidc::OAuthClient;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{parse_issued_client_id, TokenClaims};
-use crate::identity::types::{AuthorizationScopes, ConsentKey, ConsentState, User};
+use crate::identity::types::{AuthorizationScopes, ConsentKey, ConsentRecord, ConsentState, User};
 use crate::identity::{ClientTrustLevel, IdentityError};
 use crate::rbac::tool_permissions::{remove_denied_tools, ToolGroupMap};
 use crate::rbac::{Permission, RbacError, ResolvedPermissions, ScopeMode, ScopeRequest};
@@ -300,16 +300,7 @@ impl EmbeddedIdentityEngine {
         if !app.has_consent_step() {
             return Ok(true);
         }
-        let key = ConsentKey {
-            user_id: user.id().clone(),
-            client_id: app.client_id().clone(),
-            org_id: org_id.cloned(),
-            resource: claims
-                .aud
-                .resource(&self.config.token.audience)
-                .and_then(|r| Uri::try_from(r.to_string()).ok()),
-        };
-        let Some(row) = self.find_consent(realm_id, app, &key)? else {
+        let Some(row) = self.consent_behind(realm_id, claims, user.id(), app, org_id)? else {
             return Ok(false);
         };
         let agreed = &row.disclosure.permissions;
@@ -317,6 +308,45 @@ impl EmbeddedIdentityEngine {
             .permissions
             .retain(|p| p.is_tool_deny() || agreed.iter().any(|a| a == p.as_str()));
         Ok(true)
+    }
+
+    fn consent_behind(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        user_id: &UserId,
+        app: &OAuthClient,
+        org_id: Option<&OrganizationId>,
+    ) -> Result<Option<ConsentRecord>, IdentityError> {
+        let key = ConsentKey {
+            user_id: user_id.clone(),
+            client_id: app.client_id().clone(),
+            org_id: org_id.cloned(),
+            resource: claims
+                .aud
+                .resource(&self.config.token.audience)
+                .and_then(|r| Uri::try_from(r.to_string()).ok()),
+        };
+        self.find_consent(realm_id, app, &key)
+    }
+
+    pub(super) fn agreed_since(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+        app: &ClientId,
+        time: Timestamp,
+    ) -> Result<bool, IdentityError> {
+        let Some(app) = self.get_client(realm_id, app)? else {
+            return Ok(false);
+        };
+        if !app.has_consent_step() {
+            return Ok(true);
+        }
+        let user_id = Self::parse_user_id_claim(claims)?;
+        let org_id = self.active_org_of_token(realm_id, claims);
+        let row = self.consent_behind(realm_id, claims, &user_id, &app, org_id.as_ref())?;
+        Ok(row.is_some_and(|row| row.granted_at <= time))
     }
 
     pub(super) fn scopes_at_target(

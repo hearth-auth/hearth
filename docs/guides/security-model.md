@@ -6,7 +6,7 @@ behind Hearth's trust decisions — why the boundaries exist where they do and w
 each layer defends against.
 
 **Related documents:**
-- [SECURITY.md](../../SECURITY.md) — cryptographic primitive choices, CVD process, encryption-at-rest key hierarchy
+- [SECURITY.md](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md) — cryptographic primitive choices, CVD process, encryption-at-rest key hierarchy
 - [docs/guides/security-hardening.md](./security-hardening.md) — operational configuration for production deployments
 - [docs/dev/ARCHITECTURE.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/ARCHITECTURE.md) — normative layer rules including §8 Security
 
@@ -52,7 +52,7 @@ performed validation.
 |--------|-------------------|
 | WAL records that pass CRC verification | Written by Hearth itself; CRC mismatch causes replay to discard the record |
 | Per-realm Ed25519 signing keys | Generated internally at realm creation; stored in the encrypted store, wrapped by `HEARTH_KEK`; never operator-supplied in the default configuration |
-| Sessions stored in the hot tier | Hearth issued them; hot-path token validation is a session lookup, not a signature re-verification |
+| Sessions stored in the hot tier | Hearth issued them; the hot path verifies the signature of a token once, then looks up its session on every use |
 | Layer-to-layer calls flowing downward | The dependency graph is enforced at compile time — no layer imports from above |
 | Realm isolation enforced at the storage API | `RealmId` is a newtype parameter on every storage operation; the compiler prevents its omission |
 
@@ -93,7 +93,7 @@ The identity layer validates independently of the protocol layer:
 - `state` parameter round-trip for CSRF protection in OAuth flows
 - SAML assertion signatures (Exclusive C14N 1.0 + SHA-256 + RSA-SHA256; SHA-1 rejected unconditionally)
 - OIDC federation tokens validated against the external IdP's JWKS endpoint
-- `AssertionConsumerServiceURL` in SAML `AuthnRequest` messages validated against pre-registered URLs
+- `Destination` and `Recipient` of a SAML answer: they must name the realm's own ACS URL
 
 **Storage layer** (`src/storage/`)
 
@@ -139,7 +139,7 @@ to a tenant-specific `issuer` (see `federation.providers.<name>.issuer` in
 | Credential store (password hashes) | Argon2id (OWASP params: 19 MiB, 2 iterations, p=1); encrypted at rest via AES-256-GCM 3-tier envelope |
 | Per-realm signing keys (Ed25519) | Wrapped in `ZeroizingPkcs8`; stored in the encrypted store, wrapped by `HEARTH_KEK`; never appear in logs, debug output, or error messages |
 | Session store | WAL-persisted; encrypted at rest; hot-tier lookup with zero heap allocation on read path |
-| Audit log | SHA-256 hash chain over all events; append-only through all APIs; immutable once written |
+| Audit log | HMAC-SHA256 hash chain over all events, with a key per realm; no API changes or deletes a single event. The retention setting deletes events that are older than the limit (90 days by default), and the chain stays verifiable from the oldest kept event |
 | In-memory sensitive values | `CleartextPassword`, `PepperKey`, `TotpSecret`, `IdpClientSecret`, and `ApiKey` implement `ZeroizeOnDrop`; none implement `Debug`, `Display`, or `Serialize` in ways that reveal contents |
 
 ### 2.2 Attacker categories and defenses
@@ -148,17 +148,16 @@ to a tenant-specific `issuer` (see `federation.providers.<name>.issuer` in
 
 The primary goals are credential theft, token forgery, and denial of service.
 
-- *Credential stuffing / brute force*: Per-IP rate limiting (10 attempts/60s window,
-  in-memory) and per-account lockout after 5 consecutive failures (5-minute lockout,
-  WAL-persisted so it survives server restarts). A successful login, a new password, the end of the
+- *Credential stuffing / brute force*: Per-IP rate limiting (10 attempts/60s window)
+  and per-account lockout after 5 consecutive failures (5-minute lockout). Both are
+  WAL-persisted, so they survive server restarts. A successful login, a new password, the end of the
   lockout or an administrator who sets the user to active through the admin API clears an account's counter. For second
   factors the end of the lockout does not clear it, so one more wrong code locks again.
 - *Token forgery*: Ed25519 (EdDSA) for everything Hearth issues and validates — no HS256, no
   `alg:none`. RS256 exists only for the ID and logout tokens of clients that request it via
   `id_token_signed_response_alg` (OpenID Connect interop); the RSA key signs nothing else, and no
-  access-token validation path accepts RS256. Because token validation
-  is performed via session lookup rather than signature re-verification on the hot path, a
-  valid signature on a revoked session is not accepted.
+  access-token validation path accepts RS256. Token validation also looks up the
+  session each time, so a valid signature on a revoked session is not accepted.
 - *Replay attacks*: JTI (JWT ID) is included in all tokens; revoked JTIs are recorded in a
   blocklist. Client credentials tokens (which are sessionless) use a JTI-based blocklist in
   storage. Refresh tokens are single-use; presenting a previously-used refresh token is
@@ -222,8 +221,8 @@ client configurations, and read the audit log for that realm.
 | Cross-realm data leakage | Compile-time `RealmId` enforcement; key prefix isolation; bounded scans |
 | Replay attacks | JTI blocklist; single-use refresh tokens with theft detection |
 | Enumeration timing attacks | Constant-time comparisons via `subtle`; uniform error responses |
-| PKCE / OAuth flow manipulation | Mandatory PKCE for public clients; `state` round-trip CSRF protection; ACS URL pre-registration for SAML |
-| Audit log tampering | SHA-256 hash chain; append-only storage API; no delete path |
+| PKCE / OAuth flow manipulation | Mandatory PKCE for public clients; `state` round-trip CSRF protection; a SAML answer must name the realm's own ACS URL |
+| Audit log tampering | HMAC-SHA256 hash chain with a key per realm; no API deletes a single event (only retention deletes old ones) |
 | Key material exposure | `ZeroizeOnDrop` types; no `Debug`/`Display` for secrets; encrypted key registry |
 
 ### 2.4 Out-of-scope threats
@@ -254,9 +253,9 @@ known limitation. See [docs/guides/security-hardening.md](./security-hardening.m
 
 | Topic | Where to look |
 |-------|--------------|
-| Cryptographic primitive choices (algorithms, libraries, key sizes) | [SECURITY.md § Cryptographic Choices](../../SECURITY.md#cryptographic-choices) |
-| Coordinated vulnerability disclosure process | [SECURITY.md § Reporting a Vulnerability](../../SECURITY.md#reporting-a-vulnerability) |
-| Encryption at rest — host key, KEK, DEK hierarchy | [SECURITY.md § Encryption at Rest](../../SECURITY.md#encryption-at-rest) |
+| Cryptographic primitive choices (algorithms, libraries, key sizes) | [SECURITY.md § Cryptographic Choices](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md#cryptographic-choices) |
+| Coordinated vulnerability disclosure process | [SECURITY.md § Reporting a Vulnerability](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md#reporting-a-vulnerability) |
+| Encryption at rest — host key, KEK, DEK hierarchy | [SECURITY.md § Encryption at Rest](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md#encryption-at-rest) |
 | Operational hardening (session TTL, SAML algorithm suite, secret rotation) | [docs/guides/security-hardening.md](./security-hardening.md) |
 | Normative multi-tenancy isolation rules | [docs/dev/ARCHITECTURE.md § 7](https://github.com/hearth-auth/hearth/blob/main/docs/dev/ARCHITECTURE.md) |
 | RBAC, roles, groups, permission embedding in JWT | [openspec/specs/rbac-model/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) |

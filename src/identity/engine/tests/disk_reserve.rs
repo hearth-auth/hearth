@@ -130,6 +130,24 @@ impl World {
             .clone()
     }
 
+    fn own_token(&self, agent: &AgentId) -> std::sync::Arc<crate::identity::TokenClaims> {
+        let login = self.engine.issue_agent_secret(&self.realm, agent, None);
+        let (login, secret) = login.expect("login");
+        let request = crate::identity::ClientCredentialsRequest {
+            client_id: login.client_id().clone(),
+            client_secret: Some(secret.expose().to_string()),
+            scope: None,
+            resource: None,
+            dpop_jkt: None,
+            client_assertion: None,
+            client_assertion_type: None,
+        };
+        let token = self.engine.client_credentials_token(&self.realm, &request);
+        self.engine
+            .validate_token(&self.realm, token.expect("token").access_token())
+            .expect("claims")
+    }
+
     fn organization(&self) -> OrganizationId {
         let name = format!("org-{}", uuid::Uuid::new_v4());
         self.engine
@@ -220,7 +238,7 @@ impl World {
             .expect("tokens")
     }
 
-    fn delegated(&self) -> (UserId, String) {
+    fn delegated(&self) -> (UserId, ClientId, String) {
         let user = self.user();
         let session = self.session(&user);
         let client = self.engine.register_client(
@@ -245,7 +263,7 @@ impl World {
             .issue_tokens_with_context(&self.realm, &user, &session, &context)
             .expect("tokens");
         let request = crate::identity::Rfc8693Request {
-            client_id: client,
+            client_id: client.clone(),
             subject_token: subject.access_token().to_string(),
             subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
             actor_token: None,
@@ -264,7 +282,7 @@ impl World {
             .engine
             .list_delegation_grants(&self.realm, &user.to_string())
             .expect("grants");
-        (user, grants[0].delegation_id.clone())
+        (user, client, grants[0].delegation_id.clone())
     }
 
     fn role(&self) -> RoleId {
@@ -415,7 +433,8 @@ fn client_and_agent_removals(w: &World) -> Vec<Removal<'_>> {
     let (engine, realm) = (&w.engine, &w.realm);
     let (consented, consented_client) = w.consented();
     let (all_consents, deleted_client) = w.consented();
-    let (delegator, delegation) = w.delegated();
+    let (delegator, _, delegation) = w.delegated();
+    let (delegating, actor, _) = w.delegated();
     let (suspended, revoked, deleted, with_key) = (w.agent(), w.agent(), w.agent(), w.agent());
     let issued = IssueAatRequest {
         agent_id: with_key.clone(),
@@ -426,6 +445,9 @@ fn client_and_agent_removals(w: &World) -> Vec<Removal<'_>> {
     };
     let aat = engine.issue_aat(realm, &issued).expect("aat").aat;
     let jti = engine.validate_aat(realm, &aat, None).expect("valid").jti;
+    let aat = engine.issue_aat(realm, &issued).expect("aat").aat;
+    let own_jti = engine.validate_aat(realm, &aat, None).expect("valid").jti;
+    let own_token = w.own_token(&with_key);
     let resource = RegisterProtectedResourceRequest {
         resource_uri: "https://mcp.example.com".to_string(),
         display_name: "MCP".to_string(),
@@ -459,6 +481,9 @@ fn client_and_agent_removals(w: &World) -> Vec<Removal<'_>> {
         removal("revoke_delegation_grant", move || {
             engine.revoke_delegation_grant(realm, &delegation, &delegator.to_string())
         }),
+        removal("revoke_delegations_of_actor", move || {
+            engine.revoke_delegations_of_actor(realm, &delegating, &actor)
+        }),
         removal("suspend_agent", move || {
             engine.suspend_agent(realm, &suspended, None)
         }),
@@ -469,6 +494,11 @@ fn client_and_agent_removals(w: &World) -> Vec<Removal<'_>> {
             engine.delete_agent(realm, &deleted, None)
         }),
         removal("revoke_aat", move || engine.revoke_aat(realm, &jti)),
+        removal("revoke_own_aat", move || {
+            engine
+                .revoke_own_aat(realm, &own_token, &own_jti)
+                .map(|ended| assert!(ended, "the agent's own token"))
+        }),
         removal("delete_protected_resource", move || {
             engine.delete_protected_resource(realm, &resource)
         }),
@@ -812,7 +842,9 @@ fn an_old_signing_key_is_deleted_on_an_almost_full_disk() {
 #[test]
 fn every_call_that_ends_access_is_tried_on_an_almost_full_disk() {
     let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let mut sources = vec![std::fs::read_to_string(src.join("identity/facade.rs")).unwrap()];
+    let mut sources = ["identity/facade.rs", "identity/facade/agents.rs"]
+        .map(|file| std::fs::read_to_string(src.join(file)).unwrap())
+        .to_vec();
     for api in ["identity/api", "rbac/api"] {
         for file in std::fs::read_dir(src.join(api)).unwrap() {
             sources.push(std::fs::read_to_string(file.unwrap().path()).unwrap());

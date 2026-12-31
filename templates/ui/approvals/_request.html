@@ -15,14 +15,17 @@
     <div class="flex items-start gap-4 px-4 py-3">
       <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Agent</dt>
       <dd class="text-sm text-ht-content-primary">
-        {% if let Some(name) = req.agent_name %}<span class="block font-medium">{{ name }}</span>{% endif %}
+        {% if let Some(name) = req.agent_name %}<span class="block font-medium">{% if let Some(href) = req.agent_href %}<a href="{{ href }}" class="text-ht-content-brand hover:text-ht-brand-deep"><bdi>{{ name }}</bdi></a>{% else %}{{ name }}{% endif %}</span>{% endif %}
         <span class="break-all font-mono text-xs text-ht-content-muted">{{ req.agent_id }}</span>
       </dd>
     </div>
     {% if let Some(user_id) = req.user_id %}
     <div class="flex items-start gap-4 px-4 py-3">
       <dt class="w-28 shrink-0 font-mono text-xs text-ht-content-muted pt-0.5">Acts for user</dt>
-      <dd class="break-all font-mono text-xs text-ht-content-secondary">{{ user_id }}</dd>
+      <dd class="text-sm text-ht-content-primary">
+        {% if let Some(email) = req.user_email %}<span class="block break-all font-medium">{{ email }}</span>{% endif %}
+        <span class="break-all font-mono text-xs text-ht-content-muted">{{ user_id }}</span>
+      </dd>
     </div>
     {% endif %}
     <div class="flex items-start gap-4 px-4 py-3">

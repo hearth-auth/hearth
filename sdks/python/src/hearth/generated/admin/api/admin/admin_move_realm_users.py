@@ -10,6 +10,7 @@ from ... import errors
 
 from ...models.admin_move_realm_users_body import AdminMoveRealmUsersBody
 from ...models.admin_move_realm_users_response_200 import AdminMoveRealmUsersResponse200
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -37,22 +38,30 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminMoveRealmUsersResponse200 | Any | None:
+) -> AdminMoveRealmUsersResponse200 | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminMoveRealmUsersResponse200.from_dict(response.json())
 
         return response_200
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if client.raise_on_unexpected_status:
@@ -63,7 +72,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminMoveRealmUsersResponse200 | Any]:
+) -> Response[AdminMoveRealmUsersResponse200 | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -75,9 +84,9 @@ def _build_response(
 def sync_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminMoveRealmUsersBody,
-) -> Response[AdminMoveRealmUsersResponse200 | Any]:
+) -> Response[AdminMoveRealmUsersResponse200 | RpcStatus]:
     """Move or copy users of a realm to another realm
 
      One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs
@@ -94,7 +103,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminMoveRealmUsersResponse200 | Any]
+        Response[AdminMoveRealmUsersResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -112,9 +121,9 @@ def sync_detailed(
 def sync(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminMoveRealmUsersBody,
-) -> AdminMoveRealmUsersResponse200 | Any | None:
+) -> AdminMoveRealmUsersResponse200 | RpcStatus | None:
     """Move or copy users of a realm to another realm
 
      One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs
@@ -131,7 +140,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminMoveRealmUsersResponse200 | Any
+        AdminMoveRealmUsersResponse200 | RpcStatus
     """
 
     return sync_detailed(
@@ -144,9 +153,9 @@ def sync(
 async def asyncio_detailed(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminMoveRealmUsersBody,
-) -> Response[AdminMoveRealmUsersResponse200 | Any]:
+) -> Response[AdminMoveRealmUsersResponse200 | RpcStatus]:
     """Move or copy users of a realm to another realm
 
      One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs
@@ -163,7 +172,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminMoveRealmUsersResponse200 | Any]
+        Response[AdminMoveRealmUsersResponse200 | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -179,9 +188,9 @@ async def asyncio_detailed(
 async def asyncio(
     id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminMoveRealmUsersBody,
-) -> AdminMoveRealmUsersResponse200 | Any | None:
+) -> AdminMoveRealmUsersResponse200 | RpcStatus | None:
     """Move or copy users of a realm to another realm
 
      One round of at most 100 users; send `next` of the answer as `after` until it is null. A move needs
@@ -198,7 +207,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminMoveRealmUsersResponse200 | Any
+        AdminMoveRealmUsersResponse200 | RpcStatus
     """
 
     return (

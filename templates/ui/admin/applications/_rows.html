@@ -2,7 +2,7 @@
 <tr class="border-b border-divider-subtle hover-bg-divider">
   <td class="px-4 py-3">
     <div class="flex items-center gap-2">
-      <a href="/ui/admin/realms/{{ realm_name }}/applications/{{ app.client_id().as_uuid() }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">{{ app.client_name() }}</a>
+      <a href="/ui/admin/realms/{{ realm_name }}/{% if agent_pages && app.is_agent() %}agents{% else %}applications{% endif %}/{{ app.client_id().as_uuid() }}" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">{{ app.client_name() }}</a>
       {% if app.is_yaml_managed() %}{% include "ui/admin/_components/_yaml_badge.html" %}{% endif %}
     </div>
   </td>

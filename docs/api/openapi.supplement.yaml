@@ -1,12 +1,38 @@
 openapi: 3.0.3
+# The part of the API document that the proto files do not carry: routes without
+# a proto definition, and facts that the proto cannot express. `make openapi`
+# merges it over docs/api/openapi_proto_derived.swagger.json (written by
+# `make proto-gen`) into docs/api/openapi.json. tests/openapi_contract.rs holds
+# the result to the router and to the handlers.
 info:
   title: Hearth API — supplement
   description: |
-    Hand-written routes that have no proto service definition yet.
-    These are merged with docs/api/openapi_proto_derived.swagger.json (written
-    by `make proto-gen`) by `make openapi`
-    to produce docs/api/openapi.json (the authoritative merged spec).
-    When HEA-969 adds proto definitions for these endpoints, remove them here.
+    The HTTP API of a Hearth server: every route that takes or answers JSON or
+    a form.
+
+    **Not described here.** The browser pages under `/ui` and
+    `/required-action`, with the calls that their own scripts make, and the
+    sign-in through an outside provider (SAML, social login), which is part of
+    those pages. The routes that only a server started with `--dev` has; the one
+    exception is `POST /admin/bootstrap`.
+
+    **Realms.** `hearth.yaml` declares the realms, so the routes that would
+    create or change one answer 405, and this document leaves them out. A route
+    outside `/admin` that needs a realm takes its ID in the `X-Realm-ID` header;
+    most of these routes are also served under `/realms/{realm_name}`, where the
+    path names the realm. Every `/admin` route needs the header and a bearer
+    token of an administrator.
+
+    **Agents.** `/v1/agents` and `/.well-known/agent.json` need
+    `agent_auth.capabilities.identity` in `hearth.yaml`, `/v1/approval-requests`
+    and `/v1/tools/invoke` need `approval`, and `/v1/aats`,
+    `/v1/transaction-tokens` and `/v1/cross-realm-policies` need `advanced`.
+    Without it these paths answer 404.
+
+    **Errors.** A refusal has a JSON body with `error`, and some have
+    `error_code` too; SCIM routes answer the error body of RFC 7644. A body or
+    a query that cannot be read (400, 415 or 422) gets plain text instead, and
+    so does a body that is over the limit of the server (413) on most routes.
   version: 0.1.0
 
 # Proto-derived operations that the REST surface does not serve, dropped from
@@ -50,6 +76,91 @@ x-hearth-created-operations:
 x-hearth-no-content-operations:
   - ApplicationAdminService_DeleteApplication
   - IdentityAdminService_DeleteUser
+  - IdentityAdminService_DeleteRealm
+  - IdentityAdminService_DeleteAgent
+  - RbacAdminService_RevokeConsent
+
+# Operations that are also served under `/realms/{realm_name}`, with the
+# operationId of the copy.
+x-hearth-realm-forms:
+  /.well-known/openid-configuration: {get: realmOidcDiscovery}
+  /.well-known/jwks.json: {get: realmJwksWellKnown}
+  /authorize: {get: realmAuthorizeGet, post: OAuthService_RealmAuthorize}
+  /as/par: {post: realmPushedAuthorizationRequest}
+  /token: {post: OAuthService_RealmTokenExchange}
+  /revoke: {post: OAuthService_RealmRevoke}
+  /introspect: {post: OAuthService_RealmIntrospect}
+  /device_authorization: {post: OAuthService_RealmDeviceAuthorize}
+  /register: {post: OAuthService_RealmRegisterClient}
+  /clients: {post: OAuthService_RealmRegisterClient2}
+  /end_session: {get: realmEndSessionGet, post: realmEndSessionPost}
+  /userinfo: {get: realmUserinfo, post: realmUserinfoPost}
+  /v1/me/permissions: {get: realmMePermissions}
+  /oauth/authorize: {post: realmOauthDecide}
+  /oauth/consents: {get: realmSelfListConsents}
+  /oauth/consents/{client_id}: {delete: realmSelfRevokeConsent}
+  /webauthn/register/begin: {post: realmWebauthnRegisterBegin}
+  /webauthn/register/complete: {post: realmWebauthnRegisterComplete}
+  /webauthn/auth/begin: {post: realmWebauthnAuthBegin}
+  /webauthn/auth/complete: {post: realmWebauthnAuthComplete}
+  /webauthn/credentials: {get: realmWebauthnListCredentials}
+  /webauthn/credentials/{credential_id}: {delete: realmWebauthnDeleteCredential}
+  # The realm path is the recommended base URL for an IdP that cannot send a
+  # custom header. An `X-Realm-ID` that names another realm is `400`
+  # (`realm_mismatch`); an unknown realm name is `404`.
+  /scim/v2/Users: {get: scimRealmListUsers, post: scimRealmCreateUser}
+  /scim/v2/Users/{id}:
+    {get: scimRealmGetUser, put: scimRealmReplaceUser, patch: scimRealmPatchUser, delete: scimRealmDeleteUser}
+  /scim/v2/Groups: {get: scimRealmListGroups, post: scimRealmCreateGroup}
+  /scim/v2/Groups/{id}:
+    {get: scimRealmGetGroup, put: scimRealmReplaceGroup, patch: scimRealmPatchGroup, delete: scimRealmDeleteGroup}
+  /scim/v2/ServiceProviderConfig: {get: scimRealmServiceProviderConfig}
+  /scim/v2/ResourceTypes: {get: scimRealmResourceTypes}
+  /scim/v2/Schemas: {get: scimRealmSchemas}
+  /scim/v2/ResourceTypes/{id}: {get: scimRealmResourceType}
+  /scim/v2/Schemas/{id}: {get: scimRealmSchema}
+
+# Paths that need a bearer token, each with the paths below it and the realm
+# forms, where the operation does not say so itself.
+x-hearth-bearer-paths:
+  - /clients
+  - /scim/v2
+  - /v1/agents
+
+# Paths outside `/admin` that need the `X-Realm-ID` header, each with the paths
+# below it.
+x-hearth-realm-header-paths:
+  - /.well-known/agent.json
+  - /as/par
+  - /clients
+  - /device_authorization
+  - /end_session
+  - /introspect
+  - /oauth
+  - /register
+  - /revoke
+  - /scim/v2
+  - /token
+  - /userinfo
+  - /users
+  - /v1/aats
+  - /v1/agents
+  - /v1/approval-requests
+  - /v1/cross-realm-policies
+  - /v1/me
+  - /v1/tools
+  - /v1/transaction-tokens
+  - /webauthn
+
+# Paths that refuse nothing, or refuse with something other than a JSON error.
+x-hearth-no-error-body:
+  - /docs
+  - /health
+  - /healthz
+  - /metrics
+  - /openapi.json
+  - /openapi.yaml
+  - /readyz
 
 # Facts the proto cannot carry, merged into proto-derived schemas by property.
 x-hearth-schema-patches:
@@ -57,6 +168,20 @@ x-hearth-schema-patches:
     properties:
       token_endpoint_auth_method:
         enum: [client_secret_basic, client_secret_post, private_key_jwt, none]
+      client_secret:
+        description: Refused. The server makes the secret and returns it once
+    set:
+      response_types: {type: array, items: {type: string, enum: [code]}}
+      jwks: &jwks
+        type: object
+        nullable: true
+        additionalProperties: true
+        description: The public keys (JSON Web Key Set) for `private_key_jwt`
+      jwks_uri: &jwks_uri
+        type: string
+        description: Recorded, but not fetched. `private_key_jwt` needs `jwks`
+      dpop_bound_access_tokens: {type: boolean}
+      require_pkce: {type: boolean}
   v1UpdateClientRequest:
     set:
       backchannel_logout_uri:
@@ -99,6 +224,77 @@ x-hearth-schema-patches:
       require_pkce:
         type: boolean
         description: Whether an authorization request must carry a PKCE S256 challenge
+  v1CreateAgentRequest:
+    required: [display_name, owner_type, owner_id]
+    properties:
+      owner_type: {enum: [user, organization]}
+  v1UserPage:
+    set:
+      next_cursor: {type: string, nullable: true}
+      total:
+        type: integer
+        format: int64
+        description: Only with the filter `email` or `search`
+  v1ResolveEffectivePermissionsResponse:
+    set:
+      scope:
+        type: string
+        nullable: true
+        description: The `scope` of the request, when it named one
+  v1TokenExchangeRequest:
+    set:
+      grant_type:
+        type: string
+        default: authorization_code
+        enum:
+          - authorization_code
+          - refresh_token
+          - client_credentials
+          - urn:ietf:params:oauth:grant-type:device_code
+          - urn:ietf:params:oauth:grant-type:jwt-bearer
+          - urn:ietf:params:oauth:grant-type:token-exchange
+          - urn:hearth:grant-type:magic-link
+      client_secret: &client_secret
+        type: string
+        description: With `client_secret_post`; not together with HTTP Basic
+      client_assertion_type: &client_assertion_type
+        type: string
+        enum: ["urn:ietf:params:oauth:client-assertion-type:jwt-bearer"]
+      client_assertion: &client_assertion
+        type: string
+        description: The signed JWT of the client, for `private_key_jwt`
+      scope: {type: string, description: Scopes with a space between them}
+      resource: &resource
+        type: string
+        description: The API that the token is for (RFC 8707)
+      refresh_token: {type: string, description: For `refresh_token`}
+      device_code: {type: string, description: For the device grant}
+      assertion: {type: string, description: "The signed JWT, for the `jwt-bearer` grant"}
+      token: {type: string, description: "The token of the mailed link, for the magic-link grant"}
+      subject_token: {type: string, description: For the token exchange (RFC 8693)}
+      subject_token_type: {type: string}
+      actor_token: {type: string}
+      actor_token_type: {type: string}
+      requested_token_type: {type: string}
+      audience: {type: string}
+  v1OidcTokenResponse:
+    required: [access_token, token_type, expires_in]
+    properties:
+      token_type: {enum: [Bearer, DPoP]}
+    set:
+      scope: {type: string}
+      issued_token_type: {type: string, description: Only for a token exchange}
+  v1TokenRevocationRequest: &token_question
+    required: [token]
+    set:
+      client_id: {type: string}
+      client_secret: *client_secret
+      client_assertion_type: *client_assertion_type
+      client_assertion: *client_assertion
+  v1TokenIntrospectionRequest: *token_question
+  v1DeviceAuthorizationRequest:
+    set:
+      resource: *resource
   v1AuthorizationRequest:
     set:
       dpop_jkt:
@@ -107,7 +303,12 @@ x-hearth-schema-patches:
           SHA-256 thumbprint of the DPoP key that must redeem the code
           (RFC 9449 §10)
   v1IntrospectionResponse:
+    required: [active]
     set:
+      mode:
+        type: string
+        enum: [embedded, introspection, decision]
+        description: How the access tokens of the client carry permissions
       aud:
         description: >-
           The audience: a string, or a list of strings when the token names more
@@ -151,6 +352,8 @@ paths:
       responses:
         "200":
           description: Server is alive
+          content:
+            application/json: {schema: {type: object, required: [status], properties: {status: {type: string, example: ok}}}}
 
   /readyz:
     get:
@@ -162,8 +365,12 @@ paths:
           description: >-
             Server is ready to serve traffic. `storage` is `disk_full` while the volume of the
             data directory is almost full: writes that store new data answer 503.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Readiness'}}
         "503":
           description: Server is not yet ready
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/Readiness'}}
 
   /metrics:
     get:
@@ -177,6 +384,12 @@ paths:
             text/plain:
               schema:
                 type: string
+        "401":
+          description: >-
+            `metrics.bearer_token` is set, and the request does not carry it
+        "404":
+          description: >-
+            `metrics.enabled` is off
 
   # ── OIDC Discovery ───────────────────────────────────────────────────────
   /.well-known/openid-configuration:
@@ -187,6 +400,8 @@ paths:
       responses:
         "200":
           description: OpenID Connect discovery metadata (RFC 8414)
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DiscoveryDocument'}}
 
   /.well-known/oauth-authorization-server/realms/{realm}:
     get:
@@ -202,6 +417,8 @@ paths:
       responses:
         "200":
           description: JSON metadata document
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DiscoveryDocument'}}
 
   /.well-known/openid-configuration/realms/{realm}:
     get:
@@ -217,6 +434,8 @@ paths:
       responses:
         "200":
           description: JSON metadata document
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/DiscoveryDocument'}}
 
   /.well-known/oauth-protected-resource/realms/{realm}:
     get:
@@ -232,6 +451,19 @@ paths:
       responses:
         "200":
           description: JSON metadata document
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ProtectedResourceMetadata'}}
+
+  /.well-known/oauth-protected-resource:
+    get:
+      summary: Protected resource metadata of the server (RFC 9728)
+      operationId: protectedResourceMetadata
+      tags: [OIDC]
+      responses:
+        "200":
+          description: The metadata; `authorization_servers` names every realm that is served
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ProtectedResourceMetadata'}}
 
   /jwks:
     get:
@@ -241,6 +473,8 @@ paths:
       responses:
         "200":
           description: JSON Web Key Set
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/JsonWebKeySet'}}
 
   /certs:
     get:
@@ -250,6 +484,8 @@ paths:
       responses:
         "200":
           description: JSON Web Key Set
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/JsonWebKeySet'}}
 
   /.well-known/jwks.json:
     get:
@@ -259,6 +495,8 @@ paths:
       responses:
         "200":
           description: JSON Web Key Set
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/JsonWebKeySet'}}
 
   # ── User self-service ────────────────────────────────────────────────────
   /users:
@@ -275,12 +513,12 @@ paths:
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              type: object
+          application/json: {schema: {$ref: '#/components/schemas/v1CreateUserRequest'}}
       responses:
         "201":
           description: User created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1User'}}
         "401":
           description: Missing or invalid admin bearer token
         "403":
@@ -296,6 +534,8 @@ paths:
       responses:
         "200":
           description: User profile claims
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/UserInfo'}}
     post:
       summary: UserInfo endpoint (OIDC Core §5.3.1), POST form
       description: >-
@@ -308,6 +548,8 @@ paths:
       responses:
         "200":
           description: User profile claims
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/UserInfo'}}
 
   /v1/me/permissions:
     get:
@@ -337,6 +579,8 @@ paths:
       responses:
         "200":
           description: Roles, groups, and permissions resolved fresh (not from JWT)
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1ResolveEffectivePermissionsResponse'}}
         "400":
           description: "`org_id` is not an organization ID, or `X-Realm-ID` is missing"
         "401":
@@ -387,10 +631,28 @@ paths:
                       login: {$ref: '#/components/schemas/AgentLogin'}
         "400":
           description: A field is invalid, or a scope is not declared
+    get:
+      summary: List the agents of the realm
+      operationId: IdentityAdminService_ListAgents
+      tags: [IdentityAdminService]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: owner_type, in: query, schema: {type: string, enum: [user, organization], default: user}, description: The kind of owner that `owner_id` names}
+        - {name: owner_id, in: query, schema: {type: string}}
+        - {name: status, in: query, schema: {type: string, enum: [active, suspended, revoked]}}
+        - {name: capability, in: query, schema: {type: string}}
+        - {name: cursor, in: query, schema: {type: string}, description: "`next_cursor` of the page before"}
+        - {name: limit, in: query, schema: {type: integer, default: 100}}
+      responses:
+        "200":
+          description: One page of agents
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1AgentPage'}}
+        "422":
+          description: A filter is not valid
 
   /v1/agents/{id}:
-    parameters:
-      - {name: id, in: path, required: true, schema: {type: string}}
     patch:
       summary: Change an agent
       description: >-
@@ -402,6 +664,8 @@ paths:
       tags: [Agents]
       security:
         - bearerAuth: []
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
       requestBody:
         required: true
         content:
@@ -419,6 +683,8 @@ paths:
       responses:
         "200":
           description: The changed agent
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1Agent'}}
         "400":
           description: A field is not valid, or only one of the two owner fields is present
         "403":
@@ -434,8 +700,8 @@ paths:
       summary: Read an agent's login
       description: >-
         `POST /v1/agents` creates the login with the agent. Its body also takes
-        `scopes` and `jwks`, and its answer carries `login`, with
-        `client_secret` unless the body has `jwks`.
+        `scopes`, `jwks` and `dpop_bound_access_tokens`, and its answer carries
+        `login`, with `client_secret` unless the body has `jwks`.
       operationId: getAgentLogin
       tags: [Agents]
       security:
@@ -454,7 +720,8 @@ paths:
         `scopes` lists what the agent may ask for on its own; an empty list
         means none. `token_exchange_clients` lists the clients that may exchange
         a delegated token of this agent. `jwks` switches the login to
-        `private_key_jwt` and ends its client secret.
+        `private_key_jwt` and ends its client secret. With
+        `dpop_bound_access_tokens` the agent gets a token only with a DPoP proof.
       operationId: updateAgentLogin
       tags: [Agents]
       security:
@@ -469,6 +736,7 @@ paths:
                 scopes: {type: array, items: {type: string}}
                 token_exchange_clients: {type: array, items: {type: string, format: uuid}}
                 jwks: {type: object}
+                dpop_bound_access_tokens: {type: boolean}
       responses:
         "200":
           description: The changed login
@@ -497,6 +765,511 @@ paths:
         "403":
           description: The agent is revoked, or its owner is not active
 
+  /v1/agents/{id}/suspend:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Suspend an agent
+      description: >-
+        The agent gets no new token, and the tokens that it holds stop at once.
+      operationId: suspendAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The changed agent
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1Agent'}}
+        "404":
+          description: The agent does not exist
+
+  /v1/agents/{id}/reactivate:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Reactivate a suspended agent
+      description: >-
+        The agent can ask for a token again after about a minute. Before that,
+        the answer is 503 `agent_not_ready` with `Retry-After`.
+      operationId: reactivateAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The changed agent
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1Agent'}}
+        "404":
+          description: The agent does not exist
+
+  /v1/agents/{id}/revoke:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Revoke an agent for good
+      description: >-
+        The agent gets no new token, and the tokens that it holds stop at once.
+      operationId: revokeAgent
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The changed agent
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1Agent'}}
+        "404":
+          description: The agent does not exist
+
+  /.well-known/agent.json:
+    get:
+      summary: Read the card of an agent
+      operationId: agentCard
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: agent_id, in: query, required: true, schema: {type: string}}
+      responses:
+        "200":
+          description: The card
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [name, description, capabilities, authentication, version]
+                properties:
+                  name: {type: string}
+                  description: {type: string}
+                  url: {type: string}
+                  capabilities: {type: array, items: {type: string}}
+                  authentication: {type: array, items: {type: string}}
+                  version: {type: integer}
+        "400":
+          description: "`agent_id` is missing or not valid"
+        "404":
+          description: The agent does not exist
+
+  # ── Approvals and tool calls ─────────────────────────────────────────────
+  /v1/approval-requests:
+    get:
+      summary: List approval requests
+      description: >-
+        A user sees the requests of the agents that act for this user; an
+        administrator with `hearth.agents.admin` sees all of the realm.
+      operationId: listApprovalRequests
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: status, in: query, schema: {type: string, enum: [pending, approved, denied, expired]}, description: Another value is ignored}
+        - {name: cursor, in: query, schema: {type: string}, description: "`next_cursor` of the page before"}
+        - {name: limit, in: query, schema: {type: integer, minimum: 1, maximum: 100, default: 25}}
+      responses:
+        "200":
+          description: One page of requests
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items, next_cursor]
+                properties:
+                  items: {type: array, items: {$ref: '#/components/schemas/ApprovalRequest'}}
+                  next_cursor: {type: string, nullable: true}
+    post:
+      summary: Ask a person to approve a tool call
+      description: >-
+        Called by an agent, with a token that a user delegated to it.
+      operationId: createApprovalRequest
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool]
+              properties:
+                tool: {type: string}
+                action: {type: string, default: invoke}
+                parameters: {type: object, additionalProperties: true, description: The parameters of the call}
+                context: {type: string, description: Why the agent asks}
+                expires_in_secs: {type: integer, format: int64, minimum: 1, maximum: 3600, default: 3600}
+      responses:
+        "201":
+          description: The request, which waits for a decision
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ApprovalRequest'}}
+        "403":
+          description: The caller is not an agent with a delegated token
+
+  /v1/approval-requests/{id}:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read an approval request
+      description: >-
+        The agent that asked gets `capability_token` too, once the request is
+        approved.
+      operationId: getApprovalRequest
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The request
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ApprovalRequest'}}
+        "404":
+          description: The request does not exist, or the caller may not see it
+
+  /v1/approval-requests/{id}/approve:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Approve a request
+      operationId: approveApprovalRequest
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                capability_ttl_secs:
+                  type: integer
+                  format: int64
+                  minimum: 1
+                  maximum: 3600
+                  default: 300
+                  description: How long the agent may make the call
+      responses:
+        "200":
+          description: The approved request
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ApprovalRequest'}}
+        "404":
+          description: The request does not exist, or the caller may not decide it
+        "409":
+          description: The request is decided already
+
+  /v1/approval-requests/{id}/deny:
+    parameters:
+      - {name: id, in: path, required: true, schema: {type: string}}
+    post:
+      summary: Deny a request
+      operationId: denyApprovalRequest
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                reason: {type: string}
+      responses:
+        "200":
+          description: The denied request
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ApprovalRequest'}}
+        "404":
+          description: The request does not exist, or the caller may not decide it
+        "409":
+          description: The request is decided already
+
+  /v1/tools/invoke:
+    post:
+      summary: Ask whether a token may call a tool
+      description: >-
+        The server of the tool sends the token of its caller. A call that needs an
+        approval also needs the capability token of that approval.
+      operationId: invokeTool
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: X-Capability-Token, in: header, schema: {type: string}, description: "`capability_token.token` of the approved request"}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [tool]
+              properties:
+                tool: {type: string}
+                action: {type: string, default: invoke}
+                parameters: {type: object, additionalProperties: true}
+      responses:
+        "200":
+          description: The call is allowed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [authorized, agent_id]
+                properties:
+                  authorized: {type: boolean}
+                  agent_id: {type: string, nullable: true}
+        "401":
+          description: The token is not valid
+        "403":
+          description: The token does not allow this call, or the call needs an approval
+
+  # ── Agent access tokens, transaction tokens, trust between realms ─────────
+  /v1/aats:
+    post:
+      summary: Issue an agent access token
+      operationId: issueAat
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [agent_id, tools, scope]
+              properties:
+                agent_id: {type: string, format: uuid}
+                tools: {type: array, items: {$ref: '#/components/schemas/AatToolPermission'}}
+                scope: {type: array, items: {type: string}}
+                aud: {type: string}
+                expires_in_secs: {type: integer, format: int64, minimum: 1, maximum: 3600, default: 3600}
+      responses:
+        "201":
+          description: The token
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AatAnswer'}}
+        "503":
+          description: The agent was reactivated less than about a minute ago (`agent_not_ready`)
+
+  /v1/aats/derive:
+    post:
+      summary: Derive a narrower agent access token
+      description: >-
+        The tools, the scope and the lifetime of the new token stay inside those
+        of the parent.
+      operationId: deriveAat
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [parent_aat, tools, scope]
+              properties:
+                parent_aat: {type: string}
+                tools: {type: array, items: {$ref: '#/components/schemas/AatToolPermission'}}
+                scope: {type: array, items: {type: string}}
+                aud: {type: string}
+                expires_in_secs: {type: integer, format: int64, minimum: 1, description: At most the time that the parent has left}
+      responses:
+        "200":
+          description: The new token
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AatAnswer'}}
+
+  /v1/aats/validate:
+    post:
+      summary: Validate an agent access token
+      operationId: validateAat
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [aat]
+              properties:
+                aat: {type: string}
+                expected_aud: {type: string}
+      responses:
+        "200":
+          description: The claims of the token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jti, iss, sub, exp, iat, tools, scope, aat_chain]
+                properties:
+                  jti: {type: string}
+                  iss: {type: string}
+                  sub: {type: string}
+                  aud: {type: string}
+                  exp: {type: integer, format: int64}
+                  iat: {type: integer, format: int64}
+                  tools: {type: array, items: {$ref: '#/components/schemas/AatToolPermission'}}
+                  scope: {type: array, items: {type: string}}
+                  aat_parent: {type: string, description: The `jti` of the token that it is derived from}
+                  aat_chain: {type: array, items: {type: string}, description: The `jti` of each token from the first one to this one}
+        "401":
+          description: The token is not valid or has expired
+        "410":
+          description: The token, or one that it is derived from, is revoked
+
+  /v1/aats/{jti}:
+    delete:
+      summary: Revoke an agent access token
+      operationId: revokeAat
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      parameters:
+        - {name: jti, in: path, required: true, schema: {type: string}}
+      responses:
+        "204":
+          description: Revoked, with every token that is derived from it
+
+  /v1/transaction-tokens:
+    post:
+      summary: Issue a transaction token
+      description: >-
+        One agent calls another agent for one transaction. The token works once
+        and lives for 60 seconds.
+      operationId: issueTransactionToken
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [requesting_agent_id, target_agent_id, txn_id]
+              properties:
+                requesting_agent_id: {type: string, format: uuid}
+                target_agent_id: {type: string, format: uuid}
+                txn_id: {type: string}
+                delegation_context: {type: object, additionalProperties: true}
+      responses:
+        "201":
+          description: The token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [token, txn_id, expires_in_secs]
+                properties:
+                  token: {type: string}
+                  txn_id: {type: string}
+                  expires_in_secs: {type: integer, format: int64}
+
+  /v1/transaction-tokens/consume:
+    post:
+      summary: Use a transaction token
+      operationId: consumeTransactionToken
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [token]
+              properties:
+                token: {type: string}
+      responses:
+        "200":
+          description: The claims of the token
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [jti, iss, sub, aud, exp, iat, txn]
+                properties:
+                  jti: {type: string}
+                  iss: {type: string}
+                  sub: {type: string}
+                  aud: {type: string}
+                  exp: {type: integer, format: int64}
+                  iat: {type: integer, format: int64}
+                  txn: {type: string}
+                  act: {type: object, additionalProperties: true}
+        "409":
+          description: The token was used already
+
+  /v1/cross-realm-policies:
+    get:
+      summary: List the trust policies of the caller's realm
+      operationId: listCrossRealmPolicies
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The policies
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CrossRealmPolicyList'}}
+    post:
+      summary: Let another realm act in the caller's realm
+      description: >-
+        The caller must be an administrator of the system realm, because only the
+        system realm can be the source. To set the policy of another realm, use
+        `POST /admin/realms/{realm_id}/cross-realm-policies`.
+      operationId: createCrossRealmPolicy
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateCrossRealmPolicyRequest'}}
+      responses:
+        "201":
+          description: The policy
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CrossRealmPolicy'}}
+
+  /v1/cross-realm-policies/{policy_id}:
+    parameters:
+      - {name: policy_id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: Read a trust policy
+      operationId: getCrossRealmPolicy
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "200":
+          description: The policy
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CrossRealmPolicy'}}
+        "404":
+          description: The policy does not exist; the answer has no body
+          content: {}
+    delete:
+      summary: Remove a trust policy
+      operationId: deleteCrossRealmPolicy
+      tags: [Agents]
+      security:
+        - bearerAuth: []
+      responses:
+        "204":
+          description: Removed
+        "404":
+          description: The policy does not exist
+
   # ── OAuth self-service ───────────────────────────────────────────────────
   /oauth/consents:
     get:
@@ -511,6 +1284,8 @@ paths:
       responses:
         "200":
           description: List of active consents
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1ListUserConsentsResponse'}}
 
   /oauth/consents/{client_id}:
     delete:
@@ -531,23 +1306,28 @@ paths:
       responses:
         "204":
           description: Consent revoked
+        "404":
+          description: No such consent
 
   /oauth/authorize:
     post:
       summary: Per-request permission decision (HEA-922)
+      description:
+        >-
+          Answers whether the bearer of the token holds one permission now. A token
+          that is missing or not valid gets `allowed: false`, not a 401.
       operationId: oauthDecide
       tags: [OAuth]
-      security:
-        - bearerAuth: []
+      security: [{}, {bearerAuth: []}]
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              type: object
+          application/json: {schema: {type: object, required: [permission], properties: {permission: {type: string}, organization_id: {type: string}, resource: {type: string}}}}
       responses:
         "200":
           description: Decision result
+          content:
+            application/json: {schema: {type: object, required: [allowed], properties: {allowed: {type: boolean}}}}
 
   # ── Pushed authorization request ─────────────────────────────────────────
   /as/par:
@@ -567,19 +1347,24 @@ paths:
         `oid`. A user who is not an active member is refused at `/authorize`
         with `access_denied`.
 
+        `request_uri` is refused.
+
         `dpop_jkt`, or a `DPoP` proof header on this request, ties the code to
         that key (RFC 9449 §10): only a proof from the key redeems it.
       operationId: pushedAuthorizationRequest
       tags: [OAuth]
+      parameters:
+        - {name: DPoP, in: header, schema: {type: string}, description: A DPoP proof (RFC 9449). The answer carries the next `DPoP-Nonce`}
       requestBody:
         required: true
         content:
-          application/x-www-form-urlencoded:
-            schema:
-              type: object
+          application/x-www-form-urlencoded: {schema: {$ref: '#/components/schemas/PushedAuthorizationRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/PushedAuthorizationRequest'}}
       responses:
         "201":
           description: Request URI created
+          content:
+            application/json: {schema: {type: object, required: [request_uri, expires_in], properties: {request_uri: {type: string}, expires_in: {type: integer, description: Seconds}}}}
         "400":
           description: >-
             Invalid request — including Basic and body credentials naming
@@ -601,25 +1386,251 @@ paths:
             client-secret verification was shed by the KDF admission gate;
             retry after `Retry-After` seconds
 
+  /authorize:
+    get:
+      summary: Start the authorization code flow (RFC 6749 §3.1)
+      description: >-
+        Open this address in the browser of the user. The query carries the
+        authorization request, or `client_id` and the `request_uri` of a pushed
+        one. The answer sends the browser on to the sign-in pages, which check the
+        request; they send the browser back to `redirect_uri` with `code`, `state`
+        and `iss`, or with `error`. PKCE with `S256` is required unless the client
+        is set up without it.
+      operationId: authorizeGet
+      tags: [OAuth]
+      parameters:
+        - {name: client_id, in: query, required: true, schema: {type: string}}
+        - {name: response_type, in: query, schema: {type: string, enum: [code]}}
+        - {name: redirect_uri, in: query, schema: {type: string}}
+        - {name: scope, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
+        - {name: nonce, in: query, schema: {type: string}}
+        - {name: code_challenge, in: query, schema: {type: string}}
+        - {name: code_challenge_method, in: query, schema: {type: string, enum: [S256]}}
+        - {name: response_mode, in: query, schema: {type: string, enum: [query, fragment]}}
+        - {name: prompt, in: query, schema: {type: string}}
+        - {name: max_age, in: query, schema: {type: integer}}
+        - {name: resource, in: query, schema: {type: string}, description: The API that the token is for (RFC 8707)}
+        - {name: request, in: query, schema: {type: string}, description: A signed request object (RFC 9101)}
+        - {name: request_uri, in: query, schema: {type: string}, description: The answer of `POST /as/par`}
+        - {name: organization, in: query, schema: {type: string}, description: The ID or the slug of an organization}
+      responses:
+        "303": &to_sign_in
+          description: To the sign-in pages under `/ui`
+          headers:
+            Location: {schema: {type: string}}
+    post:
+      summary: Start the authorization code flow, or issue a code for a signed-in user
+      description: >-
+        A form is answered like `GET /authorize`. A JSON body with the bearer
+        token of a user issues a code for that user at once.
+      operationId: OAuthService_Authorize
+      tags: [OAuthService]
+      security: [{}, {bearerAuth: []}]
+      parameters:
+        - {name: X-Realm-ID, in: header, schema: {type: string, format: uuid}, description: The ID of the realm; the JSON form needs it}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/v1AuthorizationRequest'}}
+          application/x-www-form-urlencoded: {schema: {$ref: '#/components/schemas/v1AuthorizationRequest'}}
+      responses:
+        "200":
+          description: The code, for a JSON body
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1AuthorizationResponse'}}
+        "401": {description: "JSON body: the token of the user is missing or not valid"}
+        "303": *to_sign_in
+
   # ── Token endpoint (RFC 6749) ────────────────────────────────────────────
+  /token:
+    post:
+      summary: Token endpoint (RFC 6749 §3.2)
+      description: >-
+        A confidential client proves itself with HTTP Basic, with `client_secret`
+        in the body, or with a signed JWT (`private_key_jwt`); a public client
+        sends `client_id`. Each grant reads its own fields. The magic-link grant
+        needs no client.
+      operationId: OAuthService_TokenExchange
+      tags: [OAuthService]
+      parameters:
+        - {name: DPoP, in: header, schema: {type: string}, description: A DPoP proof (RFC 9449). The answer carries the next `DPoP-Nonce`}
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: {schema: {$ref: '#/components/schemas/v1TokenExchangeRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/v1TokenExchangeRequest'}}
+      responses:
+        "200":
+          description: The tokens
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1OidcTokenResponse'}}
+        "400":
+          description: >-
+            `invalid_request`, `invalid_grant`, `invalid_scope`,
+            `unsupported_grant_type`, `authorization_pending`, `slow_down` and the
+            other codes of RFC 6749, RFC 8628 and RFC 9449
+        "401":
+          description: >-
+            `invalid_client`: the client did not prove itself. The answer carries
+            `WWW-Authenticate: Basic`
+        "429":
+          description: The rate limit of the caller is reached; retry after `Retry-After` seconds
+
+  /revoke:
+    post:
+      summary: Revoke a token (RFC 7009)
+      description: The client proves itself as at `/token`. A token that is not known gets 200 too.
+      operationId: OAuthService_Revoke
+      tags: [OAuthService]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: {schema: {$ref: '#/components/schemas/v1TokenRevocationRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/v1TokenRevocationRequest'}}
+      responses:
+        "200":
+          description: Done; the answer has no body
+        "401":
+          description: >-
+            `invalid_client`: the client did not prove itself. The answer carries
+            `WWW-Authenticate: Basic`
+        "429":
+          description: The rate limit of the caller is reached; retry after `Retry-After` seconds
+
+  /introspect:
+    post:
+      summary: Introspect a token (RFC 7662)
+      description: The client proves itself as at `/token`.
+      operationId: OAuthService_Introspect
+      tags: [OAuthService]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: {schema: {$ref: '#/components/schemas/v1TokenIntrospectionRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/v1TokenIntrospectionRequest'}}
+      responses:
+        "200":
+          description: The state of the token; `active` alone when it is not valid
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1IntrospectionResponse'}}
+        "401":
+          description: >-
+            `invalid_client`: the client did not prove itself. The answer carries
+            `WWW-Authenticate: Basic`
+        "429":
+          description: The rate limit of the caller is reached; retry after `Retry-After` seconds
+
+  /device_authorization:
+    post:
+      summary: Start the device flow (RFC 8628)
+      description: The client proves itself as at `/token`, and needs the device grant.
+      operationId: OAuthService_DeviceAuthorize
+      tags: [OAuthService]
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded: {schema: {$ref: '#/components/schemas/v1DeviceAuthorizationRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/v1DeviceAuthorizationRequest'}}
+      responses:
+        "200":
+          description: The code for the device and the code for the user
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1DeviceAuthorizationResponse'}}
+        "401":
+          description: >-
+            `invalid_client`: the client did not prove itself. The answer carries
+            `WWW-Authenticate: Basic`
+        "429":
+          description: The rate limit of the caller is reached; retry after `Retry-After` seconds
+
+  /register:
+    post:
+      summary: Register a client (RFC 7591)
+      description: >-
+        `auth.dcr` of the realm in hearth.yaml decides who may call it. Metadata that only an administrator may set, such as
+        `trust_level` or `require_pkce`, is refused with 400
+        `invalid_client_metadata`.
+      operationId: OAuthService_RegisterClient
+      tags: [OAuthService]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                client_name: {type: string}
+                redirect_uris: {type: array, items: {type: string}}
+                grant_types: {type: array, items: {type: string}}
+                response_types: {type: array, items: {type: string, enum: [code]}}
+                token_endpoint_auth_method: {type: string, enum: [client_secret_basic, client_secret_post, private_key_jwt, none]}
+                id_token_signed_response_alg: {type: string, enum: [EdDSA, RS256]}
+                jwks: *jwks
+                jwks_uri: *jwks_uri
+                dpop_bound_access_tokens: {type: boolean}
+      responses:
+        "201":
+          description: The registered client
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [client_id, client_id_issued_at, client_name, redirect_uris, grant_types, token_endpoint_auth_method, id_token_signed_response_alg]
+                properties:
+                  client_id: {type: string}
+                  client_id_issued_at: {type: integer, format: int64}
+                  client_secret: {type: string, description: Shown only here}
+                  client_secret_expires_at: {type: integer, format: int64}
+                  client_name: {type: string}
+                  redirect_uris: {type: array, items: {type: string}}
+                  grant_types: {type: array, items: {type: string}}
+                  token_endpoint_auth_method: {type: string}
+                  id_token_signed_response_alg: {type: string}
+                  jwks: {type: object, additionalProperties: true}
+                  dpop_bound_access_tokens: {type: boolean}
+        "400":
+          description: "`invalid_client_metadata`, or a redirect address is refused"
+        "401":
+          description: The realm asks for a token to register a client
+        "403":
+          description: The realm does not allow registration
+
   /end_session:
     get:
       summary: End-session / logout endpoint (OIDC RP-Initiated Logout)
       operationId: endSessionGet
       tags: [OIDC]
+      parameters:
+        - {name: id_token_hint, in: query, required: true, schema: {type: string}, description: An ID token of the session to end}
+        - {name: post_logout_redirect_uri, in: query, schema: {type: string}}
+        - {name: client_id, in: query, schema: {type: string}}
+        - {name: state, in: query, schema: {type: string}}
       responses:
-        "302":
-          description: Redirect to post-logout URI
+        "200":
+          description: >-
+            Signed out, and no address to return to. A browser gets an HTML page.
+            `clients_not_told` names the clients that did not get the logout message
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EndSessionAnswer'}}
+            text/html: {schema: {type: string}}
+        "303":
+          description: To `post_logout_redirect_uri`, with `state`
+          headers:
+            Location: {schema: {type: string}}
+        "400":
+          description: "`id_token_hint` is missing or not valid, or belongs to another client"
     post:
       summary: End-session / logout endpoint (OIDC RP-Initiated Logout)
       operationId: endSessionPost
       tags: [OIDC]
       requestBody:
-        required: false
+        required: true
         content:
           application/x-www-form-urlencoded:
             schema:
               type: object
+              required: [id_token_hint]
               properties:
                 id_token_hint:
                   type: string
@@ -630,8 +1641,19 @@ paths:
                 state:
                   type: string
       responses:
-        "302":
-          description: Redirect to post-logout URI
+        "200":
+          description: >-
+            Signed out, and no address to return to. A browser gets an HTML page.
+            `clients_not_told` names the clients that did not get the logout message
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/EndSessionAnswer'}}
+            text/html: {schema: {type: string}}
+        "303":
+          description: To `post_logout_redirect_uri`, with `state`
+          headers:
+            Location: {schema: {type: string}}
+        "400":
+          description: "`id_token_hint` is missing or not valid, or belongs to another client"
 
   # ── Magic link ───────────────────────────────────────────────────────────
   /v1/{realm}/auth/magic-link:
@@ -674,6 +1696,8 @@ paths:
           description: >
             Accepted. The same answer whether or not the address has an
             account; a link is mailed only to an address that can sign in.
+          content:
+            application/json: {schema: {type: object, required: [message], properties: {message: {type: string}}}}
         "400":
           description: >
             `return_to` is not an authorization URL of this realm.
@@ -702,9 +1726,6 @@ paths:
         that holds none of them, or whose user proved a second factor at
         sign-in, needs no field within 5 minutes of the sign-in.
 
-
-        Also served under `/realms/{realm_name}/webauthn/register/begin`, where
-        the path names the realm and no `X-Realm-ID` header is needed.
       operationId: webauthnRegisterBegin
       tags: [Auth]
       security:
@@ -754,6 +1775,8 @@ paths:
             PublicKeyCredentialCreationOptions JSON. Carries `extensions`
             (`prf: {}`, `largeBlob: {support: "required"}`) when the realm's
             attestation policy sets `require_prf` / `require_large_blob`.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WebauthnRegistrationOptions'}}
         "403":
           description: >
             `forbidden` — the token was issued to a third-party client; or
@@ -779,11 +1802,10 @@ paths:
   /webauthn/register/complete:
     post:
       summary: Complete WebAuthn credential registration
-      description: >-
-        First-party tokens only: a token issued to a third-party client is
-        refused with 403. Also served under
-        `/realms/{realm_name}/webauthn/register/complete`, where the path names
-        the realm and no `X-Realm-ID` header is needed.
+      description:
+        >-
+          First-party tokens only: a token issued to a third-party client is
+          refused with 403.
       operationId: webauthnRegisterComplete
       tags: [Auth]
       security:
@@ -823,29 +1845,31 @@ paths:
       responses:
         "200":
           description: Credential stored
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WebauthnCredential'}}
         "403":
           description: The token was issued to a third-party client
 
   /webauthn/auth/begin:
     post:
       summary: Begin WebAuthn authentication ceremony
-      description: >-
-        Also served under `/realms/{realm_name}/webauthn/auth/begin`, where the
-        path names the realm and no `X-Realm-ID` header is needed.
       operationId: webauthnAuthBegin
       tags: [Auth]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {type: object, properties: {rp_id: {type: string, description: Accepted but ignored}, user_id: {type: string, format: uuid, description: The user whose passkeys the answer names}}}}
       responses:
         "200":
           description: PublicKeyCredentialRequestOptions JSON
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/WebauthnSignInOptions'}}
         "403":
           description: The realm's network list refuses the caller's address
 
   /webauthn/auth/complete:
     post:
       summary: Check a WebAuthn assertion and name its user
-      description: >-
-        Also served under `/realms/{realm_name}/webauthn/auth/complete`, where
-        the path names the realm and no `X-Realm-ID` header is needed.
       operationId: webauthnAuthComplete
       tags: [Auth]
       requestBody:
@@ -919,11 +1943,10 @@ paths:
   /webauthn/credentials:
     get:
       summary: List the authenticated user's WebAuthn credentials
-      description: >-
-        First-party tokens only: a token issued to a third-party client is
-        refused with 403. Also served under
-        `/realms/{realm_name}/webauthn/credentials`, where the path names the
-        realm and no `X-Realm-ID` header is needed.
+      description:
+        >-
+          First-party tokens only: a token issued to a third-party client is
+          refused with 403.
       operationId: webauthnListCredentials
       tags: [Auth]
       security:
@@ -931,6 +1954,8 @@ paths:
       responses:
         "200":
           description: List of registered credentials
+          content:
+            application/json: {schema: {type: object, required: [credentials], properties: {credentials: {type: array, items: {$ref: '#/components/schemas/WebauthnCredential'}}}}}
         "403":
           description: The token was issued to a third-party client
 
@@ -942,9 +1967,7 @@ paths:
         as enrolment: a current TOTP code, or an assertion from an enrolled
         passkey that verified the user. Without one the answer is
         403 step_up_required, unless the user proved a second factor at a
-        sign-in within the last 5 minutes. Also served under
-        `/realms/{realm_name}/webauthn/credentials/{credential_id}`, where the
-        path names the realm and no `X-Realm-ID` header is needed.
+        sign-in within the last 5 minutes.
       operationId: webauthnDeleteCredential
       tags: [Auth]
       security:
@@ -956,7 +1979,7 @@ paths:
           schema:
             type: string
       requestBody:
-        required: true
+        required: false
         content:
           application/json:
             schema:
@@ -1018,6 +2041,7 @@ paths:
         from the first bootstrap call.
       operationId: adminBootstrap
       tags: [Admin]
+      security: [{}, {bearerAuth: []}]
       responses:
         "200":
           description: Bootstrap result with dev-realm and system-realm admin tokens
@@ -1068,6 +2092,16 @@ paths:
                       The reserved system realm ID (the nil UUID,
                       `00000000-0000-0000-0000-000000000000`). Send as the `X-Realm-ID` header
                       alongside `system_access_token` for cross-realm admin API calls.
+                  totp_secret:
+                    type: string
+                    description: |
+                      TOTP secret (Base32) of the dev-realm admin, for an authenticator app.
+                      Non-empty **only** on the **first** bootstrap call.
+                  admin_totp_secret:
+                    type: string
+                    description: |
+                      TOTP secret (Base32) of the system-realm admin, for an authenticator app.
+                      Non-empty **only** on the **first** bootstrap call.
         "404":
           description: Endpoint not available in production mode.
 
@@ -1104,6 +2138,8 @@ paths:
       responses:
         "200":
           description: New signing key published
+          content:
+            application/json: {schema: {type: object, required: [message, grace_period_secs], properties: {message: {type: string}, grace_period_secs: {type: integer, format: int64}}}}
         "400":
           description: grace_period_secs was not a non-negative integer
         "403":
@@ -1329,6 +2365,8 @@ paths:
       responses:
         "200":
           description: Branding config
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminRealmBranding'}}
 
   /admin/realms/{id}/email-templates:
     get:
@@ -1344,6 +2382,8 @@ paths:
       responses:
         "200":
           description: List of email templates
+          content:
+            application/json: {schema: {type: object, description: The changed templates by kind; empty when the realm uses the built-in ones, additionalProperties: {$ref: '#/components/schemas/AdminEmailTemplate'}}}
 
   /admin/realms/{id}/email-templates/{kind}:
     get:
@@ -1364,6 +2404,65 @@ paths:
       responses:
         "200":
           description: Email template
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminEmailTemplate'}}
+        "404":
+          description: The realm does not change this template
+
+  /admin/realms/{realm_id}/cross-realm-policies:
+    parameters:
+      - {name: realm_id, in: path, required: true, schema: {type: string}}
+    get:
+      summary: List the trust policies of a realm
+      description: >-
+        A policy says what the operators of the server may do in this realm. A
+        realm without a policy allows everything.
+      operationId: adminListCrossRealmPolicies
+      tags: [Admin]
+      responses:
+        "200":
+          description: The policies
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CrossRealmPolicyList'}}
+    post:
+      summary: Add a trust policy to a realm
+      description: >-
+        Limits what the operators of the server may do in the realm. When the
+        realm has a policy, an operator needs a token from `hearth admin token`.
+      operationId: adminCreateCrossRealmPolicy
+      tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/CreateCrossRealmPolicyRequest'}}
+      responses:
+        "201":
+          description: The policy
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/CrossRealmPolicy'}}
+        "400":
+          description: "`source_realm_id` is not the system realm, or `expires_in_secs` is too large"
+        "403":
+          description: Not permitted, or `realm_limits_operators`
+
+  /admin/realms/{realm_id}/cross-realm-policies/{policy_id}:
+    delete:
+      summary: Remove a trust policy from a realm
+      description: >-
+        An operator needs a token from `hearth admin token`, made on the
+        stopped server.
+      operationId: adminDeleteCrossRealmPolicy
+      tags: [Admin]
+      parameters:
+        - {name: realm_id, in: path, required: true, schema: {type: string}}
+        - {name: policy_id, in: path, required: true, schema: {type: string}}
+      responses:
+        "204":
+          description: Removed
+        "403":
+          description: Not permitted, or `realm_limits_operators`
+        "404":
+          description: The policy does not exist
 
   /admin/realms/{realm_id}/users/{user_id}/required-actions:
     patch:
@@ -1384,28 +2483,100 @@ paths:
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              type: object
+          application/json: {schema: {type: object, properties: {add: {type: array, items: {type: string}}, remove: {type: array, items: {type: string}}}}}
       responses:
         "200":
-          description: Updated required actions
+          description: The user, with the new `required_actions`
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1User'}}
+        "400":
+          description: An action is not known
 
   # ── Admin — users (extra operations) ─────────────────────────────────────
+  /admin/users:
+    get:
+      summary: List or search the users of the realm
+      description: The filters go together. A query parameter that is not known is ignored.
+      operationId: IdentityAdminService_ListUsers
+      tags: [IdentityAdminService]
+      parameters:
+        - {name: cursor, in: query, schema: {type: string}, description: "`next_cursor` of the page before"}
+        - {name: limit, in: query, schema: {type: integer, format: int64, default: 20}, description: "From 1 to 100; a value outside becomes the nearest of the two"}
+        - {name: search, in: query, schema: {type: string}, description: Part of the email address or of the display name}
+        - {name: email, in: query, schema: {type: string}, description: Exact email match}
+        - {name: username, in: query, schema: {type: string}, description: Part of the display name}
+        - {name: status, in: query, schema: {type: string, enum: [active, disabled, pending_verification]}}
+        - {name: attr, in: query, schema: {type: string}, description: "An attribute as `key:value`"}
+      responses:
+        "200":
+          description: One page of users
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/v1UserPage'}}
+        "400":
+          description: The cursor or a filter is not valid
+        default:
+          description: An unexpected error response.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/rpcStatus'}}
+
+  /admin/users/{id}/sessions:
+    get:
+      summary: List the sessions of a user
+      operationId: adminListUserSessions
+      tags: [Admin]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+        - {name: cursor, in: query, schema: {type: string}, description: "`next_cursor` of the page before"}
+        - {name: limit, in: query, schema: {type: integer, default: 20}, description: "From 1 to 100; a value outside becomes the nearest of the two"}
+      responses:
+        "200":
+          description: One page of sessions
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminSessionPage'}}
+        "400":
+          description: The user ID is not valid
+        "404":
+          description: The user does not exist
+
+  /admin/sessions/{id}:
+    delete:
+      summary: End a session
+      operationId: adminRevokeSession
+      tags: [Admin]
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string}}
+      responses:
+        "204":
+          description: Ended; its tokens stop at once
+        "400":
+          description: The session ID is not valid
+        "404":
+          description: The session does not exist
   /admin/users/bulk:
     post:
       summary: Bulk create or disable users
+      description:
+        >-
+          An entry that fails gets an error in `results`, and the other entries
+          continue. `create` reads `users`, `disable` reads `user_ids`.
       operationId: adminBulkUsers
       tags: [Admin]
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              type: object
+          application/json: {schema: {$ref: '#/components/schemas/AdminBulkUsersRequest'}}
       responses:
         "200":
           description: Bulk operation result
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminBulkUsersAnswer'}}
+        "400":
+          description: The operation is not known, or a user ID is not valid. Nothing was changed
+        "403":
+          description: A user holds admin permissions that the caller lacks. Nothing was changed
+        "409":
+          description: >-
+            `own_account`: an administrator of the system realm cannot disable the own account
 
   /admin/users/import:
     post:
@@ -1425,6 +2596,8 @@ paths:
       responses:
         "200":
           description: Import result
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminImportUsersAnswer'}}
 
   /admin/users/export:
     get:
@@ -1440,6 +2613,9 @@ paths:
       responses:
         "200":
           description: Exported users that match all filters
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminUserExport'}}
+            application/x-ndjson: {schema: {type: string, description: One user as JSON on each line}}
         "400":
           description: A filter is malformed, or a parameter is not known
         "403":
@@ -1452,9 +2628,13 @@ paths:
       summary: List webhooks
       operationId: adminListWebhooks
       tags: [Admin]
+      parameters:
+        - {name: enabled_only, in: query, schema: {type: boolean, default: false}}
       responses:
         "200":
           description: List of webhooks
+          content:
+            application/json: {schema: {type: object, required: [webhooks], properties: {webhooks: {type: array, items: {$ref: '#/components/schemas/AdminWebhook'}}}}}
     post:
       summary: Create a webhook
       operationId: adminCreateWebhook
@@ -1462,12 +2642,14 @@ paths:
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              type: object
+          application/json: {schema: {$ref: '#/components/schemas/AdminCreateWebhookRequest'}}
       responses:
         "201":
           description: Webhook created
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminWebhook'}}
+        "422":
+          description: The URL, the secret or an event is refused
 
   /admin/webhooks/{id}:
     get:
@@ -1483,8 +2665,12 @@ paths:
       responses:
         "200":
           description: Webhook
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminWebhook'}}
+        "404":
+          description: The webhook does not exist
     put:
-      summary: Replace a webhook
+      summary: Change a webhook
       operationId: adminUpdateWebhook
       tags: [Admin]
       parameters:
@@ -1496,12 +2682,16 @@ paths:
       requestBody:
         required: true
         content:
-          application/json:
-            schema:
-              type: object
+          application/json: {schema: {$ref: '#/components/schemas/AdminUpdateWebhookRequest'}}
       responses:
         "200":
           description: Updated webhook
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminWebhook'}}
+        "404":
+          description: The webhook does not exist
+        "422":
+          description: The URL, the secret or an event is refused
     delete:
       summary: Delete a webhook
       operationId: adminDeleteWebhook
@@ -1515,6 +2705,8 @@ paths:
       responses:
         "204":
           description: Webhook deleted
+        "404":
+          description: The webhook does not exist
 
   /admin/webhooks/{id}/deliveries:
     get:
@@ -1527,34 +2719,68 @@ paths:
           required: true
           schema:
             type: string
+        - {name: limit, in: query, schema: {type: integer, maximum: 200, default: 50}}
       responses:
         "200":
           description: List of delivery attempts
+          content:
+            application/json: {schema: {type: object, required: [deliveries], properties: {deliveries: {type: array, items: {$ref: '#/components/schemas/AdminWebhookDelivery'}}}}}
 
   # ── Admin — backup / restore ──────────────────────────────────────────────
   /admin/backup:
     post:
       summary: Create a backup
+      description:
+        >-
+          An administrator of a realm gets that realm. An administrator of the system
+          realm gets the realm that `realm` names, or every realm without it. So
+          does the bearer of a backup token (`hearth backup token`), which needs no
+          `X-Realm-ID` header.
       operationId: adminBackupCreate
       tags: [Admin]
+      security:
+        - {bearerAuth: [], realmId: []}
+        - {bearerAuth: []}
+      parameters:
+        - {name: realm, in: query, schema: {type: string}, description: The name of the realm}
+        - {name: include_audit, in: query, schema: {type: boolean, default: false}, description: Put the audit log in the archive}
       responses:
         "200":
           description: Backup archive
+          content:
+            application/octet-stream: {schema: {type: string, format: binary}}
+        "403":
+          description: The caller may not back up this realm
+        "404":
+          description: The realm does not exist
+        "429":
+          description: The rate limit of the caller is reached; retry after `Retry-After` seconds
         "503":
           description: HEARTH_BACKUP_PASSPHRASE is not set on the server
 
   /admin/backup/restore:
     post:
       summary: Restore from a backup
+      description:
+        >-
+          The archive must carry a signature that `security.backup.verify_key` in
+          hearth.yaml verifies; a server with `--dev` also takes one without it. An
+          administrator of a realm restores only that realm.
       operationId: adminBackupRestore
       tags: [Admin]
+      parameters:
+        - name: mode
+          in: query
+          description: >-
+            `skip` keeps each record that exists, and `merge` does the same. `overwrite`
+            restores only a realm that does not exist.
+          schema: {type: string, enum: [skip, overwrite, merge], default: skip}
+        - {name: realm, in: query, schema: {type: string}, description: Restore only the realm with this name}
+        - {name: dry_run, in: query, schema: {type: boolean, default: false}, description: Report what the restore would do and change nothing}
       requestBody:
         required: true
         content:
-          application/octet-stream:
-            schema:
-              type: string
-              format: binary
+          multipart/form-data: {schema: {type: object, required: [file], properties: {file: {type: string, format: binary, description: The archive}}}}
       responses:
         "200":
           description: >-
@@ -1566,12 +2792,26 @@ paths:
             others. A realm with refused records stays suspended when this
             restore created it. With dry_run=true nothing is written, and the
             fields say what the restore would do; audit events are only counted.
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminRestoreAnswer'}}
+        "400":
+          description: >-
+            `file` or the signature is missing, the archive cannot be read, or `mode` is not
+            known
+        "403":
+          description: The caller may not restore this realm
+        "404":
+          description: The archive does not hold the realm that `realm` names
         "409":
           description: >-
             A realm of the archive cannot be restored now: it is live, being
             deleted, already restored by this archive (mode=overwrite), or
             another restore of it runs. When a part of the archive was restored,
             the body holds the same fields as the 200 answer
+        "413":
+          description: The archive is larger than `operational.max_restore_upload_mb`
+        "429":
+          description: The rate limit of the caller is reached; retry after `Retry-After` seconds
         "503":
           description: HEARTH_BACKUP_PASSPHRASE is not set on the server
         "507":
@@ -1593,6 +2833,14 @@ paths:
       responses:
         "200":
           description: Cluster bootstrapped
+          content:
+            application/json: {schema: {type: object, required: [node_id, term, leader_id], properties: {node_id: {type: integer, format: int64}, term: {type: integer, format: int64}, leader_id: {type: integer, format: int64, nullable: true}}}}
+        "403":
+          description: Not an administrator of the system realm
+        "409":
+          description: This node may not start the cluster
+        "503":
+          description: Not in cluster mode
 
   /admin/cluster/status:
     get:
@@ -1613,6 +2861,12 @@ paths:
       responses:
         "200":
           description: Cluster status
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminClusterStatus'}}
+        "403":
+          description: Not an administrator of the system realm
+        "503":
+          description: Not in cluster mode, or the node is not ready
 
   /admin/cluster/transfer-leadership:
     post:
@@ -1624,14 +2878,22 @@ paths:
         with any other field is refused with 400.
       operationId: adminClusterTransferLeadership
       tags: [Cluster]
+      requestBody:
+        required: false
+        content:
+          application/json: {schema: {type: object, additionalProperties: false, properties: {target_node_id: {type: integer, format: int64, nullable: true, description: Refused with 422}}}}
       responses:
         "200":
           description: >-
             Another voter now leads; body is {"new_leader_id":<u64>,"exact_target":false}.
             exact_target is deprecated and always false (a request naming a target
             is refused with 422).
+          content:
+            application/json: {schema: {type: object, required: [new_leader_id, exact_target], properties: {new_leader_id: {type: integer, format: int64}, exact_target: {type: boolean, deprecated: true}}}}
         "400":
           description: Body is not valid JSON or contains an unknown field
+        "403":
+          description: Not an administrator of the system realm
         "409":
           description: This node is not the leader, or it is already stepping down
         "422":
@@ -2261,13 +3523,20 @@ paths:
   /admin/groups/{id}/roles:
     post:
       summary: Assign a role to a group
-      description: "Body: `{role_id, org_id?}`. Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`."
+      description: "Same ceiling and org-existence rules as `POST /admin/users/{id}/roles`. Unassign with `DELETE /admin/assignments/{id}`."
       operationId: adminAssignGroupRole
       tags: [Admin]
       parameters:
         - {name: id, in: path, required: true, schema: {type: string}}
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {$ref: '#/components/schemas/AdminAssignRoleRequest'}}
       responses:
-        "201": {description: The role assignment}
+        "201":
+          description: The role assignment
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminRoleAssignment'}}
         "403": {description: "The role holds permissions the caller lacks, or the change is for somebody who holds admin permissions the caller lacks"}
         "404": {description: No such group or organization}
   /admin/roles/{id}/members:
@@ -2280,7 +3549,10 @@ paths:
         - {name: cursor, in: query, schema: {type: string}}
         - {name: limit, in: query, schema: {type: integer}}
       responses:
-        "200": {description: "`{items: [{subject_type, subject_id}], next_cursor}`"}
+        "200":
+          description: One page of members
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminRoleMemberPage'}}
   /admin/users/{id}/permissions:
     parameters:
       - {name: id, in: path, required: true, schema: {type: string}}
@@ -2289,14 +3561,24 @@ paths:
       operationId: adminListUserPermissions
       tags: [Admin]
       responses:
-        "200": {description: "`{items: [{permission, scope_type, org_id, granted_by, granted_at}]}`"}
+        "200":
+          description: The grants
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminUserPermissionList'}}
     post:
       summary: Grant a permission directly to a user
-      description: "Body: `{permission, org_id?}`. A sub-admin may grant only a permission it holds; `granted_by` is the caller."
+      description: "A sub-admin may grant only a permission it holds; `granted_by` is the caller."
       operationId: adminGrantUserPermission
       tags: [Admin]
+      requestBody:
+        required: true
+        content:
+          application/json: {schema: {type: object, required: [permission], properties: {permission: {type: string}, org_id: {type: string, format: uuid, nullable: true, description: Grant inside this organization only}}}}
       responses:
-        "201": {description: The grant}
+        "201":
+          description: The grant
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/AdminUserPermission'}}
         "400": {description: The user is not a member of the organization that `org_id` names}
         "403": {description: "The caller does not hold the permission, or the user holds admin permissions the caller lacks"}
         "404": {description: No such user or organization}
@@ -2319,14 +3601,20 @@ paths:
       operationId: adminListPermissions
       tags: [Admin]
       responses:
-        "200": {description: "`{items: [{name, status}]}`"}
+        "200":
+          description: The permissions
+          content:
+            application/json: {schema: {type: object, required: [items], properties: {items: {type: array, items: {type: object, required: [name, status], properties: {name: {type: string}, status: {type: string}}}}}}}
   /admin/audit/verify:
     post:
       summary: Verify the realm's audit hash chain
       operationId: adminVerifyAudit
       tags: [Admin]
       responses:
-        "200": {description: "`{ok, event_count}`"}
+        "200":
+          description: The result
+          content:
+            application/json: {schema: {type: object, required: [ok, event_count], properties: {ok: {type: boolean}, event_count: {type: integer, format: int64}}}}
 
   # ── Admin — assignments (extended) ───────────────────────────────────────
   /admin/assignments/{id}:
@@ -2350,16 +3638,33 @@ paths:
       summary: SCIM list users
       operationId: scimListUsers
       tags: [SCIM]
+      parameters:
+        - {name: filter, in: query, schema: {type: string}, description: 'A filter of RFC 7644, such as `userName eq "ada@example.com"`'}
+        - {name: startIndex, in: query, schema: {type: integer, default: 1}}
+        - {name: count, in: query, schema: {type: integer, minimum: 0, maximum: 200, default: 100}}
       responses:
         "200":
           description: SCIM ListResponse
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScimUserList'}}
+        "400":
+          description: The filter is not valid
     post:
       summary: SCIM create user
       operationId: scimCreateUser
       tags: [SCIM]
+      requestBody:
+        required: true
+        content:
+          application/scim+json: {schema: {$ref: '#/components/schemas/ScimUser'}}
+          application/json: {schema: {$ref: '#/components/schemas/ScimUser'}}
       responses:
         "201":
           description: SCIM User created
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimUser'}}
+        "409":
+          description: The resource exists already
 
   /scim/v2/Users/{id}:
     get:
@@ -2375,6 +3680,10 @@ paths:
       responses:
         "200":
           description: SCIM User
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimUser'}}
+        "404":
+          description: The resource does not exist
     put:
       summary: SCIM replace user
       operationId: scimReplaceUser
@@ -2385,9 +3694,22 @@ paths:
           required: true
           schema:
             type: string
+        - {name: If-Match, in: header, schema: {type: string}, description: The `ETag` of the resource; another version is refused with 412}
+      requestBody:
+        required: true
+        content:
+          application/scim+json: {schema: {$ref: '#/components/schemas/ScimUser'}}
+          application/json: {schema: {$ref: '#/components/schemas/ScimUser'}}
       responses:
         "200":
           description: SCIM User replaced
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimUser'}}
+        "404":
+          description: The resource does not exist
+        "412":
+          description: >-
+            `If-Match` names another version
     patch:
       summary: SCIM patch user
       operationId: scimPatchUser
@@ -2398,9 +3720,22 @@ paths:
           required: true
           schema:
             type: string
+        - {name: If-Match, in: header, schema: {type: string}, description: The `ETag` of the resource; another version is refused with 412}
+      requestBody:
+        required: true
+        content:
+          application/scim+json: {schema: {$ref: '#/components/schemas/ScimPatchRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/ScimPatchRequest'}}
       responses:
         "200":
           description: SCIM User patched
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimUser'}}
+        "404":
+          description: The resource does not exist
+        "412":
+          description: >-
+            `If-Match` names another version
     delete:
       summary: SCIM delete user
       operationId: scimDeleteUser
@@ -2411,25 +3746,48 @@ paths:
           required: true
           schema:
             type: string
+        - {name: If-Match, in: header, schema: {type: string}, description: The `ETag` of the resource; another version is refused with 412}
       responses:
         "204":
           description: SCIM User deleted
+        "404":
+          description: The resource does not exist
+        "412":
+          description: >-
+            `If-Match` names another version
 
   /scim/v2/Groups:
     get:
       summary: SCIM list groups
       operationId: scimListGroups
       tags: [SCIM]
+      parameters:
+        - {name: filter, in: query, schema: {type: string}, description: 'A filter of RFC 7644, such as `userName eq "ada@example.com"`'}
+        - {name: startIndex, in: query, schema: {type: integer, default: 1}}
+        - {name: count, in: query, schema: {type: integer, minimum: 0, maximum: 200, default: 100}}
       responses:
         "200":
           description: SCIM ListResponse
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScimGroupList'}}
+        "400":
+          description: The filter is not valid
     post:
       summary: SCIM create group
       operationId: scimCreateGroup
       tags: [SCIM]
+      requestBody:
+        required: true
+        content:
+          application/scim+json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
+          application/json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
       responses:
         "201":
           description: SCIM Group created
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
+        "409":
+          description: The resource exists already
 
   /scim/v2/Groups/{id}:
     get:
@@ -2445,6 +3803,10 @@ paths:
       responses:
         "200":
           description: SCIM Group
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
+        "404":
+          description: The resource does not exist
     put:
       summary: SCIM replace group
       operationId: scimReplaceGroup
@@ -2455,9 +3817,22 @@ paths:
           required: true
           schema:
             type: string
+        - {name: If-Match, in: header, schema: {type: string}, description: The `ETag` of the resource; another version is refused with 412}
+      requestBody:
+        required: true
+        content:
+          application/scim+json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
+          application/json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
       responses:
         "200":
           description: SCIM Group replaced
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
+        "404":
+          description: The resource does not exist
+        "412":
+          description: >-
+            `If-Match` names another version
     patch:
       summary: SCIM patch group
       operationId: scimPatchGroup
@@ -2468,9 +3843,22 @@ paths:
           required: true
           schema:
             type: string
+        - {name: If-Match, in: header, schema: {type: string}, description: The `ETag` of the resource; another version is refused with 412}
+      requestBody:
+        required: true
+        content:
+          application/scim+json: {schema: {$ref: '#/components/schemas/ScimPatchRequest'}}
+          application/json: {schema: {$ref: '#/components/schemas/ScimPatchRequest'}}
       responses:
         "200":
           description: SCIM Group patched
+          content:
+            application/scim+json: {schema: {$ref: '#/components/schemas/ScimGroup'}}
+        "404":
+          description: The resource does not exist
+        "412":
+          description: >-
+            `If-Match` names another version
     delete:
       summary: SCIM delete group
       operationId: scimDeleteGroup
@@ -2481,9 +3869,15 @@ paths:
           required: true
           schema:
             type: string
+        - {name: If-Match, in: header, schema: {type: string}, description: The `ETag` of the resource; another version is refused with 412}
       responses:
         "204":
           description: SCIM Group deleted
+        "404":
+          description: The resource does not exist
+        "412":
+          description: >-
+            `If-Match` names another version
 
   /scim/v2/ServiceProviderConfig:
     get:
@@ -2493,6 +3887,8 @@ paths:
       responses:
         "200":
           description: SCIM configuration
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
 
   /scim/v2/ResourceTypes:
     get:
@@ -2502,6 +3898,8 @@ paths:
       responses:
         "200":
           description: SCIM resource types
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScimDefinitionList'}}
 
   /scim/v2/Schemas:
     get:
@@ -2511,6 +3909,8 @@ paths:
       responses:
         "200":
           description: SCIM schema definitions
+          content:
+            application/json: {schema: {$ref: '#/components/schemas/ScimDefinitionList'}}
 
   /scim/v2/ResourceTypes/{id}:
     parameters:
@@ -2525,6 +3925,8 @@ paths:
       responses:
         "200":
           description: One SCIM resource type
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
         "404":
           description: No definition has this id
 
@@ -2541,191 +3943,8 @@ paths:
       responses:
         "200":
           description: One SCIM schema definition
-        "404":
-          description: No definition has this id
-
-  # ── SCIM v2 under the realm path ──────────────────────────────────────────
-  # The same SCIM surface as `/scim/v2`, with the realm named in the path
-  # instead of `X-Realm-ID` — the recommended base URL for IdPs that cannot
-  # send a custom header. An `X-Realm-ID` that names another realm is `400`
-  # (`realm_mismatch`); an unknown realm name is `404`.
-  /realms/{realm_name}/scim/v2/Users:
-    parameters:
-      - &scim_realm_name
-        name: realm_name
-        in: path
-        required: true
-        description: The name of the realm to provision into. It selects the realm; no `X-Realm-ID` header is needed.
-        schema:
-          type: string
-    get:
-      summary: SCIM list users (realm path)
-      operationId: scimRealmListUsers
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM ListResponse
-    post:
-      summary: SCIM create user (realm path)
-      operationId: scimRealmCreateUser
-      tags: [SCIM]
-      responses:
-        "201":
-          description: SCIM User created
-
-  /realms/{realm_name}/scim/v2/Users/{id}:
-    parameters:
-      - *scim_realm_name
-      - &scim_resource_id
-        name: id
-        in: path
-        required: true
-        schema:
-          type: string
-    get:
-      summary: SCIM get user (realm path)
-      operationId: scimRealmGetUser
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM User
-    put:
-      summary: SCIM replace user (realm path)
-      operationId: scimRealmReplaceUser
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM User replaced
-    patch:
-      summary: SCIM patch user (realm path)
-      operationId: scimRealmPatchUser
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM User patched
-    delete:
-      summary: SCIM delete user (realm path)
-      operationId: scimRealmDeleteUser
-      tags: [SCIM]
-      responses:
-        "204":
-          description: SCIM User deleted
-
-  /realms/{realm_name}/scim/v2/Groups:
-    parameters:
-      - *scim_realm_name
-    get:
-      summary: SCIM list groups (realm path)
-      operationId: scimRealmListGroups
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM ListResponse
-    post:
-      summary: SCIM create group (realm path)
-      operationId: scimRealmCreateGroup
-      tags: [SCIM]
-      responses:
-        "201":
-          description: SCIM Group created
-
-  /realms/{realm_name}/scim/v2/Groups/{id}:
-    parameters:
-      - *scim_realm_name
-      - *scim_resource_id
-    get:
-      summary: SCIM get group (realm path)
-      operationId: scimRealmGetGroup
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM Group
-    put:
-      summary: SCIM replace group (realm path)
-      operationId: scimRealmReplaceGroup
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM Group replaced
-    patch:
-      summary: SCIM patch group (realm path)
-      operationId: scimRealmPatchGroup
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM Group patched
-    delete:
-      summary: SCIM delete group (realm path)
-      operationId: scimRealmDeleteGroup
-      tags: [SCIM]
-      responses:
-        "204":
-          description: SCIM Group deleted
-
-  /realms/{realm_name}/scim/v2/ServiceProviderConfig:
-    parameters:
-      - *scim_realm_name
-    get:
-      summary: SCIM ServiceProviderConfig (realm path)
-      operationId: scimRealmServiceProviderConfig
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM configuration
-
-  /realms/{realm_name}/scim/v2/ResourceTypes:
-    parameters:
-      - *scim_realm_name
-    get:
-      summary: SCIM ResourceTypes (realm path)
-      operationId: scimRealmResourceTypes
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM resource types
-
-  /realms/{realm_name}/scim/v2/Schemas:
-    parameters:
-      - *scim_realm_name
-    get:
-      summary: SCIM Schemas (realm path)
-      operationId: scimRealmSchemas
-      tags: [SCIM]
-      responses:
-        "200":
-          description: SCIM schema definitions
-
-  /realms/{realm_name}/scim/v2/ResourceTypes/{id}:
-    parameters:
-      - *scim_realm_name
-      - name: id
-        in: path
-        required: true
-        schema: { type: string }
-    get:
-      summary: One SCIM resource type (realm path)
-      operationId: scimRealmResourceType
-      tags: [SCIM]
-      responses:
-        "200":
-          description: One SCIM resource type
-        "404":
-          description: No definition has this id
-
-  /realms/{realm_name}/scim/v2/Schemas/{id}:
-    parameters:
-      - *scim_realm_name
-      - name: id
-        in: path
-        required: true
-        schema: { type: string }
-    get:
-      summary: One SCIM schema definition (realm path)
-      operationId: scimRealmSchema
-      tags: [SCIM]
-      responses:
-        "200":
-          description: One SCIM schema definition
+          content:
+            application/json: {schema: {type: object, additionalProperties: true}}
         "404":
           description: No definition has this id
 
@@ -2750,9 +3969,11 @@ paths:
       tags: [Docs]
       responses:
         "200":
-          description: Merged OpenAPI 3.0 specification
+          description: >-
+            The hand-written part of the specification, before the merge;
+            `/openapi.json` has all of it
           content:
-            text/yaml:
+            application/yaml:
               schema:
                 type: string
 
@@ -2771,14 +3992,614 @@ paths:
 
 components:
   schemas:
+    # The body of a refusal. It takes the place of the proto's `rpcStatus`, which no
+    # route sends; the name stays, because the generated SDK clients carry it.
+    rpcStatus:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: string
+          description: An OAuth error code, or a sentence, by route
+        error_description: {type: string}
+        error_code:
+          type: string
+          description: A stable code for a program (docs/guides/error-codes.md)
+        message: {type: string}
+        limiter: {type: string, description: "With 429, the limit that was reached"}
+        actions:
+          type: array
+          items: {type: string}
+          description: With `required_action`, what the user must do first
+    ScimError:
+      type: object
+      required: [schemas, status, detail]
+      properties:
+        schemas: {type: array, items: {type: string}}
+        status: {type: string, description: The HTTP status}
+        scimType: {type: string}
+        detail: {type: string}
+    Readiness:
+      type: object
+      required: [status, storage]
+      properties:
+        status: {type: string, enum: [ready, not_ready]}
+        storage: {type: string, enum: [ok, disk_full, write_fenced, unavailable]}
+        cluster: {type: string, description: Why the node is not ready in its cluster}
+        way_out: {type: string}
+        settings: {type: array, items: {type: string}, description: The settings that differ from the other nodes}
+        config: {type: string, enum: [not_applied], description: A part of hearth.yaml could not be applied}
+    DiscoveryDocument:
+      type: object
+      required: [issuer, authorization_endpoint, token_endpoint, jwks_uri, userinfo_endpoint, response_types_supported, response_modes_supported, subject_types_supported, id_token_signing_alg_values_supported, scopes_supported, claims_supported, token_endpoint_auth_methods_supported, code_challenge_methods_supported, grant_types_supported]
+      properties:
+        issuer: {type: string}
+        authorization_endpoint: {type: string}
+        token_endpoint: {type: string}
+        jwks_uri: {type: string}
+        userinfo_endpoint: {type: string}
+        registration_endpoint: {type: string}
+        device_authorization_endpoint: {type: string}
+        revocation_endpoint: {type: string}
+        introspection_endpoint: {type: string}
+        end_session_endpoint: {type: string}
+        pushed_authorization_request_endpoint: {type: string}
+        response_types_supported: {type: array, items: {type: string}}
+        response_modes_supported: {type: array, items: {type: string}}
+        subject_types_supported: {type: array, items: {type: string}}
+        id_token_signing_alg_values_supported: {type: array, items: {type: string}}
+        scopes_supported: {type: array, items: {type: string}}
+        claims_supported: {type: array, items: {type: string}}
+        token_endpoint_auth_methods_supported: {type: array, items: {type: string}}
+        code_challenge_methods_supported: {type: array, items: {type: string}}
+        grant_types_supported: {type: array, items: {type: string}}
+        revocation_endpoint_auth_methods_supported: {type: array, items: {type: string}}
+        introspection_endpoint_auth_methods_supported: {type: array, items: {type: string}}
+        token_endpoint_auth_signing_alg_values_supported: {type: array, items: {type: string}}
+        revocation_endpoint_auth_signing_alg_values_supported: {type: array, items: {type: string}}
+        introspection_endpoint_auth_signing_alg_values_supported: {type: array, items: {type: string}}
+        dpop_signing_alg_values_supported: {type: array, items: {type: string}}
+        request_object_signing_alg_values_supported: {type: array, items: {type: string}}
+        resource_indicators_supported: {type: boolean}
+        authorization_response_iss_parameter_supported: {type: boolean}
+        backchannel_logout_supported: {type: boolean}
+        backchannel_logout_session_supported: {type: boolean}
+        frontchannel_logout_supported: {type: boolean}
+        frontchannel_logout_session_supported: {type: boolean}
+        prompt_values_supported: {type: array, items: {type: string}}
+        request_parameter_supported: {type: boolean}
+        request_uri_parameter_supported: {type: boolean}
+        client_id_metadata_document_supported: {type: boolean}
+    ProtectedResourceMetadata:
+      type: object
+      required: [resource, authorization_servers, jwks_uri, scopes_supported, bearer_methods_supported, resource_signing_alg_values_supported]
+      properties:
+        resource: {type: string}
+        authorization_servers: {type: array, items: {type: string}}
+        jwks_uri: {type: string}
+        scopes_supported: {type: array, items: {type: string}}
+        bearer_methods_supported: {type: array, items: {type: string}}
+        resource_signing_alg_values_supported: {type: array, items: {type: string}}
+    JsonWebKeySet:
+      type: object
+      required: [keys]
+      properties:
+        keys:
+          type: array
+          items:
+            type: object
+            required: [kty, kid, use, alg]
+            properties:
+              kty: {type: string, enum: [OKP, RSA]}
+              crv: {type: string}
+              x: {type: string}
+              n: {type: string}
+              e: {type: string}
+              kid: {type: string}
+              use: {type: string}
+              alg: {type: string}
+              x-key-role: {type: string}
+    UserInfo:
+      type: object
+      description: The claims that the scopes of the token allow, and the custom claims of the realm.
+      required: [sub]
+      additionalProperties: true
+      properties:
+        sub: {type: string}
+        email: {type: string}
+        email_verified: {type: boolean}
+        name: {type: string}
+    v1ListUserConsentsResponse:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/v1ConsentEntry'}
+    v1ConsentEntry:
+      type: object
+      required: [client_id, scopes, granted_at, updated_at]
+      properties:
+        client_id: {type: string}
+        client_name: {type: string, nullable: true}
+        client_logo_url: {type: string, nullable: true}
+        scopes: {type: array, items: {type: string}}
+        granted_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        updated_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+    PushedAuthorizationRequest:
+      type: object
+      properties:
+        client_id: {type: string}
+        client_secret: *client_secret
+        client_assertion_type: *client_assertion_type
+        client_assertion: *client_assertion
+        response_type: {type: string, enum: [code], default: code}
+        redirect_uri: {type: string}
+        scope: {type: string}
+        state: {type: string}
+        nonce: {type: string}
+        code_challenge: {type: string}
+        code_challenge_method: {type: string, enum: [S256]}
+        response_mode: {type: string, enum: [query, fragment]}
+        prompt: {type: string}
+        max_age: {type: string, description: Seconds}
+        id_token_hint: {type: string}
+        resource: *resource
+        organization: {type: string, description: The ID or the slug of an organization}
+        dpop_jkt: {type: string}
+        request: {type: string, description: A signed request object (RFC 9101)}
+    EndSessionAnswer:
+      type: object
+      required: [message]
+      properties:
+        message: {type: string}
+        clients_not_told: {type: array, items: {type: string}}
+    WebauthnCredential:
+      type: object
+      required: [credential_id, algorithm, discoverable]
+      properties:
+        credential_id: {type: string, description: Base64url without padding}
+        algorithm: {type: integer, description: The COSE number of the algorithm}
+        discoverable: {type: boolean}
+    WebauthnRegistrationOptions:
+      type: object
+      required: [challenge, rp_id, rp_name, user_id, user_name, user_display_name, attestation, timeout]
+      properties:
+        challenge: {type: string, description: Base64url without padding}
+        rp_id: {type: string}
+        rp_name: {type: string}
+        user_id: {type: string}
+        user_name: {type: string}
+        user_display_name: {type: string}
+        attestation: {type: string}
+        timeout: {type: integer, description: Seconds}
+        extensions: {type: object, additionalProperties: true}
+    WebauthnSignInOptions:
+      type: object
+      required: [challenge, rp_id, allow_credentials, user_verification, timeout]
+      properties:
+        challenge: {type: string, description: Base64url without padding}
+        rp_id: {type: string}
+        allow_credentials:
+          type: array
+          items: {type: object, required: [id, type], properties: {id: {type: string}, type: {type: string}}}
+        user_verification: {type: string}
+        timeout: {type: integer, description: Seconds}
+    v1Agent:
+      type: object
+      required: [id, realm_id, owner, display_name, description, capabilities, status, max_delegation_depth, created_at, updated_at]
+      properties:
+        id: {type: string}
+        realm_id: {type: string}
+        owner:
+          type: object
+          required: [type, id]
+          properties:
+            type: {type: string, enum: [user, organization]}
+            id: {type: string}
+        display_name: {type: string}
+        description: {type: string}
+        capabilities: {type: array, items: {type: string}}
+        status: {type: string, enum: [active, suspended, revoked]}
+        not_served_reason:
+          type: string
+          enum: [owner_disabled, owner_deleted]
+          description: Why the owner keeps the agent from being served
+        max_delegation_depth: {type: integer}
+        endpoint_url: {type: string}
+        created_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        updated_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+    v1AgentPage:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/v1Agent'}}
+        next_cursor: {type: string, nullable: true}
+    ApprovalRequest:
+      type: object
+      required: [request_id, agent_id, user_id, tool, action, parameters, delegation_chain, status, requested_at_secs, expires_at_secs]
+      properties:
+        request_id: {type: string}
+        agent_id: {type: string}
+        user_id: {type: string, nullable: true}
+        tool: {type: string}
+        action: {type: string}
+        parameters: {type: object, additionalProperties: true}
+        context: {type: string}
+        delegation_chain: {type: array, items: {type: string}}
+        status: {type: string, enum: [pending, approved, denied, expired]}
+        requested_at_secs: {type: integer, format: int64}
+        expires_at_secs: {type: integer, format: int64}
+        resolved_at_secs: {type: integer, format: int64}
+        decided_by: {type: string}
+        denial_reason: {type: string}
+        capability_token:
+          type: object
+          required: [token, expires_in_secs]
+          properties:
+            token: {type: string}
+            expires_in_secs: {type: integer, format: int64}
+    AatToolPermission:
+      type: object
+      required: [tool, actions]
+      properties:
+        tool: {type: string}
+        actions: {type: array, items: {type: string}}
+        constraints: {type: object, additionalProperties: true, description: Limits on the parameters of a call}
+    AatAnswer:
+      type: object
+      required: [aat, expires_in_secs]
+      properties:
+        aat: {type: string}
+        expires_in_secs: {type: integer, format: int64}
+    CreateCrossRealmPolicyRequest:
+      type: object
+      required: [source_realm_id, allowed_capabilities]
+      properties:
+        source_realm_id:
+          type: string
+          format: uuid
+          description: The system realm, `00000000-0000-0000-0000-000000000000`; another realm is refused
+        allowed_capabilities: {type: array, items: {type: string}}
+        expires_in_secs: {type: integer, format: int64}
+    CrossRealmPolicy:
+      type: object
+      required: [policy_id, target_realm_id, source_realm_id, allowed_capabilities, created_at]
+      properties:
+        policy_id: {type: string}
+        target_realm_id: {type: string, format: uuid}
+        source_realm_id: {type: string, format: uuid}
+        allowed_capabilities: {type: array, items: {type: string}}
+        expires_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        created_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+    CrossRealmPolicyList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/CrossRealmPolicy'}}
+    AdminRealmBranding:
+      type: object
+      required: [logo_url, primary_color, email_branding]
+      properties:
+        logo_url: {type: string, nullable: true}
+        primary_color: {type: string, nullable: true}
+        email_branding:
+          type: object
+          nullable: true
+          properties:
+            accent_color: {type: string, nullable: true}
+            support_email: {type: string, nullable: true}
+            custom_footer_text: {type: string, nullable: true}
+    AdminEmailTemplate:
+      type: object
+      required: [default]
+      properties:
+        default:
+          type: object
+          properties:
+            subject: {type: string}
+            html_body: {type: string}
+            text_body: {type: string}
+    AdminSession:
+      type: object
+      required: [id, user_id, created_at, expires_at, last_refreshed_at, ip_address, device_label]
+      properties:
+        id: {type: string, format: uuid}
+        user_id: {type: string, format: uuid}
+        created_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        expires_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        last_refreshed_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        ip_address: {type: string, nullable: true}
+        device_label: {type: string, nullable: true}
+    AdminSessionPage:
+      type: object
+      required: [items, next_cursor, total]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AdminSession'}}
+        next_cursor: {type: string, nullable: true}
+        total: {type: integer, format: int64}
+    AdminBulkUsersRequest:
+      type: object
+      additionalProperties: false
+      required: [operation]
+      properties:
+        operation: {type: string, enum: [create, disable]}
+        users: {type: array, items: {$ref: '#/components/schemas/v1CreateUserRequest'}}
+        user_ids: {type: array, items: {type: string, format: uuid}}
+    AdminBulkUsersAnswer:
+      type: object
+      properties:
+        results:
+          type: array
+          description: One result for each entry, in the order of the request; left out when there is none.
+          items: {$ref: '#/components/schemas/AdminBulkUserResult'}
+    AdminBulkUserResult:
+      type: object
+      properties:
+        index: {type: integer, description: The place of the entry in the request; left out when it is 0}
+        success: {type: boolean, description: Left out when the entry failed}
+        user: {$ref: '#/components/schemas/v1User'}
+        error: {type: string}
+    AdminImportUsersAnswer:
+      type: object
+      required: [imported, failed, total, results]
+      properties:
+        imported: {type: integer}
+        failed: {type: integer}
+        total: {type: integer}
+        results:
+          type: array
+          items:
+            type: object
+            required: [email, error]
+            properties:
+              email: {type: string}
+              id: {type: string, format: uuid, description: The new user}
+              error: {type: string, nullable: true}
+    AdminUserExport:
+      type: object
+      required: [count, users]
+      properties:
+        count: {type: integer}
+        users: {type: array, items: {$ref: '#/components/schemas/v1User'}}
+    AdminWebhook:
+      type: object
+      required: [id, realm_id, url, secret, enabled, event_filters, created_at, updated_at]
+      properties:
+        id: {type: string, format: uuid}
+        realm_id: {type: string, format: uuid}
+        url: {type: string}
+        secret: {type: string}
+        enabled: {type: boolean}
+        event_filters:
+          type: array
+          items: {type: string}
+          description: "The audit actions that are sent, such as `UserCreated`; a request writes the same action as `user_created`. An empty list sends all, except those of single tokens."
+        created_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+        updated_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+    AdminCreateWebhookRequest:
+      type: object
+      required: [url, secret]
+      properties:
+        url: &hook_url {type: string, description: An address inside a private network is refused}
+        secret: &hook_secret {type: string, minLength: 16, description: The key of the signature on each delivery}
+        enabled: {type: boolean, default: true}
+        event_filters: &hook_events
+          type: array
+          items: {type: string}
+          description: The audit actions to send, such as `user_created`. An empty list sends all, except those of single tokens.
+    AdminUpdateWebhookRequest:
+      type: object
+      description: Absent fields are unchanged.
+      properties:
+        url: *hook_url
+        secret: *hook_secret
+        enabled: {type: boolean}
+        event_filters: *hook_events
+    AdminWebhookDelivery:
+      type: object
+      required: [id, webhook_id, realm_id, event_id, attempt, status, attempted_at]
+      properties:
+        id: {type: string}
+        webhook_id: {type: string, format: uuid}
+        realm_id: {type: string, format: uuid}
+        event_id: {type: string}
+        attempt: {type: integer}
+        status: {type: string, enum: [Success, Failed]}
+        response_status: {type: integer, description: The HTTP status of the receiver}
+        error_message: {type: string}
+        attempted_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+    AdminRestoreAnswer:
+      type: object
+      required: [realms_restored, records_not_restored, counts, returned, errors, errors_not_listed, dry_run]
+      properties:
+        realms_restored: {type: integer}
+        records_not_restored: {type: integer}
+        counts:
+          type: object
+          description: By the name of the realm, then by the kind of record.
+          additionalProperties:
+            type: object
+            additionalProperties:
+              type: object
+              required: [created, skipped, overwritten, errored]
+              properties:
+                created: {type: integer}
+                skipped: {type: integer}
+                overwritten: {type: integer}
+                errored: {type: integer}
+        returned:
+          type: array
+          items:
+            type: object
+            properties:
+              realm: {type: string}
+              entity_type: {type: string}
+              identifier: {type: string}
+        errors:
+          type: array
+          items:
+            type: object
+            properties:
+              realm: {type: string}
+              entity_type: {type: string}
+              identifier: {type: string}
+              reason: {type: string}
+        errors_not_listed:
+          type: array
+          items:
+            type: object
+            required: [realm, entity_type, count]
+            properties:
+              realm: {type: string}
+              entity_type: {type: string}
+              count: {type: integer}
+        dry_run: {type: boolean}
+    AdminClusterStatus:
+      type: object
+      required: [role, term, last_applied_index, peers, peers_drift, config_not_applied, config_differs, settings_not_ready, settings_differ]
+      properties:
+        role: {type: string, description: "`leader`, `follower`, `candidate`, `learner` or `unknown`"}
+        term: {type: integer, format: int64}
+        last_applied_index: {type: integer, format: int64, nullable: true}
+        peers:
+          type: array
+          items:
+            type: object
+            required: [id, addr, is_healthy]
+            properties:
+              id: {type: integer, format: int64}
+              addr: {type: string}
+              is_healthy: {type: boolean, description: True only in the answer of the leader}
+        peers_drift: {type: boolean}
+        config_not_applied: {type: array, items: {type: string}}
+        config_differs: {type: string, nullable: true}
+        settings_not_ready: {type: array, items: {type: string}}
+        settings_differ: {type: array, items: {type: string}}
+    AdminRoleMemberPage:
+      type: object
+      required: [items, next_cursor]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [subject_type, subject_id]
+            properties:
+              subject_type: {type: string, enum: [user, group]}
+              subject_id: {type: string, format: uuid}
+        next_cursor: {type: string, nullable: true}
+    AdminUserPermission:
+      type: object
+      required: [permission, scope_type, org_id, granted_by, granted_at]
+      properties:
+        permission: {type: string}
+        scope_type: {type: string, enum: [realm, org]}
+        org_id: {type: string, format: uuid, nullable: true}
+        granted_by: {type: string, nullable: true}
+        granted_at: {type: integer, format: int64, description: Microseconds since the Unix epoch.}
+    AdminUserPermissionList:
+      type: object
+      required: [items]
+      properties:
+        items: {type: array, items: {$ref: '#/components/schemas/AdminUserPermission'}}
+    ScimUser:
+      type: object
+      required: [userName]
+      properties:
+        schemas: {type: array, items: {type: string}}
+        id: {type: string, readOnly: true}
+        externalId: {type: string}
+        userName: {type: string, description: The email address}
+        displayName: {type: string}
+        name:
+          type: object
+          properties:
+            formatted: {type: string}
+            givenName: {type: string}
+            familyName: {type: string}
+        emails:
+          type: array
+          items:
+            type: object
+            required: [value]
+            properties:
+              value: {type: string}
+              primary: {type: boolean}
+              type: {type: string}
+        active: {type: boolean}
+        meta: {$ref: '#/components/schemas/ScimMeta'}
+    ScimGroup:
+      type: object
+      required: [displayName]
+      properties:
+        schemas: {type: array, items: {type: string}}
+        id: {type: string, readOnly: true}
+        externalId: {type: string}
+        displayName: {type: string}
+        members:
+          type: array
+          items:
+            type: object
+            required: [value]
+            properties:
+              value: {type: string, description: The ID of the user}
+              display: {type: string}
+              type: {type: string}
+        meta: {$ref: '#/components/schemas/ScimMeta'}
+    ScimMeta:
+      type: object
+      readOnly: true
+      properties:
+        resourceType: {type: string}
+        created: {type: string, format: date-time}
+        lastModified: {type: string, format: date-time}
+        location: {type: string}
+        version: {type: string}
+    ScimUserList:
+      type: object
+      required: [schemas, totalResults, itemsPerPage, startIndex, Resources]
+      properties: &scim_list
+        schemas: {type: array, items: {type: string}}
+        totalResults: {type: integer}
+        itemsPerPage: {type: integer}
+        startIndex: {type: integer}
+        Resources: {type: array, items: {$ref: '#/components/schemas/ScimUser'}}
+    ScimGroupList:
+      type: object
+      required: [schemas, totalResults, itemsPerPage, startIndex, Resources]
+      properties:
+        <<: *scim_list
+        Resources: {type: array, items: {$ref: '#/components/schemas/ScimGroup'}}
+    ScimDefinitionList:
+      type: object
+      required: [schemas, totalResults, itemsPerPage, startIndex, Resources]
+      properties:
+        <<: *scim_list
+        Resources: {type: array, items: {type: object, additionalProperties: true}}
+    ScimPatchRequest:
+      type: object
+      required: [Operations]
+      properties:
+        schemas: {type: array, items: {type: string}}
+        Operations:
+          type: array
+          items:
+            type: object
+            required: [op]
+            properties:
+              op: {type: string, enum: [add, remove, replace]}
+              path: {type: string}
+              value: {description: Any JSON value}
     AgentLogin:
       type: object
-      required: [client_id, authentication, scopes, token_exchange_clients]
+      required: [client_id, authentication, scopes, token_exchange_clients, dpop_bound_access_tokens]
       properties:
         client_id: {type: string}
         authentication: {type: string, enum: [client_secret, private_key_jwt]}
         scopes: {type: array, items: {type: string}}
         token_exchange_clients: {type: array, items: {type: string, format: uuid}}
+        dpop_bound_access_tokens: {type: boolean}
         client_secret:
           type: string
           description: Only in the answer that creates the secret
@@ -3197,3 +5018,8 @@ components:
       type: http
       scheme: bearer
       bearerFormat: JWT
+    realmId:
+      type: apiKey
+      in: header
+      name: X-Realm-ID
+      description: The ID of the realm that the call is about, or of the system realm

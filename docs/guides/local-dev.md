@@ -1,5 +1,8 @@
 # Local Development Guide
 
+This guide is for work in the Hearth repository. To try Hearth with the published program and no
+Rust toolchain, see [Getting Started](getting-started.mdx).
+
 No Docker required. Hearth ships with a built-in **mailcatcher** transport that
 captures every outbound email in-process and serves them in a browser UI.
 
@@ -16,9 +19,9 @@ make tailwind-install # downloads Tailwind CLI (needed for CSS changes only)
 make dev              # = cargo run --features dev-endpoints -- serve --dev
 ```
 
-The server binds to `http://127.0.0.1:8420` with in-memory storage and the
-built-in mailcatcher active. Open the setup URL logged at startup to create
-your first admin account.
+The server binds to `http://127.0.0.1:8420` with the built-in mailcatcher active and
+keeps its data in `./data/dev`. Open `http://127.0.0.1:8420/dev` to sign in as an
+administrator with one click.
 
 ---
 
@@ -28,15 +31,14 @@ your first admin account.
 (verification links, password resets, magic links, setup notifications) are
 captured in-process instead of being sent over SMTP.
 
-On startup the terminal prints:
+On startup the terminal prints the address of the inbox and its password:
 
+```text
+  Dev:     http://127.0.0.1:8420/dev  ← sign in here
+  Mail:    http://127.0.0.1:8420/dev/mail  pw: <random 16-char password>
 ```
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-  MailcatcherSender active
-  Inbox:    http://127.0.0.1:8420/dev/mail
-  Password: <random 16-char password>
-━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
-```
+
+Set `HEARTH_MAILCATCHER_PASSWORD` to choose the password yourself.
 
 Open `http://127.0.0.1:8420/dev/mail` in your browser, enter the password, and
 you will see a list of all captured emails. Click any email to view its full
@@ -67,11 +69,12 @@ remove the smtp block entirely).
 
 ## First-run setup flow
 
-After `make dev`, the server logs a one-time setup URL:
+You need this flow only to test it, or with a program that was built without
+`dev-endpoints`: that one has no `/dev` page. The server logs a one-time setup URL:
 
 ```
 WARN first-run setup required: open this URL to create the initial admin account
-     setup_url=http://localhost:8420/ui/setup?token=<token>
+     setup_url=http://127.0.0.1:8420/ui/setup?token=<token>
 ```
 
 Open that URL. The setup wizard will:
@@ -80,7 +83,8 @@ Open that URL. The setup wizard will:
 3. Open `http://127.0.0.1:8420/dev/mail`, click the email, then click
    **"Complete Setup"** to activate your account.
 
-The setup token is single-use and stored in `$TMPDIR/hearth-dev-onboarding/.setup_token`.
+The setup token is single-use and stored as `.setup_token` in the data
+directory: `./data/dev` with `make dev`, `$TMPDIR/hearth-dev-onboarding` when `--dev` has no data directory.
 
 ---
 
@@ -88,9 +92,10 @@ The setup token is single-use and stored in `$TMPDIR/hearth-dev-onboarding/.setu
 
 | Command | What it does |
 |---------|-------------|
-| `make dev` | Start dev server (mailcatcher, in-memory storage) |
-| `make check` | clippy + fmt + nextest — run before every PR |
-| `make test` | `cargo nextest run --workspace` |
+| `make dev` | Start dev server (mailcatcher, data in `./data/dev`) |
+| `make dev-reset` | Delete `./data/dev` |
+| `make check` | clippy + fmt + structure check + test quality + nextest — run before every PR |
+| `make test` | `cargo nextest run --workspace --features hearth/dev-endpoints` |
 | `make css` | Rebuild Tailwind CSS (needed after template changes) |
 | `bacon test` | TDD watch loop |
 
@@ -98,23 +103,22 @@ The setup token is single-use and stored in `$TMPDIR/hearth-dev-onboarding/.setu
 
 ## Persistent dev storage
 
-`--dev` uses in-memory storage that resets on restart. For a persistent local
-instance (e.g. testing migrations or config reconciliation), run with a config
-file instead:
+`make dev` keeps its data. A bare `serve --dev` puts it in a temp directory, and the next start
+uses a new one. To keep the data, name a directory:
 
 ```bash
-cp hearth.example.yaml hearth.yaml
-# edit hearth.yaml: set storage.data_dir, oidc.issuer
-cargo run -- serve -c hearth.yaml
+HEARTH_DEV_DATA_DIR=./data/dev cargo run --features dev-endpoints -- serve --dev
 ```
 
-In this mode `--dev` is not used, so the mailcatcher is not auto-enabled. Add
-`email.transport: mailcatcher` to `hearth.yaml` if you still want in-process
-email capture without a real SMTP server.
+or set `storage.data_dir` in a config file and start with `serve --dev -c hearth.yaml`. `--dev` refuses
+the data directory of a production server.
+
+Without `--dev` the server applies the production rules: it needs TLS, keys and a real mail
+transport, and it refuses `email.transport: mailcatcher`.
 
 ---
 
 ## Production deployment
 
-Container images, systemd units, and Helm charts live in [`deploy/`](../../deploy/).
-See [`deploy/README.md`](../../deploy/README.md) for deployment instructions.
+Container images, systemd units, and Helm charts live in [`deploy/`](https://github.com/hearth-auth/hearth/tree/main/deploy/).
+See [`deploy/README.md`](https://github.com/hearth-auth/hearth/blob/main/deploy/README.md) for deployment instructions.

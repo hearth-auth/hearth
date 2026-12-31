@@ -24,8 +24,7 @@ class V1RegisterClientRequest implements AdditionalPropertiesInterface
      */
     protected $redirectUris;
     /**
-     * Not accepted on the admin create paths (REST and gRPC refuse it): Hearth
-     * generates client secrets. Request one with token_endpoint_auth_method.
+     * Refused. The server makes the secret and returns it once
      *
      * @var string|null
      */
@@ -82,6 +81,30 @@ class V1RegisterClientRequest implements AdditionalPropertiesInterface
      */
     protected $tokenEndpointAuthMethod;
     /**
+     * @var list<string>|null
+     */
+    protected $responseTypes;
+    /**
+     * The public keys (JSON Web Key Set) for `private_key_jwt`
+     *
+     * @var array<string, mixed>|null
+     */
+    protected $jwks;
+    /**
+     * Recorded, but not fetched. `private_key_jwt` needs `jwks`
+     *
+     * @var string|null
+     */
+    protected $jwksUri;
+    /**
+     * @var bool|null
+     */
+    protected $dpopBoundAccessTokens;
+    /**
+     * @var bool|null
+     */
+    protected $requirePkce;
+    /**
      * @return string|null
      */
     public function getClientName(): ?string
@@ -118,8 +141,7 @@ class V1RegisterClientRequest implements AdditionalPropertiesInterface
         return $this;
     }
     /**
-     * Not accepted on the admin create paths (REST and gRPC refuse it): Hearth
-     * generates client secrets. Request one with token_endpoint_auth_method.
+     * Refused. The server makes the secret and returns it once
      *
      * @return string|null
      */
@@ -128,13 +150,12 @@ class V1RegisterClientRequest implements AdditionalPropertiesInterface
         return $this->clientSecret;
     }
     /**
-    * Not accepted on the admin create paths (REST and gRPC refuse it): Hearth
-    generates client secrets. Request one with token_endpoint_auth_method.
-    *
-    * @param string|null $clientSecret
-    *
-    * @return self
-    */
+     * Refused. The server makes the secret and returns it once
+     *
+     * @param string|null $clientSecret
+     *
+     * @return self
+     */
     public function setClientSecret(?string $clientSecret): self
     {
         $this->initialized['clientSecret'] = true;
@@ -293,8 +314,106 @@ class V1RegisterClientRequest implements AdditionalPropertiesInterface
         $this->tokenEndpointAuthMethod = $tokenEndpointAuthMethod;
         return $this;
     }
+    /**
+     * @return list<string>|null
+     */
+    public function getResponseTypes(): ?array
+    {
+        return $this->responseTypes;
+    }
+    /**
+     * @param list<string>|null $responseTypes
+     *
+     * @return self
+     */
+    public function setResponseTypes(?array $responseTypes): self
+    {
+        $this->initialized['responseTypes'] = true;
+        $this->responseTypes = $responseTypes;
+        return $this;
+    }
+    /**
+     * The public keys (JSON Web Key Set) for `private_key_jwt`
+     *
+     * @return array<string, mixed>|null
+     */
+    public function getJwks(): ?iterable
+    {
+        return $this->jwks;
+    }
+    /**
+     * The public keys (JSON Web Key Set) for `private_key_jwt`
+     *
+     * @param array<string, mixed>|null $jwks
+     *
+     * @return self
+     */
+    public function setJwks(?iterable $jwks): self
+    {
+        $this->initialized['jwks'] = true;
+        $this->jwks = $jwks;
+        return $this;
+    }
+    /**
+     * Recorded, but not fetched. `private_key_jwt` needs `jwks`
+     *
+     * @return string|null
+     */
+    public function getJwksUri(): ?string
+    {
+        return $this->jwksUri;
+    }
+    /**
+     * Recorded, but not fetched. `private_key_jwt` needs `jwks`
+     *
+     * @param string|null $jwksUri
+     *
+     * @return self
+     */
+    public function setJwksUri(?string $jwksUri): self
+    {
+        $this->initialized['jwksUri'] = true;
+        $this->jwksUri = $jwksUri;
+        return $this;
+    }
+    /**
+     * @return bool|null
+     */
+    public function getDpopBoundAccessTokens(): ?bool
+    {
+        return $this->dpopBoundAccessTokens;
+    }
+    /**
+     * @param bool|null $dpopBoundAccessTokens
+     *
+     * @return self
+     */
+    public function setDpopBoundAccessTokens(?bool $dpopBoundAccessTokens): self
+    {
+        $this->initialized['dpopBoundAccessTokens'] = true;
+        $this->dpopBoundAccessTokens = $dpopBoundAccessTokens;
+        return $this;
+    }
+    /**
+     * @return bool|null
+     */
+    public function getRequirePkce(): ?bool
+    {
+        return $this->requirePkce;
+    }
+    /**
+     * @param bool|null $requirePkce
+     *
+     * @return self
+     */
+    public function setRequirePkce(?bool $requirePkce): self
+    {
+        $this->initialized['requirePkce'] = true;
+        $this->requirePkce = $requirePkce;
+        return $this;
+    }
     public function definedProperties(): array
     {
-        return ['clientName' => ['client_name', 'getClientName', 'setClientName'], 'redirectUris' => ['redirect_uris', 'getRedirectUris', 'setRedirectUris'], 'clientSecret' => ['client_secret', 'getClientSecret', 'setClientSecret'], 'grantTypes' => ['grant_types', 'getGrantTypes', 'setGrantTypes'], 'accessTokenAuthorization' => ['access_token_authorization', 'getAccessTokenAuthorization', 'setAccessTokenAuthorization'], 'trustLevel' => ['trust_level', 'getTrustLevel', 'setTrustLevel'], 'idTokenSignedResponseAlg' => ['id_token_signed_response_alg', 'getIdTokenSignedResponseAlg', 'setIdTokenSignedResponseAlg'], 'tokenEndpointAuthMethod' => ['token_endpoint_auth_method', 'getTokenEndpointAuthMethod', 'setTokenEndpointAuthMethod']];
+        return ['clientName' => ['client_name', 'getClientName', 'setClientName'], 'redirectUris' => ['redirect_uris', 'getRedirectUris', 'setRedirectUris'], 'clientSecret' => ['client_secret', 'getClientSecret', 'setClientSecret'], 'grantTypes' => ['grant_types', 'getGrantTypes', 'setGrantTypes'], 'accessTokenAuthorization' => ['access_token_authorization', 'getAccessTokenAuthorization', 'setAccessTokenAuthorization'], 'trustLevel' => ['trust_level', 'getTrustLevel', 'setTrustLevel'], 'idTokenSignedResponseAlg' => ['id_token_signed_response_alg', 'getIdTokenSignedResponseAlg', 'setIdTokenSignedResponseAlg'], 'tokenEndpointAuthMethod' => ['token_endpoint_auth_method', 'getTokenEndpointAuthMethod', 'setTokenEndpointAuthMethod'], 'responseTypes' => ['response_types', 'getResponseTypes', 'setResponseTypes'], 'jwks' => ['jwks', 'getJwks', 'setJwks'], 'jwksUri' => ['jwks_uri', 'getJwksUri', 'setJwksUri'], 'dpopBoundAccessTokens' => ['dpop_bound_access_tokens', 'getDpopBoundAccessTokens', 'setDpopBoundAccessTokens'], 'requirePkce' => ['require_pkce', 'getRequirePkce', 'setRequirePkce']];
     }
 }

@@ -159,6 +159,11 @@ async fn the_delegation_event_records_the_full_chain() {
         .iter()
         .find(|e| e.resource_id == jti)
         .unwrap_or_else(|| panic!("no AgentDelegation event for {jti}: {delegations:#?}"));
+    let exchanger = new_actor.sub.trim_start_matches("client_");
+    assert_eq!(
+        event.actor, exchanger,
+        "the client that exchanged the token"
+    );
     let metadata = event.metadata.as_ref().expect("metadata");
     assert_eq!(
         metadata.get("delegation_chain"),

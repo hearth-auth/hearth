@@ -1,23 +1,32 @@
 # ============================================================================
 # Hearth — 100% feature-coverage config for admin-UI exercise/test.
-# Single-node, --dev-friendly. Set env vars below before booting.
+# Single-node. It does NOT start as it is: supply the files and the variables
+# below first. Then it starts with and without --dev, from the root of the
+# repository.
 # ============================================================================
 #
-# Required env vars (export before `cargo run -- serve -c hearth.yaml`):
+# Files to supply (or remove the key):
+#   branding.custom_css                 ./ui/brand.css
+#   realms.customer-portal.web          /etc/hearth/customer-portal.css and .svg
+#   idp_certificate_pem of `okta-saml`  the certificate of your provider, in
+#                                       place of the one written below
+#
+# Required env vars (export before `cargo run -- serve -c hearth.maximal.yaml`):
 #   HEARTH_MASTER_KEY                                  (envelope encryption)
 #   HEARTH_KEK                                         (security.key_encryption_key)
 #   HEARTH_DPOP_NONCE_SECRET                           (DPoP nonce HMAC)
 #   HEARTH_PASSWORD_PEPPER_KEY_HEX                     (active password pepper)
 #   HEARTH_PASSWORD_PEPPER_PREVIOUS_KEY_HEX            (previous password pepper)
-#   HEARTH_BACKUP_VERIFY_KEY                           (base64url Ed25519 pubkey)
+#   HEARTH_BACKUP_VERIFY_KEY                           (Ed25519 public key that
+#                                                       `hearth backup keygen` prints)
 #   TURNSTILE_SECRET_KEY                               (CAPTCHA verification)
 #   SMTP_USERNAME / SMTP_PASSWORD
-#   SENDGRID_API_KEY / POSTMARK_SERVER_TOKEN / MAILGUN_API_KEY / MAILTRAP_API_KEY
-#   TWILIO_AUTH_TOKEN / AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY
 #   INTERNAL_API_SECRET / DASHBOARD_CLIENT_SECRET / API_GATEWAY_SECRET
 #   GOOGLE_CLIENT_SECRET / OKTA_CLIENT_SECRET / GITHUB_CLIENT_SECRET
-#   OKTA_CLIENT_SECRET
+#   APPLE_TEAM_ID / APPLE_KEY_ID
+#   APPLE_PRIVATE_KEY_PEM                              (P-256 key, PKCS#8 PEM)
 #   SCIM_BEARER_CUSTOMER / SCIM_BEARER_INTERNAL
+# Another e-mail transport needs the variable of its own block instead of SMTP_*.
 # Generate any HMAC/master key with: openssl rand -hex 32
 # ============================================================================
 
@@ -115,8 +124,7 @@ token:
 # ============================================================================
 security:
   # --- Host / origin allowlists ---------------------------------------------
-  # Empty list = fail-open (any Host accepted). Listed hosts are matched
-  # verbatim against the request's Host header, port included.
+  # Left out = the host of `oidc.issuer` only. Case and port do not matter.
   allowed_hosts:
     - "auth.example.com"
     - "127.0.0.1:8420"
@@ -253,7 +261,7 @@ onboarding:
   notification_email: "ops@example.com"
 
 # ============================================================================
-# REALMS — four realms, each exercising a different slice of features.
+# REALMS — five realms, each exercising a different slice of features.
 # ============================================================================
 realms:
 
@@ -307,7 +315,7 @@ realms:
         mode: domain_restricted             # disabled | open | invite_only | domain_restricted
         allowed_domains: [example.com, partners.example.com]
       dcr:
-        mode: open                          # disabled | open
+        mode: open                          # disabled | open | authenticated
       password_policy:
         min_length: 12
         require_uppercase: true
@@ -503,7 +511,7 @@ realms:
 
   # --------------------------------------------------------------------------
   # 2) internal-tools — enterprise SSO realm.
-  #    First-party clients (no consent), SAML SP (Hearth as IdP),
+  #    First-party clients (no consent), corporate OIDC sign-in,
   #    strict Argon2, midnight theme, invite-only registration.
   # --------------------------------------------------------------------------
   internal-tools:

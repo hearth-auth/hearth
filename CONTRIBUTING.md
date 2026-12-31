@@ -147,15 +147,17 @@ through an OpenSpec change (`openspec/changes/`).
 ## Performance benchmarks and CI gates
 
 Hearth targets sub-millisecond p99 latency on the hot path. Two complementary
-benchmark gates enforce this in CI.
+benchmark gates measure this. Both are advisory in CI: neither is a required check.
 
 ### Gate 1 — Absolute threshold gate (`make bench-gate`)
 
-Three bench binaries assert hard p50 and p99 limits before Criterion sampling
-begins. A failed assertion exits non-zero, failing `make ci-standard`.
+The bench binaries assert hard p50 and p99 limits before Criterion sampling
+begins. A failed assertion exits non-zero, failing `make bench-gate` and
+`make ci-standard` on your machine. The release workflow also runs `make bench-gate`
+and puts the result in its report.
 
 ```sh
-make bench-gate          # compile + run all three gate binaries
+make bench-gate          # compile + run the gate binaries
 ```
 
 | Binary | Operation | p50 limit | p99 limit |
@@ -185,11 +187,11 @@ relative to the current `main` branch, regardless of absolute thresholds.
 1. On every push to `main`: benchmarks run with `--save-baseline main`,
    and `target/criterion/` is cached under a commit-SHA key.
 2. On every PR: the workflow restores the nearest main baseline, runs the
-   same benchmarks, and calls `scripts/check-bench-regression.sh 5`.
+   same benchmarks, and calls `scripts/check-bench-regression.sh 10`.
 3. The script compares `target/criterion/<bench>/main/estimates.json`
    (baseline) against `target/criterion/<bench>/new/estimates.json`
-   (current run). If any benchmark's mean increases by more than 5%,
-   the step exits non-zero and the check fails.
+   (current run). If any benchmark's mean increases by more than 10%,
+   the step adds a warning. It does not fail: shared runners vary by 10 to 15%.
 
 **Running the regression check locally:**
 
@@ -204,13 +206,13 @@ PROTOC=protoc cargo bench --bench storage_gate   -- --save-baseline pr --noplot
 PROTOC=protoc cargo bench --bench tiered_storage -- --save-baseline pr --noplot
 PROTOC=protoc cargo bench --bench demotion_latency -- --save-baseline pr --noplot
 
-# 3. Check for regressions > 5%:
-bash scripts/check-bench-regression.sh 5
+# 3. List regressions > 10%:
+bash scripts/check-bench-regression.sh 10
 ```
 
-**Testing that the gate catches a regression:**
+**Testing that the gates catch a regression:**
 
-Temporarily replace a hot-path constant (e.g., add a `std::thread::sleep(Duration::from_micros(10))` inside `EmbeddedStorageEngine::get`) and confirm the regression check exits non-zero.
+Temporarily replace a hot-path constant (e.g., add a `std::thread::sleep(Duration::from_micros(10))` inside `EmbeddedStorageEngine::get`) and confirm that `make bench-gate` fails and that the regression check warns.
 
 ### Running individual Criterion benchmarks
 

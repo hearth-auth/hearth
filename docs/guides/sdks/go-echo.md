@@ -11,16 +11,16 @@ description: >
 This guide is for **Echo v5 developers** who want to protect routes with Hearth tokens. The Go SDK ships a dedicated Echo adapter in the `hearthecho` sub-package (`hearth/echo`) that extracts the bearer token from `Authorization: Bearer`, stores it in the Echo context, and provides a `RequirePermission` middleware for per-group permission gates.
 
 :::note[Dedicated adapter vs generic net/http middleware]
-This page covers the `hearthecho` adapter (`hearth/echo`), which works with Echo's `echo.MiddlewareFunc` type and returns `error` from handlers in the Echo style. For **net/http** `ServeMux`, Gorilla Mux, or any standard `http.Handler`-compatible router, use the generic [`hearth.RequirePermission`](./go.md#nethttp-middleware) from the base `hearth` package instead.
+This page covers the `hearthecho` adapter (`hearth/echo`), which works with Echo's `echo.MiddlewareFunc` type and returns `error` from handlers in the Echo style. For **net/http** `ServeMux`, Gorilla Mux, or any standard `http.Handler`-compatible router, use the generic [`hearth.RequirePermission`](./go.mdx#framework-middleware) from the base `hearth` package instead.
 :::
 
 ## Install
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6
+go get github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo
 ```
 
-The Echo adapter lives inside the SDK module at `hearth/echo` — no separate `go get` is needed.
+The Echo adapter lives inside the SDK module at `hearth/echo`. This command also fetches the base package `hearth` and Echo itself.
 
 ## Set up the middleware
 
@@ -121,11 +121,11 @@ func main() {
 |-----------|----------|
 | No token in context (HearthMiddleware not wired) | `401 Unauthorized` (`echo.ErrUnauthorized`) |
 | Token lacks the required permission | `403 Forbidden` (`echo.ErrForbidden`) |
-| Client missing from context (misconfigured chain) | `500 Internal Server Error` |
+| Your own middleware set `hearth_token` but no client | `500 Internal Server Error` |
 | Token passes the permission check | Calls `next(c)` |
 
 :::info[Middleware ordering]
-`HearthMiddleware` must appear before `RequirePermission` in the chain. `HearthMiddleware` sets both `hearth_token` and `hearth_client` in the Echo context; `RequirePermission` reads both. The most common misconfiguration is mounting `RequirePermission` on a group without applying `HearthMiddleware` at the parent level first.
+`HearthMiddleware` must appear before `RequirePermission` in the chain. `HearthMiddleware` sets both `hearth_token` and `hearth_client` in the Echo context; `RequirePermission` reads both. Without `HearthMiddleware` in front of it, `RequirePermission` finds no token and answers `401 Unauthorized` to every request, also to one with a valid token.
 :::
 
 ## Functional options
@@ -221,6 +221,6 @@ curl -H "Authorization: Bearer <token>" http://localhost:8080/profile
 
 ## Next steps
 
-- [Go SDK quickstart](./go.md) — `NewClient`, PKCE login, RBAC helpers, and the `net/http` generic middleware
+- [Go SDK quickstart](./go.mdx) — `NewClient`, PKCE login, RBAC helpers, and the `net/http` generic middleware
 - [Gin adapter](./go-gin.md) — `hearthgin` for Gin applications
 - [RBAC guide](/docs/rbac) — roles, groups, permissions, and JWT claim structure

@@ -41,6 +41,7 @@ class AdminCreateOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException
      * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException
+     * @throws \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationUnauthorizedException
      *
      * @return null|\Hearth\Generated\Admin\Model\AdminOrganizationInvitation
      */
@@ -51,18 +52,21 @@ class AdminCreateOrganizationInvitation extends \Hearth\Generated\Admin\Runtime\
         if (is_null($contentType) === false && (201 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
             return $serializer->deserialize($body, 'Hearth\Generated\Admin\Model\AdminOrganizationInvitation', 'json');
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (429 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException($response);
+        if (is_null($contentType) === false && (429 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationTooManyRequestsException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminCreateOrganizationInvitationUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

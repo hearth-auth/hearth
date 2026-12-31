@@ -1,0 +1,68 @@
+{% extends "ui/_layout.html" %}
+{% block title %}{{ product_name }} · New agent{% endblock %}
+{% block breadcrumb %}
+<nav class="flex items-center gap-2 text-sm" aria-label="Breadcrumb">
+  <a href="/ui/admin/realms" class="text-ht-content-muted hover:text-ht-content-primary">Realms</a>
+  <span class="text-ht-content-muted">›</span>
+  <a href="/ui/admin/realms/{{ realm_name }}" class="text-ht-content-secondary hover:text-ht-content-primary">{{ realm_name }}</a>
+  <span class="text-ht-content-muted">›</span>
+  <a href="/ui/admin/realms/{{ realm_name }}/agents" class="text-ht-content-secondary hover:text-ht-content-primary">Agents</a>
+  <span class="text-ht-content-muted">›</span>
+  <span class="font-medium text-ht-content-secondary" aria-current="page">New</span>
+</nav>
+{% endblock %}
+{% block body %}
+<div class="mb-6">
+  <h1 class="font-display text-2xl font-medium text-ht-content-primary">New agent</h1>
+  <p class="mt-1 text-sm text-ht-content-muted">The next page shows the client ID and, once, the secret of the agent.</p>
+</div>
+
+<div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
+  {% if let Some(msg) = error %}
+  <div class="mb-4 rounded-lg bg-danger/[0.12] px-4 py-3 text-sm font-medium text-danger-fg" role="alert">{{ msg }}</div>
+  {% endif %}
+  <form method="post" action="/ui/admin/realms/{{ realm_name }}/agents/new" autocomplete="off" class="space-y-5">
+    {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
+    <div>
+      <label for="display_name" class="block text-sm font-medium text-ht-content-secondary">Name <span class="text-danger-fg">*</span></label>
+      <input type="text" id="display_name" name="display_name" value="{{ form.display_name }}" placeholder="Mail helper" required maxlength="256" autofocus class="mt-1 input">
+      <p class="mt-1 text-xs text-ht-content-muted">Users see this name when the agent asks for something.</p>
+    </div>
+
+    <div>
+      <label for="description" class="block text-sm font-medium text-ht-content-secondary">Description <span class="text-ht-content-muted">(optional)</span></label>
+      <input type="text" id="description" name="description" value="{{ form.description }}" placeholder="" maxlength="2048" class="mt-1 input">
+      <p class="mt-1 text-xs text-ht-content-muted">What the agent does.</p>
+    </div>
+
+    <div>
+      <label for="owner" class="block text-sm font-medium text-ht-content-secondary">Owner <span class="text-danger-fg">*</span></label>
+      <input type="text" id="owner" name="owner" value="{{ form.owner }}" placeholder="person@example.com" required class="mt-1 input">
+      <p class="mt-1 text-xs text-ht-content-muted">The e-mail address of a user, or the slug of an organization. The agent stops when its owner is disabled or deleted.</p>
+    </div>
+
+    <div>
+      <label for="scopes" class="block text-sm font-medium text-ht-content-secondary">Scopes <span class="text-ht-content-muted">(optional)</span></label>
+      <input type="text" id="scopes" name="scopes" value="{{ form.scopes }}" placeholder="mail:read calendar:read" class="mt-1 input">
+      <p class="mt-1 text-xs text-ht-content-muted">The scopes the agent may ask for, with a space between them.</p>
+    </div>
+
+    <div>
+      <label for="max_delegation_depth" class="block text-sm font-medium text-ht-content-secondary">Delegation depth <span class="text-danger-fg">*</span></label>
+      <input type="number" id="max_delegation_depth" name="max_delegation_depth" value="{{ form.max_delegation_depth }}" placeholder="1" required min="1" class="mt-1 input">
+      <p class="mt-1 text-xs text-ht-content-muted">How many agents can act one behind the other. 1 means that this agent cannot pass its access on.</p>
+    </div>
+
+    <div>
+      <label for="endpoint_url" class="block text-sm font-medium text-ht-content-secondary">Endpoint URL <span class="text-ht-content-muted">(optional)</span></label>
+      <input type="url" id="endpoint_url" name="endpoint_url" value="{{ form.endpoint_url }}" placeholder="https://agent.example.com" class="mt-1 input">
+      <p class="mt-1 text-xs text-ht-content-muted">The address of the agent, shown in its agent card.</p>
+    </div>
+
+    <div class="flex items-center gap-3">
+      <button type="submit" class="btn-ember rounded px-4 py-2 text-sm font-semibold">Create agent</button>
+      <a href="/ui/admin/realms/{{ realm_name }}/agents" class="rounded border border-strong bg-ht-surface-elevated px-4 py-2 text-sm font-medium text-ht-content-secondary hover-bg-divider">Cancel</a>
+    </div>
+  </form>
+</div>
+{% endblock %}

@@ -261,6 +261,16 @@ async fn delete_realm_is_audited_in_the_system_realm() {
 async fn a_cross_realm_policy_is_audited_by_the_admin_who_changes_it() {
     let h = common::TestHarness::in_process().await.expect("harness");
     let (operator_id, token) = system_admin(&h);
+    let made_on_the_server = h
+        .identity()
+        .issue_operator_token(
+            &operator_id,
+            std::time::Duration::from_secs(300),
+            &hearth::identity::OperatorTokenIssuer::HostCli,
+        )
+        .expect("operator token")
+        .access_token()
+        .to_string();
     let target = tenant_realm(&h);
     let of_target = format!("/admin/realms/{}/cross-realm-policies", target.as_uuid());
 
@@ -275,7 +285,14 @@ async fn a_cross_realm_policy_is_audited_by_the_admin_who_changes_it() {
         let (status, body) = rest(&h, "POST", &token, policies, Some(policy)).await;
         assert_eq!(status, StatusCode::CREATED, "{policies}: {body}");
         let id = body["policy_id"].as_str().expect("policy id");
-        let (status, body) = rest(&h, "DELETE", &token, &format!("{policies}/{id}"), None).await;
+        let (status, body) = rest(
+            &h,
+            "DELETE",
+            &made_on_the_server,
+            &format!("{policies}/{id}"),
+            None,
+        )
+        .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{policies}: {body}");
 
         let events = h

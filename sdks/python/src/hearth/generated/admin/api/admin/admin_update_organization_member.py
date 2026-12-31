@@ -12,6 +12,7 @@ from ...models.admin_organization_member import AdminOrganizationMember
 from ...models.admin_update_organization_member_request import (
     AdminUpdateOrganizationMemberRequest,
 )
+from ...models.rpc_status import RpcStatus
 from typing import cast
 
 
@@ -41,22 +42,30 @@ def _get_kwargs(
 
 def _parse_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> AdminOrganizationMember | Any | None:
+) -> AdminOrganizationMember | RpcStatus | None:
     if response.status_code == 200:
         response_200 = AdminOrganizationMember.from_dict(response.json())
 
         return response_200
 
+    if response.status_code == 401:
+        response_401 = RpcStatus.from_dict(response.json())
+
+        return response_401
+
     if response.status_code == 403:
-        response_403 = cast(Any, None)
+        response_403 = RpcStatus.from_dict(response.json())
+
         return response_403
 
     if response.status_code == 404:
-        response_404 = cast(Any, None)
+        response_404 = RpcStatus.from_dict(response.json())
+
         return response_404
 
     if response.status_code == 409:
-        response_409 = cast(Any, None)
+        response_409 = RpcStatus.from_dict(response.json())
+
         return response_409
 
     if client.raise_on_unexpected_status:
@@ -67,7 +76,7 @@ def _parse_response(
 
 def _build_response(
     *, client: AuthenticatedClient | Client, response: httpx.Response
-) -> Response[AdminOrganizationMember | Any]:
+) -> Response[AdminOrganizationMember | RpcStatus]:
     return Response(
         status_code=HTTPStatus(response.status_code),
         content=response.content,
@@ -80,9 +89,9 @@ def sync_detailed(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminUpdateOrganizationMemberRequest,
-) -> Response[AdminOrganizationMember | Any]:
+) -> Response[AdminOrganizationMember | RpcStatus]:
     """Change the organization role of a member
 
     Args:
@@ -95,7 +104,7 @@ def sync_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganizationMember | Any]
+        Response[AdminOrganizationMember | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -115,9 +124,9 @@ def sync(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminUpdateOrganizationMemberRequest,
-) -> AdminOrganizationMember | Any | None:
+) -> AdminOrganizationMember | RpcStatus | None:
     """Change the organization role of a member
 
     Args:
@@ -130,7 +139,7 @@ def sync(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganizationMember | Any
+        AdminOrganizationMember | RpcStatus
     """
 
     return sync_detailed(
@@ -145,9 +154,9 @@ async def asyncio_detailed(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminUpdateOrganizationMemberRequest,
-) -> Response[AdminOrganizationMember | Any]:
+) -> Response[AdminOrganizationMember | RpcStatus]:
     """Change the organization role of a member
 
     Args:
@@ -160,7 +169,7 @@ async def asyncio_detailed(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        Response[AdminOrganizationMember | Any]
+        Response[AdminOrganizationMember | RpcStatus]
     """
 
     kwargs = _get_kwargs(
@@ -178,9 +187,9 @@ async def asyncio(
     id: str,
     user_id: str,
     *,
-    client: AuthenticatedClient | Client,
+    client: AuthenticatedClient,
     body: AdminUpdateOrganizationMemberRequest,
-) -> AdminOrganizationMember | Any | None:
+) -> AdminOrganizationMember | RpcStatus | None:
     """Change the organization role of a member
 
     Args:
@@ -193,7 +202,7 @@ async def asyncio(
         httpx.TimeoutException: If the request takes longer than Client.timeout.
 
     Returns:
-        AdminOrganizationMember | Any
+        AdminOrganizationMember | RpcStatus
     """
 
     return (

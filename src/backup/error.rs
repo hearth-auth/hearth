@@ -101,6 +101,13 @@ pub enum BackupError {
     RealmNotPermitted { slug: String },
 
     #[error(
+        "realm '{name}' limits what the operators of the server may do: only its own \
+         administrators, or a token made on the server with `hearth admin token`, may restore \
+         an archive into it"
+    )]
+    RealmLimitsOperators { name: String },
+
+    #[error(
         "realm '{slug}' already exists — `mode=overwrite` will not replace a live realm. \
          Overwriting required deleting it first, and a deletion that is still running races \
          the restore and destroys the realm. Delete the realm explicitly, wait for the \

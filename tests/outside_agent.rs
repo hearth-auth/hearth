@@ -3,13 +3,14 @@ use std::sync::Arc;
 
 use axum::body::{to_bytes, Body};
 use axum::http::{header, Request};
-use hearth::core::{ClientId, RealmId, Timestamp, UserId};
+use hearth::core::{ClientId, Clock, FakeClock, RealmId, SystemClock, Timestamp, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    AccessTokenAuthorization, ClientTrustLevel, CreateRealmRequest, CreateUserRequest, DcrPolicy,
-    DecidePermissionRequest, RealmConfig, RegisterClientRequest, SessionContext,
-    TokenIntrospectionRequest, UpdateClientRequest, UpdateRealmRequest,
+    AccessTokenAuthorization, ApplicationStatus, ClientTrustLevel, CreateApprovalRequestInput,
+    CreateRealmRequest, CreateUserRequest, DcrPolicy, DecidePermissionRequest, IdentityError,
+    RealmConfig, RegisterClientRequest, SessionContext, TokenIntrospectionRequest, ToolCall,
+    UpdateClientRequest, UpdateRealmRequest,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{
@@ -29,6 +30,17 @@ const READ_MAIL: &str = "tool.read_mail.invoke";
 const SECRET: &str = "exchanger-secret-0123456789";
 const EXCHANGE: &str = "urn:ietf:params:oauth:grant-type:token-exchange";
 const ACCESS: &str = "urn:ietf:params:oauth:token-type:access_token";
+
+fn code_in(response: &axum::response::Response, why: &str) -> String {
+    let headers = response.headers();
+    let target = match headers.get(header::REFRESH) {
+        Some(refresh) => refresh.to_str().unwrap().split_once(";url=").unwrap().1,
+        None => headers.get(header::LOCATION).expect(why).to_str().unwrap(),
+    };
+    let target = reqwest::Url::parse(target).expect(why);
+    let code = target.query_pairs().find(|(k, _)| k == "code");
+    code.expect(why).1.into_owned()
+}
 
 struct Fixture {
     h: common::TestHarness,
@@ -63,7 +75,8 @@ fn pages(h: &common::TestHarness) -> axum::Router {
             None,
             h.clock_arc(),
         )
-        .with_dev_mode(true),
+        .with_dev_mode(true)
+        .with_agent_approval(true),
     )
 }
 
@@ -98,7 +111,11 @@ fn define_scope(h: &common::TestHarness, realm: &RealmId, permissions: &[&str]) 
 }
 
 async fn fixture() -> Fixture {
-    let h = common::TestHarness::server_with_agent_approval()
+    fixture_at(Arc::new(SystemClock)).await
+}
+
+async fn fixture_at(clock: Arc<dyn Clock>) -> Fixture {
+    let h = common::TestHarness::server_with_agent_auth_and_clock(clock)
         .await
         .unwrap();
     let realm_name = format!("outside-{}", uuid::Uuid::new_v4());
@@ -272,8 +289,10 @@ impl Fixture {
             .iter()
             .filter_map(|v| v.to_str().ok()?.strip_prefix("hearth_ui_oauth_ticket="))
             .find_map(|v| v.split(['.', ';']).next())
-            .expect("the user is asked")
-            .to_string();
+            .map(str::to_string);
+        let Some(ticket) = ticket else {
+            return code_in(&response, "the user is asked, or agreed before");
+        };
         let signed = tag(&[self.user.as_uuid().as_bytes(), ticket.as_bytes()]);
         let cookie = format!("{cookie}; hearth_ui_oauth_ticket={ticket}.{signed}");
         let request = Request::get("/ui/oauth/consent").header(header::COOKIE, &cookie);
@@ -293,10 +312,7 @@ impl Fixture {
             ("scope", "mail:read"),
         ]);
         let response = self.page(request, form).await;
-        let refresh = response.headers()[header::REFRESH].to_str().unwrap();
-        let target = reqwest::Url::parse(refresh.split_once(";url=").unwrap().1).unwrap();
-        let code = target.query_pairs().find(|(k, _)| k == "code").unwrap().1;
-        code.into_owned()
+        code_in(&response, "the user agreed")
     }
 
     async fn tokens(&self, form: &[(&str, &str)]) -> Value {
@@ -314,6 +330,10 @@ impl Fixture {
         let app = self.register().await;
         let id = app["client_id"].as_str().unwrap();
         let secret = app["client_secret"].as_str().unwrap();
+        self.signed_in(id, secret).await
+    }
+
+    async fn signed_in(&self, id: &str, secret: &str) -> App {
         let code = self.consent(id).await;
         let tokens = self
             .tokens(&[
@@ -600,4 +620,297 @@ async fn a_tool_added_to_an_agreed_group_reaches_an_outside_agent_until_the_cons
     f.change(&app, "consent withdrawn");
     assert_ne!(f.call(&app.token, "fax").await.0, StatusCode::OK);
     assert!(!f.decides(&app.token, "tool.fax.invoke"));
+}
+
+const POST_MAIL: &str = r#"{"tool":"post_mail","parameters":{"to":"a@example.com"}}"#;
+
+async fn fixture_with_an_approved_tool() -> Fixture {
+    with_an_approved_tool(fixture().await)
+}
+
+fn with_an_approved_tool(f: Fixture) -> Fixture {
+    const POST: &str = "tool.post_mail.invoke_with_approval";
+    define_scope(&f.h, &f.realm, &[READ_MAIL, POST]);
+    let held = UserPermissionGrant {
+        realm_id: f.realm.clone(),
+        user_id: f.user.clone(),
+        permission: Permission::new(POST).unwrap(),
+        scope: Scope::Realm,
+        granted_at: Timestamp::from_micros(0),
+        granted_by: None,
+    };
+    f.h.rbac().grant_user_permission(&f.realm, &held).unwrap();
+    f
+}
+
+impl Fixture {
+    async fn send(
+        &self,
+        method: reqwest::Method,
+        path: &str,
+        token: &str,
+        capability: Option<&str>,
+        body: Option<&str>,
+    ) -> (StatusCode, Value) {
+        let mut request = self
+            .http
+            .request(method, self.url(path))
+            .bearer_auth(token)
+            .header("X-Realm-ID", self.realm.as_uuid().to_string());
+        if let Some(capability) = capability {
+            request = request.header("X-Capability-Token", capability);
+        }
+        if let Some(body) = body {
+            request = request
+                .header("Content-Type", "application/json")
+                .body(body.to_string());
+        }
+        let response = request.send().await.unwrap();
+        let status = response.status();
+        (status, response.json().await.unwrap_or_default())
+    }
+
+    async fn ask(&self, token: &str) -> (StatusCode, Value) {
+        let path = "/v1/approval-requests";
+        self.send(reqwest::Method::POST, path, token, None, Some(POST_MAIL))
+            .await
+    }
+
+    async fn read(&self, token: &str, id: &str) -> (StatusCode, Value) {
+        let path = format!("/v1/approval-requests/{id}");
+        self.send(reqwest::Method::GET, &path, token, None, None)
+            .await
+    }
+
+    async fn invoke(&self, token: &str, capability: &str) -> (StatusCode, Value) {
+        let path = "/v1/tools/invoke";
+        self.send(
+            reqwest::Method::POST,
+            path,
+            token,
+            Some(capability),
+            Some(POST_MAIL),
+        )
+        .await
+    }
+
+    fn approve(&self, id: &str) {
+        let decider = hearth::identity::ApprovalDecider::User(self.user.clone());
+        self.h
+            .identity()
+            .approve_approval_request(&self.realm, id, &decider, None)
+            .unwrap();
+    }
+
+    async fn approved(&self, app: &App) -> String {
+        let (status, asked) = self.ask(&app.token).await;
+        assert_eq!(status, StatusCode::CREATED, "{asked}");
+        let id = text(&asked, "request_id");
+        self.approve(&id);
+        let (_, read) = self.read(&app.token, &id).await;
+        text(&read["capability_token"], "token")
+    }
+}
+
+#[tokio::test]
+async fn an_outside_agent_asks_the_user_and_uses_the_approval_once() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let other = f.signed_in_app().await;
+    let (status, body) = f.call(&app.token, "post_mail").await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+
+    let (status, asked) = f.ask(&app.token).await;
+    assert_eq!(status, StatusCode::CREATED, "{asked}");
+    assert_eq!(asked["client_id"], app.id.as_uuid().to_string());
+    assert_eq!(asked["user_id"], f.user.to_string());
+    assert!(asked.get("agent_id").is_none(), "{asked}");
+    let id = text(&asked, "request_id");
+    let (_, before) = f.read(&app.token, &id).await;
+    assert_eq!(before["status"], "pending");
+    assert!(before.get("capability_token").is_none(), "{before}");
+    assert_eq!(f.read(&other.token, &id).await.0, StatusCode::NOT_FOUND);
+    for decision in ["approve", "deny"] {
+        let path = format!("/v1/approval-requests/{id}/{decision}");
+        let (status, body) = f
+            .send(reqwest::Method::POST, &path, &app.token, None, None)
+            .await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{decision}: {body}");
+    }
+    let path = "/v1/approval-requests";
+    let (status, _) = f
+        .send(reqwest::Method::GET, path, &app.token, None, None)
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    f.approve(&id);
+    let (_, read) = f.read(&app.token, &id).await;
+    let capability = text(&read["capability_token"], "token");
+    let (status, body) = f.invoke(&other.token, &capability).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "another app: {body}");
+    let (status, body) = f.invoke(&app.token, &capability).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["client_id"], app.id.as_uuid().to_string());
+    assert_eq!(
+        f.invoke(&app.token, &capability).await.0,
+        StatusCode::FORBIDDEN,
+        "a second call"
+    );
+}
+
+#[tokio::test]
+async fn an_approval_of_an_outside_agent_ends_with_what_the_user_agreed_to() {
+    for change in [
+        "consent withdrawn",
+        "scope changed",
+        "scope taken from the app",
+    ] {
+        let f = fixture_with_an_approved_tool().await;
+        let app = f.signed_in_app().await;
+        let capability = f.approved(&app).await;
+        f.change(&app, change);
+        let (status, body) = f.invoke(&app.token, &capability).await;
+        assert_ne!(status, StatusCode::OK, "{change}: {body}");
+        assert_ne!(f.ask(&app.token).await.0, StatusCode::CREATED, "{change}");
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_is_gone_or_switched_off_gets_no_approval() {
+    for gone in [true, false] {
+        let f = fixture_with_an_approved_tool().await;
+        let app = f.signed_in_app().await;
+        let (_, asked) = f.ask(&app.token).await;
+        let id = text(&asked, "request_id");
+        if gone {
+            f.h.identity().delete_client(&f.realm, &app.id).unwrap();
+        } else {
+            let update = UpdateClientRequest {
+                status: Some(hearth::identity::ApplicationStatus::Archived),
+                ..UpdateClientRequest::default()
+            };
+            f.h.identity()
+                .update_client(&f.realm, &app.id, &update)
+                .unwrap();
+        }
+        let decider = hearth::identity::ApprovalDecider::User(f.user.clone());
+        let refused =
+            f.h.identity()
+                .approve_approval_request(&f.realm, &id, &decider, None);
+        assert!(
+            matches!(refused, Err(IdentityError::InvalidInput { .. })),
+            "gone: {gone}: {refused:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_approval_page_names_the_outside_app() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let (_, asked) = f.ask(&app.token).await;
+    let id = text(&asked, "request_id");
+    let session =
+        f.h.identity()
+            .create_session(&f.realm, &f.user, &SessionContext::default())
+            .unwrap();
+    let (sid, rid) = (session.id().as_uuid(), f.realm.as_uuid());
+    let signed = tag(&[sid.as_bytes(), rid.as_bytes()]);
+    let cookie = format!("hearth_ui_session={sid}.{rid}.{signed}; hearth_ui_csrf=c");
+    let request =
+        Request::get(format!("/ui/account/approvals/{id}")).header(header::COOKIE, &cookie);
+    let shown = f.page(request, String::new()).await;
+    let shown = to_bytes(shown.into_body(), 1024 * 1024).await.unwrap();
+    let shown = String::from_utf8_lossy(&shown);
+    assert!(shown.contains("Outside agent"), "{shown}");
+    assert!(!shown.contains("agt_"), "{shown}");
+}
+
+#[tokio::test]
+async fn an_approval_does_not_outlive_the_consent_it_was_given_under() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    let capability = f.approved(&app).await;
+    f.change(&app, "consent withdrawn");
+    let id = app.id.as_uuid().to_string();
+    let again = f.signed_in(&id, &app.secret).await;
+    let (status, body) = f.invoke(&again.token, &capability).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    let capability = f.approved(&again).await;
+    let (status, body) = f.invoke(&again.token, &capability).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+}
+
+#[tokio::test]
+async fn a_service_that_is_no_agent_asks_for_no_approval() {
+    let f = fixture_with_an_approved_tool().await;
+    let app = f.signed_in_app().await;
+    for trust in [ClientTrustLevel::FirstParty, ClientTrustLevel::ThirdParty] {
+        let exchanged = f.delegated(&app, trust).await;
+        let (status, body) = f.ask(&exchanged).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{trust:?}: {body}");
+    }
+}
+
+#[tokio::test]
+async fn an_approval_ends_when_the_app_is_switched_off() {
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let f = with_an_approved_tool(fixture_at(clock.clone()).await);
+    let app = f.signed_in_app().await;
+    let capability = f.approved(&app).await;
+    for status in [ApplicationStatus::Archived, ApplicationStatus::Active] {
+        let update = UpdateClientRequest {
+            status: Some(status),
+            ..UpdateClientRequest::default()
+        };
+        f.h.identity()
+            .update_client(&f.realm, &app.id, &update)
+            .unwrap();
+    }
+    clock.advance(1_000_000);
+    let again = f
+        .signed_in(&app.id.as_uuid().to_string(), &app.secret)
+        .await;
+    let (status, body) = f.invoke(&again.token, &capability).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+}
+
+#[tokio::test]
+async fn an_outside_app_cannot_pile_up_requests() {
+    let clock = Arc::new(FakeClock::new(SystemClock.now()));
+    let f = with_an_approved_tool(fixture_at(clock.clone()).await);
+    let app = f.signed_in_app().await;
+    let claims = f.h.identity().validate_token(&f.realm, &app.token).unwrap();
+    let request = CreateApprovalRequestInput {
+        call: ToolCall {
+            tool: "post_mail".into(),
+            action: "invoke".into(),
+            parameters: serde_json::from_str(r#"{"to":"a@example.com"}"#).unwrap(),
+        },
+        context: None,
+        expires_in_secs: Some(1),
+    };
+    let asked: Vec<_> = std::thread::scope(|threads| {
+        let ask = || {
+            let id = f.h.identity();
+            (0..30)
+                .filter_map(|_| id.create_approval_request(&f.realm, &claims, &request).ok())
+                .count()
+        };
+        let all: Vec<_> = (0..5).map(|_| threads.spawn(ask)).collect();
+        all.into_iter().map(|t| t.join().unwrap()).collect()
+    });
+    assert_eq!(asked.iter().sum::<usize>(), 100, "{asked:?}");
+    let (status, body) = f.ask(&app.token).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{body}");
+    let (status, body) = f.ask(&f.signed_in_app().await.token).await;
+    assert_eq!(status, StatusCode::CREATED, "another app: {body}");
+
+    clock.advance(24 * 60 * 60 * 1_000_000);
+    f.h.identity().sweep_approval_requests(&f.realm).unwrap();
+    let app = f
+        .signed_in(&app.id.as_uuid().to_string(), &app.secret)
+        .await;
+    let (status, body) = f.ask(&app.token).await;
+    assert_eq!(status, StatusCode::CREATED, "the next day: {body}");
 }

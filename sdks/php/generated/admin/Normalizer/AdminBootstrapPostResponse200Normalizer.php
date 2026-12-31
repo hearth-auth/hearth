@@ -101,6 +101,22 @@ class AdminBootstrapPostResponse200Normalizer implements DenormalizerInterface, 
             $object->setSystemRealmId(null);
             unset($data['system_realm_id']);
         }
+        if (\array_key_exists('totp_secret', $data) && $data['totp_secret'] !== null) {
+            $object->setTotpSecret($data['totp_secret']);
+            unset($data['totp_secret']);
+        }
+        elseif (\array_key_exists('totp_secret', $data) && $data['totp_secret'] === null) {
+            $object->setTotpSecret(null);
+            unset($data['totp_secret']);
+        }
+        if (\array_key_exists('admin_totp_secret', $data) && $data['admin_totp_secret'] !== null) {
+            $object->setAdminTotpSecret($data['admin_totp_secret']);
+            unset($data['admin_totp_secret']);
+        }
+        elseif (\array_key_exists('admin_totp_secret', $data) && $data['admin_totp_secret'] === null) {
+            $object->setAdminTotpSecret(null);
+            unset($data['admin_totp_secret']);
+        }
         foreach ($data as $key => $value) {
             if (preg_match('/.*/', (string) $key)) {
                 $object[$key] = $value;
@@ -134,6 +150,12 @@ class AdminBootstrapPostResponse200Normalizer implements DenormalizerInterface, 
         }
         if ($data->isInitialized('systemRealmId') && null !== $data->getSystemRealmId()) {
             $dataArray['system_realm_id'] = $data->getSystemRealmId();
+        }
+        if ($data->isInitialized('totpSecret') && null !== $data->getTotpSecret()) {
+            $dataArray['totp_secret'] = $data->getTotpSecret();
+        }
+        if ($data->isInitialized('adminTotpSecret') && null !== $data->getAdminTotpSecret()) {
+            $dataArray['admin_totp_secret'] = $data->getAdminTotpSecret();
         }
         foreach ($data->additionalPropertyEntries() as $key => $value) {
             if (preg_match('/.*/', (string) $key)) {

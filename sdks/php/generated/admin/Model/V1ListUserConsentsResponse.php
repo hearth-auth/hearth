@@ -18,27 +18,27 @@ class V1ListUserConsentsResponse implements AdditionalPropertiesInterface
     /**
      * @var list<V1ConsentEntry>|null
      */
-    protected $consents;
+    protected $items;
     /**
      * @return list<V1ConsentEntry>|null
      */
-    public function getConsents(): ?array
+    public function getItems(): ?array
     {
-        return $this->consents;
+        return $this->items;
     }
     /**
-     * @param list<V1ConsentEntry>|null $consents
+     * @param list<V1ConsentEntry>|null $items
      *
      * @return self
      */
-    public function setConsents(?array $consents): self
+    public function setItems(?array $items): self
     {
-        $this->initialized['consents'] = true;
-        $this->consents = $consents;
+        $this->initialized['items'] = true;
+        $this->items = $items;
         return $this;
     }
     public function definedProperties(): array
     {
-        return ['consents' => ['consents', 'getConsents', 'setConsents']];
+        return ['items' => ['items', 'getItems', 'setItems']];
     }
 }

@@ -29,12 +29,17 @@ class AdminRemoveOrganizationMember extends \Hearth\Generated\Admin\Runtime\Clie
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     /**
      * {@inheritdoc}
      *
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberForbiddenException
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberNotFoundException
      * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException
+     * @throws \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberUnauthorizedException
      *
      * @return null
      */
@@ -45,18 +50,21 @@ class AdminRemoveOrganizationMember extends \Hearth\Generated\Admin\Runtime\Clie
         if (204 === $status) {
             return null;
         }
-        if (403 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberForbiddenException($response);
+        if (is_null($contentType) === false && (403 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberForbiddenException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (404 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberNotFoundException($response);
+        if (is_null($contentType) === false && (404 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberNotFoundException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
-        if (409 === $status) {
-            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException($response);
+        if (is_null($contentType) === false && (409 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberConflictException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminRemoveOrganizationMemberUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
         }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

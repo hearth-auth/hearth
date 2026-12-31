@@ -25,9 +25,14 @@ class AdminUnassignRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
     {
         return [[], null];
     }
+    public function getExtraHeaders(): array
+    {
+        return ['Accept' => ['application/json']];
+    }
     /**
      * {@inheritdoc}
      *
+     * @throws \Hearth\Generated\Admin\Exception\AdminUnassignRoleUnauthorizedException
      *
      * @return null
      */
@@ -38,9 +43,12 @@ class AdminUnassignRole extends \Hearth\Generated\Admin\Runtime\Client\BaseEndpo
         if (204 === $status) {
             return null;
         }
+        if (is_null($contentType) === false && (401 === $status && stripos(strtolower($contentType), 'application/json') !== false)) {
+            throw new \Hearth\Generated\Admin\Exception\AdminUnassignRoleUnauthorizedException($serializer->deserialize($body, 'Hearth\Generated\Admin\Model\RpcStatus', 'json'), $response);
+        }
     }
     public function getAuthenticationScopes(): array
     {
-        return [];
+        return ['bearerAuth', 'realmId'];
     }
 }

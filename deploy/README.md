@@ -18,17 +18,8 @@ All methods share the same binary. Download from [GitHub Releases](https://githu
 ghcr.io/hearth-auth/hearth:latest
 ```
 
-> **Known gap — the container image is not anonymously pullable today.** Re-checked 2026-09-21:
-> an unauthenticated manifest fetch for `ghcr.io/hearth-auth/hearth` (any tag) and for the Helm
-> chart package `ghcr.io/hearth-auth/charts/hearth` returns **401**. The GitHub repository and
-> its Releases are public; the two GHCR packages are not. Until they are flipped to public, every
-> `docker pull`, `docker compose up` and `helm install` in this guide fails at the first command
-> for an anonymous user.
->
-> **What to do instead:** `docker login ghcr.io` with a personal access token carrying
-> `read:packages`, or download the release binary from GitHub Releases and use the systemd path
-> below. Tracked as remediation task 3.4; release validation now gates on an anonymous fetch, so
-> versions published after that gate landed will be public.
+The image and the Helm chart (`oci://ghcr.io/hearth-auth/charts/hearth`) are public: you need no
+login to pull them.
 
 ---
 
@@ -123,14 +114,19 @@ There is **no generic "environment overrides `hearth.yaml`" mechanism.** A varia
 in one of two ways only:
 
 1. It is one of the few variables the server reads directly: `HEARTH_MASTER_KEY`, `HEARTH_KEK`,
-   `HEARTH_PREVIOUS_MASTER_KEY`, `HEARTH_TURNSTILE_SECRET_KEY`,
+   `HEARTH_BACKUP_PASSPHRASE`, `HEARTH_PREVIOUS_MASTER_KEY`, `HEARTH_TURNSTILE_SECRET_KEY`,
    `HEARTH_MAILCATCHER_PASSWORD`, `RUST_LOG` (plus the dev-only `HEARTH_DEV_DATA_DIR`).
 2. `hearth.yaml` references it with `${VAR}` substitution. In production an unset or empty
    `${VAR}` is a hard start-up error.
 
 ```yaml
 email:
+  transport: smtp
+  from: "Hearth <noreply@example.com>"
   smtp:
+    host: smtp.example.com
+    port: 587
+    username: hearth
     password: "${HEARTH_SMTP_PASSWORD}"
 ```
 
@@ -460,9 +456,10 @@ real.
 
 ### Scaling note
 
-Hearth uses an embedded storage engine (WAL + SSTs on a PVC). Multiple replicas
-sharing a `ReadWriteOnce` volume is not supported. For high availability, use
-`ReadWriteMany` storage or a remote backend (roadmap item).
+Hearth uses an embedded storage engine (WAL + SSTs on a PVC). Replicas cannot share a
+volume, `ReadWriteMany` included: the second one does not start, and the chart refuses
+`replicaCount` above 1. High availability needs a cluster with one volume for each node, which
+this chart does not deploy. See the [clustering guide](../docs/guides/clustering.md).
 
 > **There is no `autoscaling` value and no HorizontalPodAutoscaler template.** An earlier
 > revision of this guide documented `autoscaling.enabled`; the key does not appear anywhere in
@@ -471,10 +468,7 @@ sharing a `ReadWriteOnce` volume is not supported. For high availability, use
 > WAL on one PVC, so scaling replicas is not a supported operation, automatic or manual.
 
 > **Note on StatefulSet vs Deployment:** The chart currently uses `Deployment +
-> PVC`. Because the WAL is single-writer and `fsync`-bound, switching to
-> `StatefulSet` would be more correct for HA (one pod ↔ one WAL volume). This
-> is tracked as a future opt-in via a `controller.kind` value — see the
-> discussion on the parent epic.
+> PVC`. It has no `StatefulSet` option.
 
 ### Linting and snapshot tests
 
