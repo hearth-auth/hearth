@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use zeroize::{Zeroize, Zeroizing};
 
-use crate::core::{RealmId, Timestamp};
+use crate::core::{ImportOutcome, RealmId, Timestamp};
 use crate::identity::error::IdentityError;
 use crate::identity::federation::saml::SamlError;
 use crate::identity::keys;
@@ -89,7 +89,8 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         plaintext_json: &[u8],
-    ) -> Result<(), IdentityError> {
+        overwrite: bool,
+    ) -> Result<ImportOutcome, IdentityError> {
         if keys::is_system_realm(realm_id) {
             return Err(IdentityError::SystemRealmProtected {
                 operation: "import_realm_saml_key",
@@ -103,10 +104,20 @@ impl EmbeddedIdentityEngine {
         let body = self.sealed_saml_key(plaintext_json)?;
         let sys_realm = keys::system_realm_id();
         let storage_key = keys::encode_realm_saml_key(realm_id);
+        let added = self
+            .storage
+            .put_if_absent(&sys_realm, &storage_key, &body)
+            .map_err(Self::storage_err)?;
+        if added {
+            return Ok(ImportOutcome::Created);
+        }
+        if !overwrite {
+            return Ok(ImportOutcome::Skipped);
+        }
         self.storage
             .put(&sys_realm, &storage_key, &body)
             .map_err(Self::storage_err)?;
-        Ok(())
+        Ok(ImportOutcome::Overwritten)
     }
 
     fn sealed_saml_key(&self, plaintext_json: &[u8]) -> Result<Vec<u8>, IdentityError> {

@@ -96,9 +96,13 @@ impl EmbeddedIdentityEngine {
             let mut after: T = serde_json::from_slice(stored).map_err(unreadable)?;
             change(&mut after)?;
             let bytes = serde_json::to_vec(&after).map_err(unreadable)?;
-            if bytes == stored
-                || self.write_if(realm_id, &[unchanged], &[(key.to_vec(), bytes)], &[])?
-            {
+            if bytes == stored {
+                self.storage
+                    .await_writes_so_far()
+                    .map_err(Self::storage_err)?;
+                return Ok(Some((before, after)));
+            }
+            if self.write_if(realm_id, &[unchanged], &[(key.to_vec(), bytes)], &[])? {
                 return Ok(Some((before, after)));
             }
         }

@@ -18,6 +18,7 @@ use super::AuditEngine;
 
 mod append;
 mod chain_order;
+mod held_events;
 mod import_stream;
 mod owed;
 mod together;
@@ -430,31 +431,6 @@ impl EmbeddedAuditEngine {
         Ok(Self::signed_head(hmac_key, anchor, last_hash, seq, count))
     }
 
-    fn held_event_ids(
-        &self,
-        realm_id: &RealmId,
-    ) -> Result<std::collections::HashSet<AuditEventId>, AuditError> {
-        let prefix = keys::event_scan_prefix();
-        let mut known = std::collections::HashSet::new();
-        let mut failure = None;
-        self.storage.visit_entries(
-            realm_id,
-            &prefix,
-            &keys::prefix_end(&prefix),
-            &mut |_, value| match decode_event(value) {
-                Ok(event) => {
-                    known.insert(event.id);
-                    ControlFlow::Continue(())
-                }
-                Err(e) => {
-                    failure = Some(e);
-                    ControlFlow::Break(())
-                }
-            },
-        )?;
-        failure.map_or(Ok(known), Err)
-    }
-
     fn plan_prune<'a, I>(
         hmac_key: &[u8],
         head: &ChainHead,
@@ -475,6 +451,7 @@ impl EmbeddedAuditEngine {
             delete_keys.push(entry.key.clone());
             delete_keys.push(actor_key);
             delete_keys.push(action_key);
+            delete_keys.extend(held_events::restored_row(&event));
             anchor = event.integrity_hash;
             deleted += 1;
         }
@@ -633,7 +610,7 @@ impl AuditEngine for EmbeddedAuditEngine {
         }
         let import_lock = Self::realm_lock(&self.import_locks, realm_id);
         let _import = import_lock.lock_unpoisoned();
-        let known = self.held_event_ids(realm_id)?;
+        self.add_missing_rows_of_restored_events(realm_id)?;
         let mut outcome = super::AuditImportOutcome::default();
         let mut our_seq = None;
         loop {
@@ -645,7 +622,8 @@ impl AuditEngine for EmbeddedAuditEngine {
             if read == 0 {
                 break;
             }
-            events.retain(|event| !known.contains(&event.id));
+            let held = self.held_among(realm_id, &events)?;
+            events.retain(|event| !held.contains(event.id.as_uuid()));
             outcome.duplicates += (read - events.len()) as u64;
             if events.is_empty() {
                 continue;
@@ -750,13 +728,14 @@ impl AuditEngine for EmbeddedAuditEngine {
         start: Option<Timestamp>,
         end: Option<Timestamp>,
     ) -> Result<bool, AuditError> {
-        let intact = self.chain_is_intact(realm_id, start, end)?;
-        if !intact {
-            crate::metrics::metrics()
-                .audit_integrity_failures_total
-                .inc();
-        }
-        Ok(intact)
+        let Some(place) = self.chain_break(realm_id, start, end)? else {
+            return Ok(true);
+        };
+        tracing::error!(%realm_id, place, "the audit log of the realm failed its integrity check");
+        crate::metrics::metrics()
+            .audit_integrity_failures_total
+            .inc();
+        Ok(false)
     }
 
     fn get_retention_config(&self, realm_id: &RealmId) -> Result<AuditRetentionConfig, AuditError> {
@@ -1007,24 +986,6 @@ impl EmbeddedAuditEngine {
 
 fn integrity_tag_matches(stored: &str, expected: &str) -> bool {
     crate::core::ct_eq_secret_str(stored, expected)
-}
-
-const RESTORE_MARKER: &str = "backup_restore";
-
-fn restore_marked_metadata(
-    metadata: Option<&serde_json::Value>,
-    original_timestamp: Timestamp,
-) -> serde_json::Value {
-    let marker = serde_json::json!({ "original_timestamp": original_timestamp });
-    match metadata {
-        Some(serde_json::Value::Object(map)) => {
-            let mut map = map.clone();
-            map.insert(RESTORE_MARKER.to_string(), marker);
-            serde_json::Value::Object(map)
-        }
-        None | Some(serde_json::Value::Null) => serde_json::json!({ RESTORE_MARKER: marker }),
-        Some(other) => serde_json::json!({ RESTORE_MARKER: marker, "original_metadata": other }),
-    }
 }
 
 pub fn first_broken_link(events: &[AuditEvent], key: &[u8], anchor: &str) -> Option<usize> {

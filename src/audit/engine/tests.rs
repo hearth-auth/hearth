@@ -3,6 +3,7 @@ use crate::core::{FakeClock, RealmId, Timestamp};
 use crate::storage::{EmbeddedStorageEngine, StorageConfig};
 use std::sync::Arc;
 
+mod break_place;
 mod import;
 
 fn fixture_event(realm_id: RealmId) -> AuditEvent {

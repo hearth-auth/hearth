@@ -1,6 +1,7 @@
 use tracing::{error, info, warn};
 
 use crate::core::{PageRequest, RealmId, MAX_PAGE_LIMIT};
+use crate::identity::clock_guard::ClockGuard;
 use crate::identity::{IdentityEngine, IdentityError, Realm};
 
 pub fn visit_realms(
@@ -34,6 +35,20 @@ pub fn sweep_all_realms(identity: &dyn IdentityEngine) {
             *kinds = sweep_realm(identity, realm_id, name, kinds);
             !kinds.is_empty()
         });
+    }
+}
+
+pub fn sweep_all_approvals(identity: &dyn IdentityEngine, guard: &ClockGuard) {
+    if !guard.may_delete_by_age() {
+        return;
+    }
+    let swept = visit_realms(identity, &mut |realm| {
+        if let Err(e) = identity.sweep_approval_requests(realm.id()) {
+            warn!(error = %e, realm_id = %realm.id(), "approval_sweep: failed for realm");
+        }
+    });
+    if let Err(e) = swept {
+        warn!(error = %e, "approval_sweep: realm enumeration failed, retrying next tick");
     }
 }
 

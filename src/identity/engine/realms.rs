@@ -745,7 +745,7 @@ impl RealmEngine for EmbeddedIdentityEngine {
             request.name.clone(),
             RealmStatus::Active,
             config,
-            now,
+            restore.and_then(|start| start.created_at).unwrap_or(now),
             now,
         );
         if let Some(start) = restore {

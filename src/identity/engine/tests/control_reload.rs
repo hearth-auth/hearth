@@ -758,12 +758,7 @@ fn a_node_does_not_reload_for_its_own_control() {
 fn parked_local_epochs_stay_bounded_without_a_reloader() {
     let dir = tempfile::tempdir().expect("tempdir");
     let storage = open_storage(&dir);
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
-    let plane = control::ControlPlane::new(
-        storage,
-        clock as Arc<dyn Clock>,
-        control::ControlCaches::new(65_536),
-    );
+    let plane = control::ControlPlane::new(storage, control::ControlCaches::new(65_536));
     for epoch in (2..20_000_u64).step_by(2) {
         plane.apply(None, Some(epoch));
     }

@@ -925,11 +925,10 @@ from a backup.
   endpoints (`/admin/cluster/*`) need a system-realm token.
 - **Sessions.** They are never exported. Every token bound to a session — every user's access and
   refresh token — stops validating, so **every user signs in again**.
-- **The revoked-token list.** It is excluded from backups. A token without a session (for example
-  a `client_credentials` access token) keeps validating until it expires — **including one that was
-  revoked before the backup**. If any such token was revoked and has not expired yet, rotate that
-  realm's signing key after the rebuild (default rotation stops every token signed with the old
-  key at once; see the [DR guide](./disaster-recovery.md#post-incident-signing-key-rotation)).
+- **Tokens revoked after the backup.** The archive carries the revocations that existed when it was
+  made. A token without a session (for example a `client_credentials` access token) that was revoked
+  later validates again until it expires. Revoke it again, or rotate that realm's signing key after
+  the rebuild (default rotation stops every token signed with the old key at once; see the [DR guide](./disaster-recovery.md#post-incident-signing-key-rotation)).
 - **Audit events**, unless the export passes `include_audit=true` (below does).
 
 The [Backup guide](./backup.md#what-a-backup-does-not-carry) lists the rest.
