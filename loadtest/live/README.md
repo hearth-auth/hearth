@@ -23,6 +23,7 @@ fails, and records how it fails. It complements the in-repo load test
 | `plans/` | Plan files for `round.sh`; each published report names its plan |
 | `aws-iam.sh`, `aws-policy.json` | Create and delete the scoped IAM user and the local `hearth-stress` profile (`test_aws_policy.py` checks the policy can tag each resource the scripts create, and its size) |
 | `remote/` | Scripts that run on the server: observer, `kill -9`, profiler, `malloc-info.sh` (glibc heap snapshot through gdb); on a generator, `launch.sh` (one k6 job) and `env.sh`, which reads `generator.env` as data, never as shell code (`test_env.sh` tests both) |
+| `login-flood.sh`, `flood.py` | One host: refresh, introspect and userinfo during a login flood, graded against the login-overload budgets (`test_analyze.py` tests `flood.py`; "Login flood" below) |
 | `ramps.py` | Per-step table for each journey type, with server CPU and generator CPU |
 | `memory.py` | Server memory over a soak: RSS, RssAnon and RssFile at fixed minutes, storage gauges, glibc heap, and the flatness test (`test_memory.py` tests it) |
 | `restore-drill.sh`, `restore_drill.py` | The weekly restore drill: seed, back up, restore, compare, time (`test_restore_drill.py` tests the comparison) |
@@ -62,6 +63,7 @@ pay for the hash on each call.
 | `admin_lookup` | `GET /admin/users/{id}` | |
 | `create_user` | `POST /admin/users` | one durable write; logs `ACK <id>` for `verify.js` |
 | `mix` | weighted: `refresh:65,login:15,userinfo:15,admin_lookup:5` | override with `MIX` |
+| `login-flood` | `login` at twice its sustained rate, `refresh`, `introspect` and `userinfo` at half theirs | rates from `SUSTAINED`; one k6 scenario per journey; `login-flood.sh` runs it |
 
 ## Method
 
@@ -311,6 +313,40 @@ and CPU once a second.
   `_rjem_je_prof_backtrace`, and it removes the `<...>` parts of Rust names.
 - The profiler changes the heap, so the verdict of a heap-profile run does not count. The
   workflow passes when the server wrote profiles.
+
+## Login flood
+
+`login-flood.sh <hearth binary> <out dir>` grades the two login-overload budgets of the
+`performance-budgets` spec on one Linux host, in about 5 minutes:
+
+- **Goodput.** Offered twice its sustained rate, the `login` journey still serves at least 90% of
+  the sustained rate. A shed login (`503`) is not served.
+- **Other requests.** During that flood, `refresh`, `introspect` and `userinfo`, each at half its
+  own sustained rate, keep their p99 within twice their p99 without the flood. At most 1% of their
+  offered requests fail. A request that k6 could not start counts as failed.
+
+```bash
+cargo build --release --bin hearth
+K6=/path/to/k6 loadtest/live/login-flood.sh target/release/hearth /tmp/flood-a
+```
+
+- **Setup.** The server is a production-mode node with the config of `gen-config.sh`. `taskset` pins
+  it to CPUs 0 and 1 and k6 to 2 and 3 (`SERVER_CPUS`, `K6_CPUS`). The script needs no root and no
+  systemd, and it keeps the data in the out dir until it ends.
+- **Sustained rates.** A short ramp per journey finds the highest step with no failed journey. Set
+  `<JOURNEY>_SUSTAINED` to skip a ramp. A ramp whose last step still works gives only a lower
+  bound: the report says so, and `<JOURNEY>_RAMP` sets a longer one.
+- **Steps.** Each other journey runs alone, then with the flood. The flood runs alone at the end,
+  and only that step grades goodput. The three journeys take turns because half of what each can
+  reach adds up to more than the CPUs have. `SIDE_GROUPS=refresh+introspect+userinfo` runs them
+  at the same time.
+- **Two binaries.** Compare them at the same offered rates, on a host that runs nothing else:
+  `env $(cat /tmp/flood-a/rates.env) loadtest/live/login-flood.sh <other binary> /tmp/flood-b`.
+- **Not graded.** A budget gets no verdict when its journey failed without the flood too, or when
+  something other than the KDF gate refused a login, such as a per-IP or a per-account limit.
+- **Result.** `report.md` has the verdicts, the served rate, the p50 and p99 and the server CPU of
+  each step. The exit status is 0 when both budgets are met, 1 when not, and 2 when the test could
+  not run.
 
 ## Restore drill (weekly, #651)
 

@@ -23,6 +23,9 @@
 //   create_user   POST /admin/users as the realm admin (one durable write);
 //                 each acknowledged user is logged as "ACK <id>" for verify.js
 //   mix           a weighted mix of the above, from MIX
+//   login-flood   login at twice its sustained rate, the other journeys of
+//                 SUSTAINED at half theirs, each its own k6 scenario with VUS
+//                 VUs (schedule.js floodSchedule; flood.py grades it)
 //
 // Every iteration is tagged with its step (`step`) and whether the step was
 // ramping up or holding (`phase`), so the analysis can use hold periods only.
@@ -78,7 +81,7 @@ import {
   userEmail,
 } from './lib.js';
 import { ackLine, share, suffix, vuRealm, vuSlot } from './realms.js';
-import { liveThresholds, schedule } from './schedule.js';
+import { floodSchedule, liveThresholds, schedule } from './schedule.js';
 
 const JOURNEYS = [
   'introspect',
@@ -90,20 +93,24 @@ const JOURNEYS = [
   'create_user',
 ];
 const journey = __ENV.JOURNEY;
-if (!JOURNEYS.includes(journey) && journey !== 'mix') {
-  throw new Error(`JOURNEY must be one of ${JOURNEYS.join(', ')}, mix`);
+if (!JOURNEYS.includes(journey) && !['mix', 'login-flood'].includes(journey)) {
+  throw new Error(`JOURNEY must be one of ${JOURNEYS.join(', ')}, mix, login-flood`);
 }
 
-const sched = schedule(__ENV);
+const flood = journey === 'login-flood' ? floodSchedule(__ENV) : null;
+const sched = flood || schedule(__ENV);
 const steps = sched.steps;
 const holdS = num('HOLD_S', 60);
 const rampS = num('RAMP_S', 5);
 const vus = num('VUS', 1000);
+// k6 numbers the VUs across scenarios, so a refresh VU may be any of them.
+const allVus = flood ? vus * Object.keys(flood.scenarios).length : vus;
 // Refresh needs one chain per VU; the other token journeys share 50 sessions.
-const pool = num('POOL', (__ENV.JOURNEY === 'refresh' || __ENV.JOURNEY === 'mix') ? vus : 50);
+const pool = num('POOL', ['refresh', 'mix', 'login-flood'].includes(__ENV.JOURNEY) ? allVus : 50);
 const setupParallel = num('SETUP_PARALLEL', 4);
 const adminIds = num('ADMIN_IDS', 1000);
-const abortRatio = parseFloat(__ENV.ABORT_FAIL_RATIO || '0.5');
+// A flood sheds more than half of its logins by design: it never aborts.
+const abortRatio = parseFloat(__ENV.ABORT_FAIL_RATIO || (flood ? '1' : '0.5'));
 const runId = __ENV.RUN_ID || `${Date.now()}`;
 const stepS = rampS + holdS;
 const chainRefreshes = num('CHAIN_REFRESHES', 0);
@@ -133,7 +140,8 @@ const mix = (__ENV.MIX || 'refresh:65,login:15,userinfo:15,admin_lookup:5')
   });
 const mixTotal = mix.reduce((s, m) => s + m.weight, 0);
 const needsTokens = (j) => ['introspect', 'userinfo', 'refresh'].includes(j);
-const uses = journey === 'mix' ? mix.map((m) => m.name) : [journey];
+const uses = flood ? Object.keys(flood.scenarios) : journey === 'mix' ? mix.map((m) => m.name) : [journey];
+for (const j of uses) if (!JOURNEYS.includes(j)) throw new Error(`SUSTAINED names unknown journey ${j}`);
 const nRealms = realms.length;
 
 // One journey's latency: the sum of its requests' durations, in ms.
@@ -163,6 +171,18 @@ const fileIds = __ENV.ADMIN_IDS_FILE
   ? new SharedArray('admin_ids', () => open(__ENV.ADMIN_IDS_FILE).split('\n').filter((l) => l !== ''))
   : null;
 
+function scenario(s) {
+  return {
+    executor: 'ramping-arrival-rate',
+    startRate: s.startRate,
+    timeUnit: s.timeUnit,
+    preAllocatedVUs: vus,
+    maxVUs: vus,
+    stages: s.stages,
+    gracefulStop: '15s',
+  };
+}
+
 export const options = {
   hosts,
   // cloud.sh's SETUP_TIMEOUT_S (Authentik's token pool: about 44 min, #913).
@@ -170,17 +190,10 @@ export const options = {
   // Per-request rows go to the CSV output; keep the end-of-test summary
   // small and exact.
   summaryTrendStats: ['count', 'min', 'med', 'p(90)', 'p(99)', 'p(99.9)', 'max'],
-  scenarios: {
-    stress: {
-      executor: 'ramping-arrival-rate',
-      startRate: sched.startRate,
-      timeUnit: sched.timeUnit,
-      preAllocatedVUs: vus,
-      maxVUs: vus,
-      stages: sched.stages,
-      gracefulStop: '15s',
-    },
-  },
+  // A flood's scenarios carry their journey's name.
+  scenarios: flood
+    ? Object.fromEntries(Object.entries(flood.scenarios).map(([j, s]) => [j, scenario(s)]))
+    : { stress: scenario(sched) },
 };
 if (__ENV.RATES_PM) options.thresholds = liveThresholds(steps);
 
@@ -203,8 +216,8 @@ export function setup() {
   const inRealm = (r) => (nRealms > 1 ? ` of realm ${r.name}` : '');
 
   if (uses.some(needsTokens)) {
-    if (uses.includes('refresh') && pool < vus) {
-      throw new Error('POOL must be >= VUS: each VU owns one refresh chain');
+    if (uses.includes('refresh') && pool < allVus) {
+      throw new Error('POOL must be >= VUS: each VU owns one refresh chain (login-flood: VUS per journey)');
     }
     if (pool < nRealms) throw new Error(`POOL must be >= the number of realms (${nRealms})`);
     realms.forEach((r, ri) => {
@@ -503,7 +516,7 @@ export default function (data) {
     scenarioStart.add(exec.scenario.startTime / 1000);
   }
   tagIteration();
-  const name = journey === 'mix' ? pickMix() : journey;
+  const name = flood ? exec.scenario.name : journey === 'mix' ? pickMix() : journey;
   run[name](data);
 }
 
@@ -525,6 +538,10 @@ function summaryObject(data) {
     // When the run ended (stopped, aborted or done): analyze.py marks a step
     // whose hold it did not reach as cut short.
     ended_at: Date.now(),
+    // The offered rates of each step, which flood.py grades by.
+    flood: flood
+      ? { sustained: flood.sustained, rates: flood.rates, hold_s: flood.hold_s, ramp_s: flood.ramp_s }
+      : undefined,
     journeys: (v('journey_ok', 'passes') || 0) + (v('journey_ok', 'fails') || 0),
     ok_rate: v('journey_ok', 'rate'),
     p50_ms: v('journey_ms', 'med'),
