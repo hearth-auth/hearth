@@ -15,3 +15,5 @@
 - [x] 2.3 At most 100,000 passkey challenges wait at a time; a new one replaces the oldest of the realm that holds the most
 - [x] 2.4 A recovery code on the account page for the app and the codes
 - [x] 2.5 The new app waits beside the old one until it is confirmed
+
+- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open
