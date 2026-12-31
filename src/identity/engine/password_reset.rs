@@ -395,18 +395,13 @@ impl EmbeddedIdentityEngine {
                 reason: format!("invalid stored user_id: {e}"),
             })?;
         let user_id = UserId::new(uuid);
+        let marker = keys::encode_consumed_password_reset(&token_hash);
         let mut claimed = false;
         let changed = loop {
             let seen = self.password_rows(realm_id, &user_id, None)?;
             let expires_at = self.check_password_link_usable(realm_id, &user_id, &stored, &key)?;
             let history_depth = self.vet_new_password(realm_id, &user_id, new_password)?;
-            if !claimed
-                && !self.claim_single_use(
-                    realm_id,
-                    &keys::encode_consumed_password_reset(&token_hash),
-                    expires_at,
-                )?
-            {
+            if !claimed && !self.claim_single_use(realm_id, &marker, expires_at)? {
                 return Err(IdentityError::PasswordResetTokenInvalid);
             }
             claimed = true;
@@ -414,9 +409,11 @@ impl EmbeddedIdentityEngine {
                 .waiting_account_rows(realm_id, &user_id, RESET_LINK_USED)?
                 .unwrap_or_default();
             let password = (new_password, history_depth);
-            if let Some(changed) =
-                self.store_vetted_password(realm_id, &user_id, password, seen, proof)?
-            {
+            let stored = self.store_vetted_password(realm_id, &user_id, password, seen, proof);
+            if matches!(stored, Err(IdentityError::KdfOverloaded { .. })) {
+                self.release_single_use(realm_id, &marker);
+            }
+            if let Some(changed) = stored? {
                 break changed;
             }
         };

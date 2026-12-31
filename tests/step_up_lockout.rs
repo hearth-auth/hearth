@@ -423,6 +423,42 @@ async fn console_recovery_code_regeneration_answers_a_spent_totp_budget_with_429
     assert_locked(&resp, "console recovery-code regeneration");
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn console_recovery_code_regeneration_spends_no_code_when_the_server_is_full() {
+    use hearth::identity::{gate, init_gate, KdfGateConfig};
+
+    assert!(init_gate(KdfGateConfig {
+        max_in_flight: 1,
+        max_queue_wait: std::time::Duration::from_millis(20),
+        ..KdfGateConfig::default()
+    }));
+    let rig = rig(true).await;
+    let codes = rig
+        .identity
+        .regenerate_recovery_codes(&rig.realm_id, &rig.user_id)
+        .expect("codes");
+    let regenerate = async || {
+        rig.web_form(
+            "/ui/account/totp/regenerate-codes",
+            &[("current_totp_code", &codes[0])],
+        )
+        .await
+    };
+    let flood = gate().admit().await.expect("the only permit");
+    let shed = regenerate().await;
+    assert_eq!(shed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert!(shed.headers().contains_key(header::RETRY_AFTER));
+    drop(flood);
+
+    assert_eq!(regenerate().await.status(), StatusCode::OK);
+    assert!(
+        rig.identity
+            .verify_recovery_code(&rig.realm_id, &rig.user_id, &codes[1])
+            .is_err(),
+        "the old codes are replaced"
+    );
+}
+
 #[tokio::test]
 async fn console_totp_activation_answers_a_locked_password_with_429() {
     let rig = rig(false).await;

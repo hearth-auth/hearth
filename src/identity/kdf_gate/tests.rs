@@ -441,6 +441,23 @@ mod classes {
         assert_eq!(gate.available_permits(), 1);
         assert_eq!(gate.slots.queued(), (0, 0));
     }
+
+    #[tokio::test]
+    async fn a_flood_that_gives_up_does_not_fill_the_queue() {
+        let gate = one_permit(Duration::from_millis(1), Duration::from_secs(30));
+        let held = gate.admit().await.expect("a free permit");
+        let trusted = tokio::spawn({
+            let gate = gate.clone();
+            async move { gate.admitted_as(KdfClass::Trusted, async {}).await.is_ok() }
+        });
+        queued(&gate, 1, 0).await;
+        for _ in 0..50 {
+            assert!(gate.admit().await.is_err());
+        }
+        assert_eq!(gate.slots.queued(), (1, 1));
+        drop(held);
+        assert!(trusted.await.expect("join"));
+    }
 }
 
 mod pressure {

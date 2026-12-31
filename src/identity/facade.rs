@@ -190,11 +190,6 @@ identity_facade! {
             user_id: &UserId,
             audit_ctx: &AuditContext,
         ) -> Result<(), IdentityError>;
-        fn check_new_password(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            password: CleartextPassword,
-        ) -> Result<(), IdentityError>;
         fn password_has_expired(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -444,12 +439,6 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
         ) -> Result<Option<TotpEnrollment>, IdentityError>;
-        fn confirm_totp_replacement(
-            realm_id: &RealmId,
-            user_id: &UserId,
-            access_generation: uuid::Uuid,
-            code: &str,
-        ) -> Result<uuid::Uuid, IdentityError>;
         fn verify_totp(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -1425,6 +1414,17 @@ identity_facade! {
             user_id: &UserId,
             code: &str,
         ) -> Result<(), IdentityError>;
+        fn check_new_password(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            password: CleartextPassword,
+        ) -> Result<(), IdentityError>;
+        fn confirm_totp_replacement(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            access_generation: uuid::Uuid,
+            code: &str,
+        ) -> Result<uuid::Uuid, IdentityError>;
         fn regenerate_recovery_codes(
             realm_id: &RealmId,
             user_id: &UserId,

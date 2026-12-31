@@ -263,7 +263,7 @@ pub async fn admin_user_edit_submit(
     target: TargetRealm,
     AxumPath((_realm_name, user_id)): AxumPath<(String, String)>,
     headers: axum::http::HeaderMap,
-    form: EditUserForm,
+    mut form: EditUserForm,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
         return resp;
@@ -312,34 +312,56 @@ pub async fn admin_user_edit_submit(
         }
     };
     let still_waits = status.is_none_or(|status| status == UserStatus::PendingVerification);
-    if let Err(refusal) =
-        check_password(&state, target.id(), &uid, &form, sign_in, still_waits).await
-    {
-        return render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
+    let hashes = !form.password.is_empty();
+    let saved = async {
+        if let Err(refusal) =
+            check_password(&state, target.id(), &uid, &form, sign_in, still_waits).await
+        {
+            return render_edit_error(&state, &session, &target.0, &uid, &refusal, &form).await;
+        }
+        let identity = state.identity_as(&session);
+        let operators = state.operators(&identity, target.id(), &session);
+        match operators.update_user(&uid, &req).await {
+            Ok(updated) => {
+                finish_user_edit(
+                    &state,
+                    &session,
+                    &target.0,
+                    &updated,
+                    &mut form,
+                    sign_in.unproven && !still_waits,
+                    state.is_secure_request(&headers),
+                )
+                .await
+            }
+            Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
+            Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
+                let reason = e.to_string();
+                render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
+            }
+            Err(e) => {
+                let msg = edit_error_message(e);
+                render_edit_error(&state, &session, &target.0, &uid, &msg, &form).await
+            }
+        }
+    };
+    if !hashes {
+        return saved.await;
     }
-    let identity = state.identity_as(&session);
-    let operators = state.operators(&identity, target.id(), &session);
-    match operators.update_user(&uid, &req).await {
-        Ok(updated) => {
-            finish_user_edit(
-                &state,
-                &session,
-                &target.0,
-                &updated,
-                form,
-                sign_in.unproven && !still_waits,
-                state.is_secure_request(&headers),
-            )
-            .await
-        }
-        Err(IdentityError::UserNotFound) => super::handlers_common::not_found("User not found"),
-        Err(e @ (IdentityError::OperatorTurnTaken | IdentityError::NoLongerOperator)) => {
-            let reason = e.to_string();
-            render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await
-        }
+    match crate::identity::gate_for_realm(target.id())
+        .admitted(saved)
+        .await
+    {
+        Ok(answer) => answer,
         Err(e) => {
-            let msg = edit_error_message(e);
-            render_edit_error(&state, &session, &target.0, &uid, &msg, &form).await
+            let reason = format!("Nothing is saved: {e}");
+            let page = render_edit_error(&state, &session, &target.0, &uid, &reason, &form).await;
+            match e {
+                crate::identity::KdfGateError::Overloaded { retry_after } => {
+                    super::create::user_create_overloaded_page(page, retry_after.as_secs().max(1))
+                }
+                _ => page,
+            }
         }
     }
 }
@@ -349,7 +371,7 @@ async fn finish_user_edit(
     session: &super::auth::UiSession,
     realm: &Realm,
     updated: &User,
-    mut form: EditUserForm,
+    form: &mut EditUserForm,
     removes_sign_in: bool,
     secure: bool,
 ) -> Response {
@@ -374,7 +396,7 @@ async fn finish_user_edit(
             Err(e) => {
                 tracing::warn!(error = %e, user_id = %uid, want_admin, "admin role toggle failed");
                 let reason = format!("The admin rights were not changed: {e}");
-                return render_edit_error(state, session, realm, uid, &reason, &form).await;
+                return render_edit_error(state, session, realm, uid, &reason, form).await;
             }
         }
     }
@@ -387,7 +409,7 @@ async fn finish_user_edit(
         if let Err(e) = set {
             let msg = format!("The changes are saved, but the password is not set: {e}");
             form.opened = user_version(updated, want_admin);
-            return render_edit_error(state, session, realm, uid, &msg, &form).await;
+            return render_edit_error(state, session, realm, uid, &msg, form).await;
         }
     }
     let url = format!("/ui/admin/realms/{}/users/{}", realm.name(), uid.as_uuid());

@@ -435,11 +435,18 @@ impl EmbeddedIdentityEngine {
             client.remove_client_secret();
             return Ok(());
         };
-        let unchanged = client.client_secret_hash().is_some_and(|hash| {
-            with_a_permit(crate::identity::gate(), || {
-                credentials::verify_client_secret(secret.as_bytes(), hash).unwrap_or(false)
-            })
-        });
+        let unchanged = match client.client_secret_hash() {
+            None => false,
+            Some(hash) => {
+                let verified = with_a_permit(crate::identity::gate(), || {
+                    credentials::verify_client_secret(secret.as_bytes(), hash)
+                });
+                match verified {
+                    Err(e @ IdentityError::KdfOverloaded { .. }) => return Err(e),
+                    verified => verified.unwrap_or(false),
+                }
+            }
+        };
         if !unchanged {
             client.set_client_secret_hash(self.hash_client_secret(secret)?);
         }

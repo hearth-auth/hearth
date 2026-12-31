@@ -48,7 +48,7 @@ pub(super) async fn change_required_password(
     let user_for_kdf = user_id.clone();
     let ra_session_token = token.to_owned();
     let ra_expires_at = Timestamp::from_micros(claims.exp.saturating_mul(1_000_000));
-    let change_result = match crate::identity::gate()
+    let change_result = match crate::identity::gate_for_realm(realm)
         .admitted(identity.complete_required_password_update(
             &realm_for_kdf,
             &user_for_kdf,
