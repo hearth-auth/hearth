@@ -405,6 +405,10 @@ impl EmbeddedIdentityEngine {
         request: &ImportClientRequest,
         declared: &crate::identity::DeclaredClient,
     ) -> Result<(), IdentityError> {
+        super::oauth_clients::check_registration_redirect_uris(
+            &request.grant_types,
+            &request.redirect_uris,
+        )?;
         let mut client = Self::build_client(request, Timestamp::from_micros(0), || {
             Ok(request.client_secret.clone())
         })?;
@@ -419,10 +423,9 @@ impl EmbeddedIdentityEngine {
     ) -> Result<OAuthClient, IdentityError> {
         let client_name = validation::validate_client_name(&request.client_name)?;
 
-        super::oauth_clients::check_registration_redirect_uris(
-            &request.grant_types,
-            &request.redirect_uris,
-        )?;
+        for uri in &request.redirect_uris {
+            validation::validate_redirect_uri(uri)?;
+        }
 
         let client_id = request.id.clone().unwrap_or_else(ClientId::generate);
 

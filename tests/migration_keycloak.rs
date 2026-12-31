@@ -787,3 +787,102 @@ async fn the_report_names_each_kind_of_record_that_is_not_imported() {
     );
     assert_eq!(report.failures, 0, "{report:?}");
 }
+
+#[tokio::test]
+async fn a_service_account_is_no_failure_and_a_failure_names_the_user() {
+    let (identity, authz, _temp) = build_engines();
+    let export = export_with(|fixture| {
+        let users = fixture["users"].as_array_mut().expect("users");
+        users.push(serde_json::json!({
+            "id": "44444444-4444-4444-8444-444444444444",
+            "username": "service-account-worker", "serviceAccountClientId": "worker"
+        }));
+        users.push(serde_json::json!({"username": "service-account-old"}));
+        users.push(serde_json::json!({
+            "id": "55555555-5555-4555-8555-555555555555",
+            "username": "alice2", "email": "alice@acme.test"
+        }));
+        users.push(serde_json::json!({"username": "no-address"}));
+    });
+
+    let report = KeycloakImporter::new(identity, authz)
+        .import_realm(&export, None)
+        .expect("import");
+
+    let failed: Vec<&String> = report
+        .warnings
+        .iter()
+        .filter(|w| w.starts_with("failed to import user"))
+        .collect();
+    assert_eq!(
+        (report.users_imported, report.failures),
+        (2, 2),
+        "{report:?}"
+    );
+    assert!(
+        failed[0].contains("'alice@acme.test'")
+            && failed[0].contains("55555555-5555-4555-8555-555555555555"),
+        "{failed:?}"
+    );
+    assert!(failed[1].contains("'no-address'"), "{failed:?}");
+    for note in [
+        "2 service account(s)",
+        "2 user(s) have a username that is not their email address",
+    ] {
+        let found = report.warnings.iter().any(|w| w.contains(note));
+        assert!(found, "'{note}' is missing: {report:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_client_keeps_the_exact_redirect_uris_and_the_report_names_the_others() {
+    let (identity, authz, _temp) = build_engines();
+    let export = export_with(|fixture| {
+        fixture["clients"] = serde_json::json!([
+            {"clientId": "shop", "publicClient": true, "rootUrl": "https://shop.acme.test/",
+             "redirectUris": ["/cb", "/*", "https://shop.acme.test/other", "https://*.acme.test/x"]},
+            {"clientId": "wild", "secret": "s3cret-value", "serviceAccountsEnabled": true,
+             "redirectUris": ["https://wild.acme.test/*", "/cb"]},
+            {"clientId": "spa", "publicClient": true, "redirectUris": ["/*"]}
+        ]);
+    });
+
+    let report = KeycloakImporter::new(Arc::clone(&identity), authz)
+        .import_realm(&export, None)
+        .expect("import");
+
+    let realm = report.realm_id.clone().expect("realm");
+    let kept: Vec<Vec<String>> = report
+        .applications
+        .iter()
+        .map(|app| {
+            let client = identity.get_client(&realm, &app.client_id).expect("read");
+            client.expect("client").redirect_uris().to_vec()
+        })
+        .collect();
+    assert_eq!(
+        kept,
+        [
+            vec!["https://shop.acme.test/cb", "https://shop.acme.test/other"],
+            vec![],
+            vec![]
+        ]
+    );
+    assert_eq!(report.failures, 0, "{report:?}");
+    let named = |parts: [&str; 2]| {
+        let found = |w: &String| parts.iter().all(|part| w.contains(part));
+        report.warnings.iter().any(found)
+    };
+    for parts in [
+        ["'shop'", "'/*'"],
+        ["'shop'", "'https://*.acme.test/x'"],
+        ["'wild'", "'https://wild.acme.test/*'"],
+        ["'wild'", "'/cb'"],
+        ["'wild'", "has no redirect URI"],
+        ["'spa'", "has no redirect URI"],
+        ["client credentials", "wild; Hearth answers invalid_scope"],
+    ] {
+        assert!(named(parts), "{parts:?} is missing: {report:?}");
+    }
+    assert!(!named(["'shop'", "has no redirect URI"]), "{report:?}");
+}
