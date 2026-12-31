@@ -710,12 +710,13 @@
     if (!root) return;
     var create = document.getElementById('passkey-prompt-create');
     var label = document.getElementById('passkey-prompt-label');
-    var dismiss = document.getElementById('passkey-prompt-dismiss');
+    var leave = document.getElementById('passkey-prompt-leave');
+    var outcome = document.getElementById('passkey-prompt-outcome');
 
     if (!window.PublicKeyCredential) {
       document.getElementById('passkey-prompt-unsupported').hidden = false;
-      document.getElementById('passkey-prompt-continue').hidden = false;
-      dismiss.hidden = true;
+      leave.textContent = 'Continue';
+      outcome.value = 'unsupported';
       return;
     }
     create.hidden = false;
@@ -737,7 +738,7 @@
 
     create.addEventListener('click', function () {
       create.disabled = true;
-      dismiss.disabled = true;
+      leave.disabled = true;
       label.textContent = 'Waiting for your passkey…';
       post('/ui/account/passkeys/register-begin', {}, { 'X-Passkey-Ticket': root.dataset.ticket })
         .then(function (resp) { return resp.json(); })
@@ -755,13 +756,8 @@
           });
         })
         .then(function () {
-          var outcome = document.createElement('input');
-          outcome.type = 'hidden';
-          outcome.name = 'outcome';
           outcome.value = 'enrolled';
-          var form = document.getElementById('passkey-prompt-form');
-          form.appendChild(outcome);
-          form.submit();
+          document.getElementById('passkey-prompt-form').submit();
         })
         .catch(function () {
           window.location.replace(root.dataset.retryUrl);

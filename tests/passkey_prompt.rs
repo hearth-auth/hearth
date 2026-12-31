@@ -387,7 +387,11 @@ async fn a_password_user_leaves_the_prompt_with_one_click_and_then_gets_the_code
 
     let page = rig.get(&mut browser, &signed_in.next()).await;
     assert_eq!(page.status, StatusCode::OK);
-    for text in ["Create a passkey", "Not now", "Continue"] {
+    for text in [
+        "Create a passkey",
+        "Not now",
+        r#"name="outcome" value="dismissed""#,
+    ] {
         assert!(page.body.contains(text), "{text}: {}", page.body);
     }
     let left = rig.choose(&mut browser, "dismissed", &app).await;

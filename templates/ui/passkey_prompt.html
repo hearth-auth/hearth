@@ -2,8 +2,8 @@
 {% block title %}{{ product_name }} · Sign in faster with a passkey{% endblock %}
 {% block body %}
 {#- Offered after a sign-in without a passkey. passkey.js (initPasskeyPrompt)
-    shows "Create a passkey" when the browser can make one, and "Continue" in
-    place of "Not now" when it cannot. -#}
+    shows "Create a passkey" when the browser can make one, and turns "Not
+    now" into "Continue" when it cannot. -#}
 <div class="rounded-md bg-ht-surface-elevated p-8 ring-1 ring-divider-subtle"
      id="passkey-prompt-root"
      data-ticket="{{ ticket.expose() }}"
@@ -34,10 +34,9 @@
   <form method="post" action="/ui/passkey-prompt" id="passkey-prompt-form">
     <input type="hidden" name="_csrf" value="{% if let Some(token) = csrf %}{{ token }}{% endif %}">
     <input type="hidden" name="return_to" value="{{ return_to }}">
-    <button type="submit" name="outcome" value="dismissed" id="passkey-prompt-dismiss"
+    <input type="hidden" name="outcome" value="dismissed" id="passkey-prompt-outcome">
+    <button type="submit" id="passkey-prompt-leave"
             class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand">Not now</button>
-    <button type="submit" name="outcome" value="unsupported" id="passkey-prompt-continue" hidden
-            class="w-full rounded border border-divider bg-ht-surface px-4 py-2.5 text-sm font-medium text-ht-content-primary hover:bg-ht-surface-hover transition-colors focus:outline-none focus-visible:ring-1 focus-visible:ring-ht-content-brand">Continue</button>
   </form>
   <noscript>
     <p class="mt-4 text-center text-sm text-ht-content-muted">Creating a passkey needs JavaScript.</p>
