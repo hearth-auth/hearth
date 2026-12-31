@@ -49,7 +49,6 @@ realms:
           allow_new_users: true
           entity_id: "http://localhost:9190/saml/metadata"
           sso_url: "http://localhost:9190/saml/sso"
-          slo_url: "http://localhost:9190/saml/slo"
           idp_certificate_pem: |
             __IDP_CERT_PEM__
           sign_authn_requests: false
