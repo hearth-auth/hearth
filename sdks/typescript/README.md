@@ -394,6 +394,18 @@ await admin.deleteRealm("<realm-id>");
 
 `createClient`, `getClient`, `updateClient`, `regenerateClientSecret`, `deleteClient`, `listClients`, and the same create/get/update/delete/list set for roles and groups.
 
+### Roles of a user
+
+```typescript
+// Give a user a role, for the whole realm or (with org_id) in one organization
+const assignment = await admin.assignUserRole("<user-id>", { role_id: "<role-id>" });
+const assignments = await admin.listUserRoles("<user-id>"); // RoleAssignment[]
+await admin.unassignRole(assignment.id);
+```
+
+Only a role that was made with `scope_kind: "organization"` or `"any"` (in `createRole`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 ### Organizations
 
 ```typescript
@@ -409,6 +421,14 @@ const page = await admin.listOrganizations({ limit: 50 });
 const same = await admin.getOrganization(org.id);
 await admin.updateOrganization(org.id, { status: "suspended" });
 await admin.deleteOrganization(org.id);
+
+// Members: add at once, or invite by email (Hearth sends the link and never returns it)
+await admin.addMember(org.id, { user_id: "<user-id>", role: "member" });
+await admin.updateMember(org.id, "<user-id>", { role: "admin" });
+const members = await admin.listMembers(org.id);
+const invitation = await admin.createInvitation(org.id, { email: "bob@example.com", role: "member" });
+await admin.revokeInvitation(org.id, invitation.id);
+await admin.removeMember(org.id, "<user-id>"); // 409 for the last owner
 
 // Extra org roles of one member (the user must already be a member)
 await admin.addMemberRole(org.id, "<user-id>", "billing");
