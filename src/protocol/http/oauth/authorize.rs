@@ -380,6 +380,7 @@ pub(super) struct HttpParRequest {
     prompt: Option<String>,
     max_age: Option<String>,
     id_token_hint: Option<FormSecret>,
+    login_hint: Option<String>,
     #[serde(default)]
     organization: Option<String>,
 }
@@ -555,6 +556,7 @@ async fn par_handler(
         prompt: body.prompt,
         max_age,
         id_token_hint: body.id_token_hint.as_deref().map(str::to_string),
+        login_hint: body.login_hint,
     };
 
     match state

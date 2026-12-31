@@ -1852,6 +1852,7 @@ async fn redeem_pushed_after_set_up(
                 prompt: None,
                 max_age: None,
                 id_token_hint: None,
+                login_hint: None,
                 dpop_jkt: Some(challenge()),
             },
         )

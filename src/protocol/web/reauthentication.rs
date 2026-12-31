@@ -34,7 +34,9 @@ impl SignInFreshness {
             Some(v) => Some(v.parse::<u32>().map_err(|_| ())?.into()),
         };
         Ok(Self {
-            prompt_login: prompt.split_whitespace().any(|p| p == "login"),
+            prompt_login: prompt
+                .split_whitespace()
+                .any(|p| p == "login" || p == "select_account"),
             max_age,
         })
     }
@@ -99,6 +101,7 @@ pub(super) fn plain_query(params: &AuthorizeParams, max_age: Option<&str>) -> St
                 ("nonce", params.nonce.as_deref()),
                 ("prompt", Some(params.prompt.as_str())),
                 ("max_age", max_age),
+                ("login_hint", params.login_hint.as_deref()),
                 (
                     "response_mode",
                     params.response_mode.as_ref().map(ResponseMode::as_str),
@@ -219,6 +222,9 @@ pub(super) async fn sign_in_redirect(
         tracing::warn!("authorize: the re-authentication marker MAC failed");
         return handlers_common::server_error();
     };
+    let login_hint = form_urlencoded::parse(raw_query.as_bytes())
+        .find(|(name, value)| name == "login_hint" && !value.is_empty())
+        .map(|(_, value)| value);
     let mut resume = form_urlencoded::Serializer::new(binding);
     resume.append_pair(MARKER_PARAM, &marker);
     let return_to = format!(
@@ -230,6 +236,7 @@ pub(super) async fn sign_in_redirect(
         login_url_for_realm(Some(&realm_name)),
         form_urlencoded::Serializer::new(String::new())
             .append_pair("return_to", &return_to)
+            .extend_pairs(login_hint.map(|hint| ("login_hint", hint)))
             .finish()
     );
     let Ok(location) = HeaderValue::try_from(location) else {

@@ -623,6 +623,15 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### Sign-in requests of apps
+
+Two standard parameters now do what OpenID Connect says. Check an app that depends on the old answer:
+
+- Hearth no longer refuses a `nonce` that it saw before. The app has to compare the `nonce` in the ID
+  token with the one it sent.
+- `prompt=consent` shows the consent page for a first-party app too. Remove it from the request if the
+  users of that app should not see the page.
+
 ### MFA that no allowed method can meet
 
 `hearth config validate` and the start now refuse `webauthn_required` where `mfa_methods` has no

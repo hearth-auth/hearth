@@ -32,6 +32,7 @@ pub(super) struct AuthorizeParams {
     pub dpop_jkt: Option<String>,
     pub prompt: String,
     pub id_token_hint: Option<String>,
+    pub login_hint: Option<String>,
     pub response_mode: Option<ResponseMode>,
     pub resource: Option<String>,
     pub organization: Option<String>,
@@ -79,6 +80,7 @@ impl AuthorizeParams {
             dpop_jkt: p.dpop_jkt.clone(),
             prompt: p.prompt.clone(),
             id_token_hint: None,
+            login_hint: None,
             response_mode: parse_response_mode(p.response_mode.as_deref())?,
             resource: p.resource.clone(),
             organization: p.organization.clone(),
@@ -344,7 +346,7 @@ async fn consent_gate(
         }
     }
 
-    let bypass = !consent_required || (covered && !force_prompt);
+    let bypass = !force_prompt && (!consent_required || covered);
     if bypass {
         return issue_code(state, realm, user_id, params, &asked_scope, amr_values).await;
     }
@@ -539,18 +541,19 @@ pub(super) async fn issue_code(
             "invalid_target: resource is not a registered protected resource",
         ),
         Err(
-            e @ (crate::identity::IdentityError::InvalidGrant { .. }
-            | crate::identity::IdentityError::InvalidInput { .. }),
+            crate::identity::IdentityError::InvalidGrant { reason }
+            | crate::identity::IdentityError::InvalidInput { reason },
         ) => {
-            tracing::info!(error = %e, "authorize: the request was refused at code issuance");
+            tracing::info!(
+                reason,
+                "authorize: the request was refused at code issuance"
+            );
             let to = ErrorReturn {
                 redirect_uri: &params.redirect_uri,
                 state: &params.state,
                 response_mode: params.response_mode.as_ref(),
             };
-            let why = "the request cannot be used; its nonce was used already, or a parameter is \
-                       missing or invalid";
-            authorization_error_redirect(state, realm, &to, "invalid_request", why).await
+            authorization_error_redirect(state, realm, &to, "invalid_request", &reason).await
         }
         Err(e) => {
             tracing::warn!(error = %e, "authorize: code issuance failed");
@@ -576,6 +579,7 @@ mod tests {
             nonce: Some("n".to_string()),
             prompt: "consent".to_string(),
             id_token_hint: None,
+            login_hint: None,
             response_mode: Some(ResponseMode::Fragment),
             resource: Some("https://api.example.com".to_string()),
             mfa_proof: MfaProof::Proved,

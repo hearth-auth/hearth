@@ -114,8 +114,6 @@ impl EmbeddedIdentityEngine {
 
         let client = self.authorization_client(realm_id, request, bearer)?;
 
-        self.claim_authorization_nonce(realm_id, request)?;
-
         let org_id = self.grant_org_context(realm_id, request, bearer)?;
 
         Self::validate_client_scope_request(&client, &request.scope)?;
@@ -362,42 +360,6 @@ impl EmbeddedIdentityEngine {
             return Err(IdentityError::InvalidRedirectUri);
         }
         Ok(client)
-    }
-
-    fn claim_authorization_nonce(
-        &self,
-        realm_id: &RealmId,
-        request: &AuthorizationRequest,
-    ) -> Result<(), IdentityError> {
-        let Some(ref nonce) = request.nonce else {
-            return Ok(());
-        };
-        let now = self.clock.now();
-        let expires_at_secs =
-            now.as_micros() / 1_000_000 + self.config.oidc.authorization_code_ttl_secs;
-        let key = keys::encode_oidc_nonce(&request.client_id, nonce);
-        let fresh = self
-            .storage
-            .put_if_absent(realm_id, &key, &expires_at_secs.to_le_bytes())
-            .map_err(Self::storage_err)?;
-        if !fresh {
-            let stored_expiry = self
-                .storage
-                .get(realm_id, &key)
-                .map_err(Self::storage_err)?
-                .and_then(|v| v.as_slice().try_into().ok().map(i64::from_le_bytes));
-            let expired =
-                stored_expiry.is_some_and(|expires_at| now.as_micros() / 1_000_000 >= expires_at);
-            if !expired {
-                return Err(IdentityError::InvalidGrant {
-                    reason: "nonce has already been used".to_string(),
-                });
-            }
-            self.storage
-                .put(realm_id, &key, &expires_at_secs.to_le_bytes())
-                .map_err(Self::storage_err)?;
-        }
-        Ok(())
     }
 
     fn bearer_code_proof(
@@ -805,6 +767,7 @@ impl AuthorizeEngine for EmbeddedIdentityEngine {
             prompt: effective.prompt.filter(|p| !p.is_empty()),
             max_age: effective.max_age,
             id_token_hint: effective.id_token_hint.filter(|h| !h.is_empty()),
+            login_hint: effective.login_hint.filter(|h| !h.is_empty()),
             organization: effective.organization.filter(|o| !o.is_empty()),
             created_at: now,
             expires_at,
