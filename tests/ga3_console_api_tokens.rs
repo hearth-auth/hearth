@@ -971,9 +971,9 @@ async fn hold_the_shared_kdf_gate() -> (tokio::task::JoinHandle<()>, std::sync::
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
-    let (holder, release) = hold_the_shared_kdf_gate().await;
     let rig = build_rig();
     let op = totp_operator(&rig, "ops@hearth.example");
+    let (holder, release) = hold_the_shared_kdf_gate().await;
     let fresh = "a-fresh-0perator-passphrase!";
 
     let page = post_form_to(
@@ -994,6 +994,8 @@ async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
         "the operator's password change must not queue behind tenant logins: {}",
         page.body
     );
+    drop(release);
+    holder.await.expect("holder");
     assert!(
         matches!(
             rig.identity.verify_password(
@@ -1005,15 +1007,13 @@ async fn an_operators_password_change_runs_on_the_admin_kdf_gate() {
         ),
         "the password was changed"
     );
-    drop(release);
-    holder.await.expect("holder");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_operators_totp_activation_runs_on_the_admin_kdf_gate() {
-    let (holder, release) = hold_the_shared_kdf_gate().await;
     let rig = build_rig();
     let id = create_system_user(&rig, "totp-ops@hearth.example", true);
+    let (holder, release) = hold_the_shared_kdf_gate().await;
     let session = console_session(&rig, &id);
     let enrollment = rig
         .identity

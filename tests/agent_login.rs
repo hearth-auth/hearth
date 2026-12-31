@@ -686,12 +686,19 @@ async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_l
 
     let (status, _) = call(token.to_string()).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "its token ended");
-    let (status, _) = f.sign_in(&login, None).await;
+    let mut sign_in = async |scope| loop {
+        pace.tick().await;
+        let (status, body) = f.sign_in(&login, scope).await;
+        if body["limiter"] != "shaper" {
+            break (status, body);
+        }
+    };
+    let (status, _) = sign_in(None).await;
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
 
     f.transition(&login, "reactivate").await;
-    let (status, body) = f.sign_in(&login, Some("docs:read")).await;
+    let (status, body) = sign_in(Some("docs:read")).await;
     assert_eq!(body["error_code"], "agent_not_ready", "{status}: {body}");
     let request = hearth::identity::IssueAatRequest {
         agent_id: login.agent.clone(),

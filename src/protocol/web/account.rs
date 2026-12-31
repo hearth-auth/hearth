@@ -865,7 +865,7 @@ pub async fn totp_regenerate_codes(
         let codes = state.identity.regenerate_recovery_codes(realm_id, user_id);
         Ok((proof, codes.await))
     });
-    let (proof, result) = match replaced.await.map_err(IdentityError::from) {
+    let (proof, result) = match Box::pin(replaced).await.map_err(IdentityError::from) {
         Ok(Ok(replaced)) => replaced,
         Ok(Err(page)) => return page,
         Err(e) => ("", Err(e)),
