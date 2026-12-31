@@ -91,7 +91,7 @@ Hearth carries out a request in full or answers a SCIM error (RFC 7644 §3.12) a
 
 There is one exception: a group request that adds and removes more than 1,000 members together is stored in steps of 1,000. If a later step fails, the error says that a part is stored. Send the same request again to finish it. A request with `If-Match` first needs the current `ETag`, because the stored part changed it: read the group, then send the request with the new value (see [Group provisioning](#group-provisioning)). After a `500`, read the group before you send the request again.
 
-`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes. A PATCH ignores the profile attributes that Hearth does not store: `title`, `nickName`, `profileUrl`, `userType`, `preferredLanguage`, `locale`, `timezone`, `phoneNumbers`, `ims`, `photos`, `addresses`, `x509Certificates`, `name.formatted`, `name.middleName`, `name.honorificPrefix`, `name.honorificSuffix`, and every attribute of the enterprise user extension. So a request that changes a job title and disables the user disables the user. A PATCH of `password`, `groups`, `roles` or `entitlements`, of a second address, or of a name that SCIM does not define still answers `400 invalidPath`, because ignoring it would hide that Hearth did not do it.
+`POST` and `PUT` ignore attributes that Hearth does not store, for example `title`, `phoneNumbers` or `password`, and `meta`, which only Hearth writes. A PATCH ignores the profile attributes that Hearth does not store: `title`, `nickName`, `profileUrl`, `userType`, `preferredLanguage`, `locale`, `timezone`, `phoneNumbers`, `ims`, `photos`, `addresses`, `x509Certificates`, `name.formatted`, `name.middleName`, `name.honorificPrefix`, `name.honorificSuffix`, and the attributes of the enterprise user extension (`employeeNumber`, `costCenter`, `organization`, `division`, `department`, `manager`). So a request that changes a job title and disables the user disables the user. A PATCH of `password`, `groups`, `roles` or `entitlements`, of a second address, or of a name that SCIM does not define still answers `400 invalidPath`, because ignoring it would hide that Hearth did not do it.
 
 A realm can require attributes for its users. SCIM cannot set them, so a create in such a realm answers `400 invalidValue` with the name of the missing attribute.
 
@@ -365,7 +365,7 @@ If the resource was modified by another request between your read and your write
 
 ## Audit log
 
-Each SCIM write leaves an event whose actor is the administrator, or `scim_token:<realm id>` for the provisioning token. `scim_user_updated` and `scim_group_updated` name the attributes that changed in `changed`, never their values; `scim_user_updated` also has the status after the change in `active`. `group_member_added` and `group_member_removed` name the user as the resource and the group in `org_id`.
+Each SCIM write leaves an event whose actor is the administrator, or `scim_token:<realm id>` for the provisioning token. `scim_user_updated` and `scim_group_updated` name the attributes that changed in `changed`, without their values. `external_id` is the exception: it is the directory's key for the entry, and the event has it; `scim_user_updated` also has the status after the change in `active`. `group_member_added` and `group_member_removed` name the user as the resource and the group in `org_id`.
 
 ```json
 {"via": "scim", "external_id": "okta-user-abc123", "changed": ["active"], "active": false}

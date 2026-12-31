@@ -259,6 +259,7 @@ fn names_parts(rest: &str) -> bool {
     sub_attribute.is_empty()
         || sub_attribute
             .strip_prefix('.')
+            .map(|name| name.strip_prefix('$').unwrap_or(name))
             .is_some_and(|name| !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 

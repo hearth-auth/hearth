@@ -1048,6 +1048,7 @@ async fn a_leaver_whose_profile_changed_too_is_switched_off() {
                 {"op": "Add", "path": "phoneNumbers[type eq \"mobile\"].value", "value": "+49 1"},
                 {"op": "Add", "path": department, "value": "Sales"},
                 {"op": "Replace", "path": "name.formatted", "value": "A B"},
+                {"op": "Add", "path": format!("{ENTERPRISE}:manager.$ref"), "value": "../Users/1"},
                 {"op": "Remove", "path": "preferredLanguage"},
                 {"op": "Add", "value": {"nickName": "Al", ENTERPRISE: {"division": "North"}}},
                 {"op": "Replace", "path": "active", "value": "False"}
