@@ -10,7 +10,7 @@ use crate::identity::tokens::{
     self, Jwk, LogoutTokenClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims,
 };
 use crate::identity::types::RetiringSigningKeyExport;
-use crate::storage::StorageEngine;
+use crate::storage::{StorageEngine, WriteTrace};
 
 use super::retired_keys::KeyFamily;
 use super::EmbeddedIdentityEngine;
@@ -131,13 +131,12 @@ impl EmbeddedIdentityEngine {
             // INVARIANT: guard held only across the sync put_if_absent; no I/O
             // beyond the storage call it serialises, no .await in scope.
             let _ops_guard = self.realm_ops_lock.lock_unpoisoned();
-            self.storage
-                .put_if_absent(
-                    &keys::system_realm_id(),
-                    &keys::encode_realm_id_token_rsa_key(realm_id),
-                    &wrapped,
-                )
-                .map_err(Self::storage_err)?
+            let key = keys::encode_realm_id_token_rsa_key(realm_id);
+            WriteTrace::beside_the_change(|| {
+                self.storage
+                    .put_if_absent(&keys::system_realm_id(), &key, &wrapped)
+            })
+            .map_err(Self::storage_err)?
         };
         if created {
             tracing::info!(

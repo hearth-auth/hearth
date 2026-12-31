@@ -11,7 +11,7 @@ use hearth::cluster::{
     serve, AuditChainWriter, ClusterEngine, ClusterStorageAdapter, HearthNode, PeerFaults,
 };
 use hearth::config::{ClusterConfig, PeerConfig};
-use hearth::core::{AgentId, Clock, FakeClock, RealmId, SessionId, Timestamp, UserId};
+use hearth::core::{AgentId, Clock, FakeClock, PageRequest, RealmId, SessionId, Timestamp, UserId};
 use hearth::identity::prelude::*;
 use hearth::identity::{
     AgentLoginRequest, AgentOwner, ApplicationStatus, CleartextPassword, ClientCredentialsRequest,
@@ -24,7 +24,7 @@ use hearth::rbac::{
     Scope, Subject,
 };
 use hearth::storage::{
-    EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError,
+    EmbeddedStorageEngine, ScanEntry, StorageConfig, StorageEngine, StorageError, WriteTrace,
 };
 use tempfile::TempDir;
 
@@ -1437,6 +1437,83 @@ async fn a_control_whose_bump_failed_binds_everywhere_after_a_leader_change() {
     .await;
 
     cluster.shutdown();
+}
+
+async fn assert_only_the_change_takes_the_mark(
+    nodes: &[(&dyn AuditEngine, &dyn IdentityEngine)],
+    converge: impl AsyncFn(),
+) {
+    let realm = nodes[0].1.create_realm(&CreateRealmRequest {
+        name: "repeats".to_string(),
+        config: None,
+    });
+    let realm = realm.expect("a realm").id().clone();
+    converge().await;
+    let app = hearth::identity::RegisterClientRequest {
+        client_name: "Created once".to_string(),
+        redirect_uris: vec![SINGLE_USE_REDIRECT.to_string()],
+        id_token_signed_response_alg: Some("RS256".to_string()),
+        ..Default::default()
+    };
+    let first_event_of_a_realm = hearth::audit::CreateAuditEvent {
+        realm_id: RealmId::generate(),
+        actor: "operator".to_string(),
+        action: hearth::audit::AuditAction::PasswordCompromisedRejected,
+        resource_type: "user".to_string(),
+        resource_id: "somebody".to_string(),
+        metadata: None,
+    };
+
+    for (attempt, (audit, identity)) in nodes.iter().enumerate() {
+        let mark = Some(b"req:done:one-app".to_vec());
+        let created = WriteTrace::over_repeatable_request(mark, async {
+            audit
+                .append(&first_event_of_a_realm)
+                .expect("an audit event");
+            identity
+                .get_or_create_saml_signing_key(&realm, "repeats")
+                .expect("the SAML key");
+            identity.register_client(&realm, &app)
+        })
+        .await;
+        converge().await;
+        match created {
+            Ok(_) => assert_eq!(attempt, 0, "the repeat made a second app"),
+            Err(e) => assert!(
+                attempt > 0 && format!("{e:?}").contains("RequestRepeated"),
+                "attempt {attempt}: {e:?}"
+            ),
+        }
+        let apps = identity.list_clients(&realm, &PageRequest::default());
+        assert_eq!(apps.expect("apps").items.len(), 1);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn only_the_change_itself_takes_the_mark_of_a_repeatable_request() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(
+        1_700_000_000_000_000,
+    )));
+    let cluster = ThreeNodeCluster::build(&clock).await;
+    let nodes: Vec<(&dyn AuditEngine, &dyn IdentityEngine)> = cluster
+        .nodes
+        .iter()
+        .map(|node| (node.audit.as_ref(), node.identity.as_ref() as _))
+        .collect();
+    assert_only_the_change_takes_the_mark(&nodes, async || cluster.converge().await).await;
+    cluster.shutdown();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn only_the_change_itself_takes_the_mark_on_a_server_with_one_node() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = EmbeddedStorageEngine::open(StorageConfig::dev(dir.path().to_path_buf()));
+    let alone = Arc::new(ClusterEngine::single_node(Arc::new(store.expect("store"))));
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let (_rbac, identity, audit) = app_stack_over_wrapped(&alone, &clock, &|_, storage| storage);
+    let node: (&dyn AuditEngine, &dyn IdentityEngine) = (audit.as_ref(), identity.as_ref());
+    assert_only_the_change_takes_the_mark(&[node, node], async || ()).await;
 }
 
 fn copy_dir(src: &Path, dst: &Path) {

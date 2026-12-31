@@ -271,9 +271,9 @@ the request after an unknown outcome, a `504` or a lost connection. Any node may
 
 | Answer to the repeat | Meaning |
 |---|---|
-| `409` with `HEARTH_REQUEST_REPEATED` | The first request made its change, or at least the first step of it. This one changed nothing. Read the current state. If a part is missing, for example sessions that a suspended realm should no longer have, send the request with a new key. |
+| `409` with `HEARTH_REQUEST_REPEATED` | The first request made its change, or at least the first step of it. This one changed nothing. Read the current state. If a part is missing, for example sessions that a suspended realm should no longer have, send the request with a new key. Do the same when the first request ended with an error after its first step: a SCIM group that could not be filled is removed again, and a password email that could not be sent (`502`) was not sent. A client secret that was in the lost answer is not shown again: make a new one. |
 | Another refusal, such as `409` for a user that exists or `404` for one that is deleted | The state already holds the change, or another client changed it. This request changed nothing. |
-| A success | The first request had changed nothing. This one made the change. `/admin/users/bulk` answers `200` with one result for each user: read them. |
+| A success | The first request had changed nothing, and this one made the change. Or there was nothing left to change: giving a role that the user already has answers `201`, and a `PATCH` with the values that are already stored answers `200`. `/admin/users/bulk` answers `200` with one result for each user: read them. |
 | `503` | As above. Repeat it again. |
 
 A key is one value of 1 to 255 visible ASCII characters; another value answers `400`. It belongs to
