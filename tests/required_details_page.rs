@@ -3,10 +3,18 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use axum::response::Response;
+use base64::Engine;
 use hearth::audit::{AuditAction, AuditQuery};
-use hearth::core::{Clock, RealmId, SystemClock, UserId};
+use hearth::core::{Clock, IdpId, RealmId, SystemClock, Timestamp, UserId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
+use hearth::identity::federation::saml::{
+    build_response_xml, sign_element, ResponseBuilder, SamlNameIdFormat, SamlStateBag,
+};
+use hearth::identity::federation::{
+    compute_federation_state_mac, FederationSecret, IdpConfig, IdpKind,
+};
 use hearth::identity::onboarding::OnboardingService;
+use hearth::identity::tokens::RsaSigningKey;
 use hearth::identity::{
     AttributeDefinition, AttributeDefinitions, AttributeType, CleartextPassword, ClientTrustLevel,
     CreateInvitationRequest, CreateOrganizationRequest, CreateRealmRequest, CreateUserRequest,
@@ -27,6 +35,8 @@ const VERIFY: &str = "/ui/realms/acme/verify-email";
 const SECOND_FACTOR: &str = "/ui/mfa-challenge";
 const INVITATION: &str = "/ui/realms/acme/accept-invitation";
 const CALLBACK: &str = "https://app.example.com/cb";
+const COMPANY: &str = "https://idp.example";
+const COOKIE_SECRET: [u8; 32] = [44u8; 32];
 const ASKED: [RequiredAction; 1] = [RequiredAction::CompleteProfile];
 
 struct Rig {
@@ -185,7 +195,7 @@ fn web_app(h: &TestHarness) -> axum::Router {
         h.rbac_arc(),
         h.audit_arc(),
         onboarding,
-        CookieSecret::from_bytes([44u8; 32]),
+        CookieSecret::from_bytes(COOKIE_SECRET),
         Some(email),
         h.clock_arc(),
     );
@@ -530,4 +540,95 @@ async fn an_invited_person_joins_and_is_asked_at_the_first_sign_in() {
     let (mut browser, html) = rig.at_the_page().await;
     submit(&mut browser, &html, PAGE, &ANSWERS).await;
     assert_eq!(*rig.user().attributes(), stored(&ANSWERS));
+}
+
+fn company_account(rig: &Rig, key: &RsaSigningKey) -> IdpId {
+    let id = IdpId::generate();
+    let der = base64::engine::general_purpose::STANDARD.encode(key.cert_der());
+    let pem = format!("-----BEGIN CERTIFICATE-----\n{der}\n-----END CERTIFICATE-----\n");
+    let company = IdpConfig {
+        id: id.clone(),
+        realm_id: rig.realm.clone(),
+        name: "company".to_string(),
+        kind: IdpKind::Saml,
+        display_name: "Company".to_string(),
+        issuer: COMPANY.to_string(),
+        authorization_endpoint: format!("{COMPANY}/sso"),
+        token_endpoint: String::new(),
+        userinfo_endpoint: None,
+        jwks_uri: None,
+        scopes: Vec::new(),
+        client_id: String::new(),
+        client_secret: FederationSecret::new(pem),
+        claim_mappings: BTreeMap::from([("email".to_string(), "NameID".to_string())]),
+        leeway_seconds: IdpConfig::default_leeway_seconds(),
+        sign_authn_requests: false,
+        portal_sign_in: false,
+        want_assertions_signed: false,
+        trust_asserted_email: true,
+        disabled: false,
+        allow_new_users: true,
+        apple: None,
+        created_at: Timestamp::from_micros(0),
+        updated_at: Timestamp::from_micros(0),
+    };
+    let registered = rig.h.identity().register_idp(&company);
+    registered.expect("company account");
+    id
+}
+
+fn signed_answer(key: &RsaSigningKey, now: Timestamp) -> String {
+    let sp = "http://localhost:8420/ui/realms/acme";
+    let xml = build_response_xml(&ResponseBuilder {
+        response_id: "_answer",
+        in_response_to: Some("_request"),
+        issue_instant: now,
+        destination: &format!("{sp}/federation/saml/acs"),
+        issuer: COMPANY,
+        audience: sp,
+        assertion_id: "_assertion",
+        subject_name_id: EMAIL,
+        subject_name_id_format: SamlNameIdFormat::EmailAddress.as_uri(),
+        session_index: "session",
+        not_before: Timestamp::from_micros(now.as_micros() - 60_000_000),
+        not_on_or_after: Timestamp::from_micros(now.as_micros() + 600_000_000),
+        attributes: &BTreeMap::new(),
+    });
+    let signed = sign_element(xml.as_bytes(), "_answer", key).expect("sign");
+    base64::engine::general_purpose::STANDARD.encode(signed)
+}
+
+#[tokio::test]
+async fn a_person_who_is_new_from_a_company_account_is_asked() {
+    let rig = Rig::new().await;
+    let now = SystemClock.now();
+    let key = RsaSigningKey::generate("company", 365, now).expect("key");
+    let started = rig.h.identity().put_saml_state(&SamlStateBag {
+        token: "relay".to_string(),
+        request_id: "_request".to_string(),
+        realm_id: rig.realm.clone(),
+        idp_id: company_account(&rig, &key),
+        return_to: Some("/ui/account".to_string()),
+        created_at: now,
+    });
+    started.expect("sign-in started");
+    let mut browser = Browser::new(rig.app.clone());
+    let bind = compute_federation_state_mac(&COOKIE_SECRET, "relay");
+    browser.accept_set_cookie(&format!("hearth_fed_bind={bind}; Path=/"), "/");
+
+    let answer = [
+        ("SAMLResponse".to_string(), signed_answer(&key, now)),
+        ("RelayState".to_string(), "relay".to_string()),
+    ];
+    let resp = browser
+        .post_form("/ui/realms/acme/federation/saml/acs", &answer)
+        .await;
+    assert_eq!(location(&resp).as_deref(), Some(PAGE));
+    assert!(!browser.has_cookie("hearth_ui_session"));
+    rig.assert_untouched();
+
+    let html = body_text(browser.get(PAGE).await).await;
+    submit(&mut browser, &html, PAGE, &ANSWERS).await;
+    assert_eq!(rig.user().attributes(), &stored(&ANSWERS));
+    assert!(browser.has_cookie("hearth_ui_session"));
 }
