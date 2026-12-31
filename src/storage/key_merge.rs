@@ -12,6 +12,11 @@ pub(crate) trait KeyCursor {
     fn advance(&mut self) -> Result<(), StorageError>;
 }
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static DEAD_KEYS_PASSED: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
 pub(crate) fn visit_merged(
     cursors: &mut [Box<dyn KeyCursor + '_>],
     visit: &mut dyn FnMut(&[u8]) -> ControlFlow<()>,
@@ -58,6 +63,9 @@ pub(crate) fn visit_merged_entries(
                     return Ok(());
                 }
             }
+        } else {
+            #[cfg(test)]
+            DEAD_KEYS_PASSED.set(DEAD_KEYS_PASSED.get() + 1);
         }
         newest.advance()?;
     }
