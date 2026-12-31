@@ -7,6 +7,7 @@
 # (sdks/<sdk>/conformance/). A runner prints one JSON line per case:
 #
 #   {"id": "<scenario id>", "outcome": "ok", "claims": {"sub": ..., "scope": ..., "permissions": [...]}}
+#   {"id": "<scenario id>", "outcome": "ok", "claims": {}, "has_permission": [<bool>, ...]}
 #   {"id": "<scenario id>", "outcome": "error", "error": "<openspec/specs/sdk-support-contract/spec.md error name>"}
 #
 # `claims` holds exactly the claims named in `expect.claims`, read through the
@@ -15,6 +16,10 @@
 # driver compares them with the minted token's payload; for
 # `client_credentials` it checks `sub` is `client_<client_id>` and `scope` the
 # requested scope.
+#
+# A `verify_token` scenario with `permission` also asks every permission check of
+# the SDK for that permission; each answer must equal `expect.has_permission`.
+# When the token does not verify, only the check that takes a token is asked.
 #
 # Error names are the openspec/specs/sdk-support-contract/spec.md names (`TokenInvalidError`, ...); PHP's
 # `...Exception` classes report the `...Error` name. The driver fails when a
@@ -36,12 +41,13 @@
 #   resource_access an m2m_access token exchanged (RFC 8693, `audience=`) for
 #                   one whose `aud` is the registered protected resource
 #                   https://api.example.com
+#   not_before      m2m_access with an `nbf` one hour in the future, signed by a
+#                   stand-in issuer that the driver serves
 #   dpop_bound      an m2m_access token bound to a DPoP key (RFC 9449 `cnf.jkt`),
 #                   minted with a real Ed25519 proof and the nonce flow
 #
-# A token whose `iat` is in the future cannot be minted: the driver holds no
-# realm key, and the server always stamps its own clock. TypeScript's future
-# `iat` check is covered by sdks/typescript/tests/verify-token-jose.test.ts.
+# No scenario has a token whose `iat` is in the future: the server always stamps
+# its own clock. TypeScript's future `iat` check is covered by sdks/typescript/tests/verify-token-jose.test.ts.
 #
 # Config variants (what the SDK is configured with):
 #   default         the token's realm issuer, audience `hearth`
@@ -77,6 +83,15 @@ scenarios:
     config: default
     expect: {outcome: error, error: TokenInvalidError}
 
+  # The permission check that takes a token must verify it first.
+  - id: tampered-token-holds-no-permission
+    kind: verify_token
+    token: tampered
+    config: default
+    permission: hearth.admin
+    sdks: [go, python, typescript]
+    expect: {outcome: error, error: TokenInvalidError, has_permission: false}
+
   - id: alg-none-fails
     kind: verify_token
     token: alg_none
@@ -96,6 +111,12 @@ scenarios:
     token: expired
     config: default
     expect: {outcome: error, error: TokenExpiredError}
+
+  - id: not-yet-valid-fails
+    kind: verify_token
+    token: not_before
+    config: default
+    expect: {outcome: error, error: TokenNotYetValidError}
 
   - id: wrong-audience-fails
     kind: verify_token
@@ -164,3 +185,21 @@ scenarios:
     config: default
     sdks: [go, python, typescript]
     expect: {outcome: error, error: TokenInvalidError}
+
+  # The bootstrap admin holds hearth.admin. PHP is not part of this release, so
+  # its runner does not know `permission`.
+  - id: granted-permission-is-held
+    kind: verify_token
+    token: user_access
+    config: default
+    permission: hearth.admin
+    sdks: [go, python, typescript]
+    expect: {outcome: ok, has_permission: true}
+
+  - id: other-permission-is-not-held
+    kind: verify_token
+    token: user_access
+    config: default
+    permission: conformance.not-granted
+    sdks: [go, python, typescript]
+    expect: {outcome: ok, has_permission: false}

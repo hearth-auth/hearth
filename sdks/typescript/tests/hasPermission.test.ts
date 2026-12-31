@@ -159,3 +159,15 @@ describe("createHearth — inOrg", () => {
     expect(await facade(() => token).inOrg("org_42")).toBe(false);
   });
 });
+
+it("createHearth passes onTokenChange on to the hooks", () => {
+  const onTokenChange = () => () => {};
+  const facade = createHearth({
+    baseUrl: "https://hearth.test",
+    realmId: "r",
+    issuerUrl: "https://hearth.test/realms/r",
+    getToken: () => null,
+    onTokenChange,
+  });
+  expect(facade.onTokenChange).toBe(onTokenChange);
+});

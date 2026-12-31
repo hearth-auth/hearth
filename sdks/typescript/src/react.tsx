@@ -33,7 +33,8 @@ export function HearthProvider(props: HearthProviderProps): React.ReactElement {
 }
 
 /**
- * Runs one facade check after each render and returns its last result.
+ * Runs one facade check after each render, and when the client says that the
+ * token changed, and returns its last result.
  * `false` until the first check resolves, and whenever a check rejects or no
  * provider is mounted: the facade verifies the token asynchronously, and an
  * unverified answer is never `true`.
@@ -48,6 +49,9 @@ function useCheck(check: (client: HearthFacade) => Promise<boolean>, subject: st
     setLast({ client, subject });
     setHeld(false);
   }
+  // Before the check below, so that no change falls between the two.
+  const [, checkAgain] = React.useReducer((n: number) => n + 1, 0);
+  React.useEffect(() => client?.onTokenChange?.(checkAgain), [client]);
   // No dependency list: the token can change between renders without any
   // prop changing, so the check runs again after every render. Setting the
   // same value again does not re-render.

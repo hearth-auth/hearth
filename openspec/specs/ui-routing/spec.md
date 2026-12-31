@@ -140,3 +140,40 @@ No admin template MAY emit a URL that matches the regex `/ui/admin/(users|groups
 - **WHEN** a crawler follows every link and form action on the admin pages
 - **THEN** no URL matches `/ui/admin/(users|groups|organizations|applications|sessions|audit|rbac|permissions)(\/|$)`
 
+### Requirement: A hosted form can be sent again after an error
+A hosted sign-in, second-factor, set-up or registration page that shows its form again after an error SHALL carry a valid form token, so that the next correct input is accepted.
+
+#### Scenario: Right password after a wrong one
+- **WHEN** a user enters a wrong password, and then the right one on the page that follows
+- **THEN** the user is signed in
+
+#### Scenario: Right code after a wrong one
+- **WHEN** a user enters a wrong e-mail code or a wrong first TOTP code, and then the right one on the page that follows
+- **THEN** the code is accepted
+
+#### Scenario: Corrected registration
+- **WHEN** the two passwords of a registration differ, and the user corrects them on the page that follows
+- **THEN** the registration goes through
+
+### Requirement: The overload page leads back
+When Hearth refuses a password or recovery code because it is too busy, it SHALL answer `503` with `Retry-After` and a link to the page the user came from, with the same realm and `return_to`. The pages that change the address, unlink a provider or link one while signed in, and the page for a new admin token, SHALL show their form again, with `Retry-After`, instead. The refusal SHALL NOT use up a single-use ticket.
+
+#### Scenario: Overload at a realm's sign-in page
+- **WHEN** the server refuses a sign-in at `/ui/realms/acme/login` because it is too busy
+- **THEN** the page links to `/ui/realms/acme/login` with the same `return_to`
+
+#### Scenario: Overload while linking an outside sign-in
+- **WHEN** the server is too busy to check the password that links an outside sign-in
+- **THEN** the same confirmation page opens again and accepts the password
+
+### Requirement: Only operators see the console and server-wide data
+An operator is an account of the system realm that holds `hearth.admin`. Every page SHALL show the console's menu to operators only. The dashboard SHALL show totals over all realms, configuration warnings and dropped realms to operators only.
+
+#### Scenario: An administrator of an ordinary realm
+- **WHEN** a user who holds `hearth.admin` in realm `acme` opens the dashboard
+- **THEN** the page shows no link into `/ui/admin`, no total, no configuration warning and no dropped realm
+
+#### Scenario: An operator
+- **WHEN** a system-realm user who holds `hearth.admin` opens the dashboard
+- **THEN** the page shows the console's menu, the totals, the configuration warnings and the dropped realms
+
