@@ -145,11 +145,24 @@ impl Browser {
             .filter_map(|v| v.to_str().ok())
             .map(str::to_string)
             .collect();
+        assert_eq!(
+            starts_a_session(&lines),
+            lines
+                .iter()
+                .any(|line| line.starts_with("__Host-hearth_device_")),
+            "{path}: a completed sign-in, and nothing else, sets the device cookie"
+        );
         for line in lines {
             self.accept_set_cookie(&line, &path);
         }
         resp
     }
+}
+
+fn starts_a_session(set_cookies: &[String]) -> bool {
+    set_cookies.iter().any(|line| {
+        line.starts_with("hearth_ui_session=") && !line.starts_with("hearth_ui_session=;")
+    })
 }
 
 pub fn location(resp: &Response) -> Option<String> {

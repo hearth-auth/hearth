@@ -46,14 +46,18 @@ Every other attempt SHALL be **untrusted**. The check SHALL read no stored recor
 A trusted attempt SHALL get these treatments:
 
 - The KDF admission gate SHALL admit it before every untrusted attempt (see `credential-hashing`).
-- The per-account lockout of `login_per_account` SHALL NOT refuse it.
+- The per-account lockout of `login_per_account` SHALL NOT refuse it, unless the account's current password was set after the cookie was issued.
 - A-54 SHALL NOT challenge it.
 
 All other guards SHALL apply to a trusted attempt as to an untrusted one.
 
-At most one trusted attempt per account SHALL run or wait on a node at a time. While it does, every other attempt for that account SHALL be untrusted, also with a valid device cookie.
+At most one trusted attempt per account SHALL run or wait on a node at a time. While it does, every other attempt for that account SHALL be untrusted, also with a valid device cookie. An attempt that waits for the CAPTCHA provider (A-3 or A-16) SHALL NOT hold this place.
 
-A trusted attempt SHALL NOT change the count of `login_per_account`: a wrong password does not add to it, and a right password does not clear it. A wrong password on a trusted attempt SHALL still write the `login_failed` audit event.
+An account SHALL have at most 10 trusted attempts per node that begin a password check inside `failure_window_secs`, right and wrong passwords together. Further attempts for that account SHALL be untrusted. An attempt that the gate sheds, or that a challenge stops, SHALL NOT count.
+
+When the account's current password was set after the cookie was issued, the attempt SHALL be checked and counted by `login_per_account` as an untrusted attempt is. The server SHALL decide this after the attempt passed the admission gate. An upgrade of the stored hash does not set a new password.
+
+In every other case a trusted attempt SHALL NOT change the count of `login_per_account`: a wrong password does not add to it, and a right password does not clear it. A wrong password on a trusted attempt SHALL still write the `login_failed` audit event.
 
 A wrong password on a trusted attempt SHALL count as a failure of that device cookie. When one device cookie reaches `max_failures` failures inside `failure_window_secs`, the node SHALL deny that cookie until it expires. A denied cookie SHALL make its attempts untrusted. The deny list SHALL hold at most `deny_list_capacity` entries and SHALL drop the cookies that expire first. Each successful sign-in SHALL replace the cookie with a new one.
 
@@ -69,6 +73,10 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **WHEN** a user completes a sign-in on the hosted login page
 - **THEN** the response sets `__Host-hearth_device_<realm-id>` with `Secure`, `HttpOnly`, `SameSite=Lax` and `Path=/`
 - **AND** the cookie value does not contain the user's email address or user id
+
+#### Scenario: An open required action sets no cookie
+- **WHEN** a sign-in on the hosted pages still owes a required action
+- **THEN** no device cookie is set until the action is done and the session starts
 
 #### Scenario: A password alone does not set the cookie when MFA is required
 - **WHEN** a user whose sign-in requires a second factor submits the correct password and has not yet passed the second factor
@@ -98,6 +106,26 @@ A wrong password on a trusted attempt SHALL count as a failure of that device co
 - **WHEN** a trusted attempt for an account waits at the KDF admission gate
 - **AND** a second attempt for the same account arrives with a valid device cookie
 - **THEN** the second attempt is untrusted
+
+#### Scenario: Correct sign-ins cannot fill the trusted queue
+- **WHEN** 10 trusted attempts for one account began a password check inside `failure_window_secs`
+- **THEN** the next attempt for that account is untrusted, also with a valid device cookie
+- **AND** an attempt after the window is trusted again
+
+#### Scenario: A password change ends the exemption from the lockout
+- **WHEN** the password of an account is set after a device cookie for it was issued
+- **AND** the account is locked by `login_per_account`
+- **THEN** the lockout refuses an attempt with that cookie
+- **AND** wrong passwords with that cookie count for the lockout
+
+#### Scenario: A pending challenge does not hold the place of the account
+- **WHEN** a trusted attempt is challenged by A-16 and waits for the CAPTCHA provider
+- **AND** the user signs in from another address with a valid device cookie
+- **THEN** the second attempt is trusted
+
+#### Scenario: The other guards apply to a trusted attempt
+- **WHEN** an attempt with a valid device cookie comes from an IP that A-16 challenges or that `login_per_ip` refuses
+- **THEN** the attempt is challenged or refused as an untrusted one is
 
 #### Scenario: The cookie is renewed
 - **WHEN** a user signs in successfully with a valid device cookie

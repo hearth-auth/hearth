@@ -1413,6 +1413,7 @@ identity_facade! {
             realm_id: &RealmId,
             user_id: &UserId,
             password: CleartextPassword,
+            known_since: Timestamp,
         ) -> Result<bool, IdentityError>;
         fn verify_totp_enrollment(
             realm_id: &RealmId,
