@@ -184,6 +184,10 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
         "BackupAction::Keygen",
         "creates an archive-signing key pair",
     ),
+    (
+        "BackupAction::Token",
+        "creates a key that only POST /admin/backup takes; no session, no token of a user",
+    ),
     ("BackupAction::Verify", "checks an archive signature"),
     ("BackupAction::Inspect", "reads an archive"),
     (
@@ -306,6 +310,13 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "GET /organizations/{id} admin_get_organization",
             "PATCH /organizations/{id} admin_update_organization",
             "DELETE /organizations/{id} admin_delete_organization",
+            "GET /organizations/{id}/members admin_list_members",
+            "POST /organizations/{id}/members admin_add_member",
+            "PATCH /organizations/{id}/members/{user_id} admin_update_member",
+            "DELETE /organizations/{id}/members/{user_id} admin_remove_member",
+            "GET /organizations/{id}/invitations admin_list_invitations",
+            "POST /organizations/{id}/invitations admin_create_invitation",
+            "DELETE /organizations/{id}/invitations/{invitation_id} admin_revoke_invitation",
             "GET /organizations/{id}/members/{user_id}/roles admin_list_additional_roles",
             "POST /organizations/{id}/members/{user_id}/roles admin_add_additional_role",
             "DELETE /organizations/{id}/members/{user_id}/roles/{role_name} admin_remove_additional_role",
@@ -1138,7 +1149,10 @@ fn takes_the_admin_check(sources: &[String], handler: &str) -> bool {
     handler != "closure"
         && first_argument(sources, handler)
             .rsplit_once(": ")
-            .is_some_and(|(_, kind)| kind.starts_with("Admin<"))
+            .is_some_and(|(_, kind)| {
+                kind.starts_with("Admin<")
+                    || handler == "admin_backup_create" && kind == "AdminOrBackupToken"
+            })
 }
 
 fn takes_the_console_check(sources: &[String], handler: &str) -> bool {

@@ -75,7 +75,7 @@
    accidental destructive actions. #}
 <form id="bulk-form"
       method="post"
-      action="{{ list_url }}/bulk-action"
+      action="{{ bulk_url }}"
       data-total-users="{{ users.len() }}"
       class="rounded-md bg-ht-surface-elevated ring-1 ring-divider-subtle">
   {% match csrf %}{% when Some with (token) %}<input type="hidden" name="_csrf" value="{{ token }}">{% when None %}{% endmatch %}
@@ -94,6 +94,13 @@
         <option value="send_invite">Send Invite Email</option>
         <option value="deactivate">Deactivate</option>
         <option value="export">Export Selected</option>
+      </select>
+      <select id="bulk-role-select" name="role_id" aria-label="Role to assign"
+              class="hidden rounded border border-strong bg-ht-surface-elevated px-2 py-1 text-xs text-ht-content-secondary focus:border-ht-content-brand focus:outline-none">
+        <option value="">Choose role…</option>
+        {% for role in roles %}
+        <option value="{{ role.id }}">{{ role.name }}</option>
+        {% endfor %}
       </select>
 
       {# Confirm / Apply button — turns danger on destructive actions (two-click pattern) #}

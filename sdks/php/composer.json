@@ -1,6 +1,6 @@
 {
   "name": "hearth-auth/php-sdk",
-  "description": "Official PHP SDK for Hearth Identity Provider",
+  "description": "Unsupported PHP client code for Hearth. Gets no releases and no fixes.",
   "type": "library",
   "license": "MIT",
   "keywords": ["oauth2", "oidc", "jwt", "auth", "hearth", "identity"],

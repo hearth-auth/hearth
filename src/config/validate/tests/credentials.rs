@@ -480,8 +480,8 @@ fn kdf_trusted_wait_pressure_window_and_nice_have_defaults() {
         std::time::Duration::from_millis(2_500)
     );
     assert_eq!(resolved.pressure_window, std::time::Duration::from_secs(10));
-    assert_eq!(resolved.nice, 5);
-    assert_eq!(sec.resolve_admin_kdf_gate().nice, 5);
+    assert_eq!(resolved.nice, 10);
+    assert_eq!(sec.resolve_admin_kdf_gate().nice, 10);
 }
 
 #[test]

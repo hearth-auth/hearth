@@ -21,7 +21,7 @@ fn make_role(h: &common::TestHarness, realm: &RealmId, name: &str, perm_names: &
                 description: None,
                 permissions: perms(perm_names),
                 parent_roles: vec![],
-                ..Default::default()
+                scope_kind: hearth::rbac::RoleScopeKind::Any,
             },
         )
         .expect("create role");

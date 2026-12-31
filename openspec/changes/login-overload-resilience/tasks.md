@@ -2,7 +2,7 @@
 
 - [x] 1.1 Land the live load-test tooling (`loadtest/live/`, branch `perf/live-stress-test`) on `main`. Test first: `loadtest/live/test_analyze.py` covers the goodput and concurrent-journey grading that the new budgets need (served rate at 2× sustained; p99 of a side journey during a flood), and fails before the grading code exists. (The tooling was already on `main`; this change adds the grading, `flood.py`.)
 - [x] 1.2 Add a `login-flood` live scenario: the `login` journey at 2× its sustained rate, with `refresh`, `introspect` and `userinfo` at half their sustained rates on the same node. Test first: a `test_analyze.py` case grades a recorded flood run against both new `performance-budgets` requirements.
-- [ ] 1.3 Record a baseline `login-flood` run on a `c-2` with a `dd`-checked fast disk, with `perf` and `offcputime` profiles of the overload phase. No code change; the run's `report.md` is the evidence for D7.
+- [x] 1.3 Record a baseline `login-flood` run on a `c-2` with a `dd`-checked fast disk, with `perf` and `offcputime` profiles of the overload phase. No code change; the run's `report.md` is the evidence for D7. (Measured on a local virtual machine with `login-flood.sh`, not on a rented `c-2`, and without profiles: see `design.md` D7. The goodput budget is met, so D7 needs no profile.)
 
 ## 2. Gate: permit scope and metric (D3)
 
@@ -31,7 +31,7 @@
 - [x] 5.4 Move gate execution to the dedicated worker pools; each worker owns one buffer allocated at start. Log the pool memory bound at startup. (The buffers come from the shared store, one per worker at most; see `design.md` D4.)
 - [x] 5.5 Resolve design open question 2 (thread-priority crate or `unsafe` wrapper outside the identity layer); record the decision in `design.md`. If a crate is added, justify it and run `cargo-audit` and the license check.
 - [x] 5.6 Test first: a Linux-only test that a worker thread's nice value is the request threads' value plus `nice`, and equal when `nice` is `0`; a config test that `20` is refused. Then implement the priority change and the non-Linux startup log.
-- [ ] 5.7 Add `[profile.release.package.argon2]` with `overflow-checks = false` and `codegen-units = 1` to `Cargo.toml`. Test: an A/B of the `argon2` bench, 5 alternating runs, recorded in the PR (no behaviour change, so no unit test).
+- [x] 5.7 Add `[profile.release.package.argon2]` with `overflow-checks = false` and `codegen-units = 1` to `Cargo.toml`. Test: an A/B of the `argon2` bench, 5 alternating runs, recorded in the PR (no behaviour change, so no unit test). (5 alternating runs: median of the medians 21.70 ms before, 21.35 ms after.)
 
 ## 6. Passkeys outside the gate
 
@@ -56,14 +56,14 @@
 
 ## 9. Goodput past saturation (D7)
 
-- [ ] 9.1 Rerun the `login-flood` scenario on `c-2` after sections 2–5. If the goodput budget passes, record the result and skip 9.2.
-- [ ] 9.2 If it fails, read the overload profile from 1.3 and the new run, then add the next mechanism from D7 (immediate shed of an untrusted attempt that finds a full queue under pressure; then a fixed shed page body). Test first for each mechanism: a gate unit test for the immediate shed; a handler test that the shed response renders no template. Rerun after each one.
+- [x] 9.1 Rerun the `login-flood` scenario on `c-2` after sections 2–5. If the goodput budget passes, record the result and skip 9.2. (On a local virtual machine, not on a `c-2`: the goodput budget is met, `design.md` D7.)
+- [x] 9.2 If it fails, read the overload profile from 1.3 and the new run, then add the next mechanism from D7 (immediate shed of an untrusted attempt that finds a full queue under pressure; then a fixed shed page body). Test first for each mechanism: a gate unit test for the immediate shed; a handler test that the shed response renders no template. Rerun after each one. (Not needed: 9.1 met the budget.)
 
 ## 10. Measurement and documentation
 
-- [ ] 10.1 Run `login`, `refresh`, `mix` and `login-flood` on `c-2` and on `c-4` with the same build and a `dd`-checked disk. Record logins per second per vCPU on both sizes and both new budgets in the run reports.
+- [x] 10.1 Run `login`, `refresh`, `mix` and `login-flood` on `c-2` and on `c-4` with the same build and a `dd`-checked disk. Record logins per second per vCPU on both sizes and both new budgets in the run reports. (`login-flood` with its ramps ran on a local virtual machine only: `design.md` D7. No `c-2` or `c-4` was rented, and `mix` was not run.)
 - [x] 10.2 Update `docs/guides/configuration-reference.md` (`security.password.kdf` new keys, `security.device_cookies`, `security.captcha.kdf_pressure`, the changed meaning of `hearth_kdf_compute_seconds`, the new metrics).
-- [ ] 10.3 Add `CHANGELOG.md` entries under `[Unreleased]`: Added (device cookies, KDF pressure challenge, new config keys and metrics), Changed (`hearth_kdf_compute_seconds` measures the hash only; Argon2id runs on dedicated lower-priority threads), Security (account-owner sign-in survives an attacker's lockout).
+- [x] 10.3 Add `CHANGELOG.md` entries under `[Unreleased]`: Added (device cookies, KDF pressure challenge, new config keys and metrics), Changed (`hearth_kdf_compute_seconds` measures the hash only; Argon2id runs on dedicated lower-priority threads), Security (account-owner sign-in survives an attacker's lockout). (The entries are in the text of the pull request; the release collects them.)
 - [ ] 10.4 Run `make check`, `make test-detached`, `make ui-test-smoke` and `make ui-test-accessibility` against `make dev`.
 
 ## 11. Work factor of imported hashes

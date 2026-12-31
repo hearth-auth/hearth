@@ -77,6 +77,14 @@ class AdminUpdateRoleRequestNormalizer implements DenormalizerInterface, Normali
             $object->setParentRoles(null);
             unset($data['parent_roles']);
         }
+        if (\array_key_exists('scope_kind', $data) && $data['scope_kind'] !== null) {
+            $object->setScopeKind($data['scope_kind']);
+            unset($data['scope_kind']);
+        }
+        elseif (\array_key_exists('scope_kind', $data) && $data['scope_kind'] === null) {
+            $object->setScopeKind(null);
+            unset($data['scope_kind']);
+        }
         foreach ($data as $key => $value_2) {
             if (preg_match('/.*/', (string) $key)) {
                 $object[$key] = $value_2;
@@ -106,6 +114,9 @@ class AdminUpdateRoleRequestNormalizer implements DenormalizerInterface, Normali
                 $values_1[] = $value_1;
             }
             $dataArray['parent_roles'] = $values_1;
+        }
+        if ($data->isInitialized('scopeKind') && null !== $data->getScopeKind()) {
+            $dataArray['scope_kind'] = $data->getScopeKind();
         }
         foreach ($data->additionalPropertyEntries() as $key => $value_2) {
             if (preg_match('/.*/', (string) $key)) {

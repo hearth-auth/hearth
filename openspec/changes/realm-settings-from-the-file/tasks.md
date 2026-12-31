@@ -40,3 +40,5 @@
 - [x] 6.3 Skip a stuck or just deleted realm. Tests: `a_realm_stuck_in_its_deletion_is_skipped`, `a_declared_realm_that_was_just_deleted_does_not_stop_the_start`
 - [x] 6.4 Refuse in the check what the file alone shows. Tests: `the_check_refuses_an_application_without_grant_types_before_a_write`, `the_check_refuses_a_reserved_realm_name`
 - [x] 6.5 Mark a declared application before its change. Test: `an_application_whose_change_was_refused_belongs_to_the_file_all_the_same`
+
+- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

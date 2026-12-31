@@ -333,7 +333,7 @@ fn mfa_required_roles_applies_only_to_a_user_with_a_listed_role() {
                     description: None,
                     permissions: vec![],
                     parent_roles: vec![],
-                    ..Default::default()
+                    scope_kind: crate::rbac::RoleScopeKind::Any,
                 },
             )
             .expect("create role");
@@ -433,6 +433,7 @@ impl RoleRig {
         let request = crate::rbac::CreateRoleRequest {
             name: name.to_string(),
             parent_roles,
+            scope_kind: crate::rbac::RoleScopeKind::Any,
             ..Default::default()
         };
         let role = self.engine.rbac.create_role(&self.realm_id, &request);

@@ -473,6 +473,99 @@ export interface paths {
         patch: operations["adminUpdateOrganization"];
         trace?: never;
     };
+    "/admin/organizations/{id}/invitations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * List the invitations of an organization
+         * @description Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+         */
+        get: operations["adminListOrganizationInvitations"];
+        put?: never;
+        /**
+         * Invite a person to an organization by email
+         * @description Hearth sends the link by email and never returns it. `email_sent` tells whether the mail went out.
+         */
+        post: operations["adminCreateOrganizationInvitation"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/organizations/{id}/invitations/{invitation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Revoke an invitation */
+        delete: operations["adminRevokeOrganizationInvitation"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/organizations/{id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        /**
+         * List the members of an organization
+         * @description Requires `hearth.realm.admin`. Follow `next_cursor` until it is null.
+         */
+        get: operations["adminListOrganizationMembers"];
+        put?: never;
+        /**
+         * Add a user of the realm to an organization
+         * @description The user is a member at once and gets no email. To ask a person first, create an invitation.
+         */
+        post: operations["adminAddOrganizationMember"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/organizations/{id}/members/{user_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Remove a member from an organization
+         * @description The roles that the user held in this organization go too.
+         */
+        delete: operations["adminRemoveOrganizationMember"];
+        options?: never;
+        head?: never;
+        /** Change the organization role of a member */
+        patch: operations["adminUpdateOrganizationMember"];
+        trace?: never;
+    };
     "/admin/organizations/{id}/members/{user_id}/roles": {
         parameters: {
             query?: never;
@@ -1091,6 +1184,10 @@ export interface components {
             /** Format: uuid */
             id: string;
         };
+        AdminAddOrganizationMemberRequest: {
+            user_id: string;
+            role: components["schemas"]["AdminOrganizationRole"];
+        };
         AdminAssignRoleRequest: {
             /** Format: uuid */
             role_id: string;
@@ -1209,6 +1306,10 @@ export interface components {
             slug: string;
             description?: string | null;
         };
+        AdminCreateOrganizationInvitationRequest: {
+            email: string;
+            role: components["schemas"]["AdminOrganizationRole"];
+        };
         AdminCreateOrganizationRequest: {
             slug: string;
             display_name: string;
@@ -1225,6 +1326,11 @@ export interface components {
             description?: string | null;
             permissions?: string[];
             parent_roles?: string[];
+            /**
+             * @description Where the role can be assigned: in the whole realm, in an organization, or both. Default `realm`.
+             * @enum {string}
+             */
+            scope_kind?: "realm" | "organization" | "any";
         };
         AdminGroup: {
             /** Format: uuid */
@@ -1310,10 +1416,50 @@ export interface components {
              */
             updated_at: number;
         };
+        AdminOrganizationInvitation: {
+            /** Format: uuid */
+            id: string;
+            email: string;
+            role: components["schemas"]["AdminOrganizationRole"];
+            /** @enum {string} */
+            status: "pending" | "accepted" | "revoked" | "expired";
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            created_at: number;
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            expires_at: number;
+            /** @description Only in the answer that created the invitation. */
+            email_sent?: boolean;
+        };
+        AdminOrganizationInvitationPage: {
+            items: components["schemas"]["AdminOrganizationInvitation"][];
+            next_cursor?: string | null;
+        };
+        AdminOrganizationMember: {
+            /** Format: uuid */
+            user_id: string;
+            role: components["schemas"]["AdminOrganizationRole"];
+            /**
+             * Format: int64
+             * @description Microseconds since the Unix epoch.
+             */
+            joined_at: number;
+        };
+        AdminOrganizationMemberPage: {
+            items: components["schemas"]["AdminOrganizationMember"][];
+            next_cursor?: string | null;
+        };
         AdminOrganizationPage: {
             items: components["schemas"]["AdminOrganization"][];
             next_cursor?: string | null;
         };
+        /** @enum {string} */
+        AdminOrganizationRole: "owner" | "admin" | "member";
         AdminRole: {
             /** Format: uuid */
             id: string;
@@ -1381,6 +1527,9 @@ export interface components {
             /** @description null clears the description. */
             description?: string | null;
         };
+        AdminUpdateOrganizationMemberRequest: {
+            role: components["schemas"]["AdminOrganizationRole"];
+        };
         /** @description Absent fields are unchanged. `slug` is immutable and is refused with 400. */
         AdminUpdateOrganizationRequest: {
             display_name?: string;
@@ -1401,6 +1550,11 @@ export interface components {
             description?: string | null;
             permissions?: string[];
             parent_roles?: string[];
+            /**
+             * @description Where the role can be assigned: in the whole realm, in an organization, or both. An assignment that was made before stays.
+             * @enum {string}
+             */
+            scope_kind?: "realm" | "organization" | "any";
         };
         protobufAny: {
             "@type"?: string;
@@ -1491,6 +1645,20 @@ export interface components {
              *     have false; a public client always needs PKCE. Always set in a response.
              */
             require_pkce?: boolean;
+            /** @description First-party (your own application) or third-party. */
+            trust_level?: components["schemas"]["v1ClientTrustLevel"];
+            /** @description Whether a user is asked for consent before this client gets a token. */
+            require_consent?: boolean;
+            /** @description Where Hearth sends a logout token when a session of this client ends. */
+            backchannel_logout_uri?: string;
+            /** @description The page of this client that Hearth loads in the browser at sign-out. */
+            frontchannel_logout_uri?: string;
+            /** @description The addresses this client may send a user to after sign-out. */
+            post_logout_redirect_uris?: string[];
+            /** @description The name of this client in hearth.yaml and in claim rules. */
+            slug?: string;
+            /** @description The scopes this client may ask for. Empty means no limit of its own. */
+            declared_scopes?: string[];
         };
         /** @description A cursor-based page of OAuth clients. */
         v1OAuthClientPage: {
@@ -1595,6 +1763,28 @@ export interface components {
             trust_level?: components["schemas"]["v1ClientTrustLevel"];
             /** @description ID-token signing algorithm: "RS256" or "EdDSA". Omit to leave unchanged. */
             id_token_signed_response_alg?: string;
+            /** @description Where Hearth sends a logout token when a session of this client ends. Null removes it. */
+            backchannel_logout_uri?: string | null;
+            /** @description The page of this client that Hearth loads in the browser at sign-out. Null removes it. */
+            frontchannel_logout_uri?: string | null;
+            /** @description The addresses this client may send a user to after sign-out */
+            post_logout_redirect_uris?: string[];
+            /** @description The clients that may exchange a token of this client */
+            token_exchange_clients?: string[];
+            /** @description Whether a user is asked for consent before this client gets a token */
+            require_consent?: boolean;
+            /** @description Whether a sign-in to this client needs a second factor */
+            mfa_required?: boolean;
+            /** @description The web origins that may call Hearth from a browser for this client */
+            cors_origins?: string[];
+            /** @description The Ed25519 public key (base64url) for `private_key_jwt`. Null removes it. */
+            assertion_public_key?: string | null;
+            /** @description A JSON Web Key Set for `private_key_jwt`. Null removes it. */
+            jwks?: Record<string, never> | null;
+            /** @description Whether every token of this client must be bound to a DPoP key */
+            dpop_bound_access_tokens?: boolean;
+            /** @description Whether an authorization request must carry a PKCE S256 challenge */
+            require_pkce?: boolean;
         };
         /** @description Request to update an existing user. */
         v1UpdateUserRequest: {
@@ -1894,7 +2084,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminAuditEventList"];
                 };
             };
-            /** @description `start_time` is after `end_time` */
+            /** @description `start_time` is after `end_time`, a parameter or the action name is unknown, or two accounts have the address in `actor` */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -2886,6 +3076,289 @@ export interface operations {
             };
         };
     };
+    adminListOrganizationInvitations: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of invitations */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrganizationInvitationPage"];
+                };
+            };
+            /** @description No such organization in the realm */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminCreateOrganizationInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminCreateOrganizationInvitationRequest"];
+            };
+        };
+        responses: {
+            /** @description The invitation */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrganizationInvitation"];
+                };
+            };
+            /** @description No such organization in the realm */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description This address has a pending invitation */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The outbound email limit is reached; no invitation was made */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminRevokeOrganizationInvitation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                invitation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Revoked */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such invitation in this organization */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminListOrganizationMembers: {
+        parameters: {
+            query?: {
+                cursor?: string;
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A page of members */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrganizationMemberPage"];
+                };
+            };
+            /** @description No such organization in the realm */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminAddOrganizationMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminAddOrganizationMemberRequest"];
+            };
+        };
+        responses: {
+            /** @description The new member */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrganizationMember"];
+                };
+            };
+            /** @description The user holds admin permissions the caller lacks */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such organization or user */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The user is already a member */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The organization has reached its `member_limit` */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminRemoveOrganizationMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The user holds admin permissions the caller lacks */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such organization, user or membership */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The user is the last owner */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    adminUpdateOrganizationMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+                user_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminUpdateOrganizationMemberRequest"];
+            };
+        };
+        responses: {
+            /** @description The changed member */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOrganizationMember"];
+                };
+            };
+            /** @description The user holds admin permissions the caller lacks */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description No such organization, user or membership */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description The change would leave the organization without an owner */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
     adminListAdditionalRoles: {
         parameters: {
             query?: never;
@@ -3593,6 +4066,13 @@ export interface operations {
             };
             /** @description No such role in the realm */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description `built_in_role`: a built-in role keeps its name, its own permissions, its parent roles and its scope kind; or a role with the new name exists */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

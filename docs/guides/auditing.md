@@ -79,7 +79,7 @@ Returns a JSON object:
     {
       "id": "<uuid>",
       "timestamp": 1716163200000000,
-      "action": "user_created",
+      "action": "UserCreated",
       "actor": "<user-uuid>",
       "resource_type": "user",
       "resource_id": "<user-uuid>",
@@ -93,11 +93,18 @@ Returns a JSON object:
 
 | Parameter | Description |
 |---|---|
-| `actor` | Filter by actor (user UUID, "system" or "anonymous") |
-| `action` | Filter by action name (e.g., `user_created`) |
+| `actor` | Filter by actor: user UUID, e-mail address, "system" or "anonymous" |
+| `action` | Filter by action name, in either spelling (`UserCreated` or `user_created`) |
 | `start_date` | Start of date range, `YYYY-MM-DD` (inclusive) |
 | `end_date` | End of date range, `YYYY-MM-DD` (inclusive) |
 | `limit` | Max events to return (default 200, max 1 000) |
+
+A filter that Hearth cannot read, such as an action that does not exist or a date in another form,
+is refused with `400`.
+
+**Action names.** An action has two spellings. JSON answers, the NDJSON export and the body of a
+webhook say `UserCreated`. The CSV export, the header `X-Hearth-Event` and `event_filters` of the
+examples say `user_created`. Every place that reads an action name takes both.
 
 **Order.** With no `start_date`, the response holds the newest events, newest first. Hearth
 reads back from the end of the range in growing time windows (1 hour, 1 day, 7 days, 30 days,
@@ -137,7 +144,7 @@ NDJSON (newline-delimited JSON) is the default and is suitable for streaming int
 ```bash
 curl -sf "https://auth.example.com/ui/admin/realms/production/audit/export" \
   -b "hearth_ui_session=$SESSION" \
-  | jq -r 'select(.action == "login_failed") | [.timestamp, .actor, .metadata.ip] | @tsv'
+  | jq -r 'select(.action == "LoginFailed") | [.timestamp, .actor, .metadata.ip] | @tsv'
 ```
 
 **Example — download CSV:**
@@ -246,25 +253,26 @@ The prune is recorded as `audit_log_pruned`, with the number of deleted events i
 - Testing retention behavior in staging without waiting for the background job.
 
 :::note[Hash chain integrity after pruning]
-Pruning re-anchors the HMAC-SHA256 chain to the last-pruned event's hash, so the retained window continues to verify correctly — `verify_integrity` does **not** flag the pruned prefix as a tampering violation, and the surviving events form a coherent chain from the new anchor point. `POST /admin/realms/{realm}/audit/verify` reports this anchor; an unbroken chain from the original genesis is no longer available after a prune. If your compliance policy requires a continuous chain from genesis, export the events first, then prune.
+Pruning re-anchors the HMAC-SHA256 chain to the last-pruned event's hash, so the retained window continues to verify correctly — `verify_integrity` does **not** flag the pruned prefix as a tampering violation, and the surviving events form a coherent chain from the new anchor point. An unbroken chain from the original genesis is no longer available after a prune. If your compliance policy requires a continuous chain from genesis, export the events first, then prune.
 :::
 
 ---
 
 ## Integrity verification
 
-`POST /admin/realms/{realm}/audit/verify`
+`POST /admin/audit/verify`
 
 Recomputes the HMAC-SHA256 hash chain for the realm's audit log and reports any breaks. Use this to detect storage corruption, unauthorized deletion, or tail truncation (removing the newest events). The signed chain head is compared against the live event count on every call — a missing or mismatched head is reported as a truncation violation even if all surviving events form an internally valid chain.
 
 ```bash
-curl -X POST https://auth.example.com/admin/realms/production/audit/verify \
-  -H "Authorization: Bearer $ADMIN_TOKEN"
+curl -X POST https://auth.example.com/admin/audit/verify \
+  -H "Authorization: Bearer $ADMIN_TOKEN" \
+  -H "X-Realm-ID: $REALM_ID"
 ```
 
 The check follows the order in which the events were recorded, not their times, so a changed server clock does not make it fail. It does not hold up new events. One check per realm runs at a time.
 
-A clean result returns `200 OK` with a summary of the verified event count. A broken chain returns a non-2xx status with the position of the first inconsistency.
+The answer is `200 OK` in both cases: `{"ok": true, "event_count": <n>}` for a clean chain, `"ok": false` for a broken one. So a script must read `ok`, not only the status.
 
 If a realm answers "not ok" right after an upgrade, see [Audit chain check after the move to one audit engine](./upgrading.md#audit-chain-check-after-the-move-to-one-audit-engine): older versions could split the chain without changing an event.
 

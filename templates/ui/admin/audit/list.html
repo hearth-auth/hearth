@@ -29,7 +29,7 @@
         class="flex flex-wrap items-end gap-4">
     <div class="min-w-0 flex-1">
       <label for="actor" class="block text-xs font-medium text-ht-content-muted">Actor</label>
-      <input type="text" id="actor" name="actor" value="{{ form_actor }}" placeholder="email, name, or 'system'"
+      <input type="text" id="actor" name="actor" value="{{ form_actor }}" placeholder="email, user ID or 'system'"
              hx-get="/ui/admin/realms/{{ realm_name }}/audit" hx-target="#table-body" hx-swap="innerHTML"
              hx-indicator="#audit-spinner" hx-include="closest form"
              hx-trigger="input changed delay:200ms, change delay:200ms"

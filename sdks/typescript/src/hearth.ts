@@ -26,6 +26,12 @@ export interface HearthOptions {
    * check. Return `null`/`undefined` when the caller is unauthenticated.
    */
   getToken: () => string | null | undefined | Promise<string | null | undefined>;
+  /**
+   * Calls `listener` each time the token changes, and returns a function that
+   * stops it. With it, the React hooks check again by themselves after a login,
+   * a refresh or a logout. Pass `auth.onTokenChange` of `createHearthAuth`.
+   */
+  onTokenChange?: (listener: () => void) => () => void;
 }
 
 /**
@@ -71,6 +77,8 @@ export interface HearthFacade {
   inOrg(org: string): Promise<boolean>;
   /** Narrow HTTP surface for live RBAC resolution. */
   client: HearthHttpClient;
+  /** The `onTokenChange` option of {@link createHearth}; the React hooks listen to it. */
+  onTokenChange?: (listener: () => void) => () => void;
 }
 
 function arrayContains(claim: unknown, value: string): boolean {
@@ -130,5 +138,6 @@ export function createHearth(opts: HearthOptions): HearthFacade {
         return http.permissions(token);
       },
     },
+    onTokenChange: opts.onTokenChange,
   };
 }

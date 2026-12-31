@@ -28,7 +28,7 @@ pub const DEFAULT_TRUSTED_MAX_QUEUE_WAIT_MS: u64 = 2_500;
 
 pub const DEFAULT_PRESSURE_WINDOW_SECS: u64 = 10;
 
-pub const DEFAULT_KDF_NICE: u8 = 5;
+pub const DEFAULT_KDF_NICE: u8 = 10;
 
 pub const MAX_KDF_NICE: u8 = 19;
 

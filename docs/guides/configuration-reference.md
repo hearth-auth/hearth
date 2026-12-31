@@ -101,7 +101,7 @@ A referenced variable that is **not set** is a **startup error** — there is no
 
 ## The Config Editor in the Console
 
-The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
+The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The visual editor writes the file anew: comments go and the keys are sorted, so the comparison shows many changed lines. To keep your comments, edit in **Raw YAML**. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
 
 - A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. So do the values of `observability.otlp.headers` and the user part of a URL (`https://user:password@host`). Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
 - The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
@@ -845,7 +845,7 @@ is released. Hearth-generated client secrets are SHA-256 and never take a permit
 | `trusted_max_queue_wait_ms` | integer | `2500` | Milliseconds a sign-in from a **known device** waits for a permit of the shared pool before it is shed. A known device sends a valid device cookie for the account that signs in (`security.device_cookies`). Such a sign-in goes ahead of every waiting sign-in without one. An explicit `0` is **rejected at startup**. |
 | `retry_after_seconds` | integer | `1` | `Retry-After` value (seconds) advertised on a shed response. Shared by both pools. |
 | `pressure_window_secs` | integer | `10` | Seconds that the node counts as under pressure after it shed a sign-in without a device cookie. While it lasts, `hearth_kdf_pressure` is `1`, and a sign-in form can ask for a CAPTCHA (`security.captcha.kdf_pressure`). Each node decides for itself. An explicit `0` is **rejected at startup**. |
-| `nice` | integer | `5` | How much lower the CPU priority of the hashing threads is than that of the threads that serve requests, from `0` (the same) to `19`. On a full CPU, token checks and refreshes then stay fast while passwords are hashed. Linux only: on other systems the server logs at startup that it has no effect. A value above `19` is **rejected at startup**. |
+| `nice` | integer | `10` | How much lower the CPU priority of the hashing threads is than that of the threads that serve requests, from `0` (the same) to `19`. On a full CPU, token checks and refreshes then stay fast while passwords are hashed. A higher value protects them more, and leaves less CPU for sign-ins when other requests fill the CPU. Linux only: on other systems the server logs at startup that it has no effect. A value above `19` is **rejected at startup**. |
 
 ```yaml
 security:
@@ -858,7 +858,7 @@ security:
       trusted_max_queue_wait_ms: 2500 # sign-ins from a known device
       retry_after_seconds: 1
       pressure_window_secs: 10
-      nice: 5                        # lower CPU priority of the hashing threads (Linux)
+      nice: 10                       # lower CPU priority of the hashing threads (Linux)
 ```
 
 A permit covers the Argon2id work and ends with it. The rest of the request (the
@@ -909,13 +909,16 @@ Generate a key pair with `hearth backup keygen`; sign archives with `hearth back
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `verify_key` | string | — | Base64url-encoded Ed25519 public key (32 bytes, URL-safe no-padding). When set, every restore must carry a matching `detached_signature_b64` in its manifest or it is rejected. **When unset, restore is refused outside dev mode** (the CLI accepts `--allow-unsigned`). `hearth backup restore` reads it from `--config`, or takes `--verify-key`. A value that does not decode to exactly 32 bytes is a startup error — a key that cannot verify is refused rather than silently ignored. |
-| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user per hour. Set to `0` to disable per-export rate limiting. |
+| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user, or per backup token, per hour. Set to `0` to disable per-export rate limiting. |
+| `tokens` | map | `{}` | Tokens that can only make backups: a name of your choice, and the SHA-256 of the token (64 hex characters). Create one with `hearth backup token`; never put the token itself in the file. `hearth config reload` applies a change. To revoke a token, remove its line on every node and reload every node; a node takes the token until its reload answers `hearth.yaml is applied`. Every node of a cluster needs the same tokens. See [Scheduled backups](./backup.md#scheduled-backups). |
 
 ```yaml
 security:
   backup:
     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
     export_rate_limit: 10
+    tokens:
+      nightly: "0000000000000000000000000000000000000000000000000000000000000000"
 ```
 
 #### `security.captcha`
@@ -932,7 +935,7 @@ CAPTCHA provider integration (P-1). When configured, Hearth renders a CAPTCHA ch
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `site_key` | string | *required* | Cloudflare Turnstile site key (public — safe to embed in HTML). Obtain from the Cloudflare Zero Trust dashboard. |
-| `secret_key` | string | — | Cloudflare Turnstile secret key (private). Set via the `HEARTH_TURNSTILE_SECRET_KEY` environment variable rather than embedding in the config file. |
+| `secret_key` | string | — | **Required**, here or in the environment: Hearth does not start without it. Cloudflare Turnstile secret key (private). Set via the `HEARTH_TURNSTILE_SECRET_KEY` environment variable rather than embedding in the config file. |
 | `verify_url` | string | Cloudflare default | Override for the Turnstile siteverify URL. Omit in production; useful only for testing with a mock server. |
 
 ```yaml
@@ -1992,8 +1995,9 @@ Each entry in the list is a `SeedUserYamlConfig`:
 | `email` | string | — | Email address, unique within the realm. **Required.** |
 | `display_name` | string | — | Human-readable display name. **Required.** |
 | `password` | string | — | Initial plaintext password. Hashed with Argon2id at startup before storage. **Required.** Use `${ENV_VAR}` substitution to avoid committing passwords. |
-| `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. |
+| `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. The user gets them for the whole realm, so `hearth config validate` refuses a role with `scope_kind: organization`, such as `org.owner`. |
 | `email_verified` | bool | `true` | When `true`, the account is activated immediately with no email verification step. Set to `false` to leave the account in `PendingVerification`. |
+| `attributes` | map of strings | `{}` | Attributes of the account. Must hold every attribute that `attribute_definitions.users` marks as `required`; `hearth config validate` refuses the file otherwise. |
 
 ```yaml
 realms:
@@ -2062,7 +2066,7 @@ Each list entry declares one attribute:
 |-------|------|---------|-------------|
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
-| `type` | string | `"string"` | Data type hint for validation and UI rendering: `"string"`, `"number"`, `"boolean"`, or `"enum"`. |
+| `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
 | `required` | bool | `false` | When `true`, the attribute must be present when creating a record. |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
 | `enum_values` | list of strings | `[]` | Allowed values when `type: enum`. Ignored for other types. |
