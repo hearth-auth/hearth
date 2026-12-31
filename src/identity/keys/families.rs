@@ -132,6 +132,7 @@ const KEY_FAMILIES: &[(&str, Ends)] = &[
     ("rba:org_role:", ORGANIZATION),
     ("rba:perm:", ROLE_OR_GROUP),
     ("rba:res_scope:", ROLE_OR_GROUP),
+    ("rba:rights", SETTING),
     ("rba:role:", ROLE_OR_GROUP),
     ("rba:role:name:", ROLE_OR_GROUP),
     ("rba:role_use:", ROLE_OR_GROUP),

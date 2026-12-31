@@ -97,6 +97,12 @@ pub trait OrganizationEngine: Send + Sync {
         user_id: &UserId,
     ) -> Result<Option<OrganizationMembership>, IdentityError>;
 
+    fn organization_as_stored(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<Precondition, IdentityError>;
+
     fn membership_as_stored(
         &self,
         realm_id: &RealmId,

@@ -4,7 +4,9 @@ use crate::identity::{
     BulkResult, IdentityError, IdentityFacade, ScimUserChange, UpdateScimUserRequest,
     UpdateUserRequest, User, UserStatus,
 };
-use crate::protocol::admin_auth::holds_admin_without;
+use crate::protocol::admin_auth::{
+    check_and_write, check_user_admin_ceiling, holds_admin_without, is_superuser, UserCeilingError,
+};
 use crate::rbac::{
     AccessRemoval, OperatorTurn, RbacEngine, RbacError, Role, RoleId, UpdateRoleRequest,
 };
@@ -28,6 +30,15 @@ pub(crate) struct Operators<'a> {
     pub(crate) realm_id: &'a RealmId,
     pub(crate) actor: Option<&'a UserId>,
     pub(crate) audit: Option<&'a AuditContext>,
+}
+
+fn not_disabled(e: UserCeilingError) -> &'static str {
+    match e {
+        UserCeilingError::Exceeded => "the target user holds admin permissions the caller lacks",
+        UserCeilingError::Unresolved => {
+            "could not resolve the target user's permissions; retry later"
+        }
+    }
 }
 
 impl Operators<'_> {
@@ -105,8 +116,9 @@ impl Operators<'_> {
     pub(crate) async fn disable_users(
         &self,
         user_ids: &[UserId],
+        permissions: &[String],
     ) -> Result<DisabledInBulk, IdentityError> {
-        if !self.guarded() {
+        if !self.guarded() && is_superuser(permissions) {
             let results = self.identity.bulk_disable_users(self.realm_id, user_ids);
             return Ok(DisabledInBulk {
                 results: results.await?,
@@ -120,7 +132,19 @@ impl Operators<'_> {
         let mut results = Vec::with_capacity(user_ids.len());
         let mut any_disabled = false;
         for (index, user_id) in user_ids.iter().enumerate() {
-            let result = self.update_user(user_id, &req).await;
+            let (identity, rbac, realm_id) = (self.identity, self.rbac, self.realm_id);
+            let result = check_and_write(|| async {
+                check_user_admin_ceiling(identity, rbac, realm_id, user_id, permissions).await?;
+                Ok(self.update_user(user_id, &req).await)
+            });
+            let result = match result.await.and_then(|checked| checked) {
+                Ok(result) => result,
+                Err(e) => {
+                    let result = Err(not_disabled(e).to_string());
+                    results.push(BulkResult { index, result });
+                    continue;
+                }
+            };
             if let Err(e) = &result {
                 e.refuse_repeat()?;
             }

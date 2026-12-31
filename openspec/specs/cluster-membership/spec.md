@@ -1,7 +1,7 @@
 # cluster-membership Specification
 
 ## Purpose
-How the voters and learners of a running Hearth cluster change online: the admin API calls and CLI, learner joins and promotion, joint-consensus voter changes, node replacement and removal, and the identity checks between peers. Cluster mode is experimental; `docs/guides/clustering.md` has the operator procedures and `docs/dev/CONSISTENCY.md` §6 the consistency model.
+How the voters and learners of a running Hearth cluster change online: the admin API calls and CLI, learner joins and promotion, joint-consensus voter changes, node replacement and removal, and the identity checks between peers. `docs/guides/clustering.md` has the operator procedures and `docs/dev/CONSISTENCY.md` §6 the consistency model.
 ## Requirements
 ### Requirement: Membership changes are admin API calls
 Hearth SHALL change a running cluster's membership only through the endpoints under `/admin/cluster/members`. A caller SHALL need a system-realm token that holds `hearth.admin`. Any other token SHALL get `403`. Any member SHALL accept a call and forward it to the leader. A node in single-node mode SHALL answer `503`. The leader SHALL record an audit event in the system realm for every committed change.

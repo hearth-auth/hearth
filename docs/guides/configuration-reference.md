@@ -312,16 +312,14 @@ storage:
 
 ### `cluster`
 
-> **⚠ EXPERIMENTAL — Do not use in production.** Multi-node clustering is not production-supported. What is still open is in the [Clustering guide](../guides/clustering.md). The production deployment model is single-node.
-
-Multi-node Raft consensus configuration. **Omit this section entirely for single-node deployments** — when absent, Hearth runs in single-node mode with no clustering overhead, no extra port, and no Raft log.
+Multi-node Raft consensus configuration. Read the [limits of a cluster](../guides/clustering.md#limits-of-a-cluster) first. **Omit this section entirely for single-node deployments** — when absent, Hearth runs in single-node mode with no clustering overhead, no extra port, and no Raft log.
 
 When present, Hearth starts a Raft engine and participates in peer-to-peer log replication over mTLS-secured gRPC (an internal node-to-node transport, not a client API). All three TLS certificate fields are required — plaintext peer connections are unconditionally rejected.
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `node_id` | integer | — | **Required.** This node's numeric ID. Must be unique across the cluster. Typically `1`, `2`, `3`, … |
-| `experimental_opt_in` | bool | `false` | **Required as `true`.** Cluster mode is experimental, and startup refuses a `cluster:` section without `experimental_opt_in: true`. A node cut off from the leader can serve revoked sessions, and lockout counts are per node ([CONSISTENCY.md](../dev/CONSISTENCY.md) G1–G9). The supported deployment is one node. |
+| `experimental_opt_in` | bool | `false` | Has no effect. 6.x and older releases do not start a cluster without `experimental_opt_in: true`. Remove it once every node runs a newer release. |
 | `peer_address` | string | `"127.0.0.1:8421"` | IP address and port this node listens on for inbound Raft RPCs from peers, for example `10.0.0.1:8421` or `[fd00::1]:8421`. The node binds it, so a host name is refused. The node with the lowest ID also stores it as the address that the other nodes dial, so a wildcard (`0.0.0.0`, `[::]`) is refused there, and in `peers[].address` on every node. Use a routable address in production (not loopback). |
 | `peers` | list | `[]` | Known cluster peers. Each entry has `id` (integer) and `address` (string `host:port`). List all voters except this one. It seeds the cluster's first membership only: after that a node takes the membership from `raft.db`, and warns when this list names other voters (see the drift note below). |
 | `join_existing` | bool | `false` | Set `true` on a new node that joins a running cluster. It never initialises a cluster, also with the lowest node ID, does not read `peers`, answers `409` to `POST /admin/cluster/bootstrap`, and waits for a member to add it with no start-up deadline, logging the `hearth cluster members add` command every 30 s. `config validate` warns when `peers` is set too. No effect once the node has joined. See [Joining a running cluster](../guides/clustering.md#joining-a-running-cluster-clusterjoin_existing). |
@@ -334,7 +332,6 @@ When present, Hearth starts a Raft engine and participates in peer-to-peer log r
 ```yaml
 cluster:
   node_id: 1
-  experimental_opt_in: true    # required — cluster mode is experimental
   peer_address: "10.0.0.1:8421"
   peers:
     - id: 2
@@ -352,7 +349,7 @@ cluster:
 
 **Write routing (H-3, fixed):** A write that arrives on a follower is forwarded to the leader over the peer mTLS channel and answered once it is committed and applied on that follower, so any node accepts writes and logins. The forwarded call shares the `write_timeout_ms` bound (plus 2 s), and the follower's wait for its own apply is bounded by `write_timeout_ms` again. A forwarded write whose outcome is unknown (the leader died mid-call) fails instead of being retried. A write the cluster cannot serve answers `503` with `Retry-After` and `HEARTH_CLUSTER_UNAVAILABLE` or `HEARTH_CLUSTER_WRITE_OUTCOME_UNKNOWN`; one replicated write is limited to 4 MiB. See the [Clustering guide](../guides/clustering.md#h-3--writes-to-a-follower-forwarded-to-the-leader-fixed).
 
-**Follower caches (C-5, partial):** Followers update their RBAC, revoked-token and control caches from the Raft log, and a session revocation makes every node drop its session cache. The bound and its open items are in [CONSISTENCY.md](../dev/CONSISTENCY.md) §4.
+**Follower caches (C-5, fixed):** Every node renews what it keeps in memory from the Raft log, and a session revocation makes every node drop its session cache. The bound is in [CONSISTENCY.md](../dev/CONSISTENCY.md) §4.
 
 **Membership (C-6, fixed):** The `peers` list is used once, when the cluster is first initialised (automatically by the lowest node ID, or by `POST /admin/cluster/bootstrap`). After that, membership lives in the Raft log: editing `peers` and restarting does **not** add or remove a node. Add, remove and replace nodes on the running cluster with `hearth cluster members` or the `/admin/cluster/members` routes. A new node sets `join_existing: true`. See [Changing the membership](../guides/clustering.md#changing-the-membership-hearth-cluster-members).
 

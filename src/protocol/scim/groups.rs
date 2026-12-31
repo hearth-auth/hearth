@@ -14,12 +14,16 @@ use crate::identity::{
     CreateOrganizationRequest, ExternalIdChange, IdentityError, Organization,
     OrganizationMembership, ScimMembersStored, UpdateScimOrganizationRequest,
 };
-use crate::protocol::admin_auth::{check_org_admin_ceiling, check_users_admin_ceiling};
+use crate::protocol::admin_auth::{
+    self, check_org_admin_ceiling, check_users_admin_ceiling, UserCeilingError,
+};
 use crate::protocol::audit_log::record_change;
 use crate::protocol::http::AppState;
 use crate::protocol::scim::auth::{GroupsCaller, ScimAuth};
 use crate::protocol::scim::body::ScimBody;
-use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
+use crate::protocol::scim::error::{
+    check_and_write, from_ceiling_error, from_identity_error, ScimError,
+};
 use crate::protocol::scim::etag::{check_if_match, resource_response, version_of};
 use crate::protocol::scim::filter::{self, FilterExpr};
 use crate::protocol::scim::mount::{ResourceIdPath, ScimBase};
@@ -201,12 +205,14 @@ async fn check_member_ceiling(
         &auth.actor_permissions,
     )
     .await
-    .map_err(|e| {
-        from_ceiling_error(
-            e,
-            "a member this change adds or removes holds admin permissions the caller lacks",
-        )
-    })
+    .map_err(member_refusal)
+}
+
+fn member_refusal(e: UserCeilingError) -> ScimError {
+    from_ceiling_error(
+        e,
+        "a member this change adds or removes holds admin permissions the caller lacks",
+    )
 }
 
 fn not_carried_out(mut error: ScimError, part_stored: bool) -> ScimError {
@@ -273,8 +279,6 @@ async fn store_group(
         let change = read(current.clone())?;
         let add_members: Vec<UserId> = change.members.difference(&current).cloned().collect();
         let remove_members: Vec<UserId> = current.difference(&change.members).cloned().collect();
-        let changed = add_members.iter().chain(&remove_members).collect();
-        check_member_ceiling(state, auth, changed).await?;
 
         let compared_with_stored = change.replaces_members
             || (!done.part_stored
@@ -302,11 +306,15 @@ async fn store_group(
             req.external_id = change.external_id;
         }
         let changes_members = !(req.add_members.is_empty() && req.remove_members.is_empty());
-        match state
-            .identity
-            .update_scim_organization(realm_id, org_id, &req)
-            .await
-        {
+        let stored = admin_auth::check_and_write(|| async {
+            let changed = req.add_members.iter().chain(&req.remove_members);
+            check_member_ceiling(state, auth, changed.collect()).await?;
+            let update = state
+                .identity
+                .update_scim_organization(realm_id, org_id, &req);
+            Ok::<_, ScimError>(update.await)
+        });
+        match stored.await.map_err(member_refusal)?? {
             Ok(ScimMembersStored::All) => {
                 done.members |= changes_members;
                 return Ok(());
@@ -408,13 +416,18 @@ pub async fn create_group(
     if let Err(e) = check_members_exist(&state, &auth.realm_id, &members) {
         return e.into_response();
     }
-    if let Err(e) = check_member_ceiling(&state, &auth, members.iter().collect()).await {
-        return e.into_response();
-    }
-
-    let org = match create_organization_named(&state, &auth.realm_id, &body).await {
-        Ok(o) => o,
-        Err(e) => return from_identity_error(&e).into_response(),
+    let created = admin_auth::check_and_write(|| async {
+        check_member_ceiling(&state, &auth, members.iter().collect()).await?;
+        let created = create_organization_named(&state, &auth.realm_id, &body).await;
+        created.map_err(|e| from_identity_error(&e))
+    });
+    let org = match created
+        .await
+        .map_err(member_refusal)
+        .and_then(|created| created)
+    {
+        Ok(org) => org,
+        Err(e) => return e.into_response(),
     };
 
     let add_all = |mut current: HashSet<UserId>| {
@@ -803,36 +816,39 @@ pub async fn delete_group(
         }
     }
 
-    if let Err(e) = check_org_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &org_id,
-        &auth.actor_permissions,
-    )
-    .await
-    {
-        return from_ceiling_error(
-            e,
-            "a member of this group holds admin permissions the caller lacks",
+    check_and_write(|| async {
+        if let Err(e) = check_org_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &org_id,
+            &auth.actor_permissions,
         )
-        .into_response();
-    }
-    match state
-        .identity
-        .delete_organization(&auth.realm_id, &org_id)
         .await
-    {
-        Ok(()) => {
-            audit(
-                &state,
-                &auth,
-                AuditAction::ScimGroupDeleted,
-                &org_id,
-                &json!({}),
-            );
-            StatusCode::NO_CONTENT.into_response()
+        {
+            return from_ceiling_error(
+                e,
+                "a member of this group holds admin permissions the caller lacks",
+            )
+            .into_response();
         }
-        Err(e) => from_identity_error(&e).into_response(),
-    }
+        match state
+            .identity
+            .delete_organization(&auth.realm_id, &org_id)
+            .await
+        {
+            Ok(()) => {
+                audit(
+                    &state,
+                    &auth,
+                    AuditAction::ScimGroupDeleted,
+                    &org_id,
+                    &json!({}),
+                );
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => from_identity_error(&e).into_response(),
+        }
+    })
+    .await
 }

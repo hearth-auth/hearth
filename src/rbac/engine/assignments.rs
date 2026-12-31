@@ -102,9 +102,16 @@ impl AssignmentEngine for EmbeddedRbacEngine {
                 ..Change::default()
             };
             change.mark_role_used(&req.role_id);
-            if let Subject::Group(g) = &req.subject {
-                change.conditions.push(self.load_group_row(realm_id, g)?.1);
-                change.mark_group_used(g);
+            match &req.subject {
+                Subject::Group(g) => {
+                    change.conditions.push(self.load_group_row(realm_id, g)?.1);
+                    change.mark_group_used(g);
+                }
+                Subject::User(_) => {
+                    let given = || self.resolve_role_permissions(realm_id, &req.role_id);
+                    let rights = self.unless_it_gives_admin_rights(realm_id, given)?;
+                    change.conditions.extend(rights);
+                }
             }
             let existing = self
                 .subject_assignments(realm_id, &req.subject)?

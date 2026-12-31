@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::ops::ControlFlow;
 use std::sync::Arc;
 
@@ -13,6 +14,21 @@ use super::types::ResolvedPermissions;
 pub(super) type Rows = Vec<(Vec<u8>, Vec<u8>)>;
 
 pub(super) type StagedRows = (Rows, ImportOutcome);
+
+fn with_new_rights<'r>(
+    puts: &'r [(Vec<u8>, Vec<u8>)],
+    conditions: &[Precondition],
+) -> Cow<'r, [(Vec<u8>, Vec<u8>)]> {
+    if puts.is_empty() || conditions.iter().any(|row| row.key == keys::RIGHTS) {
+        return Cow::Borrowed(puts);
+    }
+    let rights = (keys::RIGHTS.to_vec(), new_mark());
+    Cow::Owned([puts, &[rights]].concat())
+}
+
+pub(super) fn new_mark() -> Vec<u8> {
+    uuid::Uuid::new_v4().as_bytes().to_vec()
+}
 
 pub(super) struct RbacStore {
     storage: Arc<dyn StorageEngine>,
@@ -79,7 +95,7 @@ impl RbacStore {
         key: &[u8],
         value: &[u8],
     ) -> Result<(), StorageError> {
-        self.write_then_invalidate(realm_id, || self.storage.put(realm_id, key, value))
+        self.put_batch(realm_id, &[(key.to_vec(), value.to_vec())])
     }
 
     pub(super) fn put_batch(
@@ -87,7 +103,10 @@ impl RbacStore {
         realm_id: &RealmId,
         entries: &[(Vec<u8>, Vec<u8>)],
     ) -> Result<(), StorageError> {
-        self.write_then_invalidate(realm_id, || self.storage.put_batch(realm_id, entries))
+        self.write_then_invalidate(realm_id, || {
+            let entries = with_new_rights(entries, &[]);
+            self.storage.put_batch(realm_id, &entries)
+        })
     }
 
     pub(super) fn create_named(
@@ -98,9 +117,7 @@ impl RbacStore {
     ) -> Result<bool, StorageError> {
         let unused = [Precondition::absent(name_key.clone())];
         let rows = [(row_key, row), (name_key, id)];
-        self.write_then_invalidate(realm_id, || {
-            self.storage.write_batch_if(realm_id, &unused, &rows, &[])
-        })
+        self.write_batch_if(realm_id, &unused, &rows, &[])
     }
 
     pub(super) fn write_batch(
@@ -110,7 +127,8 @@ impl RbacStore {
         deletes: &[Vec<u8>],
     ) -> Result<(), StorageError> {
         self.write_then_invalidate(realm_id, || {
-            self.storage.write_batch(realm_id, puts, deletes)
+            let puts = with_new_rights(puts, &[]);
+            self.storage.write_batch(realm_id, &puts, deletes)
         })
     }
 
@@ -122,8 +140,9 @@ impl RbacStore {
         deletes: &[Vec<u8>],
     ) -> Result<bool, StorageError> {
         self.write_then_invalidate(realm_id, || {
+            let puts = with_new_rights(puts, conditions);
             self.storage
-                .write_batch_if(realm_id, conditions, puts, deletes)
+                .write_batch_if(realm_id, conditions, &puts, deletes)
         })
     }
 
@@ -142,6 +161,7 @@ impl RbacStore {
             match stage(record) {
                 Ok(None) => pipeline.push_result(Ok(ImportOutcome::Skipped)),
                 Ok(Some((rows, outcome))) => {
+                    let rows = with_new_rights(&rows, &[]);
                     self.write_then_invalidate(realm_id, || pipeline.push_rows(&rows, outcome));
                 }
                 Err(e) => pipeline.push_result(Err(e)),

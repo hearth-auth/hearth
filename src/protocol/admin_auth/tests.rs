@@ -706,6 +706,7 @@ impl Ceiling {
             &self.realm,
             actor,
         )
+        .expect("walk")
     }
 }
 

@@ -384,6 +384,13 @@ pub struct UserPermissionGrant {
     pub granted_by: Option<UserId>,
 }
 
+#[derive(Clone, Copy, Debug)]
+pub enum Watched<'a> {
+    AdminRights,
+    MembersOf(&'a GroupId),
+    HoldersOf(&'a RoleId),
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AccessRemoval {
     Assignment(AssignmentId),

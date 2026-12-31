@@ -13,6 +13,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ### Changed
 
+- **Cluster mode is supported.** It was experimental. Read [the limits of a cluster](docs/guides/clustering.md#limits-of-a-cluster) first. A `cluster:` section no longer needs `experimental_opt_in: true`, and a file that still has the key starts as before. (#650)
 - **Cluster:** a node syncs its disk once for all changes that it applies together, not once per change. Many writes at the same time are faster.
 - **Cluster:** a leader that is stopped hands over to another node first. Before, the cluster had no leader for 4.5 to 6 s after each stop of a leader.
 - **Cluster:** the line `state machine apply complete` is logged at `debug`. It was one `info` line per write on every node.

@@ -835,33 +835,14 @@ onboarding:
   # base_url: "https://auth.example.com"  # used in the setup URL logged at startup
   # notification_email: ops@example.com   # receives the setup URL on first boot (requires SMTP)
 
-# ── Cluster (multi-node Raft) — EXPERIMENTAL, NOT FOR PRODUCTION ──────────────
+# ── Cluster (multi-node Raft) ─────────────────────────────────────────────────
 #
-# ┌─────────────────────────────────────────────────────────────────────────┐
-# │  WARNING: Cluster mode is EXPERIMENTAL and NOT production-supported     │
-# │  in Hearth 1.x.                                                         │
-# │                                                                         │
-# │  Known limits (details: docs/guides/clustering.md; promises and         │
-# │  open items G1-G9: docs/dev/CONSISTENCY.md):                            │
-# │  • C-5: follower cache invalidation is partial. A read served by a      │
-# │    follower may be stale, and a node cut off from the leader keeps      │
-# │    serving reads (G1).                                                  │
-# │  • C-6 (fixed): membership changes online with `hearth cluster          │
-# │    members`. Never restart a member's node ID on an empty data          │
-# │    directory: it forgets its vote (G9). Replace it by a new node ID.    │
-# │  • H-3 (fixed): writes to a follower are forwarded to the leader, so    │
-# │    any node accepts writes and logins.                                  │
-# │                                                                         │
-# │  The supported deployment model for Hearth 1.x is single-node.          │
-# │  Omit the cluster: section entirely for production deployments.         │
-# │                                                                         │
-# │  Hearth will emit a WARN-level "cluster mode EXPERIMENTAL" message at   │
-# │  startup when this section is present (tracked in HEA-2188).            │
-# └─────────────────────────────────────────────────────────────────────────┘
+# Three or five nodes that hold the same data. Read the limits of a cluster first:
+# docs/guides/clustering.md#limits-of-a-cluster
 #
 # When absent, Hearth runs in single-node mode with no clustering overhead.
 #
-# Prerequisites before enabling cluster mode (test/development only):
+# Prerequisites before enabling cluster mode:
 #   1. Generate a CA and per-node leaf certificates (see docs/guides/clustering.md).
 #   2. Ensure NTP is running on every node — clock skew causes incorrect write
 #      ordering. Hearth logs a warning if skew exceeds 1 second on startup.
@@ -871,7 +852,6 @@ onboarding:
 #
 # cluster:
 #   node_id: 1                           # unique integer per node (1, 2, 3, …)
-#   experimental_opt_in: true            # required — cluster mode is experimental (#650)
 #   peer_address: "10.0.0.1:8421"        # this node's inbound Raft RPC address
 #                                        # an IP and port, not a host name (it is bound)
 #                                        # default: "127.0.0.1:8421"

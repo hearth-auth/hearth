@@ -36,6 +36,8 @@ A sub-admin MUST NOT change what a user holds in the ways listed below, modify t
 
 A role that holds no admin permission is shared property: a sub-admin that manages roles MAY take permissions from it or delete it while a user who outranks them holds it.
 
+The check and the write that begins the change SHALL be one step, on every node of a cluster: when, before that write, an affected user gains an admin permission or a user who outranks the caller comes to be affected, Hearth SHALL check again and answer as if that had happened before the request. A change that affects several users in turn (`POST /admin/users/bulk`) SHALL be one step per user, and the result of a user who came to outrank the caller SHALL say that the user was not changed. When the rights in the realm change during each of 16 attempts, the response SHALL be `503` and nothing is changed.
+
 A refusal of a change that gives something SHALL say that an administrator with `hearth.admin` has to make it, and SHALL NOT name what the user holds.
 
 A caller holding `hearth.admin` SHALL bypass the check. The web console SHALL admit only `hearth.admin`. `hearth.yaml` reconciliation is operator-authoritative and SHALL be exempt.
@@ -43,6 +45,18 @@ A caller holding `hearth.admin` SHALL bypass the check. The web console SHALL ad
 #### Scenario: A user-admin removes a realm-admin's role
 - **WHEN** a caller holding only `hearth.users.admin` unassigns a role from a user who holds `hearth.realm.admin`
 - **THEN** the response is `403` and the assignment remains
+
+#### Scenario: Somebody becomes a full admin during the request
+- **WHEN** a sub-admin's change to a user has passed the check, and the user is given `hearth.admin`, on any node, before the change is written
+- **THEN** the response is `403` and nothing is changed
+
+#### Scenario: A full admin joins a group that is being deleted
+- **WHEN** a sub-admin deletes a group, and a user who holds `hearth.admin` is added to it after the check and before the deletion begins
+- **THEN** the response is `403` and the group and its members stay
+
+#### Scenario: Somebody else becomes a full admin during the request
+- **WHEN** a sub-admin changes a user, and a user whom the change does not affect is given `hearth.admin` meanwhile
+- **THEN** the change is made
 
 #### Scenario: An organization-scoped admin permission counts
 - **WHEN** a user holds `hearth.clients.admin` through an organization-scoped assignment and a sub-admin without it deletes that organization

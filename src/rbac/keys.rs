@@ -11,6 +11,7 @@ pub(crate) const ROLE_LAST_USE_PREFIX: &str = "rba:role_use:";
 pub(crate) const GROUP_LAST_USE_PREFIX: &str = "rba:group_use:";
 pub(crate) const ROLE_HIERARCHY: &[u8] = b"rba:hierarchy:role";
 pub(crate) const OPERATOR_TURN: &[u8] = b"rba:operator_turn";
+pub(crate) const RIGHTS: &[u8] = b"rba:rights";
 pub(crate) const GROUP_HIERARCHY: &[u8] = b"rba:hierarchy:group";
 pub(crate) const GROUP_PREFIX: &str = "rba:group:";
 pub(crate) const GROUP_SLUG_PREFIX: &str = "rba:group:slug:";

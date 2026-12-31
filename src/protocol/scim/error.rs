@@ -136,6 +136,14 @@ pub async fn unknown_method() -> ScimError {
     )
 }
 
+pub(super) async fn check_and_write<F: std::future::Future<Output = Response>>(
+    step: impl Fn() -> F,
+) -> Response {
+    crate::protocol::admin_auth::check_and_write(step)
+        .await
+        .unwrap_or_else(|e| from_ceiling_error(e, "").into_response())
+}
+
 pub fn from_ceiling_error(
     err: crate::protocol::admin_auth::UserCeilingError,
     refusal: &str,

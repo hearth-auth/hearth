@@ -5,7 +5,7 @@ use crate::core::{OrganizationId, RealmId, UserId};
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
 use crate::rbac::prelude::*;
-use crate::rbac::types::{AccessRemoval, Permission, RoleId, Scope, UserPermissionGrant};
+use crate::rbac::types::{AccessRemoval, Permission, RoleId, Scope, UserPermissionGrant, Watched};
 
 use crate::storage::Precondition;
 
@@ -29,16 +29,19 @@ impl UserGrantEngine for EmbeddedRbacEngine {
         unchanged: &[Precondition],
     ) -> Result<bool, RbacError> {
         Self::refuse_reserved(grant)?;
-        let change = Change {
-            conditions: unchanged.to_vec(),
-            puts: Self::user_permission_rows(realm_id, grant)?,
-            ..Change::default()
-        };
-        let granted = self.commit(realm_id, &change)?;
-        if granted {
-            Self::log_user_permission(realm_id, grant);
+        while self.rows_unchanged(realm_id, unchanged)? {
+            let rights = self.row_to_watch(realm_id, Watched::AdminRights)?;
+            let change = Change {
+                conditions: [unchanged, &[rights]].concat(),
+                puts: Self::user_permission_rows(realm_id, grant)?,
+                ..Change::default()
+            };
+            if self.commit(realm_id, &change)? {
+                Self::log_user_permission(realm_id, grant);
+                return Ok(true);
+            }
         }
-        Ok(granted)
+        Ok(false)
     }
 
     fn seed_user_permission_unchecked(
@@ -138,6 +141,9 @@ impl UserGrantEngine for EmbeddedRbacEngine {
                 ..Change::default()
             };
             change.mark_role_used(&role_id);
+            let given = || self.resolve_role_permissions(realm_id, &role_id);
+            let rights = self.unless_it_gives_admin_rights(realm_id, given)?;
+            change.conditions.extend(rights);
             if self.commit(realm_id, &change)? {
                 break;
             }

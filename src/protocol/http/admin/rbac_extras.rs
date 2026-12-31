@@ -7,6 +7,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use super::super::{rbac_error_to_response, require_user_admin_ceiling, AdminAuth, AppState};
+use super::common::check_and_write;
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
 use super::{
     audit_role_change, parse_group_id, parse_role_id, parse_user_id_path, require_group_in_realm,
@@ -106,44 +107,47 @@ pub(super) async fn admin_assign_group_role(
         Ok(r) => r,
         Err(e) => return e.into_response(),
     };
-    if let Err(refusal) = auth
-        .may_grant(
-            &state,
-            &auth.realm_id,
-            [Grant::Role(&role_id)],
-            Recipient::Group(&group_id),
-        )
-        .await
-    {
-        return refusal;
-    }
-    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    match crate::protocol::admin_auth::assign_role(
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &AssignRoleRequest {
-            subject: Subject::Group(group_id),
-            role_id,
-            scope,
-            assigned_by: Some(auth.user_id.clone()),
-        },
-    ) {
-        Ok(a) => {
-            audit_role_change(
+    check_and_write(|| async {
+        if let Err(refusal) = auth
+            .may_grant(
                 &state,
-                &auth,
-                true,
-                &a.subject,
-                &ChangedRole::Id(&a.role_id),
-                &a.scope,
-            );
-            (StatusCode::CREATED, Json(a)).into_response()
+                &auth.realm_id,
+                [Grant::Role(&role_id)],
+                Recipient::Group(&group_id),
+            )
+            .await
+        {
+            return refusal;
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match crate::protocol::admin_auth::assign_role(
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &AssignRoleRequest {
+                subject: Subject::Group(group_id.clone()),
+                role_id: role_id.clone(),
+                scope,
+                assigned_by: Some(auth.user_id.clone()),
+            },
+        ) {
+            Ok(a) => {
+                audit_role_change(
+                    &state,
+                    &auth,
+                    true,
+                    &a.subject,
+                    &ChangedRole::Id(&a.role_id),
+                    &a.scope,
+                );
+                (StatusCode::CREATED, Json(a)).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_list_role_members(
@@ -224,50 +228,53 @@ pub(super) async fn admin_grant_user_permission(
     let Ok(permission) = Permission::new(&body.permission) else {
         return bad_request("invalid permission name");
     };
-    if let Err(refusal) = auth
-        .may_grant(
-            &state,
+    check_and_write(|| async {
+        if let Err(refusal) = auth
+            .may_grant(
+                &state,
+                &auth.realm_id,
+                [Grant::Permission(&permission)],
+                Recipient::User(&user_id),
+            )
+            .await
+        {
+            return refusal;
+        }
+        let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        let grant = UserPermissionGrant {
+            realm_id: auth.realm_id.clone(),
+            user_id: user_id.clone(),
+            permission: permission.clone(),
+            scope,
+            granted_at: state.clock.now(),
+            granted_by: Some(auth.user_id.clone()),
+        };
+        match crate::protocol::admin_auth::grant_permission_to_user(
+            &state.identity,
+            state.rbac.as_ref(),
             &auth.realm_id,
-            [Grant::Permission(&permission)],
-            Recipient::User(&user_id),
+            &grant,
         )
         .await
-    {
-        return refusal;
-    }
-    let scope = match resolve_org_scope(&state, &auth, body.org_id.as_deref()).await {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    let grant = UserPermissionGrant {
-        realm_id: auth.realm_id.clone(),
-        user_id: user_id.clone(),
-        permission,
-        scope,
-        granted_at: state.clock.now(),
-        granted_by: Some(auth.user_id.clone()),
-    };
-    match crate::protocol::admin_auth::grant_permission_to_user(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &grant,
-    )
-    .await
-    {
-        Ok(stored) => {
-            audit_permission_change(
-                &state,
-                &auth,
-                AuditAction::UserPermissionGranted,
-                &user_id,
-                stored.permission.as_str(),
-                &stored.scope,
-            );
-            (StatusCode::CREATED, Json(PermissionGrantDto::from(&stored))).into_response()
+        {
+            Ok(stored) => {
+                audit_permission_change(
+                    &state,
+                    &auth,
+                    AuditAction::UserPermissionGranted,
+                    &user_id,
+                    stored.permission.as_str(),
+                    &stored.scope,
+                );
+                (StatusCode::CREATED, Json(PermissionGrantDto::from(&stored))).into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+    })
+    .await
 }
 
 pub(super) async fn admin_revoke_user_permission(
@@ -286,30 +293,33 @@ pub(super) async fn admin_revoke_user_permission(
     let Ok(permission) = Permission::new(&permission) else {
         return bad_request("invalid permission name");
     };
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
-        return e.into_response();
-    }
-    let scope = match resolve_org_scope(&state, &auth, query.org_id.as_deref()).await {
-        Ok(s) => s,
-        Err(e) => return e,
-    };
-    match state
-        .rbac
-        .revoke_user_permission(&auth.realm_id, &user_id, &permission, &scope)
-    {
-        Ok(()) => {
-            audit_permission_change(
-                &state,
-                &auth,
-                AuditAction::UserPermissionRevoked,
-                &user_id,
-                permission.as_str(),
-                &scope,
-            );
-            StatusCode::NO_CONTENT.into_response()
+    check_and_write(|| async {
+        if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
+            return e.into_response();
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        let scope = match resolve_org_scope(&state, &auth, query.org_id.as_deref()).await {
+            Ok(s) => s,
+            Err(e) => return e,
+        };
+        match state
+            .rbac
+            .revoke_user_permission(&auth.realm_id, &user_id, &permission, &scope)
+        {
+            Ok(()) => {
+                audit_permission_change(
+                    &state,
+                    &auth,
+                    AuditAction::UserPermissionRevoked,
+                    &user_id,
+                    permission.as_str(),
+                    &scope,
+                );
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_list_permissions(

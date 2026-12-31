@@ -1,8 +1,9 @@
 use crate::core::{OrganizationId, RealmId, UserId};
 use crate::rbac::{
     AccessRemoval, GroupId, Permission, PermissionSource, RbacError, ResolvedPermissions, RoleId,
-    ScopeRequest,
+    ScopeRequest, Watched,
 };
+use crate::storage::Precondition;
 
 pub trait ResolutionEngine: Send + Sync {
     fn resolve_permissions(
@@ -24,8 +25,15 @@ pub trait ResolutionEngine: Send + Sync {
         &self,
         user_id: &UserId,
         realm_id: &RealmId,
+        org_id: Option<&OrganizationId>,
         removal: Option<&AccessRemoval>,
     ) -> Result<ResolvedPermissions, RbacError>;
+
+    fn row_to_watch(
+        &self,
+        realm_id: &RealmId,
+        watched: Watched<'_>,
+    ) -> Result<Precondition, RbacError>;
 
     fn permission_sources(
         &self,
