@@ -116,18 +116,23 @@ func (c *Client) getDiscovery(ctx context.Context) (*oidcDiscovery, error) {
 	return cached(), nil
 }
 
-// maxMetadataBody bounds the discovery and JWKS response bodies the SDK reads
-// into memory, so a malfunctioning or hostile endpoint cannot exhaust it.
-const maxMetadataBody = 1 << 20 // 1 MiB
+// These bound the response bodies the SDK reads into memory, so a malfunctioning
+// or hostile endpoint cannot exhaust it. A page of an admin list can be large.
+const (
+	maxMetadataBody = 1 << 20  // 1 MiB: discovery and JWKS
+	maxAnswerBody   = 16 << 20 // 16 MiB: every other answer
+)
 
-// readLimited reads r into memory, refusing a body larger than maxMetadataBody.
-func readLimited(r io.Reader) ([]byte, error) {
-	body, err := io.ReadAll(io.LimitReader(r, maxMetadataBody+1))
+var errBodyTooLarge = errors.New("response body exceeds the size limit")
+
+// readLimited reads r into memory, refusing a body larger than limit bytes.
+func readLimited(r io.Reader, limit int) ([]byte, error) {
+	body, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
 	if err != nil {
 		return nil, err
 	}
-	if len(body) > maxMetadataBody {
-		return nil, fmt.Errorf("response body exceeds %d bytes", maxMetadataBody)
+	if len(body) > limit {
+		return nil, fmt.Errorf("%w of %d bytes", errBodyTooLarge, limit)
 	}
 	return body, nil
 }
@@ -150,7 +155,7 @@ func (c *Client) fetchDiscovery(ctx context.Context) error {
 		return &DiscoveryError{URL: discURL, Cause: fmt.Errorf("HTTP %d", resp.StatusCode)}
 	}
 
-	body, err := readLimited(resp.Body)
+	body, err := readLimited(resp.Body, maxMetadataBody)
 	if err != nil {
 		return &DiscoveryError{URL: discURL, Cause: err}
 	}

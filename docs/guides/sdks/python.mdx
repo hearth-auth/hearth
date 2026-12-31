@@ -78,6 +78,8 @@ def callback():
     state = session.pop("oauth_state", None)
     if not state or request.args.get("state") != state:
         return "state mismatch", 400
+    if request.args.get("error"):  # "access_denied": the user pressed Deny
+        return "sign-in failed", 403
     tokens = client.complete_login(
         code=request.args["code"],
         code_verifier=session["code_verifier"],
@@ -116,9 +118,16 @@ def login(request: Request):
     return RedirectResponse(result.authorization_url)
 
 @app.get("/callback")
-def callback(request: Request, code: str, state: str):
+def callback(
+    request: Request,
+    code: str | None = None,
+    state: str | None = None,
+    error: str | None = None,
+):
     if not state or state != request.session.pop("oauth_state", None):
         return JSONResponse({"error": "state mismatch"}, status_code=400)
+    if error or not code:  # "access_denied": the user pressed Deny
+        return JSONResponse({"error": "sign-in failed"}, status_code=403)
     tokens = client.complete_login(
         code=code,
         code_verifier=request.session["code_verifier"],
@@ -158,6 +167,8 @@ def callback(request):
     state = request.session.pop("oauth_state", None)
     if not state or request.GET.get("state") != state:
         return JsonResponse({"error": "state mismatch"}, status=400)
+    if request.GET.get("error"):  # "access_denied": the user pressed Deny
+        return JsonResponse({"error": "sign-in failed"}, status=403)
     tokens = client.complete_login(
         code=request.GET["code"],
         code_verifier=request.session["code_verifier"],
@@ -170,6 +181,29 @@ See the [Django adapter guide](./python-django.md) for `MIDDLEWARE` wiring, `req
 
 </TabItem>
 </Tabs>
+
+Hearth can send the browser back with `error` and without a `code`, for example
+`?error=access_denied&state=...` when the user presses **Deny**. So compare `state`, then look for
+`error`, and only then exchange the code.
+
+### Sign in to an organization
+
+Name the organization, by its ID or its slug:
+
+```python
+result = client.begin_login(
+    redirect_uri="https://myapp.example.com/callback",
+    organization="acme",
+)
+```
+
+The tokens then carry the organization's ID as `oid`, so that `claims.in_org(...)` and
+`claims.organization_id()` work. Without `organization` they carry no `oid`. When the user is not a
+member, the callback gets `error=access_denied`. See
+[Sign in to an organization](../organizations.mdx#sign-in-to-an-organization).
+
+`begin_login` also takes `prompt` (`"login"` makes the user sign in again, `"none"` shows no page)
+and `resource` (the resource URI of the API that the access token is for).
 
 :::tip[Where should the access token live?]
 If your frontend is a browser SPA, consider the **Backend for Frontend (BFF)** pattern: your Python server completes the OAuth callback, stores the access and refresh tokens server-side, and issues the browser an `HttpOnly; Secure; SameSite=Strict` session cookie. The browser never receives an OAuth token directly.
@@ -378,7 +412,7 @@ See the [Django adapter guide](./python-django.md) for class-based views, option
 </TabItem>
 <TabItem value="starlette" label="Starlette (ASGI)">
 
-Use `RequirePermissionMiddleware` to protect a Starlette app. Non-HTTP connections (WebSocket, lifespan) pass through without checks.
+Use `RequirePermissionMiddleware` to protect a Starlette app. Non-HTTP connections (WebSocket, lifespan) pass through without checks: a browser cannot send an `Authorization` header with a WebSocket. Call `client.verify_token` in the WebSocket handler yourself.
 
 ```python
 from starlette.applications import Starlette
@@ -491,7 +525,7 @@ while True:
 ```python
 client.request_magic_link("user@example.com")
 # Returns None whether or not the email is registered (enumeration resistance)
-# Raises OAuthFlowError on HTTP 429
+# Raises HearthError on HTTP 429
 ```
 
 ## Admin client
@@ -533,9 +567,12 @@ runners, and fails when an SDK gives a different answer.
 | `TokenAudienceError` | `aud` does not contain the configured `audience` (default `hearth`) |
 | `DiscoveryError` | OIDC discovery unreachable |
 | `JWKSFetchError` | JWKS endpoint unreachable |
-| `OAuthFlowError` | OAuth endpoint error (client credentials, device flow, magic link) |
+| `HearthError` | Error answer of Hearth, with `status_code` and `message` (login, client credentials, device flow, magic link, admin calls) |
+| `RequiredActionError` | Hearth issues no tokens until the user has done the actions in `required_actions`, for example `VERIFY_EMAIL` |
 | `AuthorizationModeMismatchError` | Server echoed a mode different from configured |
 | `IntrospectionError` | Introspection endpoint error |
+
+All of them are a `HearthSdkError`, so one `except HearthSdkError` catches them.
 
 ## Next steps
 

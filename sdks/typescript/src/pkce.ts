@@ -17,8 +17,37 @@ export async function generateCodeChallenge(verifier: string): Promise<string> {
   return base64urlEncode(new Uint8Array(hash));
 }
 
+/** What a login can ask of the authorization endpoint. */
+export interface LoginOptions {
+  /**
+   * Sign in to this organization: its ID or slug. The token then carries the
+   * organization (`oid`) and the user's roles in it.
+   */
+  organization?: string;
+  /**
+   * OIDC `prompt`: `"login"` asks for the credentials again, `"consent"` for the
+   * consent, `"none"` answers with an error where a page would be needed.
+   */
+  prompt?: string;
+  /**
+   * URI of the protected resource that the access token is for (RFC 8707). It
+   * becomes the `aud` of the token, so the API must expect it as its `audience`.
+   */
+  resource?: string;
+}
+
+/** The login options that are set. Takes named fields only: apps pass `startLogin` as a click handler. */
+function loginParams(opts: LoginOptions): Record<string, string> {
+  const params: Record<string, string> = {};
+  for (const name of ["organization", "prompt", "resource"] as const) {
+    const value = opts[name];
+    if (typeof value === "string") params[name] = value;
+  }
+  return params;
+}
+
 /** Options for {@link buildAuthorizationUrl}. */
-export interface BuildAuthorizationUrlOptions {
+export interface BuildAuthorizationUrlOptions extends LoginOptions {
   /** OIDC `authorization_endpoint` from the discovery document. */
   authorizationEndpoint: string;
   /** OAuth 2.0 client ID. */
@@ -52,12 +81,13 @@ export function buildAuthorizationUrl(opts: BuildAuthorizationUrlOptions): Autho
     code_challenge_method: "S256",
     scope: opts.scope ?? "openid profile email",
     state,
+    ...loginParams(opts),
   });
   return { url: `${opts.authorizationEndpoint}?${params.toString()}`, state };
 }
 
 /** Options for {@link startLogin}. */
-export interface StartLoginOptions {
+export interface StartLoginOptions extends LoginOptions {
   /** OAuth 2.0 client ID. */
   clientId: string;
   /** Redirect URI registered for this client. */
@@ -99,14 +129,7 @@ export async function startLogin(
   }
   const codeVerifier = generateCodeVerifier();
   const codeChallenge = await generateCodeChallenge(codeVerifier);
-  const { url, state } = buildAuthorizationUrl({
-    authorizationEndpoint,
-    clientId: opts.clientId,
-    redirectUri: opts.redirectUri,
-    codeChallenge,
-    scope: opts.scope,
-    state: opts.state,
-  });
+  const { url, state } = buildAuthorizationUrl({ ...opts, authorizationEndpoint, codeChallenge });
   return { url, state, codeVerifier };
 }
 

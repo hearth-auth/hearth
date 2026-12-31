@@ -1,18 +1,37 @@
 """Hearth SDK error hierarchy — spec §5."""
 
+import re
 
-class HearthError(Exception):
+import httpx
+
+# Takes a whole run of base64url characters at a time (``*+``), so that the scan
+# stays linear on text such as "eyJeyJeyJ...".
+_JWT_SHAPE = re.compile(r"eyJ[A-Za-z0-9_-]*+(\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]*+)?+")
+
+
+def _redact_tokens(text: str) -> str:
+    """Replace JWT-shaped parts, so that a logged error does not log a token."""
+    return _JWT_SHAPE.sub(lambda m: "[redacted]" if m[1] else m[0], text)
+
+
+class HearthSdkError(Exception):
+    """Base class for all Hearth SDK errors (spec §5).
+
+    A JWT-shaped part of the message is replaced with ``[redacted]``.
+    """
+
+    def __init__(self, message: str = "") -> None:
+        super().__init__(_redact_tokens(message))
+
+
+class HearthError(HearthSdkError):
     """Raised when the Hearth API returns an error response."""
 
     def __init__(self, status_code: int, message: str, details: dict | None = None):
         self.status_code = status_code
-        self.message = message
+        self.message = _redact_tokens(message)
         self.details = details
         super().__init__(f"HTTP {status_code}: {message}")
-
-
-class HearthSdkError(Exception):
-    """Base class for all Hearth SDK client-side errors (spec §5)."""
 
 
 class ConfigurationError(HearthSdkError):
@@ -73,7 +92,7 @@ class TokenInvalidError(HearthSdkError):
     """Raised when a token fails structural or signature validation."""
 
     def __init__(self, reason: str):
-        self.reason = reason
+        self.reason = _redact_tokens(reason)
         super().__init__("Token invalid: " + reason)
 
 
@@ -112,10 +131,12 @@ class IntrospectionError(HearthSdkError):
 
 
 class RequiredActionError(HearthSdkError):
-    """Raised when a token has token_type == 'required_action' (spec §5, §6).
+    """Raised when the user has pending actions (spec §5, §6).
 
-    The token is structurally valid but scoped only to completing pending
-    actions — it MUST NOT be accepted for general API access.
+    Either Hearth issued no tokens because of them, or a token has
+    token_type == 'required_action'. Such a token is structurally valid but
+    scoped only to completing the actions — it MUST NOT be accepted for general
+    API access.
     """
 
     def __init__(
@@ -140,3 +161,15 @@ class AuthorizationModeMismatchError(HearthSdkError):
         super().__init__(
             f'Authorization mode mismatch: expected "{expected}", got "{actual}"'
         )
+
+
+def answer_error(resp: httpx.Response) -> HearthSdkError:
+    """The error for an error answer of the server."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and body.get("error") == "required_actions_pending":
+        actions = body.get("actions")
+        return RequiredActionError(actions if isinstance(actions, list) else [])
+    return HearthError(resp.status_code, resp.text)

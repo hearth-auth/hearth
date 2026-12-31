@@ -305,8 +305,15 @@ async fn consent_gate(
         Ok(granted) => granted,
         Err(response) => return response,
     };
+    let asked_scope = canonicalize_scopes(
+        params
+            .scope
+            .split_whitespace()
+            .map(str::to_string)
+            .collect(),
+    )
+    .join(" ");
     let mut granted_params = params.clone();
-    granted_params.scope = granted.scopes.join(" ");
     granted_params.organization = granted.org_id.map(|o| o.as_uuid().to_string());
     let params = &granted_params;
 
@@ -339,15 +346,7 @@ async fn consent_gate(
 
     let bypass = !consent_required || (covered && !force_prompt);
     if bypass {
-        return issue_code(
-            state,
-            realm,
-            user_id,
-            params,
-            &requested_scopes.join(" "),
-            amr_values,
-        )
-        .await;
+        return issue_code(state, realm, user_id, params, &asked_scope, amr_values).await;
     }
 
     if silent_only {

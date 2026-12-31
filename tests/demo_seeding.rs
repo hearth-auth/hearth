@@ -274,6 +274,7 @@ async fn a_user_of_the_file_who_changed_the_address_does_not_come_back_as_a_seco
             password: "First-file-pass-77".to_string(),
             roles: roles.iter().map(ToString::to_string).collect(),
             email_verified: true,
+            attributes: std::collections::BTreeMap::default(),
         };
         let realm = RealmYamlConfig {
             seed_users: Some(vec![user]),

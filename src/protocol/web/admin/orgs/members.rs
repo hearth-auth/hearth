@@ -70,7 +70,7 @@ pub async fn admin_org_add_member(
             org_redirect_flash(
                 &org_id,
                 target.0.name(),
-                "Failed to add member",
+                &format!("The member was not added: {e}."),
                 "error",
                 secure,
             )

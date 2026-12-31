@@ -5,9 +5,9 @@ Every SDK SHALL expose one primary entry point, configured as below.
 
 | SDK | Entry point | Configuration | Checked at construction |
 |---|---|---|---|
-| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode` | `ConfigurationError` when `issuerUrl` is missing or is not a valid URL |
-| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)` | nothing |
-| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0)` | the parameters listed | nothing |
+| TypeScript | `new HearthClient(config)` | `issuerUrl` (required), `clientId`, `clientSecret`, `jwksTtl` (ms), `introspectionEndpoint`, `httpTimeout` (ms), `realmId`, `expectedMode`, `audience` | `ConfigurationError` when `issuerUrl` is missing, is not a valid URL, is not secure or carries a query or a fragment, when `realmId` is a UUID or differs from the realm in `issuerUrl`, or when `audience` is empty |
+| Go | `hearth.NewClient(baseURL, realmID, opts...)` | options `WithClientCredentials(clientID, clientSecret)`, `WithJWKSTTL(ttl)`, `WithAudience(audience)`, `WithHTTPTimeout(timeout)` | nothing at construction; the first call returns a `ConfigurationError` for a realm given as a UUID, a base URL with a query or a fragment, a plain-`http` base URL on a host that is not loopback, or a realm that differs from the one in the base URL |
+| Python | `HearthClient(base_url, realm_id, access_token=None, client_id=None, client_secret=None, jwks_ttl=None, timeout=30.0, audience="hearth")` | the parameters listed | `ConfigurationError` for an empty audience, a base URL that is insecure or carries a query or a fragment, a realm given as a UUID, or a realm that differs from the one in the base URL |
 | PHP | `new HearthClient($issuerUrl, $clientId, $clientSecret, $jwksTtl, $introspectionEndpoint, $httpTimeout = 10, $tokenAuthorizationMode, ...)` | the parameters listed, plus optional PSR-18 and PSR-17 objects | `ConfigurationException` when `issuerUrl` is empty |
 
 - The client ID is required for flows that need a client identity. The client secret is required for confidential-client flows.
@@ -57,39 +57,6 @@ Every SDK SHALL discover endpoint URLs from the realm's `/.well-known/openid-con
 #### Scenario: Regression — Go guesses the JWKS path
 - **WHEN** the Go SDK's discovery request fails, and the application calls `VerifyToken`
 - **THEN** the SDK returns `*DiscoveryError`, and requests no `/.well-known/jwks.json`
-
-### Requirement: JWKS cache rules
-Every SDK SHALL cache the realm's JWKS keys. On a token whose `kid` is not cached, the SDK SHALL re-fetch the JWKS once. When the `kid` is still absent, the token is bad, and the SDK SHALL throw `TokenInvalidError`. The SDK SHALL use `JWKSFetchError` for a JWKS endpoint that is unreachable, or that answers with an error status or an invalid document, and never for an unknown `kid`. The cache lifetime differs per SDK:
-
-| SDK | Keys absent from the latest fetch | Cache lifetime |
-|---|---|---|
-| Go, Python | Kept | `Cache-Control: max-age` of the JWKS response, capped at 24 hours. The configured TTL (default 5 min) applies when the response has no `max-age`. |
-| PHP | Kept | The configured `jwksTtl` when set; otherwise `Cache-Control: max-age`; otherwise 5 min. Capped at 24 hours. |
-| TypeScript | Dropped: each fetch replaces the whole key set | The configured `jwksTtl` (ms), default 5 min. `Cache-Control` is not read. |
-
-#### Scenario: Key rotation
-- **WHEN** Hearth starts signing with a new key, and the SDK receives a token whose `kid` is not cached
-- **THEN** the SDK re-fetches the JWKS once, and verifies the token with the new key
-
-#### Scenario: Unknown kid after one re-fetch
-- **WHEN** a token's header `kid` is replaced with a `kid` that the JWKS does not publish
-- **THEN** the SDK re-fetches once, then throws `TokenInvalidError`, not `JWKSFetchError`
-
-#### Scenario: JWKS endpoint unreachable
-- **WHEN** the JWKS endpoint does not answer
-- **THEN** the SDK throws `JWKSFetchError`
-
-#### Scenario: Long max-age is capped
-- **WHEN** the Go, Python or PHP SDK gets a JWKS response with `Cache-Control: max-age=172800`
-- **THEN** the SDK fetches the JWKS again after at most 24 hours
-
-#### Scenario: TypeScript uses its own TTL
-- **WHEN** the TypeScript SDK gets a JWKS response with `Cache-Control: max-age=60`, and no `jwksTtl` is configured
-- **THEN** the SDK keeps the key set for 5 min
-
-#### Scenario: Regression — unreachable JWKS in TypeScript and PHP
-- **WHEN** the TypeScript or PHP SDK verifies a token, and the JWKS endpoint refuses the connection
-- **THEN** the SDK throws `JWKSFetchError` (PHP `JWKSFetchException`), not a raw fetch error or `NetworkException`
 
 ### Requirement: Decision-mode permission check
 Every SDK SHALL expose a decision check that posts to `POST /oauth/authorize` with the token as a bearer credential and the `permission` (plus optional `organization_id` and `resource`) in the body. The check SHALL fail closed: a network error, a 4xx or a 5xx answer is a deny. The result differs per SDK: TypeScript `authorize()` returns a `boolean`; Go `CheckPermission` returns a `*CheckPermissionResponse` and Python `check_permission` a `CheckPermissionResponse`, each with `allowed: false` on a failure; PHP `checkDecision()` returns the decision payload. The TypeScript check requires `realmId` in the client configuration.

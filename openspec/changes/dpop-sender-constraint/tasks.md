@@ -6,3 +6,5 @@
 - [x] 1.4 Answer `cnf` and the token type in introspection.
 - [x] 1.5 Tie an authorization code to `dpop_jkt`.
 - [x] 1.6 Refuse a bound token without a proof when its validation fails for another reason.
+
+- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

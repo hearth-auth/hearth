@@ -302,7 +302,7 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
                 name: "member".to_string(),
                 description: None,
                 permissions: vec![],
-                scope_kind: RoleScopeKind::Realm,
+                scope_kind: RoleScopeKind::Any,
                 parent_roles: vec![],
             },
         )
