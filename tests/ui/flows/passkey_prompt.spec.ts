@@ -7,6 +7,7 @@
 import { test, expect, type Page } from '@playwright/test';
 import AxeBuilder from '@axe-core/playwright';
 import { assertPageClean, instrumentPage } from '../helpers/assertions';
+import { enterMailedCode } from '../helpers/mailcatcher';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 // A passkey belongs to a domain, never to an IP address.
@@ -17,6 +18,14 @@ async function signIn(page: Page, base: string): Promise<void> {
   await page.getByLabel('Email').fill('prompted@ui-passkey.example');
   await page.locator('input[name="password"]').fill('Correct-Horse-Battery-9');
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.waitForURL(/\/ui\/passkey-prompt/);
+}
+
+async function confirmAddress(page: Page): Promise<void> {
+  await expect(page.getByText('first sends a code to your email address')).toBeVisible();
+  await page.getByRole('button', { name: 'Create a passkey' }).click();
+  await page.waitForURL(/\/ui\/account\/mailed-code\?next=passkey/);
+  await enterMailedCode(page, 'prompted@ui-passkey.example');
   await page.waitForURL(/\/ui\/passkey-prompt/);
 }
 
@@ -55,6 +64,7 @@ test.describe.serial('passkey prompt', () => {
       route.fulfill({ status: 403, json: { error: 'step_up_required' } }),
     );
     await signIn(page, BASE_URL);
+    await confirmAddress(page);
     await page.getByRole('button', { name: 'Create a passkey' }).click();
     await expect(page.getByRole('alert')).toContainText('The time to create a passkey');
     await expect(page.getByRole('button', { name: 'Create a passkey' })).toBeHidden();
@@ -86,6 +96,7 @@ test.describe.serial('passkey prompt', () => {
       }
     });
     await signIn(page, PASSKEY_URL);
+    await confirmAddress(page);
     await page.getByRole('button', { name: 'Create a passkey' }).click();
     await page.waitForURL(/failed=1/);
     await expect(page.getByRole('alert')).toContainText('No passkey was created');

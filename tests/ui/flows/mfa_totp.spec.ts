@@ -1,8 +1,8 @@
 /**
  * TOTP set-up at the first sign-in, and replacing the app.
  *
- * Every realm requires a second factor, so a user without one sets up TOTP at
- * sign-in, and turning it off sets up a new app in its place. The test makes a user of its own:
+ * Every realm requires a second factor, so a user without one enters a mailed
+ * code and sets up TOTP at sign-in, and turning it off sets up a new app in its place. The test makes a user of its own:
  * the shared dev accounts keep the factor that global setup enrolled.
  */
 
@@ -12,6 +12,7 @@ import { loadSeed } from '../fixtures/seed';
 import { computeTotp } from '../fixtures/totp';
 import { loadCredentials } from '../helpers/actions';
 import { assertPageClean, instrumentPage, newInstrumentedPage } from '../helpers/assertions';
+import { enterMailedCode } from '../helpers/mailcatcher';
 
 const BASE_URL = process.env.HEARTH_URL ?? 'http://127.0.0.1:8420';
 const PASSWORD = `Totp-flow-${crypto.randomBytes(8).toString('hex')}`;
@@ -94,8 +95,9 @@ test('TOTP is set up at the first sign-in; turning it off where it is required r
   await page.fill('input[name="email"]', email);
   await page.fill('input[name="password"]', PASSWORD);
   await page.click('button[type="submit"]');
-  await page.waitForURL(/\/ui\/mfa-enroll-required/);
-  const first = await setUp(page, '/ui/mfa-enroll-required/activate');
+  await page.waitForURL(/\/required-action\/enroll-mfa\/mailed-code/);
+  await enterMailedCode(page, email);
+  const first = await setUp(page, '/required-action/enroll-mfa');
 
   await page.goto(totpPage);
   await expect(page.locator('#main')).toContainText('MFA is enabled');

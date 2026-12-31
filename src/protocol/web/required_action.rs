@@ -3,12 +3,14 @@ mod email_otp;
 mod enroll_email_otp;
 mod enroll_mfa;
 mod fresh_sign_in;
+mod mailed_code;
 mod old_factor;
 mod passkey;
 mod update_password;
 mod verify_email;
 
 pub use complete_profile::{complete_profile_page, complete_profile_submit};
+pub use mailed_code::{mailed_code_page, mailed_code_send, mailed_code_verify};
 pub use old_factor::{
     old_code_form, old_code_submit, old_passkey_begin, old_passkey_complete, old_passkey_form,
     old_recovery_code_form, OldCodeForm,
@@ -45,7 +47,6 @@ use super::WebState;
 use super::{account, templates};
 pub use enroll_email_otp::{
     enroll_email_otp_page, enroll_email_otp_send, enroll_email_otp_verify_submit,
-    EnrollEmailOtpVerifyForm,
 };
 pub use enroll_mfa::{enroll_mfa_page, enroll_mfa_submit, EnrollMfaForm};
 use enroll_mfa::{enroll_mfa_status, EnrollMfaStatus};
@@ -980,6 +981,12 @@ pub async fn verify_email_confirm_submit(
                     );
                 }
                 verify_email::record_email_verified(&state, &realm, &user_id).await;
+                let mut claims = claims;
+                let for_account_page =
+                    claims.oidc_params.is_none() && claims.sign_in == SignInMethod::Password;
+                if for_account_page || claims.pending_actions.contains(&RequiredAction::EnrollMfa) {
+                    claims.record_enrolled_email_otp();
+                }
                 advance_flow(
                     &state,
                     &realm,
@@ -1019,9 +1026,7 @@ async fn advance_flow(
         .await
     {
         tracing::info!(error = %e, "required actions: this flow has already ended");
-        let mut response = forbidden_page();
-        append_cookie(&mut response, &ra_token::clear_ra_session_cookie(secure));
-        return response;
+        return sign_in_again(state, realm, &ra_token::clear_ra_session_cookie(secure)).await;
     }
     let client = &SessionContext {
         replaces: claims.replaces,
@@ -1304,7 +1309,10 @@ async fn validated_ra_session_at(
             state.set_current_realm(realm.clone());
             Ok((realm, claims, token))
         }
-        Err(ra_token::RaTokenError::Expired) => Err(Redirect::to("/").into_response()),
+        Err(ra_token::RaTokenError::Expired | ra_token::RaTokenError::Revoked) => {
+            let login_page = super::auth::login_page_of(state, &realm).await;
+            Err(Redirect::to(&login_page).into_response())
+        }
         Err(_) => Err(handlers_common::bad_request(
             "Invalid required-action session token",
         )),

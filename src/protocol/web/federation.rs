@@ -455,7 +455,7 @@ pub(super) async fn recorded(
         let context = super::required_action::client_context(state, headers, peer_addr);
         state
             .identity_for(&context)
-            .record_failed_sign_in(&realm_id, "federation", reason)
+            .record_failed_sign_in(&realm_id, None, "federation", reason)
             .await;
     }
     answer
@@ -965,7 +965,11 @@ async fn sign_in_or_next_step(
             return match e {
                 IdentityError::Storage { .. } => handlers_common::server_error(),
                 e => {
-                    let answer = login_error(realm.name(), link_error_code(&e), Some(return_to));
+                    let answer = handlers_common::limit_page(state, realm_id, &e)
+                        .await
+                        .unwrap_or_else(|| {
+                            login_error(realm.name(), link_error_code(&e), Some(return_to))
+                        });
                     refused_by(&e, realm_id, "session", answer)
                 }
             };

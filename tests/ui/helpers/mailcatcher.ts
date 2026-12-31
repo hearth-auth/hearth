@@ -140,6 +140,23 @@ export async function extractLinkFromEmail(
   return link;
 }
 
+/** Asks for the code mailed before the first second factor is set up, and enters it. */
+export async function enterMailedCode(page: Page, email: string): Promise<void> {
+  await page.locator('[data-testid="mailed-code-send-form"] button[type="submit"]').click();
+  const form = page.locator('[data-testid="mailed-code-verify-form"]');
+  await form.waitFor();
+  const auth = await mailcatcherLogin();
+  const mail = await waitForEmail(
+    auth,
+    (e) => e.to.includes(email) && /verification code/i.test(e.subject),
+  );
+  const code = /verification code is:\s*(\d{6})/.exec(await fetchEmailBody(auth, mail.id))?.[1];
+  if (!code) throw new Error(`No code found in email ${mail.id}`);
+  await form.locator('input[name="code"]').fill(code);
+  await form.locator('button[type="submit"]').click();
+  await page.waitForURL((url) => !url.pathname.includes('/mailed-code'));
+}
+
 /**
  * Authenticates the Playwright page with the mailcatcher and navigates to /dev/mail.
  * Used when the test drives the mailcatcher UI via Playwright rather than fetch.

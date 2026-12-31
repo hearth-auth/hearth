@@ -357,15 +357,19 @@ async fn passkey_login_as(
     sets_session(&resp)
 }
 
-async fn magic_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
+async fn open_magic_link(fx: &Fx, b: &mut Browser, path: &str) -> String {
     let minted =
         fx.h.identity()
             .request_magic_link(&fx.realm, fx.user.email())
             .expect("mint magic link");
-    let mut b = fx.browser(None);
     let link = format!("{path}?token={}", minted.token());
     let first = b.get(&link).await;
-    let (_, html) = follow(&mut b, first, link).await;
+    follow(b, first, link).await.1
+}
+
+async fn magic_link(fx: &Fx, path: &str, v: Option<Violation>) -> bool {
+    let mut b = fx.browser(None);
+    let html = open_magic_link(fx, &mut b, path).await;
     let fields = hidden_fields(&html, path);
     fx.violate(v, None, fx.uid());
     let resp = b.post_form(path, &fields).await;
@@ -468,7 +472,13 @@ async fn passkey_step(fx: &Fx, v: Option<Violation>) -> bool {
 async fn enroll_required(fx: &Fx, v: Option<Violation>) -> bool {
     fx.edit_realm(|c| c.mfa_required = Some(true).into());
     let mut b = fx.browser(None);
-    let (path, html) = password_to_second_factor(fx, &mut b).await;
+    let link_path = format!("/ui/realms/{}/magic-link", fx.realm_name);
+    let html = open_magic_link(fx, &mut b, &link_path).await;
+    let resp = b
+        .post_form(&link_path, &hidden_fields(&html, &link_path))
+        .await;
+    assert!(!sets_session(&resp), "the link alone opens no session");
+    let (path, html) = follow(&mut b, resp, link_path).await;
     assert_eq!(path, "/ui/mfa-enroll-required", "forced enrolment");
     let secret =
         fx.h.identity()
@@ -716,6 +726,9 @@ async fn ra_enroll_mfa(fx: &Fx, v: Option<Violation>) -> bool {
     fx.edit_realm(|c| c.mfa_methods = Some(vec!["totp".to_string()]));
     let (mut b, page) = login_with_actions(fx, vec![RequiredAction::EnrollMfa], None).await;
     assert_eq!(page, "/required-action/enroll-mfa");
+    let code_page = format!("{page}/mailed-code");
+    let confirmed = b.confirm_mailed_code(&code_page, || fx.outbox.last()).await;
+    assert_eq!(location(&confirmed), Some(page.clone()));
     let html = open(&mut b, &page).await;
     let secret =
         fx.h.identity()
@@ -736,6 +749,9 @@ async fn ra_enroll_passkey(fx: &Fx, v: Option<Violation>) -> bool {
     });
     let (mut b, page) = login_with_actions(fx, vec![], Some(RP_ID)).await;
     assert_eq!(page, "/required-action/enroll-mfa");
+    let code_page = format!("{page}/mailed-code");
+    let confirmed = b.confirm_mailed_code(&code_page, || fx.outbox.last()).await;
+    assert_eq!(location(&confirmed), Some(page.clone()));
     let html = open(&mut b, &page).await;
     let csrf = html
         .split("<meta name=\"csrf\" content=\"")

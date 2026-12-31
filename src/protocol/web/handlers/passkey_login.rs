@@ -261,7 +261,7 @@ async fn refuse_passkey(
 ) -> Response {
     state
         .identity_for(session_ctx)
-        .record_failed_sign_in(realm.id(), "passkey", reason)
+        .record_failed_sign_in(realm.id(), None, "passkey", reason)
         .await;
     state
         .abuse_guards

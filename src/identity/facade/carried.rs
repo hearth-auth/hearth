@@ -2,9 +2,9 @@ use std::borrow::Borrow;
 
 use crate::identity::{
     ra_token, types, CleartextPassword, CodeChallengeMethod, CompleteAuthenticationParams,
-    InvitationAcceptor, MfaProof, OrganizationId, OrganizationRole, RealmId, RealmStatus,
-    RegisterUserRequest, RequiredAction, ResponseMode, SignInMethod, SignedIn, Timestamp,
-    UserStatus, VerificationOrigin,
+    InvitationAcceptor, MailedCodeUse, MfaProof, OrganizationId, OrganizationRole, RealmId,
+    RealmStatus, RegisterUserRequest, RequiredAction, ResponseMode, SignInMethod, SignedIn,
+    Timestamp, UserStatus, VerificationOrigin,
 };
 
 pub(super) trait Carried {
@@ -137,6 +137,7 @@ carried_by_value!(
     Timestamp,
     UserStatus,
     std::time::Duration,
+    MailedCodeUse,
     MfaProof,
     SignedIn,
     Option<CodeChallengeMethod>,

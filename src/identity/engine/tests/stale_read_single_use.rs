@@ -3,6 +3,7 @@ use super::*;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use crate::identity::MailedCodeUse;
 use crate::storage::{Precondition, ScanEntry, StorageDurabilityHandle, StorageError};
 
 struct StickyReads {
@@ -571,7 +572,14 @@ fn an_email_otp_is_redeemed_once_despite_a_stale_read() {
     let now = u64::try_from(now_secs(&f)).expect("now");
     let nonce = f
         .engine
-        .issue_email_otp(&f.realm, ADDRESS, KEY, &service, None, now)
+        .issue_email_otp(
+            &f.realm,
+            ADDRESS,
+            KEY,
+            &service,
+            MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue");
     let body = sender
         .0
@@ -586,11 +594,27 @@ fn an_email_otp_is_redeemed_once_despite_a_stale_read() {
         .expect("code");
     f.storage.arm("email:pending_otp:");
     f.engine
-        .verify_email_otp(&f.realm, &nonce, ADDRESS, &code, KEY, now)
+        .verify_email_otp(
+            &f.realm,
+            &nonce,
+            ADDRESS,
+            &code,
+            KEY,
+            MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("first verify");
     assert!(
         f.engine
-            .verify_email_otp(&f.realm, &nonce, ADDRESS, &code, KEY, now)
+            .verify_email_otp(
+                &f.realm,
+                &nonce,
+                ADDRESS,
+                &code,
+                KEY,
+                MailedCodeUse::SecondFactor,
+                now
+            )
             .is_err(),
         "a stale read of the pending OTP let one email code be redeemed twice"
     );
@@ -747,7 +771,14 @@ fn an_email_otp_guess_budget_holds_despite_a_stale_read() {
     let now = u64::try_from(now_secs(&f)).expect("now");
     let nonce = f
         .engine
-        .issue_email_otp(&f.realm, ADDRESS, KEY, &service, None, now)
+        .issue_email_otp(
+            &f.realm,
+            ADDRESS,
+            KEY,
+            &service,
+            MailedCodeUse::SecondFactor,
+            now,
+        )
         .expect("issue");
     let body = sender
         .0
@@ -764,12 +795,28 @@ fn an_email_otp_guess_budget_holds_despite_a_stale_read() {
     for _ in 0..crate::identity::otp::OTP_MAX_ATTEMPTS {
         assert!(f
             .engine
-            .verify_email_otp(&f.realm, &nonce, ADDRESS, wrong_guess(&code), KEY, now)
+            .verify_email_otp(
+                &f.realm,
+                &nonce,
+                ADDRESS,
+                wrong_guess(&code),
+                KEY,
+                MailedCodeUse::SecondFactor,
+                now
+            )
             .is_err());
     }
     assert!(
         f.engine
-            .verify_email_otp(&f.realm, &nonce, ADDRESS, &code, KEY, now)
+            .verify_email_otp(
+                &f.realm,
+                &nonce,
+                ADDRESS,
+                &code,
+                KEY,
+                MailedCodeUse::SecondFactor,
+                now
+            )
             .is_err(),
         "a stale read of the attempt count granted a guess past the email OTP budget"
     );

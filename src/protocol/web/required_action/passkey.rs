@@ -141,7 +141,9 @@ async fn pending_passkey_user(
     if !header_token_ok(state, headers) {
         return Err(forbidden());
     }
-    let (realm, claims) = validated_ra_session(state, headers).await?;
+    let (realm, claims) = validated_ra_session(state, headers)
+        .await
+        .map_err(|_| forbidden())?;
     if !claims.pending_actions.contains(&RequiredAction::EnrollMfa) {
         return Err(nothing_to_register());
     }
