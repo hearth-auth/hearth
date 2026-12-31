@@ -21,7 +21,7 @@ Every RBAC admin endpoint SHALL require, in the caller's access token, either th
 - **AND** the same caller gets `403` from `POST /admin/groups`
 
 ### Requirement: Every RBAC endpoint has a realm context
-Every RBAC endpoint SHALL take its realm from the `X-Realm-ID` header. A request to an `/admin/*` route without `X-Realm-ID` SHALL be answered `400` with `{"error": "missing X-Realm-ID header"}`, before any authentication result. The one exception is `POST /admin/backup` with a backup token (`abuse-prevention`, "Backup-only token"). An unknown path answers `404` and an unknown method `405`, with or without the header. The bearer token SHALL belong to the realm the header names.
+Every RBAC endpoint SHALL take its realm from the `X-Realm-ID` header. A request to an `/admin/*` route without `X-Realm-ID` SHALL be answered `400` with `{"error": "missing X-Realm-ID header"}`, before any authentication result. The one exception is `POST /admin/backup` with a backup token (`abuse-prevention`, "Backup-only token"); a build with the feature `dev-endpoints` also serves `POST /admin/bootstrap` without the header. An unknown path answers `404` and an unknown method `405`, with or without the header. The bearer token SHALL belong to the realm the header names.
 
 #### Scenario: An admin call without the header
 - **WHEN** an admin calls `GET /admin/roles` with a valid token and no `X-Realm-ID`
