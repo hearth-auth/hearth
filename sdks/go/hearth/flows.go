@@ -120,10 +120,7 @@ func (c *Client) PollDeviceToken(ctx context.Context, deviceCode string) (*Token
 	case "expired_token":
 		return nil, &TokenExpiredError{}
 	default:
-		return nil, &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(raw)),
-		}
+		return nil, answerError(resp.StatusCode, raw)
 	}
 }
 
@@ -159,10 +156,7 @@ func (c *Client) RequestMagicLink(ctx context.Context, email string) error {
 		return err
 	}
 
-	return &APIError{
-		StatusCode: resp.StatusCode,
-		Message:    fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(raw)),
-	}
+	return answerError(resp.StatusCode, raw)
 }
 
 // ExchangeMagicLink exchanges a magic-link token for tokens (spec §4.5.3 / §7.2 C-12).

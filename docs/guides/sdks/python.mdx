@@ -568,6 +568,7 @@ runners, and fails when an SDK gives a different answer.
 | `DiscoveryError` | OIDC discovery unreachable |
 | `JWKSFetchError` | JWKS endpoint unreachable |
 | `HearthError` | Error answer of Hearth, with `status_code` and `message` (login, client credentials, device flow, magic link, admin calls) |
+| `RequiredActionError` | Hearth issues no tokens until the user has done the actions in `required_actions`, for example `VERIFY_EMAIL` |
 | `AuthorizationModeMismatchError` | Server echoed a mode different from configured |
 | `IntrospectionError` | Introspection endpoint error |
 

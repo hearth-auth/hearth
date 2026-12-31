@@ -22,6 +22,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -209,6 +210,28 @@ func TestAnswersAreLimitedInSize(t *testing.T) {
 		var apiErr *APIError
 		if !errors.As(err, &apiErr) || apiErr.StatusCode != status || !strings.Contains(err.Error(), "exceeds") {
 			t.Errorf("%s: want an *APIError %d that names the size limit, got %.80v", name, status, err)
+		}
+	}
+}
+
+func TestPendingActionsAreNamed(t *testing.T) {
+	srv := newOAuthServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		_, _ = w.Write([]byte(`{"error":"required_actions_pending","actions":["VERIFY_EMAIL","UPDATE_PASSWORD"]}`))
+	}))
+	c := NewClient(srv.URL, "r1", WithClientCredentials("app", ""))
+	ctx := t.Context()
+
+	for name, call := range map[string]func() error{
+		"CompleteLogin":     func() error { _, err := c.CompleteLogin(ctx, "code", "ver", "https://app.example.com/cb"); return err },
+		"RefreshTokens":     func() error { _, err := c.RefreshTokens(ctx, "app", "refresh"); return err },
+		"PollDeviceToken":   func() error { _, err := c.PollDeviceToken(ctx, "device"); return err },
+		"ExchangeMagicLink": func() error { _, err := c.ExchangeMagicLink(ctx, "link"); return err },
+	} {
+		err := call()
+		var pending *RequiredActionError
+		if !errors.As(err, &pending) || !slices.Equal(pending.RequiredActions, []string{"VERIFY_EMAIL", "UPDATE_PASSWORD"}) {
+			t.Errorf("%s: want a *RequiredActionError with both actions, got %v", name, err)
 		}
 	}
 }

@@ -14,6 +14,7 @@ from hearth.errors import (
     ConfigurationError,
     HearthError,
     HearthSdkError,
+    RequiredActionError,
     TokenInvalidError,
 )
 from hearth.fastapi import HearthSettings, VerifiedClaims
@@ -210,3 +211,32 @@ def test_one_except_catches_a_refusal_of_the_token_endpoint(respx_mock):
     assert isinstance(err.value, HearthError)
     assert err.value.status_code == 401
     assert "invalid_client" in err.value.message
+
+
+@pytest.mark.parametrize(
+    ("actions", "expected"),
+    [
+        (["VERIFY_EMAIL", "UPDATE_PASSWORD"], ["VERIFY_EMAIL", "UPDATE_PASSWORD"]),
+        (None, []),
+    ],
+)
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda c: c.complete_login("code", "verifier", "http://localhost/callback"),
+        lambda c: c.refresh_tokens("refresh", "app"),
+        lambda c: c.poll_device_token("device"),
+        lambda c: c.exchange_magic_link("link"),
+    ],
+)
+def test_pending_actions_are_named(respx_mock, call, actions, expected):
+    respx_mock.post(f"{ISSUER}/token").mock(
+        return_value=httpx.Response(
+            400, json={"error": "required_actions_pending", "actions": actions}
+        )
+    )
+
+    with pytest.raises(RequiredActionError) as raised:
+        call(_client(client_id="app"))
+
+    assert raised.value.required_actions == expected

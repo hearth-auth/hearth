@@ -10,7 +10,7 @@ Go client for the [Hearth](https://github.com/hearth-auth/hearth) identity API.
 go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
 ```
 
-The SDK needs Go 1.26.3 or later.
+The SDK needs Go 1.26.3 or later. SDK 6.x is for Hearth server 6.x: the SDK and the server have the same major version.
 
 Name the package (`/hearth`), not only the module: `go get` on the module path alone
 leaves out the dependencies, and the build then fails with `missing go.sum entry`.
@@ -311,7 +311,8 @@ err = admin.DeleteOrganization(ctx, "<org-id>")
 
 ## Error handling
 
-Non-2xx responses return `*APIError`.
+Non-2xx responses return `*APIError`, with one exception: when Hearth issues no tokens because the user has
+pending actions, the call returns `*RequiredActionError`, with their names in `RequiredActions`.
 
 ```go
 import (
@@ -620,7 +621,7 @@ agent_auth:
     advanced: true   # /v1/aats, /v1/transaction-tokens
 ```
 
-The SDK has no methods for these routes yet. The samples below call them with this helper:
+The SDK has no methods for these routes. The samples below call them with this helper:
 
 ```go
 // post sends body as JSON with an admin bearer token, and returns the decoded answer.
@@ -685,7 +686,7 @@ issues a new secret and ends the old one.
 
 ### DPoP-bound tokens (RFC 9449)
 
-> The SDK does not check DPoP proofs yet. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `VerifyToken` returns `*TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
+> The SDK does not check DPoP proofs. It therefore refuses a DPoP-bound access token (one with a `cnf` claim) with `401`, in every mode, and `VerifyToken` returns `*TokenInvalidError`. An API that uses this SDK cannot be called with a bound token; Hearth's own endpoints check the proof.
 >
 > A direct `Introspect()` call does not refuse it: Hearth answers `active: true`, and the answer does not say that the token is bound. Code that makes this call must refuse a token with a `cnf` claim itself.
 

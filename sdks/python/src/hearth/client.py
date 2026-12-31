@@ -22,6 +22,7 @@ from .errors import (
     TokenInvalidError,
     TokenIssuerError,
     TokenNotYetValidError,
+    answer_error,
 )
 from .jwks import JwksCache
 from .types import (
@@ -154,7 +155,7 @@ class HearthClient:
         _require_secure_base(base_url)
         resp = httpx.post(f"{base_url}/admin/bootstrap")
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return BootstrapResponse(**resp.json())
 
     # ------------------------------------------------------------------
@@ -275,7 +276,7 @@ class HearthClient:
 
         resp = self._http.post(f"{self._issuer}/token", data=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     def refresh_tokens(
@@ -297,7 +298,7 @@ class HearthClient:
             body["client_secret"] = secret
         resp = self._http.post(f"{self._issuer}/token", data=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     def register_client(
@@ -322,7 +323,7 @@ class HearthClient:
             headers={"Authorization": f"Bearer {token}"},
         )
         if resp.status_code not in (200, 201):
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return OAuthClient.model_validate(resp.json())
 
     # ------------------------------------------------------------------
@@ -338,7 +339,7 @@ class HearthClient:
             "GET", "/userinfo", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return UserInfoResponse(**resp.json())
 
     def permissions(self, access_token: str | None = None) -> MePermissionsResponse:
@@ -350,21 +351,21 @@ class HearthClient:
             "GET", "/v1/me/permissions", headers={"Authorization": f"Bearer {token}"}
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return MePermissionsResponse(**resp.json())
 
     def jwks(self) -> JwksDocument:
         """Fetch the realm's Ed25519 keys. Keys of another kind are left out."""
         resp = self._http.get(f"{self._issuer}/.well-known/jwks.json")
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return JwksDocument(**resp.json())
 
     def discovery(self) -> dict[str, Any]:
         """Fetch the OIDC discovery document."""
         resp = self._http.get(f"{self._issuer}/.well-known/openid-configuration")
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def _realm_endpoint(self, name: str) -> str:
@@ -605,7 +606,7 @@ class HearthClient:
             headers=self._user_token_header(access_token),
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def webauthn_register_complete(
@@ -634,7 +635,7 @@ class HearthClient:
             headers=self._user_token_header(access_token),
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def webauthn_auth_begin(self, rp_id: str = "", user_id: str | None = None) -> dict:
@@ -644,7 +645,7 @@ class HearthClient:
             body["user_id"] = user_id
         resp = self._http.post(f"{self._issuer}/webauthn/auth/begin", json=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     def webauthn_auth_complete(
@@ -672,7 +673,7 @@ class HearthClient:
             body["user_handle"] = user_handle
         resp = self._http.post(f"{self._issuer}/webauthn/auth/complete", json=body)
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return resp.json()
 
     # ------------------------------------------------------------------
@@ -817,7 +818,7 @@ class HearthClient:
             data=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     # ------------------------------------------------------------------
@@ -853,7 +854,7 @@ class HearthClient:
             data=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return DeviceAuthorizationResponse(**resp.json())
 
     def poll_device_token(
@@ -905,7 +906,7 @@ class HearthClient:
         if error == "expired_token":
             raise TokenExpiredError(0, "device code expired")
 
-        raise HearthError(resp.status_code, resp.text)
+        raise answer_error(resp)
 
     # ------------------------------------------------------------------
     # §4.5.3 — Magic Link initiation (passwordless)
@@ -925,7 +926,7 @@ class HearthClient:
         )
         if resp.status_code == 202:
             return
-        raise HearthError(resp.status_code, resp.text)
+        raise answer_error(resp)
 
     def exchange_magic_link(self, token: str) -> TokenResponse:
         """Exchange a magic-link token for tokens (§4.5.3 / §7.2 C-12).
@@ -950,7 +951,7 @@ class HearthClient:
             data=body,
         )
         if resp.status_code != 200:
-            raise HearthError(resp.status_code, resp.text)
+            raise answer_error(resp)
         return TokenResponse(**resp.json())
 
     def close(self) -> None:

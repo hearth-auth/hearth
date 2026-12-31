@@ -638,8 +638,21 @@ func doRequest(client *http.Client, req *http.Request, result any) error {
 	return decodeResponse(resp, err, result)
 }
 
+// answerError is the error for an error answer: a *RequiredActionError when the
+// user has pending actions, an *APIError otherwise.
+func answerError(status int, body []byte) error {
+	var answer struct {
+		Error   string   `json:"error"`
+		Actions []string `json:"actions"`
+	}
+	if json.Unmarshal(body, &answer) == nil && answer.Error == "required_actions_pending" {
+		return &RequiredActionError{RequiredActions: answer.Actions}
+	}
+	return &APIError{StatusCode: status, Message: fmt.Sprintf("HTTP %d: %s", status, body)}
+}
+
 // decodeResponse maps an HTTP response onto the SDK error taxonomy (any
-// status >= 400 is an *APIError) and decodes a JSON body into result.
+// status >= 400 is an error, see answerError) and decodes a JSON body into result.
 // It closes the body.
 func decodeResponse(resp *http.Response, err error, result any) error {
 	if err != nil {
@@ -653,10 +666,7 @@ func decodeResponse(resp *http.Response, err error, result any) error {
 	}
 
 	if resp.StatusCode >= 400 {
-		return &APIError{
-			StatusCode: resp.StatusCode,
-			Message:    fmt.Sprintf("HTTP %d: %s", resp.StatusCode, string(body)),
-		}
+		return answerError(resp.StatusCode, body)
 	}
 
 	if result != nil {

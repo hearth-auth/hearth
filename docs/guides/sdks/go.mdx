@@ -547,7 +547,8 @@ See the [Echo adapter guide](./go-echo.md) for group middleware, error hooks, an
 
 ## Error handling
 
-Non-2xx responses return `*hearth.APIError`:
+Non-2xx responses return `*hearth.APIError`. When Hearth issues no tokens because the user has pending actions,
+the call returns `*hearth.RequiredActionError` with their names in place of it:
 
 ```go
 import (

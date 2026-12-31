@@ -2,6 +2,8 @@
 
 import re
 
+import httpx
+
 # Takes a whole run of base64url characters at a time (``*+``), so that the scan
 # stays linear on text such as "eyJeyJeyJ...".
 _JWT_SHAPE = re.compile(r"eyJ[A-Za-z0-9_-]*+(\.[A-Za-z0-9_-]++\.[A-Za-z0-9_-]*+)?+")
@@ -129,10 +131,12 @@ class IntrospectionError(HearthSdkError):
 
 
 class RequiredActionError(HearthSdkError):
-    """Raised when a token has token_type == 'required_action' (spec §5, §6).
+    """Raised when the user has pending actions (spec §5, §6).
 
-    The token is structurally valid but scoped only to completing pending
-    actions — it MUST NOT be accepted for general API access.
+    Either Hearth issued no tokens because of them, or a token has
+    token_type == 'required_action'. Such a token is structurally valid but
+    scoped only to completing the actions — it MUST NOT be accepted for general
+    API access.
     """
 
     def __init__(
@@ -157,3 +161,15 @@ class AuthorizationModeMismatchError(HearthSdkError):
         super().__init__(
             f'Authorization mode mismatch: expected "{expected}", got "{actual}"'
         )
+
+
+def answer_error(resp: httpx.Response) -> HearthSdkError:
+    """The error for an error answer of the server."""
+    try:
+        body = resp.json()
+    except ValueError:
+        body = None
+    if isinstance(body, dict) and body.get("error") == "required_actions_pending":
+        actions = body.get("actions")
+        return RequiredActionError(actions if isinstance(actions, list) else [])
+    return HearthError(resp.status_code, resp.text)
