@@ -1,12 +1,12 @@
 use super::*;
 use crate::core::{Clock, IdpId, SystemClock};
 
-fn pending_for_otp(nonce: &str) -> MfaPending {
+fn pending_for_otp() -> MfaPending {
     MfaPending {
         user_id: UserId::new(Uuid::from_u128(1)),
         realm_id: RealmId::new(Uuid::from_u128(2)),
         return_to: None,
-        nonce: nonce.to_string(),
+        nonce: Uuid::new_v4().to_string(),
         first_factor: FirstFactor::Password,
         access_generation: Uuid::nil(),
     }
@@ -22,7 +22,7 @@ fn otp_cookie_value(set_cookie: &str) -> &str {
 #[test]
 fn mfa_otp_cookie_round_trips_for_its_own_pending_login() {
     let secret = CookieSecret::from_bytes([5u8; 32]);
-    let pending = pending_for_otp("pending-a");
+    let pending = pending_for_otp();
     let set = issue_mfa_otp_cookie(&secret, &pending, "email_otp", "00ff", 300, true);
     assert!(set.contains("HttpOnly") && set.contains("; Secure"));
     let parsed = parse_mfa_otp_cookie(&secret, &pending, otp_cookie_value(&set));
@@ -38,28 +38,19 @@ fn mfa_otp_cookie_round_trips_for_its_own_pending_login() {
 #[test]
 fn mfa_otp_cookie_is_bound_to_one_password_step() {
     let secret = CookieSecret::from_bytes([5u8; 32]);
-    let set = issue_mfa_otp_cookie(
-        &secret,
-        &pending_for_otp("pending-a"),
-        "email_otp",
-        "00ff",
-        300,
-        false,
-    );
+    let pending = pending_for_otp();
+    let set = issue_mfa_otp_cookie(&secret, &pending, "email_otp", "00ff", 300, false);
     let value = otp_cookie_value(&set);
-    assert_eq!(
-        parse_mfa_otp_cookie(&secret, &pending_for_otp("pending-b"), value),
-        None
-    );
-    let mut other_user = pending_for_otp("pending-a");
+    let same_step = parse_mfa_otp_cookie(&secret, &pending, value);
+    assert!(same_step.is_some(), "the cookie holds for its own step");
+    let mut other_step = pending.clone();
+    other_step.nonce = pending_for_otp().nonce;
+    assert_eq!(parse_mfa_otp_cookie(&secret, &other_step, value), None);
+    let mut other_user = pending.clone();
     other_user.user_id = UserId::new(Uuid::from_u128(3));
     assert_eq!(parse_mfa_otp_cookie(&secret, &other_user, value), None);
     assert_eq!(
-        parse_mfa_otp_cookie(
-            &CookieSecret::from_bytes([6u8; 32]),
-            &pending_for_otp("pending-a"),
-            value
-        ),
+        parse_mfa_otp_cookie(&CookieSecret::from_bytes([6u8; 32]), &pending, value),
         None
     );
 }
@@ -67,7 +58,7 @@ fn mfa_otp_cookie_is_bound_to_one_password_step() {
 #[test]
 fn mfa_otp_cookie_rejects_a_swapped_factor_or_nonce() {
     let secret = CookieSecret::from_bytes([5u8; 32]);
-    let pending = pending_for_otp("pending-a");
+    let pending = pending_for_otp();
     let set = issue_mfa_otp_cookie(&secret, &pending, "totp", "00ff", 300, false);
     let mac = otp_cookie_value(&set).rsplit_once('.').expect("mac").1;
     for forged in [

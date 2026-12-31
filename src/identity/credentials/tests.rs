@@ -1129,6 +1129,13 @@ fn scrypt_hash_of_cost(log_n: u32, r: u32, p: u32) -> String {
     format!("$scrypt$ln={log_n},r={r},p={p}${SALT}${digest}")
 }
 
+fn pbkdf2_hash_with_salt_of(bytes: usize) -> (CleartextPassword, String) {
+    let password = uuid::Uuid::new_v4().to_string();
+    let salt = uuid::Uuid::new_v4().as_bytes().repeat(bytes.div_ceil(16));
+    let hash = build_pbkdf2_phc(password.as_bytes(), 1, &salt[..bytes]);
+    (CleartextPassword::from_string(password), hash)
+}
+
 fn pbkdf2_hash_of_cost(rounds: u32, digest_bytes: usize) -> String {
     let digest = STANDARD_NO_PAD.encode(vec![7u8; digest_bytes]);
     format!("$pbkdf2-sha256$i={rounds}${SALT}${digest}")
@@ -1210,7 +1217,7 @@ fn importable_hash_refuses_each_algorithm_just_above_the_import_limit() {
             ["digest of 65 bytes", "limit of 64"],
         ),
         (
-            build_pbkdf2_phc(b"import-pw", 1, &[7; 65]),
+            pbkdf2_hash_with_salt_of(65).1,
             ["salt of 65 bytes", "limit of 64"],
         ),
     ] {
@@ -1256,17 +1263,13 @@ fn importable_hash_accepts_argon2_up_to_a_higher_configured_cost() {
 
 #[test]
 fn pbkdf2_sign_in_bounds_the_salt_the_digest_and_their_rounds() {
-    let pw = CleartextPassword::from_string("import-pw".to_string());
-    let long_salt = build_pbkdf2_phc(b"import-pw", 1, &[7; 1024]);
+    let (pw, long_salt) = pbkdf2_hash_with_salt_of(1024);
     assert!(verify_hash(&pw, &long_salt).expect("a salt of 1024 bytes verifies"));
     let long_digest = verify_hash(&pw, &pbkdf2_hash_of_cost(1, 1024));
     assert!(!long_digest.expect("a digest of 1024 bytes is checked"));
 
     for (hash, reason) in [
-        (
-            build_pbkdf2_phc(b"import-pw", 1, &[7; 1025]),
-            "salt of 1025 bytes",
-        ),
+        (pbkdf2_hash_with_salt_of(1025).1, "salt of 1025 bytes"),
         (pbkdf2_hash_of_cost(1, 1025), "digest of 1025 bytes"),
         (pbkdf2_hash_of_cost(1_400_000, 65), "4200000 rounds"),
     ] {
