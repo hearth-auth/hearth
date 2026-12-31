@@ -57,7 +57,7 @@ fn an_archived_permission_or_role_gives_nothing() {
         .archive_removed_permissions(&realm, &still_declared)
         .expect("archive");
     assert_eq!(held(&engine, &realm, &user), ["docs.read", "docs.view"]);
-    let as_seen_by_the_guard = engine.resolve_without(&user, &realm, None);
+    let as_seen_by_the_guard = engine.resolve_without(&user, &realm, None, None);
     assert_eq!(
         names(&as_seen_by_the_guard.expect("resolve").permissions),
         ["docs.read", "docs.view"]
@@ -108,7 +108,7 @@ fn a_removal_is_foreseen_exactly() {
         ..UpdateRoleRequest::default()
     };
     let foreseen = |removal: &AccessRemoval| {
-        let after = engine.resolve_without(&user, &realm, Some(removal));
+        let after = engine.resolve_without(&user, &realm, None, Some(removal));
         names(&after.expect("resolve").permissions)
     };
 

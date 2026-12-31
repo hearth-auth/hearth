@@ -37,7 +37,7 @@ pub use types::{
     PermissionStatus, ProtectedResource, RbacImportRecords, ResolvedPermissions, Role,
     RoleAssignment, RoleId, RoleScopeKind, RoleSpec, RoleStatus, RoleSubject, Scope, ScopeBundle,
     ScopeExport, ScopeMode, ScopeRequest, ScopeSpec, Subject, TraversalKind, UpdateGroupRequest,
-    UpdateRoleRequest, UserPermissionGrant,
+    UpdateRoleRequest, UserPermissionGrant, Watched,
 };
 
 pub trait RbacEngine:

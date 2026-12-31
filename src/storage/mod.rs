@@ -46,7 +46,7 @@ pub use scan::{prefix_scan_end, ScanEntry};
 pub use sealed_file::{
     SealedFiles, SealedReader, SealedWriter, CHUNK_LEN as SEALED_CHUNK_LEN, RAFT_SNAPSHOT_DIR,
 };
-pub(crate) use write_trace::RepeatMark;
+pub(crate) use write_trace::FirstWrite;
 pub(crate) use write_trace::VainWait;
 pub use write_trace::WriteTrace;
 

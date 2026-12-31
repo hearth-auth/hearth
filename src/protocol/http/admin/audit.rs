@@ -13,7 +13,7 @@ use crate::identity::IdentityError;
 use super::super::{
     identity_error_to_response, rbac_error_to_response, require_user_admin_ceiling, AppState,
 };
-use super::common::require_user_in_realm;
+use super::common::{check_and_write, require_user_in_realm};
 use super::gate::{Admin, RealmAdmin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
@@ -121,14 +121,14 @@ pub(super) async fn admin_list_user_consents(
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
+    let listed = state
+        .identity
+        .list_consents_by_user(&auth.realm_id, &user_id)
+        .await;
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
         return e.into_response();
     }
-    match state
-        .identity
-        .list_consents_by_user(&auth.realm_id, &user_id)
-        .await
-    {
+    match listed {
         Ok(entries) => {
             let body = serde_json::json!({
                 "items": entries.iter().map(|e| serde_json::json!({
@@ -167,22 +167,25 @@ pub(super) async fn admin_revoke_user_consent(
     };
     let user_id = UserId::new(uuid_u);
     let client_id = crate::core::ClientId::new(uuid_c);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
-        return e.into_response();
-    }
-    match state
-        .identity
-        .revoke_consent(
-            &auth.realm_id,
-            &user_id,
-            &client_id,
-            &crate::audit::Actor::User(auth.user_id.clone()),
-        )
-        .await
-    {
-        Ok(_) => (StatusCode::NO_CONTENT, ()).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+    check_and_write(|| async {
+        if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
+            return e.into_response();
+        }
+        match state
+            .identity
+            .revoke_consent(
+                &auth.realm_id,
+                &user_id,
+                &client_id,
+                &crate::audit::Actor::User(auth.user_id.clone()),
+            )
+            .await
+        {
+            Ok(_) => (StatusCode::NO_CONTENT, ()).into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 #[derive(Debug, serde::Serialize)]
 struct MePermissionsResponse {

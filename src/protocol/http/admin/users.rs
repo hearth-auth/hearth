@@ -18,7 +18,7 @@ use crate::protocol::proto::identity::v1 as pb;
 use super::super::{
     identity_error_to_response, proto_to_rest_json, require_user_admin_ceiling, AppState,
 };
-use super::common::PaginationParams;
+use super::common::{check_and_write, PaginationParams};
 use super::gate::{Admin, PathRealm, UsersAdmin};
 
 pub(super) async fn admin_list_users(
@@ -429,55 +429,58 @@ pub(super) async fn admin_update_user(
 
     let request = crate::identity::UpdateUserRequest::from(body);
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
-        return e.into_response();
-    }
-    if request
-        .status
-        .is_some_and(|s| s != crate::identity::UserStatus::Active)
-        && is_own_operator_account(&auth.realm_id, &auth.user_id, &uid)
-    {
-        return own_account_refusal();
-    }
-    let audit_ctx = auth.as_admin();
+    check_and_write(|| async {
+        if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
+            return e.into_response();
+        }
+        if request
+            .status
+            .is_some_and(|s| s != crate::identity::UserStatus::Active)
+            && is_own_operator_account(&auth.realm_id, &auth.user_id, &uid)
+        {
+            return own_account_refusal();
+        }
+        let audit_ctx = auth.as_admin();
 
-    let unproven = if request.status.is_some() {
-        match state
-            .identity
-            .unproven_sign_in_methods(&auth.realm_id, &uid)
+        let unproven = if request.status.is_some() {
+            match state
+                .identity
+                .unproven_sign_in_methods(&auth.realm_id, &uid)
+                .await
+            {
+                Ok(methods) => methods,
+                Err(e) => return identity_error_to_response(&e).into_response(),
+            }
+        } else {
+            Vec::new()
+        };
+
+        match operators(&state, &auth, Some(&audit_ctx))
+            .update_user(&uid, &request)
             .await
         {
-            Ok(methods) => methods,
-            Err(e) => return identity_error_to_response(&e).into_response(),
-        }
-    } else {
-        Vec::new()
-    };
-
-    match operators(&state, &auth, Some(&audit_ctx))
-        .update_user(&uid, &request)
-        .await
-    {
-        Ok(user) => {
-            let mut response = (
-                StatusCode::OK,
-                Json(proto_to_rest_json(&pb::User::from(&user))),
-            )
-                .into_response();
-            let waits = user.status() == crate::identity::UserStatus::PendingVerification;
-            if let (false, false, Ok(removed)) = (
-                waits,
-                unproven.is_empty(),
-                HeaderValue::from_str(&unproven.join(", ")),
-            ) {
+            Ok(user) => {
+                let mut response = (
+                    StatusCode::OK,
+                    Json(proto_to_rest_json(&pb::User::from(&user))),
+                )
+                    .into_response();
+                let waits = user.status() == crate::identity::UserStatus::PendingVerification;
+                if let (false, false, Ok(removed)) = (
+                    waits,
+                    unproven.is_empty(),
+                    HeaderValue::from_str(&unproven.join(", ")),
+                ) {
+                    response
+                        .headers_mut()
+                        .insert("hearth-removed-sign-in-methods", removed);
+                }
                 response
-                    .headers_mut()
-                    .insert("hearth-removed-sign-in-methods", removed);
             }
-            response
+            Err(e) => identity_error_to_response(&e).into_response(),
         }
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+    })
+    .await
 }
 
 pub(super) async fn admin_send_password_email(
@@ -495,54 +498,57 @@ pub(super) async fn admin_send_password_email(
             .into_response();
     };
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
-        return e.into_response();
-    }
+    check_and_write(|| async {
+        if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
+            return e.into_response();
+        }
 
-    let refused = |status: StatusCode, error: &str| {
-        (status, Json(serde_json::json!({ "error": error }))).into_response()
-    };
-    match send_password_email(
-        &auth.identity(&state),
-        state.email.as_deref(),
-        &state.abuse_guards,
-        state.audit.as_ref(),
-        &state.public_base_url,
-        &auth.realm_id,
-        &uid,
-    )
+        let refused = |status: StatusCode, error: &str| {
+            (status, Json(serde_json::json!({ "error": error }))).into_response()
+        };
+        match send_password_email(
+            &auth.identity(&state),
+            state.email.as_deref(),
+            &state.abuse_guards,
+            state.audit.as_ref(),
+            &state.public_base_url,
+            &auth.realm_id,
+            &uid,
+        )
+        .await
+        {
+            Ok(kind) => {
+                let kind = match kind {
+                    crate::identity::PasswordEmailKind::Setup => pb::PasswordEmailKind::Setup,
+                    crate::identity::PasswordEmailKind::Reset => pb::PasswordEmailKind::Reset,
+                };
+                Json(pb::SendPasswordEmailResponse { kind: kind.into() }).into_response()
+            }
+            Err(PasswordEmailError::NoTransport) => refused(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "no email transport is configured",
+            ),
+            Err(PasswordEmailError::OutboundCap) => refused(
+                StatusCode::TOO_MANY_REQUESTS,
+                "outbound email limit reached",
+            ),
+            Err(PasswordEmailError::Identity(
+                crate::identity::IdentityError::AuthMethodNotAllowed { .. },
+            )) => refused(
+                StatusCode::CONFLICT,
+                "password sign-in is disabled in this realm",
+            ),
+            Err(PasswordEmailError::Identity(e)) => identity_error_to_response(&e).into_response(),
+            Err(e) => {
+                tracing::warn!(
+                    error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
+                    "admin password email not delivered"
+                );
+                refused(StatusCode::BAD_GATEWAY, "the email could not be delivered")
+            }
+        }
+    })
     .await
-    {
-        Ok(kind) => {
-            let kind = match kind {
-                crate::identity::PasswordEmailKind::Setup => pb::PasswordEmailKind::Setup,
-                crate::identity::PasswordEmailKind::Reset => pb::PasswordEmailKind::Reset,
-            };
-            Json(pb::SendPasswordEmailResponse { kind: kind.into() }).into_response()
-        }
-        Err(PasswordEmailError::NoTransport) => refused(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "no email transport is configured",
-        ),
-        Err(PasswordEmailError::OutboundCap) => refused(
-            StatusCode::TOO_MANY_REQUESTS,
-            "outbound email limit reached",
-        ),
-        Err(PasswordEmailError::Identity(
-            crate::identity::IdentityError::AuthMethodNotAllowed { .. },
-        )) => refused(
-            StatusCode::CONFLICT,
-            "password sign-in is disabled in this realm",
-        ),
-        Err(PasswordEmailError::Identity(e)) => identity_error_to_response(&e).into_response(),
-        Err(e) => {
-            tracing::warn!(
-                error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                "admin password email not delivered"
-            );
-            refused(StatusCode::BAD_GATEWAY, "the email could not be delivered")
-        }
-    }
 }
 
 pub(super) async fn admin_delete_user(
@@ -562,21 +568,24 @@ pub(super) async fn admin_delete_user(
     };
 
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
-        return e.into_response();
-    }
-    if is_own_operator_account(&auth.realm_id, &auth.user_id, &uid) {
-        return own_account_refusal();
-    }
-    let audit_ctx = auth.as_admin();
+    check_and_write(|| async {
+        if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &uid).await {
+            return e.into_response();
+        }
+        if is_own_operator_account(&auth.realm_id, &auth.user_id, &uid) {
+            return own_account_refusal();
+        }
+        let audit_ctx = auth.as_admin();
 
-    match operators(&state, &auth, Some(&audit_ctx))
-        .delete_user(&uid)
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+        match operators(&state, &auth, Some(&audit_ctx))
+            .delete_user(&uid)
+            .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 #[derive(Debug, Deserialize)]
@@ -681,7 +690,7 @@ async fn bulk_disable_users_response(
         identity: &identity,
         ..operators(state, auth, None)
     };
-    match operators.disable_users(&user_ids).await {
+    match operators.disable_users(&user_ids, &auth.permissions).await {
         Ok(DisabledInBulk {
             results,
             lacks_its_event,
@@ -743,59 +752,62 @@ pub(super) async fn admin_patch_user_required_actions(
         }
     };
     let uid = UserId::new(user_uuid);
-    if let Err(e) = require_user_admin_ceiling(&state, &auth, &realm_id, &uid).await {
-        return e.into_response();
-    }
+    check_and_write(|| async {
+        if let Err(e) = require_user_admin_ceiling(&state, &auth, &realm_id, &uid).await {
+            return e.into_response();
+        }
 
-    let add_actions = match parse_required_actions(&body.add) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
-    let remove_actions = match parse_required_actions(&body.remove) {
-        Ok(v) => v,
-        Err(e) => return e,
-    };
+        let add_actions = match parse_required_actions(&body.add) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
+        let remove_actions = match parse_required_actions(&body.remove) {
+            Ok(v) => v,
+            Err(e) => return e,
+        };
 
-    let updated = match auth
-        .identity(&state)
-        .update_user(
+        let updated = match auth
+            .identity(&state)
+            .update_user(
+                &realm_id,
+                &uid,
+                &UpdateUserRequest {
+                    add_required_actions: add_actions.clone(),
+                    remove_required_actions: remove_actions.clone(),
+                    ..Default::default()
+                },
+            )
+            .await
+        {
+            Ok(u) => u,
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        };
+
+        let admin_id = auth.user_id.as_uuid().to_string();
+        record_required_action_changes(
+            &state,
             &realm_id,
             &uid,
-            &UpdateUserRequest {
-                add_required_actions: add_actions.clone(),
-                remove_required_actions: remove_actions.clone(),
-                ..Default::default()
-            },
+            &admin_id,
+            &AuditAction::RequiredActionAssigned,
+            &add_actions,
+        );
+        record_required_action_changes(
+            &state,
+            &realm_id,
+            &uid,
+            &admin_id,
+            &AuditAction::RequiredActionRemoved,
+            &remove_actions,
+        );
+
+        (
+            StatusCode::OK,
+            Json(proto_to_rest_json(&pb::User::from(&updated))),
         )
-        .await
-    {
-        Ok(u) => u,
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    };
-
-    let admin_id = auth.user_id.as_uuid().to_string();
-    record_required_action_changes(
-        &state,
-        &realm_id,
-        &uid,
-        &admin_id,
-        &AuditAction::RequiredActionAssigned,
-        &add_actions,
-    );
-    record_required_action_changes(
-        &state,
-        &realm_id,
-        &uid,
-        &admin_id,
-        &AuditAction::RequiredActionRemoved,
-        &remove_actions,
-    );
-
-    (
-        StatusCode::OK,
-        Json(proto_to_rest_json(&pb::User::from(&updated))),
-    )
-        .into_response()
+            .into_response()
+    })
+    .await
 }
 
 fn parse_required_actions(

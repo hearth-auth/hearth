@@ -6,13 +6,12 @@ use crate::storage::StorageEngine;
 
 use crate::rbac::error::RbacError;
 use crate::rbac::keys;
-use crate::rbac::store::{RbacStore, Rows, StagedRows};
+use crate::rbac::store::{new_mark, RbacStore, Rows, StagedRows};
 use crate::rbac::types::{
     AssignmentId, GroupMembershipEdge, OrganizationRoleGrant, Role, RoleAssignment, RoleId,
     Subject, UserPermissionGrant,
 };
 
-use super::conditional::new_mark;
 use super::{EmbeddedRbacEngine, RoleReferences};
 
 impl EmbeddedRbacEngine {
