@@ -772,9 +772,7 @@ impl CrossRealmTrustPolicy {
 
     #[must_use]
     pub fn permits_operators(&self, now: Timestamp) -> bool {
-        self.is_of_operators()
-            && self.is_of_operators()
-            && self.allows(CROSS_REALM_ADMIN_CAPABILITY, now)
+        self.is_of_operators() && self.allows(CROSS_REALM_ADMIN_CAPABILITY, now)
     }
 }
 
