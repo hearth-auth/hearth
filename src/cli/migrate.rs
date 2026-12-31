@@ -4,6 +4,7 @@ use hearth::core::RealmId;
 use hearth::identity::migration::{
     Auth0Bundle, Auth0Importer, KeycloakImporter, KeycloakRealmExport, MigrationError,
 };
+use hearth::identity::onboarding::{setup_token, SETUP_TOKEN_FILENAME};
 use hearth::identity::{
     credential_history_prefix, credential_prefix, IdentityEngine, MigrationReport, PepperConfig,
     StoredCredential,
@@ -83,8 +84,20 @@ fn run_import(
     };
     let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
+    let setup = match data_dir.filter(|_| !dry_run) {
+        Some(data_dir) => setup_token(identity.as_ref(), rbac.as_ref(), data_dir, false)?
+            .map(|_| data_dir.join(SETUP_TOKEN_FILENAME)),
+        None => None,
+    };
     let report = import(identity, rbac, requested_realm)?;
     print_migration_report(&report, dry_run);
+    if let Some(file) = setup {
+        tracing::info!(
+            "this server has no administrator yet: start it and open /ui/setup?token=<token>; the \
+             token is in {}",
+            file.display()
+        );
+    }
     if dry_run {
         tracing::info!(
             "dry run: nothing was written; users and applications that are already in your data \

@@ -48,7 +48,7 @@ fn a_dry_run_shows_the_report_of_the_import_and_writes_nothing() {
             [
                 "requires MFA",
                 "alice@acme.test: credential 'webauthn'",
-                "failed to import user #1",
+                "failed to import user 'no-address'",
                 "no consent page",
             ],
         ),
@@ -87,7 +87,8 @@ fn a_dry_run_shows_the_report_of_the_import_and_writes_nothing() {
         }
         let (last, report) = dry.split_last().expect("a report");
         assert!(last.contains("dry run: nothing was written"), "{last}");
-        let new_id = |line: &&String| line.contains(": 'shop' ");
+        let only_once = |line: &&String| line.contains(": 'shop' ") || line.contains("/ui/setup");
+        assert!(real.iter().any(|line| line.contains("/ui/setup")));
         assert!(
             report
                 .iter()
@@ -98,11 +99,53 @@ fn a_dry_run_shows_the_report_of_the_import_and_writes_nothing() {
         assert_eq!(
             report
                 .iter()
-                .filter(|line| !new_id(line))
+                .filter(|line| !only_once(line))
                 .collect::<Vec<_>>(),
-            real.iter().filter(|line| !new_id(line)).collect::<Vec<_>>(),
+            real.iter()
+                .filter(|line| !only_once(line))
+                .collect::<Vec<_>>(),
             "{source}"
         );
+    }
+}
+
+#[test]
+fn an_import_into_a_new_data_directory_leaves_setup_open() {
+    for (source, export) in [
+        ("keycloak", r#"{"realm": "NAME"}"#),
+        ("auth0", r#"{"tenant": {"name": "NAME"}}"#),
+    ] {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let data_dir = temp.path().join("data");
+        let token = |name: &str| {
+            let file = temp.path().join(format!("{name}.json"));
+            std::fs::write(&file, export.replace("NAME", name)).expect("write export");
+            let output = command(source, &file, &data_dir).output().expect("run");
+            let text = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{source}: {text}");
+            assert!(text.contains("/ui/setup"), "{source}: {text}");
+            let token = std::fs::read_to_string(data_dir.join(".setup_token")).expect("token");
+            assert!(!text.contains(&token), "{source}: the token is in the log");
+            token
+        };
+        assert_eq!(token("first"), token("second"), "{source}");
+
+        let mut admin = Command::new(env!("CARGO_BIN_EXE_hearth"));
+        admin
+            .args(["admin", "create", "--user", "root@acme.test", "--data-dir"])
+            .arg(&data_dir)
+            .env("HEARTH_MASTER_KEY", "11".repeat(32))
+            .env_remove("HEARTH_KEK");
+        let made = admin.output().expect("run");
+        let text = String::from_utf8_lossy(&made.stderr) + String::from_utf8_lossy(&made.stdout);
+        assert!(made.status.success(), "{source}: {text}");
+        let file = temp.path().join("third.json");
+        std::fs::write(&file, export.replace("NAME", "third")).expect("write export");
+        let third = command(source, &file, &data_dir).output().expect("run");
+        let text = String::from_utf8_lossy(&third.stdout);
+        assert!(third.status.success(), "{source}: {text}");
+        assert!(!text.contains("/ui/setup"), "{source}: {text}");
+        assert!(!data_dir.join(".setup_token").exists(), "{source}");
     }
 }
 

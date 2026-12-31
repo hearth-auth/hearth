@@ -129,6 +129,19 @@ pub fn ensure_setup_token(
     notification_email: Option<&str>,
     dev_mode: bool,
 ) -> Result<Option<String>, OnboardingError> {
+    let token = setup_token(engine, rbac, data_dir, dev_mode)?;
+    if let Some(token) = &token {
+        log_and_notify_setup_url(token, base_url, email_service, notification_email, dev_mode);
+    }
+    Ok(token)
+}
+
+pub fn setup_token(
+    engine: &dyn IdentityEngine,
+    rbac: &dyn RbacEngine,
+    data_dir: &Path,
+    dev_mode: bool,
+) -> Result<Option<String>, OnboardingError> {
     let path = setup_token_path(data_dir);
 
     if !dev_mode && setup_is_closed(engine, rbac)? {
@@ -137,30 +150,21 @@ pub fn ensure_setup_token(
     }
 
     if path.exists() {
-        let token = read_setup_token_file(&path)?;
-        log_and_notify_setup_url(
-            &token,
-            base_url,
-            email_service,
-            notification_email,
-            dev_mode,
-        );
-        return Ok(Some(token));
+        return read_setup_token_file(&path).map(Some);
     }
 
     if never_set_up(engine)? {
         let token = generate_setup_token()?;
         write_setup_token_file(&path, &token)?;
-        log_and_notify_setup_url(
-            &token,
-            base_url,
-            email_service,
-            notification_email,
-            dev_mode,
-        );
         return Ok(Some(token));
     }
 
+    if !dev_mode {
+        tracing::warn!(
+            "this server has no active administrator and its setup page is closed; to make one, \
+             stop the server and run `hearth admin create`"
+        );
+    }
     Ok(None)
 }
 
