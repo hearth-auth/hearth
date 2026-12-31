@@ -10,9 +10,10 @@ use hearth::core::{PageRequest, RealmId, SessionId};
 use hearth::identity::email::{EmailBranding, EmailService, LoggingEmailSender};
 use hearth::identity::onboarding::OnboardingService;
 use hearth::identity::{
-    CleartextPassword, CreateRealmRequest, CreateUserRequest, CredentialConfig,
-    EmbeddedIdentityEngine, IdTokenSigningAlg, IdentityConfig, IdentityEngine, OAuthClient,
-    RegisterClientRequest, UpdateUserRequest, UserStatus,
+    AttributeDefinition, AttributeDefinitions, AttributeType, CleartextPassword,
+    CreateRealmRequest, CreateUserRequest, CredentialConfig, EmbeddedIdentityEngine,
+    IdTokenSigningAlg, IdentityConfig, IdentityEngine, OAuthClient, RealmConfig,
+    RegisterClientRequest, UpdateRealmRequest, UpdateUserRequest, UserStatus,
 };
 use hearth::protocol::web::{self, CookieSecret, WebState};
 use hearth::rbac::{EmbeddedRbacEngine, RbacEngine};
@@ -2717,4 +2718,56 @@ async fn admin_edit_changes_nothing_when_the_new_password_is_refused() {
         .identity
         .verify_password(&rig.realm_id, &user, &chosen)
         .expect("verify"));
+}
+
+#[tokio::test]
+async fn an_administrator_may_leave_a_value_that_the_user_is_asked_for() {
+    let rig = build_rig();
+    let attribute = |key: &str, ask_user| AttributeDefinition {
+        key: key.to_string(),
+        label: None,
+        type_: AttributeType::String,
+        required: true,
+        ask_user,
+        description: None,
+        enum_values: Vec::new(),
+    };
+    let config = RealmConfig {
+        attribute_definitions: Some(AttributeDefinitions {
+            users: vec![attribute("phone", true), attribute("employee", false)],
+            ..Default::default()
+        }),
+        ..RealmConfig::default()
+    };
+    let request = UpdateRealmRequest {
+        config: Some(config),
+        ..Default::default()
+    };
+    rig.identity
+        .update_realm(&rig.realm_id, &request)
+        .expect("define the attributes");
+    let edit = format!(
+        "/ui/admin/realms/acme/users/{}/edit",
+        rig.non_admin_user_id.as_uuid()
+    );
+
+    for page in ["/ui/admin/realms/acme/users/new", edit.as_str()] {
+        let request = Request::builder()
+            .uri(page)
+            .header(header::COOKIE, admin_cookie(&rig, "csrf-asked"))
+            .body(Body::empty())
+            .expect("build request");
+        let response = rig.app.clone().oneshot(request).await.expect("oneshot");
+        assert_eq!(response.status(), StatusCode::OK, "{page}");
+        let body = to_bytes(response.into_body(), 1 << 20).await.expect("body");
+        let html = String::from_utf8_lossy(&body);
+        let required = |id: &str| {
+            html.split(['<', '>'])
+                .find(|tag| tag.contains(&format!("id=\"{id}\"")))
+                .expect("the field")
+                .contains(" required")
+        };
+        assert!(!required("attr-1"), "{page}: the user fills in the phone");
+        assert!(required("attr-2"), "{page}: only the administrator can");
+    }
 }

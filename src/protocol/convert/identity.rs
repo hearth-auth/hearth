@@ -34,6 +34,7 @@ fn required_action_to_str(action: RequiredAction) -> &'static str {
         RequiredAction::UpdatePassword => "UPDATE_PASSWORD",
         RequiredAction::EnrollMfa => "ENROLL_MFA",
         RequiredAction::EnrollEmailOtp => "ENROLL_EMAIL_OTP",
+        RequiredAction::CompleteProfile => "COMPLETE_PROFILE",
     }
 }
 
