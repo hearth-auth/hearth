@@ -688,6 +688,8 @@ URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, s
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
 name.
 
+`agents` is such a word since the version after 6.0.0, because the console has pages for agents.
+
 For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
 of the data directory first. Nobody can sign in to the old realm from step 2 until their account has
 moved.

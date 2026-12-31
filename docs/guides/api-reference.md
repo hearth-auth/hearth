@@ -226,6 +226,12 @@ keys does not matter, and `1` equals `1.0`. It refuses duplicate keys, numbers b
 than 16 levels, and more than 16 KiB. The call is refused when the user no longer may use the tool, or
 when the agent was suspended after the approval.
 
+### Agents in the console
+
+**Realm → Agents** lists the agents of a realm with their owner and status. There an operator creates
+an agent, suspends, reactivates, revokes or deletes it, and makes a new client secret. The secret is
+shown once. A change of the name, the owner, the scopes or the keys goes through the API.
+
 ### The owner of an agent
 
 Hearth serves an agent only while its owner is active. While the owning user is disabled, or the

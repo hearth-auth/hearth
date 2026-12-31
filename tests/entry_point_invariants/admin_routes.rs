@@ -642,6 +642,8 @@ async fn no_console_page_shows_a_message_from_its_link() {
         "/admin/realms/{realm}/users/{id}",
         "/admin/realms/{realm}/webhooks",
         "/admin/realms/{realm}/approvals",
+        "/admin/realms/{realm}/agents",
+        "/admin/realms/{realm}/agents/new",
     ] {
         assert!(opened.iter().any(|p| p == page), "{page} did not open");
     }

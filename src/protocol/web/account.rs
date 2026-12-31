@@ -59,6 +59,8 @@ struct AccountIndexTemplate {
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
     step_up: step_up::StepUpView,
+    show_delegations: bool,
+    show_approvals: bool,
 }
 
 struct PasskeyRow {
@@ -95,32 +97,14 @@ impl AccountIndexTemplate {
             realm_theme_url: None,
             inline_theme_css: None,
             step_up: step_up::StepUpView::default(),
+            show_delegations: false,
+            show_approvals: false,
         }
     }
 }
 
 pub async fn account_index(State(state): State<Arc<WebState>>, session: UiSession) -> Response {
-    let mfa_enabled = state
-        .identity
-        .mfa_enabled(&session.realm_id, &session.user_id)
-        .await
-        .unwrap_or(false);
-    let passkey_credentials = load_passkey_rows(&state, &session).await;
-    let admin = super::handlers::is_admin(&state, &session);
-    let mut tmpl = AccountIndexTemplate::new(
-        &session,
-        mfa_enabled,
-        passkey_credentials,
-        None,
-        admin,
-        state.product_name.clone(),
-        state.logo_url.clone(),
-    );
-    tmpl.step_up = step_up::StepUpView::load(&state, &session, "/ui/account").await;
-    tmpl.set_password_url = set_password_url(&state, &session).await;
-    tmpl.realm_theme_url = state.realm_theme_url();
-    tmpl.inline_theme_css = state.inline_theme_css();
-    render(&tmpl)
+    account_page(&state, &session, None).await
 }
 
 async fn set_password_url(state: &Arc<WebState>, session: &UiSession) -> Option<String> {
@@ -290,6 +274,22 @@ async fn render_with_password_error(
     session: &UiSession,
     msg: &str,
 ) -> Response {
+    account_page(state, session, Some(msg.to_string())).await
+}
+
+async fn has_live_delegations(state: &WebState, session: &UiSession) -> bool {
+    let user = session.user_id.to_string();
+    let grants = state
+        .identity
+        .list_delegation_grants(&session.realm_id, &user);
+    grants.await.map_or(true, |grants| !grants.is_empty())
+}
+
+async fn account_page(
+    state: &Arc<WebState>,
+    session: &UiSession,
+    password_error: Option<String>,
+) -> Response {
     let mfa_enabled = state
         .identity
         .mfa_enabled(&session.realm_id, &session.user_id)
@@ -301,7 +301,7 @@ async fn render_with_password_error(
         session,
         mfa_enabled,
         passkey_credentials,
-        Some(msg.to_string()),
+        password_error,
         admin,
         state.product_name.clone(),
         state.logo_url.clone(),
@@ -310,6 +310,9 @@ async fn render_with_password_error(
     tmpl.set_password_url = set_password_url(state, session).await;
     tmpl.realm_theme_url = state.realm_theme_url();
     tmpl.inline_theme_css = state.inline_theme_css();
+    tmpl.show_delegations =
+        state.agent_identity_enabled || has_live_delegations(state, session).await;
+    tmpl.show_approvals = state.agent_approval_enabled;
     render(&tmpl)
 }
 

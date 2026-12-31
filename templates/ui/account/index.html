@@ -111,6 +111,7 @@
     {% endif %}
   </div>
 
+  {% if show_delegations || show_approvals %}
   {# ── Agent Delegations card ── #}
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">
     <h2 class="mb-4 text-base font-semibold text-ht-content-primary">Agent Delegations</h2>
@@ -123,12 +124,13 @@
         </svg>
       </div>
       <div>
-        <p class="text-sm text-ht-content-muted">View and revoke agents authorized to act on your behalf.</p>
-        <a href="/ui/consent/delegations" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Manage delegations</a>
-        <a href="/ui/account/approvals" class="ml-4 text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Review approvals</a>
+        <p class="text-sm text-ht-content-muted">See what can act on your behalf, and revoke it.</p>
+        {% if show_delegations %}<a href="/ui/consent/delegations" class="text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Manage delegations</a>{% endif %}
+        {% if show_approvals %}<a href="/ui/account/approvals" class="{% if show_delegations %}ml-4 {% endif %}text-sm font-medium text-ht-content-brand hover:text-ht-brand-deep">Review approvals</a>{% endif %}
       </div>
     </div>
   </div>
+  {% endif %}
 
   {# ── Active sessions card ── #}
   <div class="rounded-md bg-ht-surface-elevated p-6 ring-1 ring-divider-subtle">

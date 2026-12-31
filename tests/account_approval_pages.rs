@@ -47,7 +47,8 @@ fn pages(h: &common::TestHarness) -> axum::Router {
             None,
             h.clock_arc(),
         )
-        .with_dev_mode(true),
+        .with_dev_mode(true)
+        .with_agent_approval(true),
     )
 }
 

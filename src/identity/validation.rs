@@ -552,6 +552,7 @@ pub(super) fn validate_organization(
 const RESERVED_REALM_NAMES: &[&str] = &[
     "abuse",
     "admins",
+    "agents",
     "api",
     "applications",
     "approvals",

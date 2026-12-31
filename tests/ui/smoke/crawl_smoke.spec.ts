@@ -33,6 +33,9 @@ test.describe('Admin crawler smoke', () => {
       `${BASE_URL}/ui/admin/realms/${seed.realmName}/applications`,
       `${BASE_URL}/ui/admin/realms/${seed.realmName}/groups`,
       `${BASE_URL}/ui/admin/realms/${seed.realmName}/organizations`,
+      `${BASE_URL}/ui/admin/realms/${seed.realmName}/agents`,
+      `${BASE_URL}/ui/admin/realms/${seed.realmName}/agents/new`,
+      `${BASE_URL}/ui/admin/realms/${seed.realmName}/approvals`,
       `${BASE_URL}/ui/admin/realms/${seed.realmName}/audit`,
       `${BASE_URL}/ui/admin/settings`,
     ];
@@ -111,6 +114,7 @@ test.describe('User portal crawler smoke', () => {
       `${BASE_URL}/ui/account/consents`,
       `${BASE_URL}/ui/account/approvals`,
       `${BASE_URL}/ui/account/applications`,
+      `${BASE_URL}/ui/consent/delegations`,
       `${BASE_URL}/ui/device`,
     ];
 
