@@ -61,13 +61,15 @@ pub(crate) fn visit_merged_entries(
         let Some((key, alive)) = newest.current() else {
             return Ok(walk);
         };
-        for cursor in older.iter_mut() {
+        let mut oldest = w;
+        for (source, cursor) in (w + 1..).zip(older.iter_mut()) {
             if cursor.current().is_some_and(|(k, _)| k == key) {
+                oldest = source;
                 cursor.advance()?;
             }
         }
         if alive {
-            walk.oldest_live_source = walk.oldest_live_source.max(Some(w));
+            walk.oldest_live_source = walk.oldest_live_source.max(Some(oldest));
             if let Some(value) = newest.value() {
                 if visit(key, value).is_break() {
                     return Ok(walk);

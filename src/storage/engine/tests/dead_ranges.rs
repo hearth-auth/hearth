@@ -1,4 +1,5 @@
 use super::*;
+use crate::storage::dead_ranges::MEANWHILE;
 use crate::storage::key_merge::DEAD_KEYS_PASSED;
 
 const DEAD_ROWS: usize = 3_000;
@@ -90,4 +91,46 @@ fn a_compaction_of_noted_files_brings_no_deleted_row_back() {
     assert_eq!(walk(&engine, &realm).0, Vec::<Vec<u8>>::new());
     engine.compact_ssts(2).expect("full");
     assert_eq!(walk(&engine, &realm), (vec![], 0));
+}
+
+fn meanwhile(
+    engine: &Arc<EmbeddedStorageEngine>,
+    run: impl FnOnce(&EmbeddedStorageEngine) + 'static,
+) {
+    let engine = Arc::clone(engine);
+    MEANWHILE.set(Some(Box::new(move || run(&engine))));
+}
+
+#[test]
+fn a_walk_while_a_flush_ends_hides_no_row() {
+    let (_dir, engine, realm) = engine_with_dead_rows();
+    let engine = Arc::new(engine);
+    engine.put(&realm, &outbox_key(7), b"v").expect("put");
+    let during = realm.clone();
+    meanwhile(&engine, move |engine| {
+        assert_eq!(walk(engine, &during).0, vec![outbox_key(7)]);
+    });
+
+    engine.flush_memtable().expect("flush");
+
+    assert!(MEANWHILE.take().is_none(), "the walk ran in the flush");
+    assert_eq!(walk(&engine, &realm).0, vec![outbox_key(7)]);
+}
+
+#[test]
+fn a_row_written_and_flushed_while_a_walk_starts_stays_in_later_walks() {
+    let (_dir, engine, realm) = engine_with_dead_rows();
+    let engine = Arc::new(engine);
+    engine.delete(&realm, &outbox_key(7)).expect("delete");
+    let during = realm.clone();
+    meanwhile(&engine, move |engine| {
+        engine.flush_memtable().expect("flush the deleted row");
+        engine.put(&during, &outbox_key(7), b"v").expect("put");
+        engine.flush_memtable().expect("flush the new row");
+    });
+
+    walk(&engine, &realm);
+
+    assert!(MEANWHILE.take().is_none(), "the flushes ran in the walk");
+    assert_eq!(walk(&engine, &realm).0, vec![outbox_key(7)]);
 }

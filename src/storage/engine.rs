@@ -1133,7 +1133,10 @@ impl StorageEngine for EmbeddedStorageEngine {
 
         let range = (realm_id.clone(), start.to_vec(), end.to_vec());
         let dead_files = self.dead_ranges.noted(&range);
+        let listed_before_the_maps = self.sst_readers.load_full();
         let maps = self.active_memtable.maps();
+        #[cfg(test)]
+        crate::storage::dead_ranges::meanwhile();
         let sst_readers = self.sst_readers.load_full();
         let to_read = files_to_read(dead_files.as_ref(), &sst_readers);
 
@@ -1154,7 +1157,9 @@ impl StorageEngine for EmbeddedStorageEngine {
             cursors.push(Box::new(reader.key_cursor(realm_id, start, end)?));
         }
         let walk = key_merge::visit_merged(&mut cursors, visit)?;
-        self.dead_ranges.note(range, &walk, memtables, &sst_readers);
+        if Arc::ptr_eq(&listed_before_the_maps, &sst_readers) {
+            self.dead_ranges.note(range, &walk, memtables, &sst_readers);
+        }
         Ok(())
     }
 

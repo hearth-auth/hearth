@@ -5,6 +5,19 @@ use crate::core::{LockUnpoisoned, RealmId};
 use crate::storage::key_merge::Walk;
 use crate::storage::sst::SstReader;
 
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MEANWHILE: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn meanwhile() {
+    if let Some(run) = MEANWHILE.take() {
+        run();
+    }
+}
+
 const DEAD_ROWS_WORTH_A_NOTE: u64 = 1_024;
 
 const MAX_NOTED_RANGES: usize = 256;
