@@ -605,7 +605,7 @@ directory and start it empty.** The data directory holds `raft.db`, and a
 node that starts empty under its old node ID has forgotten its Raft vote.
 Raft's safety proof does not allow for that, and the node with the lowest
 ID also starts a cluster of its own
-([CONSISTENCY.md](../dev/CONSISTENCY.md) G9).
+([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) G9).
 
 If the other nodes still have a leader, replace this node by a new node ID
 (Clustering Guide, [Replace a dead voter](./clustering.md#replace-a-dead-voter)).
@@ -650,7 +650,7 @@ Known causes:
 
 1. **A node was started with an empty data directory under its old node
    ID.** The data directory holds `raft.db`, so the node has forgotten its
-   Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). A node of this
+   Raft vote ([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) G9). A node of this
    release then ends with an error; a node of an earlier release goes on.
    This is the most likely cause, because older revisions of these guides told operators
    to replace a node this way.
@@ -729,7 +729,7 @@ node's data.
 ### Prevention
 
 - Never start a member's node ID on an empty data directory
-  ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). Replace a failed node by a
+  ([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) G9). Replace a failed node by a
   new node ID ([Replace a dead voter](./clustering.md#replace-a-dead-voter)).
 - Never restore a backup into one node of a cluster.
 - Take backups from the leader, and keep a history of them. See

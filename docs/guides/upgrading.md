@@ -861,7 +861,7 @@ the older build cannot restart such a node, and the new build refuses to start i
 Raft log is purged through index N but its data directory holds no persisted applied state …`).
 Do not re-seed such a node by moving its data directory aside and starting it empty: the data
 directory holds `raft.db`, so the node forgets its Raft vote, which Raft's safety proof does not
-allow for ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). In the full-cluster restart this release
+allow for ([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) G9). In the full-cluster restart this release
 requires, every node is in that state at once anyway, so there is no leader: rebuild the cluster
 from a backup.
 

@@ -187,7 +187,7 @@ cargo nextest run --test openapi
 Several route groups are registered only when the corresponding `agent_auth.capabilities`
 flag is `true` in `hearth.yaml`. When a capability is disabled, **all routes in that group
 return `404 Not Found`** regardless of authentication — this prevents API fingerprinting by
-scanners or unauthorized callers ([HEA-1138](/HEA/issues/HEA-1138)).
+scanners or unauthorized callers.
 
 | Capability flag | Routes registered | Phase |
 |-----------------|-------------------|-------|
@@ -496,7 +496,7 @@ scripts/
 
 **Who this affects:** integrators or scripts that call `POST /clients` to create OAuth clients programmatically.
 
-`POST /clients` is an admin operation. As of [HEA-1750](/HEA/issues/HEA-1750), the
+`POST /clients` is an admin operation. The
 endpoint requires a Bearer token carrying
 `hearth.clients.admin` (or the umbrella `hearth.admin`). Unauthenticated calls receive
 `401 Unauthorized`.
@@ -705,7 +705,7 @@ affects ID tokens and back-channel logout tokens only — access and refresh tok
 **Who this affects:** integrators using confidential clients (clients with a
 `client_secret`) on the `authorization_code` or `refresh_token` grant types.
 
-As of [HEA-1755](/HEA/issues/HEA-1755), the token endpoint (`POST /token` and
+The token endpoint (`POST /token` and
 `POST /realms/<realm-name>/token`) enforces client authentication for confidential
 clients on both grant arms. Public clients (PKCE-only, no `client_secret`) are
 **unaffected**.

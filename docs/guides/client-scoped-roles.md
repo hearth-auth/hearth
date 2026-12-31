@@ -159,7 +159,7 @@ If you want `internal-tools` to also see a filtered view, add a second mapping w
 
 ### Source variants
 
-The full set of `source.source` discriminators (see [`ClaimSource`](../../src/core/claim_profile.rs)):
+The full set of `source.source` discriminators (see [`ClaimSource`](https://github.com/hearth-auth/hearth/blob/main/src/core/claim_profile.rs)):
 
 | `source.source`            | Extra payload                     | Output                                                              |
 | -------------------------- | --------------------------------- | ------------------------------------------------------------------- |
@@ -179,7 +179,7 @@ For the claim `roles`, Hearth accepts only `roles_from_assignments`, `role_subse
 
 The `RoleSubset` source **filters** the user's effective role list by `starts_with(prefix)` and emits matches **unchanged**. It does NOT strip the prefix.
 
-Source: `ClaimMapping::evaluate` in [`src/identity/claims_config.rs`](../../src/identity/claims_config.rs).
+Source: `ClaimMapping::evaluate` in [`src/identity/claims_config.rs`](https://github.com/hearth-auth/hearth/blob/main/src/identity/claims_config.rs).
 
 So in the example above, the access token's `roles` claim is `["my-app.admin"]`, not `["admin"]`. If your client code wants to compare against `"admin"` rather than `"my-app.admin"`, strip the prefix on the client side.
 
@@ -193,7 +193,7 @@ So in the example above, the access token's `roles` claim is `["my-app.admin"]`,
 
 ## 4. Keycloak migration: client roles are dropped
 
-The Keycloak realm-export importer at [`src/identity/migration/keycloak.rs`](../../src/identity/migration/keycloak.rs) imports **realm roles only**. Client roles, links between composite roles, and groups are left out. The report of the import counts what it left out, for example `client roles` and `client roles of users`, but it does not name each one.
+The Keycloak realm-export importer at [`src/identity/migration/keycloak.rs`](https://github.com/hearth-auth/hearth/blob/main/src/identity/migration/keycloak.rs) imports **realm roles only**. Client roles, links between composite roles, and groups are left out. The report of the import counts what it left out, for example `client roles` and `client roles of users`, but it does not name each one.
 
 What this means in practice for an operator carrying a Keycloak export across:
 
@@ -282,4 +282,4 @@ If the `roles` claim is missing or contains roles outside your prefix, the overr
 - No `roles` claim: the client is third-party and the override does not set `first_party_only: false`. An override that fails its gates falls back to the default, which also rejects third-party clients.
 - Required scope missing: if you added `required_scopes`, the **granted** scope set (post-resolution, not requested) must include at least one entry.
 
-The release-gate logic is covered by the unit tests at [`tests/claims_config.rs`](../../tests/claims_config.rs); read those for ground truth on edge cases.
+The release-gate logic is covered by the unit tests at [`tests/claims_config.rs`](https://github.com/hearth-auth/hearth/blob/main/tests/claims_config.rs); read those for ground truth on edge cases.

@@ -270,4 +270,4 @@ whose target state already holds is not refused: it answers success.
 - Error codes are **additive** — new codes are added without breaking existing clients.
 - `error_code` is `null` for internal server errors. Clients should treat `null` as an opaque server failure.
 - The `error` string is for display purposes only and may change. Always branch on `error_code`.
-- Source of truth: [`src/protocol/error_codes.rs`](../../src/protocol/error_codes.rs) and [`src/identity/error/wire_codes.rs`](../../src/identity/error/wire_codes.rs).
+- Source of truth: [`src/protocol/error_codes.rs`](https://github.com/hearth-auth/hearth/blob/main/src/protocol/error_codes.rs) and [`src/identity/error/wire_codes.rs`](https://github.com/hearth-auth/hearth/blob/main/src/identity/error/wire_codes.rs).

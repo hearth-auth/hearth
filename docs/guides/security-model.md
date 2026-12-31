@@ -6,7 +6,7 @@ behind Hearth's trust decisions — why the boundaries exist where they do and w
 each layer defends against.
 
 **Related documents:**
-- [SECURITY.md](../../SECURITY.md) — cryptographic primitive choices, CVD process, encryption-at-rest key hierarchy
+- [SECURITY.md](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md) — cryptographic primitive choices, CVD process, encryption-at-rest key hierarchy
 - [docs/guides/security-hardening.md](./security-hardening.md) — operational configuration for production deployments
 - [docs/dev/ARCHITECTURE.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/ARCHITECTURE.md) — normative layer rules including §8 Security
 
@@ -252,9 +252,9 @@ known limitation. See [docs/guides/security-hardening.md](./security-hardening.m
 
 | Topic | Where to look |
 |-------|--------------|
-| Cryptographic primitive choices (algorithms, libraries, key sizes) | [SECURITY.md § Cryptographic Choices](../../SECURITY.md#cryptographic-choices) |
-| Coordinated vulnerability disclosure process | [SECURITY.md § Reporting a Vulnerability](../../SECURITY.md#reporting-a-vulnerability) |
-| Encryption at rest — host key, KEK, DEK hierarchy | [SECURITY.md § Encryption at Rest](../../SECURITY.md#encryption-at-rest) |
+| Cryptographic primitive choices (algorithms, libraries, key sizes) | [SECURITY.md § Cryptographic Choices](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md#cryptographic-choices) |
+| Coordinated vulnerability disclosure process | [SECURITY.md § Reporting a Vulnerability](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md#reporting-a-vulnerability) |
+| Encryption at rest — host key, KEK, DEK hierarchy | [SECURITY.md § Encryption at Rest](https://github.com/hearth-auth/hearth/blob/main/SECURITY.md#encryption-at-rest) |
 | Operational hardening (session TTL, SAML algorithm suite, secret rotation) | [docs/guides/security-hardening.md](./security-hardening.md) |
 | Normative multi-tenancy isolation rules | [docs/dev/ARCHITECTURE.md § 7](https://github.com/hearth-auth/hearth/blob/main/docs/dev/ARCHITECTURE.md) |
 | RBAC, roles, groups, permission embedding in JWT | [openspec/specs/rbac-model/spec.md](https://github.com/hearth-auth/hearth/blob/main/openspec/specs/rbac-model/spec.md) |

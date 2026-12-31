@@ -49,7 +49,7 @@ A gate is a ceiling that fails the build when crossed, not a typical value, so e
 number coincides it is not evidence of observed latency. For latencies that were actually
 measured, with the host, plane and raw artifact attached, see
 [the engine-plane figures of July 2026](https://github.com/hearth-auth/hearth/blob/3981837a75422969959d23b4324c81a61e0efc2f/docs/perf/PUBLISHED_FIGURES.md) §1 (removed from the tree; see
-[`docs/perf/`](../perf/) for current results) — note that it publishes p50
+[`docs/perf/`](https://github.com/hearth-auth/hearth/tree/main/docs/perf/) for current results) — note that it publishes p50
 only; **no p99 read figure has been cleared for publication on either plane.** Run
 `make bench-gate` on your target hardware to collect numbers for your own deployment; treat those,
 not this table, as authoritative for capacity planning.
@@ -216,8 +216,8 @@ Hearth node where the total on-disk dataset is approximately 10× physical RAM.
 
 These rows come from the #647 AWS rounds: 2 vCPU servers, EBS gp3, HTTPS load from two
 separate hosts. The 1 M row is round B of 2026-11-17 on v4.12.2
-([report](../perf/2026-11-17-aws-647-v4.12.2.md), 10 realms of 100 K). The 10 M row is round C
-of 2026-11-21 on v4.12.4 ([report](../perf/2026-11-21-aws-647-v4.12.4.md), one realm). The
+([report](https://github.com/hearth-auth/hearth/blob/main/docs/perf/2026-11-17-aws-647-v4.12.2.md), 10 realms of 100 K). The 10 M row is round C
+of 2026-11-21 on v4.12.4 ([report](https://github.com/hearth-auth/hearth/blob/main/docs/perf/2026-11-21-aws-647-v4.12.4.md), one realm). The
 store was not 10× RAM in these runs.
 
 | Total users | Server (RAM) | Store on disk | Peak RSS in the load steps | Peak RSS at start | Hot-tier entries (used / auto capacity) | `GET /admin/users/{id}` p99 at 2,000/s |

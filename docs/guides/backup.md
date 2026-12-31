@@ -1018,7 +1018,7 @@ multi-node cluster, **take backups from the leader**, and only while its
 `cluster.read_lag_threshold_ms`, so its archive can miss the latest writes and
 revocations, and nothing in the archive tells you. A node out of contact with
 the leader refuses the admin token with `503`
-([CONSISTENCY.md](../dev/CONSISTENCY.md) R2, V2), but an export that started
+([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) R2, V2), but an export that started
 while it was in contact runs to the end.
 
 Find the leader with `GET /admin/cluster/status` (`"role":"leader"`), then
@@ -1072,7 +1072,7 @@ The server reads both files at each scrape, so a backup that the CLI took while
 the server was stopped shows after the next start. The alert
 `HearthBackupTooOld` in `deploy/monitoring/` fires when the newest backup of
 either source is more than 26 hours old (see
-[deploy/monitoring/README.md](../../deploy/monitoring/README.md)).
+[deploy/monitoring/README.md](https://github.com/hearth-auth/hearth/blob/main/deploy/monitoring/README.md)).
 
 The `online` time records that the server built the archive. It does not
 record that your job downloaded, verified, signed and stored it. Monitor the
@@ -1100,7 +1100,7 @@ hearth serve -c /etc/hearth/hearth.yaml
 
 For cluster mode, restore once into one empty data directory and copy that directory to **every** node before the cluster first starts; never restore into a cluster that has already started (its start-up has created every declared realm under a new id), and never run the restore once per node (each run writes its own keys, so the nodes would diverge). The upgrading guide's [rebuild procedure](./upgrading.md#cluster-purged-log-upgrade) gives the steps. `hearth backup restore` refuses a data directory that holds `raft.db`, because the restored rows would exist on that node only. The same holds for `hearth migrate` and `hearth rbac orphans purge`; their dry runs stay allowed.
 
-A backup is not the way to replace one failed node of a running cluster. Do not restore into it, and do not start it with an empty data directory under its old ID: the data directory holds `raft.db`, so that node would have forgotten its Raft vote ([CONSISTENCY.md](../dev/CONSISTENCY.md) G9). While a majority of the voters still runs, replace the failed node with one that has a new node ID: see [Replace a dead voter](./clustering.md#replace-a-dead-voter). When the majority is lost, recover the whole deployment from a backup: one node, or a rebuilt cluster.
+A backup is not the way to replace one failed node of a running cluster. Do not restore into it, and do not start it with an empty data directory under its old ID: the data directory holds `raft.db`, so that node would have forgotten its Raft vote ([CONSISTENCY.md](https://github.com/hearth-auth/hearth/blob/main/docs/dev/CONSISTENCY.md) G9). While a majority of the voters still runs, replace the failed node with one that has a new node ID: see [Replace a dead voter](./clustering.md#replace-a-dead-voter). When the majority is lost, recover the whole deployment from a backup: one node, or a rebuilt cluster.
 
 ### Restore drill
 

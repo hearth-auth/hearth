@@ -120,5 +120,5 @@ transport, and it refuses `email.transport: mailcatcher`.
 
 ## Production deployment
 
-Container images, systemd units, and Helm charts live in [`deploy/`](../../deploy/).
-See [`deploy/README.md`](../../deploy/README.md) for deployment instructions.
+Container images, systemd units, and Helm charts live in [`deploy/`](https://github.com/hearth-auth/hearth/tree/main/deploy/).
+See [`deploy/README.md`](https://github.com/hearth-auth/hearth/blob/main/deploy/README.md) for deployment instructions.
