@@ -1,0 +1,2 @@
+# The SDK of this repository. In your own project: hearth-sdk[django]
+../../sdks/python[django]

@@ -22,7 +22,7 @@ One-command end-to-end walkthrough of `hearth migrate keycloak`.
 5. **Runs** `verify.mjs` — logs in as a migrated user, checks roles and JWKS.
 6. **Tears down** and exits with `verify.mjs`'s status code.
 
-Prerequisites: Rust toolchain, Node.js ≥ 18, `openssl` (generates a throwaway `HEARTH_MASTER_KEY` when none is exported).
+Prerequisites: Rust toolchain, Node.js ≥ 22, `openssl` (generates a throwaway `HEARTH_MASTER_KEY` when none is exported).
 
 ---
 

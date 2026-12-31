@@ -495,7 +495,8 @@ requireRead := hearth.RequirePermission(client, "docs.read", hearth.MiddlewareCo
 
 Introspection serves **confidential clients only**: Hearth answers a public client with
 `401 invalid_client`, and `Client.Introspect` returns a `*ConfigurationError` without sending a
-request when `ClientSecret` is empty.
+request when `ClientSecret` is empty. `RequirePermission` panics with a `*ConfigurationError` when
+`ClientID` or `ClientSecret` is empty, so the mistake shows at startup.
 
 </TabItem>
 <TabItem value="gin" label="Gin">
