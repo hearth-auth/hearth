@@ -4,12 +4,13 @@ use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::signature::{Ed25519KeyPair, KeyPair};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
-use hearth::core::{ClientId, RealmId, UserId};
+use hearth::core::{ClientId, PageRequest, RealmId, UserId};
 use hearth::core::{Clock, SystemClock};
 use hearth::identity::{
     CreateRealmRequest, CreateUserRequest, DeviceAuthorizationRequest, IdentityError,
-    RegisterClientRequest,
+    RegisterClientRequest, UpdateClientRequest,
 };
+use hearth::rbac::ScopeSpec;
 
 const DEVICE_GRANT: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const JKT: &str = "device-grant-thumbprint-A";
@@ -76,6 +77,10 @@ impl Fx {
     }
 
     fn approved_device_code(&self, client: &ClientId) -> String {
+        self.approved_device_code_for(client, SCOPE)
+    }
+
+    fn approved_device_code_for(&self, client: &ClientId, scope: &str) -> String {
         let started = self
             .h
             .identity()
@@ -83,7 +88,7 @@ impl Fx {
                 &self.realm,
                 &DeviceAuthorizationRequest {
                     client_id: client.clone(),
-                    scope: Some(SCOPE.to_string()),
+                    scope: Some(scope.to_string()),
                     resource: None,
                 },
             )
@@ -99,7 +104,7 @@ impl Fx {
                         org_id: None,
                         resource: None,
                     },
-                    scopes: SCOPE.split(' ').map(str::to_string).collect(),
+                    scopes: scope.split(' ').map(str::to_string).collect(),
                     via: hearth::identity::ConsentSurface::Device,
                 },
             )
@@ -396,4 +401,76 @@ async fn http_a_proof_without_a_server_nonce_gets_400_use_dpop_nonce() {
         assert_eq!(body["error"], "use_dpop_nonce", "{route:?}: {body}");
         assert!(nonce.is_some(), "{route:?}: the refusal carries DPoP-Nonce");
     }
+}
+
+#[tokio::test]
+async fn a_poll_without_the_device_grant_leaves_the_code_usable() {
+    let fx = fixture(common::TestHarness::in_process().await.unwrap());
+    let client = fx.device_client(false);
+    let code = fx.approved_device_code(&client);
+    let set_grants = |grants: &[&str]| {
+        fx.h.identity()
+            .update_client(
+                &fx.realm,
+                &client,
+                &UpdateClientRequest {
+                    grant_types: Some(grants.iter().map(ToString::to_string).collect()),
+                    redirect_uris: Some(vec!["https://app.example.com/cb".to_string()]),
+                    ..UpdateClientRequest::default()
+                },
+            )
+            .expect("change the grants");
+    };
+    let poll = || {
+        fx.h.identity()
+            .poll_device_token(&fx.realm, &code, &client, None, None)
+    };
+
+    set_grants(&["authorization_code"]);
+    let refused = poll().expect_err("the grant was taken away");
+    assert!(
+        matches!(refused, IdentityError::UnsupportedGrantType),
+        "{refused:?}"
+    );
+    set_grants(&[DEVICE_GRANT]);
+    poll().expect("the code is still good");
+}
+
+#[tokio::test]
+async fn a_device_grant_that_fails_leaves_no_session() {
+    let fx = fixture(common::TestHarness::in_process().await.unwrap());
+    fx.h.rbac()
+        .reconcile_scopes(
+            &fx.realm,
+            &[ScopeSpec {
+                name: "docs".to_string(),
+                permissions: Some(vec!["docs.read".to_string()]),
+            }],
+        )
+        .expect("scope");
+    let client = fx.device_client(false);
+    let code = fx.approved_device_code_for(&client, "docs");
+
+    let refused =
+        fx.h.identity()
+            .poll_device_token(&fx.realm, &code, &client, None, None)
+            .expect_err("the user does not hold the permission");
+    assert!(
+        matches!(refused, IdentityError::InvalidScope { .. }),
+        "{refused:?}"
+    );
+    let live: Vec<_> =
+        fx.h.identity()
+            .list_sessions_by_user(&fx.realm, &fx.user, &PageRequest::default())
+            .expect("sessions")
+            .items
+            .into_iter()
+            .filter(|s| {
+                fx.h.identity()
+                    .get_session(&fx.realm, s.id())
+                    .expect("session")
+                    .is_some()
+            })
+            .collect();
+    assert!(live.is_empty(), "{live:?}");
 }

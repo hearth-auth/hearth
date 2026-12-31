@@ -1683,3 +1683,51 @@ async fn a_document_client_asks_for_consent_at_every_sign_in() {
         Some("consent_required")
     );
 }
+
+#[tokio::test]
+async fn a_scope_that_the_client_did_not_declare_is_an_invalid_scope() {
+    const SECRET: &str = "undeclared-scope-secret-0123456789";
+    let rig = rig().await;
+    rig.h
+        .declare_scopes(&rig.realm, &["read:docs", "write:docs"]);
+    let client = rig
+        .h
+        .identity()
+        .register_client(
+            &rig.realm,
+            &RegisterClientRequest {
+                client_name: "declares".to_string(),
+                client_secret: Some(SECRET.to_string()),
+                grant_types: vec!["client_credentials".to_string(), DEVICE_GRANT.to_string()],
+                declared_scopes: vec!["read:docs".to_string()],
+                trust_level: ClientTrustLevel::FirstParty,
+                require_consent: false,
+                ..RegisterClientRequest::default()
+            },
+        )
+        .expect("client")
+        .client_id()
+        .as_uuid()
+        .to_string();
+    for path in ["/token", "/device_authorization"] {
+        let ask = |scope: &'static str| {
+            let params = [
+                ("grant_type", "client_credentials"),
+                ("client_id", client.as_str()),
+                ("client_secret", SECRET),
+                ("scope", scope),
+            ];
+            let form = params[usize::from(path != "/token")..].to_vec();
+            let rig = &rig;
+            async move {
+                let resp = rig.post(path, &form).await;
+                (resp.status(), body_json(resp).await)
+            }
+        };
+        let (status, body) = ask("read:docs").await;
+        assert_eq!(status, StatusCode::OK, "{path}: {body}");
+        let (status, body) = ask("write:docs").await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{path}: {body}");
+        assert_eq!(body["error"], "invalid_scope", "{path}: {body}");
+    }
+}

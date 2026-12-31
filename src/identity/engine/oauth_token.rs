@@ -72,6 +72,12 @@ impl EmbeddedIdentityEngine {
         self.check_code_exchange_request(realm_id, request, &stored_code, now)?;
 
         let (user, client) = self.code_exchange_parties(realm_id, request, &stored_code)?;
+        self.check_grant_mfa_policy(
+            realm_id,
+            &stored_code.user_id,
+            Some(client.client_id()),
+            stored_code.mfa_proof,
+        )?;
 
         let resource_uri = self.code_grant_resource(realm_id, request, &stored_code)?;
         let oid = stored_code.org_id.as_ref().map(|o| o.as_uuid().to_string());
@@ -962,6 +968,11 @@ impl EmbeddedIdentityEngine {
         if now_secs >= assertion_claims.exp {
             return Err(IdentityError::JwtBearerAssertionInvalid {
                 reason: "assertion has expired".to_string(),
+            });
+        }
+        if assertion_claims.starts_after(now_secs) {
+            return Err(IdentityError::JwtBearerAssertionInvalid {
+                reason: "assertion is not valid yet (nbf)".to_string(),
             });
         }
 

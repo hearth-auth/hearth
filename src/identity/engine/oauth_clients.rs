@@ -690,6 +690,11 @@ impl ClientEngine for EmbeddedIdentityEngine {
                 reason: "assertion has expired".to_string(),
             });
         }
+        if claims.starts_after(now_secs) {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "assertion is not valid yet (nbf)".to_string(),
+            });
+        }
 
         const MAX_ASSERTION_LIFETIME_SECS: i64 = 300;
         if claims.exp - now_secs > MAX_ASSERTION_LIFETIME_SECS {

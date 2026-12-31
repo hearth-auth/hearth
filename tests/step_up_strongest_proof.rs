@@ -580,6 +580,10 @@ impl Rig {
     }
 
     fn app_with_mfa(&self, grant: &str) -> ClientId {
+        self.app(grant, Some(true))
+    }
+
+    fn app(&self, grant: &str, mfa_required: Option<bool>) -> ClientId {
         self.h
             .identity()
             .register_client(
@@ -589,7 +593,7 @@ impl Rig {
                     redirect_uris: vec![CALLBACK.to_string()],
                     grant_types: vec![grant.to_string()],
                     trust_level: ClientTrustLevel::FirstParty,
-                    mfa_required: Some(true),
+                    mfa_required,
                     ..Default::default()
                 },
             )
@@ -1893,7 +1897,7 @@ async fn redeem_pushed_after_set_up(
 async fn an_app_approved_from_a_session_without_a_sign_in_time_has_none() {
     let rig = rig().await;
     let id = rig.h.identity();
-    let app = rig.app_with_mfa(DEVICE_GRANT);
+    let app = rig.app(DEVICE_GRANT, None);
     let request = DeviceAuthorizationRequest {
         client_id: app.clone(),
         scope: Some("openid".to_string()),
@@ -2204,7 +2208,8 @@ async fn setting_up_a_factor_for_a_device_leaves_no_old_sign_in_behind() {
     rig.set_password();
     let id = rig.h.identity();
     let app = rig.app_with_mfa(DEVICE_GRANT);
-    let request = DeviceAuthorizationRequest {
+    let without_rule = rig.app(DEVICE_GRANT, None);
+    let request = |app: &ClientId| DeviceAuthorizationRequest {
         client_id: app.clone(),
         scope: Some("openid".to_string()),
         resource: None,
@@ -2220,11 +2225,13 @@ async fn setting_up_a_factor_for_a_device_leaves_no_old_sign_in_behind() {
     };
     let mut browser = rig.sign_in(SignInMethod::Password, MfaProof::None);
     let old = held(&browser);
-    let first = id.device_authorize(&rig.realm, &request).expect("start");
+    let first = id
+        .device_authorize(&rig.realm, &request(&without_rule))
+        .expect("start");
     id.approve_device_from_session(&rig.realm, &first.user_code, &old, None)
         .expect("an app opened from the sign-in");
     let tokens = id
-        .poll_device_token(&rig.realm, &first.device_code, &app, None, None)
+        .poll_device_token(&rig.realm, &first.device_code, &without_rule, None, None)
         .expect("tokens");
     let sid = claims(tokens.id_token())["sid"]
         .as_str()
@@ -2233,7 +2240,9 @@ async fn setting_up_a_factor_for_a_device_leaves_no_old_sign_in_behind() {
     let opened =
         hearth::core::SessionId::new(sid.trim_start_matches("session_").parse().expect("UUID"));
 
-    let second = id.device_authorize(&rig.realm, &request).expect("start");
+    let second = id
+        .device_authorize(&rig.realm, &request(&app))
+        .expect("start");
     let fields = [
         ("user_code", second.user_code.as_str()),
         ("decision", "approve"),
