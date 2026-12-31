@@ -146,9 +146,14 @@ fn authorization_rows(rig: &TestRig, realm: &RealmId) -> Rows {
 }
 
 fn is_change_mark(key: &str) -> bool {
-    ["rba:hierarchy:", "rba:role_use:", "rba:group_use:"]
-        .iter()
-        .any(|prefix| key.starts_with(prefix))
+    [
+        "rba:hierarchy:",
+        "rba:rights",
+        "rba:role_use:",
+        "rba:group_use:",
+    ]
+    .iter()
+    .any(|prefix| key.starts_with(prefix))
 }
 
 fn grant_in_an_organization(source: &TestRig, realm: &RealmId, user: &UserId) {

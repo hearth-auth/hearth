@@ -7,8 +7,10 @@ use crate::rbac::prelude::*;
 use crate::rbac::resolve::{self, Resolver};
 use crate::rbac::types::{
     AccessRemoval, GroupId, GroupMember, Permission, PermissionSource, ResolvedPermissions, RoleId,
-    ScopeRequest,
+    ScopeRequest, Watched,
 };
+use crate::rbac::{is_admin_permission, keys};
+use crate::storage::Precondition;
 
 use super::without::Without;
 use super::EmbeddedRbacEngine;
@@ -37,13 +39,27 @@ impl ResolutionEngine for EmbeddedRbacEngine {
         &self,
         user_id: &UserId,
         realm_id: &RealmId,
+        org_id: Option<&OrganizationId>,
         removal: Option<&AccessRemoval>,
     ) -> Result<ResolvedPermissions, RbacError> {
         let after = Without {
             engine: self,
             removal,
         };
-        resolve::resolve_full(&after, user_id, realm_id, None)
+        resolve::resolve_full(&after, user_id, realm_id, org_id)
+    }
+
+    fn row_to_watch(
+        &self,
+        realm_id: &RealmId,
+        watched: Watched<'_>,
+    ) -> Result<Precondition, RbacError> {
+        let key = match watched {
+            Watched::AdminRights => keys::RIGHTS.to_vec(),
+            Watched::MembersOf(group) => keys::encode_group_last_use(group),
+            Watched::HoldersOf(role) => keys::encode_role_last_use(role),
+        };
+        self.row_as_read(realm_id, key)
     }
 
     fn permission_sources(
@@ -106,5 +122,17 @@ impl ResolutionEngine for EmbeddedRbacEngine {
             }
         }
         Ok(conferred.into_iter().collect())
+    }
+}
+
+impl EmbeddedRbacEngine {
+    pub(super) fn unless_it_gives_admin_rights(
+        &self,
+        realm_id: &RealmId,
+        given: impl FnOnce() -> Result<Vec<Permission>, RbacError>,
+    ) -> Result<Option<Precondition>, RbacError> {
+        let rights = self.row_to_watch(realm_id, Watched::AdminRights)?;
+        let gives_admin = given()?.iter().any(|p| is_admin_permission(p.as_str()));
+        Ok((!gives_admin).then_some(rights))
     }
 }

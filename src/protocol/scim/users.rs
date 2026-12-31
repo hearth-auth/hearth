@@ -21,7 +21,9 @@ use crate::protocol::http::AppState;
 use crate::protocol::operator_turn::Operators;
 use crate::protocol::scim::auth::{ScimAuth, UsersCaller};
 use crate::protocol::scim::body::ScimBody;
-use crate::protocol::scim::error::{from_ceiling_error, from_identity_error, ScimError};
+use crate::protocol::scim::error::{
+    check_and_write, from_ceiling_error, from_identity_error, ScimError,
+};
 use crate::protocol::scim::etag::{check_if_match, resource_response, version_of};
 use crate::protocol::scim::filter::{self, FilterExpr};
 use crate::protocol::scim::mount::{ResourceIdPath, ScimBase};
@@ -519,66 +521,69 @@ pub async fn replace_user(
     };
     let user_id = UserId::new(uuid);
 
-    let existing = match state.identity.get_user(&auth.realm_id, &user_id) {
-        Ok(Some(u)) => u,
-        Ok(None) => return ScimError::not_found("user not found").into_response(),
-        Err(e) => return from_identity_error(&e).into_response(),
-    };
+    check_and_write(|| async {
+        let existing = match state.identity.get_user(&auth.realm_id, &user_id) {
+            Ok(Some(u)) => u,
+            Ok(None) => return ScimError::not_found("user not found").into_response(),
+            Err(e) => return from_identity_error(&e).into_response(),
+        };
 
-    let expected_updated_at = match check_if_match(&headers, existing.updated_at()) {
-        Ok(expected) => expected,
-        Err(e) => return e.into_response(),
-    };
+        let expected_updated_at = match check_if_match(&headers, existing.updated_at()) {
+            Ok(expected) => expected,
+            Err(e) => return e.into_response(),
+        };
 
-    if let Err(resp) = admin_principal_guard(
-        &state,
-        &auth,
-        &user_id,
-        "the caller may not replace a principal holding admin permissions it lacks",
-    )
-    .await
-    {
-        return resp;
-    }
-
-    if body.active == Some(false) {
-        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+        if let Err(resp) = admin_principal_guard(
+            &state,
+            &auth,
+            &user_id,
+            "the caller may not replace a principal holding admin permissions it lacks",
+        )
+        .await
+        {
             return resp;
         }
-    }
 
-    let address = match login_address(&body) {
-        Ok(address) => address.to_string(),
-        Err(e) => return e.into_response(),
-    };
-    let (first_name, last_name) = name_parts(&body);
-    let req = UpdateScimUserRequest {
-        user: UpdateUserRequest {
-            email: Some(address),
-            display_name: body.display_name.clone(),
-            first_name: Some(first_name),
-            last_name: Some(last_name),
-            status: body.active.map(status_of),
-            ..UpdateUserRequest::default()
-        },
-        external_id: match body.external_id.clone() {
-            Some(external_id) if !external_id.is_empty() => ExternalIdChange::Set(external_id),
-            _ => ExternalIdChange::Clear,
-        },
-        expected_updated_at,
-        audit: Some(auth.audit_context()),
-    };
-    let actor = auth.user();
-    let audit_ctx = auth.audit_context();
-    let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
-        .update_scim_user(&user_id, &req)
-        .await
-    {
-        Ok(change) => change,
-        Err(e) => return from_identity_error(&e).into_response(),
-    };
+        if body.active == Some(false) {
+            if let Err(resp) = refuse_own_account(&auth, &user_id) {
+                return resp;
+            }
+        }
 
-    updated_user_response(&state, &auth, &change, &base).await
+        let address = match login_address(&body) {
+            Ok(address) => address.to_string(),
+            Err(e) => return e.into_response(),
+        };
+        let (first_name, last_name) = name_parts(&body);
+        let req = UpdateScimUserRequest {
+            user: UpdateUserRequest {
+                email: Some(address),
+                display_name: body.display_name.clone(),
+                first_name: Some(first_name),
+                last_name: Some(last_name),
+                status: body.active.map(status_of),
+                ..UpdateUserRequest::default()
+            },
+            external_id: match body.external_id.clone() {
+                Some(external_id) if !external_id.is_empty() => ExternalIdChange::Set(external_id),
+                _ => ExternalIdChange::Clear,
+            },
+            expected_updated_at,
+            audit: Some(auth.audit_context()),
+        };
+        let actor = auth.user();
+        let audit_ctx = auth.audit_context();
+        let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
+            .update_scim_user(&user_id, &req)
+            .await
+        {
+            Ok(change) => change,
+            Err(e) => return from_identity_error(&e).into_response(),
+        };
+
+        updated_user_response(&state, &auth, &change, &base).await
+    })
+    .await
 }
 
 pub async fn patch_user(
@@ -600,58 +605,61 @@ pub async fn patch_user(
     };
     let user_id = UserId::new(uuid);
 
-    let existing = match state.identity.get_user(&auth.realm_id, &user_id) {
-        Ok(Some(u)) => u,
-        Ok(None) => return ScimError::not_found("user not found").into_response(),
-        Err(e) => return from_identity_error(&e).into_response(),
-    };
+    check_and_write(|| async {
+        let existing = match state.identity.get_user(&auth.realm_id, &user_id) {
+            Ok(Some(u)) => u,
+            Ok(None) => return ScimError::not_found("user not found").into_response(),
+            Err(e) => return from_identity_error(&e).into_response(),
+        };
 
-    let expected_updated_at = match check_if_match(&headers, existing.updated_at()) {
-        Ok(expected) => expected,
-        Err(e) => return e.into_response(),
-    };
+        let expected_updated_at = match check_if_match(&headers, existing.updated_at()) {
+            Ok(expected) => expected,
+            Err(e) => return e.into_response(),
+        };
 
-    if let Err(resp) = admin_principal_guard(
-        &state,
-        &auth,
-        &user_id,
-        "the caller may not patch a principal holding admin permissions it lacks",
-    )
-    .await
-    {
-        return resp;
-    }
-
-    let patch = match UserPatch::read(&id, existing.email(), &body.operations) {
-        Ok(patch) => patch,
-        Err(e) => return e.into_response(),
-    };
-    if patch.active == Some(false) {
-        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+        if let Err(resp) = admin_principal_guard(
+            &state,
+            &auth,
+            &user_id,
+            "the caller may not patch a principal holding admin permissions it lacks",
+        )
+        .await
+        {
             return resp;
         }
-    }
 
-    let user = match patched_user_update(&patch, &existing) {
-        Ok(user) => user,
-        Err(e) => return e.into_response(),
-    };
-    let req = UpdateScimUserRequest {
-        user,
-        external_id: patch.external_id,
-        expected_updated_at,
-        audit: Some(auth.audit_context()),
-    };
-    let actor = auth.user();
-    let audit_ctx = auth.audit_context();
-    let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
-        .update_scim_user(&user_id, &req)
-        .await
-    {
-        Ok(change) => change,
-        Err(e) => return from_identity_error(&e).into_response(),
-    };
-    updated_user_response(&state, &auth, &change, &base).await
+        let patch = match UserPatch::read(&id, existing.email(), &body.operations) {
+            Ok(patch) => patch,
+            Err(e) => return e.into_response(),
+        };
+        if patch.active == Some(false) {
+            if let Err(resp) = refuse_own_account(&auth, &user_id) {
+                return resp;
+            }
+        }
+
+        let user = match patched_user_update(&patch, &existing) {
+            Ok(user) => user,
+            Err(e) => return e.into_response(),
+        };
+        let req = UpdateScimUserRequest {
+            user,
+            external_id: patch.external_id,
+            expected_updated_at,
+            audit: Some(auth.audit_context()),
+        };
+        let actor = auth.user();
+        let audit_ctx = auth.audit_context();
+        let change = match operators(&state, &auth, actor.as_ref(), &audit_ctx)
+            .update_scim_user(&user_id, &req)
+            .await
+        {
+            Ok(change) => change,
+            Err(e) => return from_identity_error(&e).into_response(),
+        };
+        updated_user_response(&state, &auth, &change, &base).await
+    })
+    .await
 }
 
 fn patched_user_update(patch: &UserPatch, existing: &User) -> Result<UpdateUserRequest, ScimError> {
@@ -719,36 +727,39 @@ pub async fn delete_user(
         }
     }
 
-    if let Err(resp) = admin_principal_guard(
-        &state,
-        &auth,
-        &user_id,
-        "the caller may not delete a principal holding admin permissions it lacks",
-    )
-    .await
-    {
-        return resp;
-    }
-
-    if let Err(resp) = refuse_own_account(&auth, &user_id) {
-        return resp;
-    }
-    let actor = auth.user();
-    let audit_ctx = auth.audit_context();
-    match operators(&state, &auth, actor.as_ref(), &audit_ctx)
-        .delete_user(&user_id)
+    check_and_write(|| async {
+        if let Err(resp) = admin_principal_guard(
+            &state,
+            &auth,
+            &user_id,
+            "the caller may not delete a principal holding admin permissions it lacks",
+        )
         .await
-    {
-        Ok(()) => {
-            audit(
-                &state,
-                &auth,
-                AuditAction::ScimUserDeleted,
-                &user_id,
-                &json!({}),
-            );
-            StatusCode::NO_CONTENT.into_response()
+        {
+            return resp;
         }
-        Err(e) => from_identity_error(&e).into_response(),
-    }
+
+        if let Err(resp) = refuse_own_account(&auth, &user_id) {
+            return resp;
+        }
+        let actor = auth.user();
+        let audit_ctx = auth.audit_context();
+        match operators(&state, &auth, actor.as_ref(), &audit_ctx)
+            .delete_user(&user_id)
+            .await
+        {
+            Ok(()) => {
+                audit(
+                    &state,
+                    &auth,
+                    AuditAction::ScimUserDeleted,
+                    &user_id,
+                    &json!({}),
+                );
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => from_identity_error(&e).into_response(),
+        }
+    })
+    .await
 }

@@ -7,6 +7,7 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use super::super::{ceiling_refusal, identity_error_to_response, AdminAuth, AppState};
+use super::common::check_and_write;
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
 use super::orgs::{bad_request, member_target, parse_org_id, require_org};
 use super::{parse_user_id_path, require_user_in_realm, PaginationParams};
@@ -184,17 +185,20 @@ pub(super) async fn admin_add_member(
     if let Err(e) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return e;
     }
-    if let Err(e) = outranks(&state, &auth, &user_id).await {
-        return e;
-    }
-    match auth
-        .identity(&state)
-        .add_member(&auth.realm_id, &org_id, &user_id, body.role.into())
-        .await
-    {
-        Ok(member) => (StatusCode::CREATED, Json(MemberDto::from(&member))).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+    check_and_write(|| async {
+        if let Err(e) = outranks(&state, &auth, &user_id).await {
+            return e;
+        }
+        match auth
+            .identity(&state)
+            .add_member(&auth.realm_id, &org_id, &user_id, body.role.into())
+            .await
+        {
+            Ok(member) => (StatusCode::CREATED, Json(MemberDto::from(&member))).into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_update_member(
@@ -207,17 +211,20 @@ pub(super) async fn admin_update_member(
         Ok(t) => t,
         Err(e) => return e,
     };
-    if let Err(e) = outranks(&state, &auth, &user_id).await {
-        return e;
-    }
-    match auth
-        .identity(&state)
-        .update_member_role(&auth.realm_id, &org_id, &user_id, body.role.into())
-        .await
-    {
-        Ok(member) => Json(MemberDto::from(&member)).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+    check_and_write(|| async {
+        if let Err(e) = outranks(&state, &auth, &user_id).await {
+            return e;
+        }
+        match auth
+            .identity(&state)
+            .update_member_role(&auth.realm_id, &org_id, &user_id, body.role.into())
+            .await
+        {
+            Ok(member) => Json(MemberDto::from(&member)).into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_remove_member(
@@ -229,17 +236,20 @@ pub(super) async fn admin_remove_member(
         Ok(t) => t,
         Err(e) => return e,
     };
-    if let Err(e) = outranks(&state, &auth, &user_id).await {
-        return e;
-    }
-    match auth
-        .identity(&state)
-        .remove_member(&auth.realm_id, &org_id, &user_id)
-        .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+    check_and_write(|| async {
+        if let Err(e) = outranks(&state, &auth, &user_id).await {
+            return e;
+        }
+        match auth
+            .identity(&state)
+            .remove_member(&auth.realm_id, &org_id, &user_id)
+            .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_list_invitations(

@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use super::super::{
     ceiling_refusal, identity_error_to_response, rbac_error_to_response, AdminAuth, AppState,
 };
+use super::common::check_and_write;
 use super::gate::{Admin, CallerTenantRealm, RealmAdmin};
 use super::{
     audit_role_change, parse_user_id_path, require_user_in_realm, ChangedRole, PaginationParams,
@@ -209,45 +210,48 @@ pub(super) async fn admin_update_organization(
         Some("suspended") => Some(OrganizationStatus::Suspended),
         Some(_) => return bad_request("status must be \"active\" or \"suspended\""),
     };
-    let current = match require_org(&state, &auth, &org_id).await {
-        Ok(org) => org,
-        Err(e) => return e,
-    };
-    if status == Some(OrganizationStatus::Suspended) {
-        if let Err(e) = crate::protocol::admin_auth::check_org_admin_ceiling(
-            &state.identity,
-            state.rbac.as_ref(),
-            &auth.realm_id,
-            &org_id,
-            &auth.permissions,
-        )
-        .await
-        {
-            return ceiling_refusal(e).into_response();
-        }
-    }
-    let update = UpdateOrganizationRequest {
-        name: body.display_name,
-        description: None,
-        status,
-        config: (body.member_limit.is_some() || body.mfa_required.is_some()).then(|| {
-            OrganizationConfig {
-                max_members: body.member_limit.or(current.config().max_members),
-                mfa_required: body
-                    .mfa_required
-                    .map_or(current.config().mfa_required, OrgMfaSetting::from),
+    check_and_write(|| async {
+        let current = match require_org(&state, &auth, &org_id).await {
+            Ok(org) => org,
+            Err(e) => return e,
+        };
+        if status == Some(OrganizationStatus::Suspended) {
+            if let Err(e) = crate::protocol::admin_auth::check_org_admin_ceiling(
+                &state.identity,
+                state.rbac.as_ref(),
+                &auth.realm_id,
+                &org_id,
+                &auth.permissions,
+            )
+            .await
+            {
+                return ceiling_refusal(e).into_response();
             }
-        }),
-        attributes: body.attributes,
-    };
-    match auth
-        .identity(&state)
-        .update_organization(&auth.realm_id, &org_id, &update)
-        .await
-    {
-        Ok(org) => (StatusCode::OK, Json(OrganizationDto::from(&org))).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+        }
+        let update = UpdateOrganizationRequest {
+            name: body.display_name.clone(),
+            description: None,
+            status,
+            config: (body.member_limit.is_some() || body.mfa_required.is_some()).then(|| {
+                OrganizationConfig {
+                    max_members: body.member_limit.or(current.config().max_members),
+                    mfa_required: body
+                        .mfa_required
+                        .map_or(current.config().mfa_required, OrgMfaSetting::from),
+                }
+            }),
+            attributes: body.attributes.clone(),
+        };
+        match auth
+            .identity(&state)
+            .update_organization(&auth.realm_id, &org_id, &update)
+            .await
+        {
+            Ok(org) => (StatusCode::OK, Json(OrganizationDto::from(&org))).into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_delete_organization(
@@ -262,25 +266,28 @@ pub(super) async fn admin_delete_organization(
     if let Err(e) = require_org(&state, &auth, &org_id).await {
         return e;
     }
-    if let Err(e) = crate::protocol::admin_auth::check_org_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &org_id,
-        &auth.permissions,
-    )
-    .await
-    {
-        return ceiling_refusal(e).into_response();
-    }
-    match auth
-        .identity(&state)
-        .delete_organization(&auth.realm_id, &org_id)
+    check_and_write(|| async {
+        if let Err(e) = crate::protocol::admin_auth::check_org_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &org_id,
+            &auth.permissions,
+        )
         .await
-    {
-        Ok(()) => StatusCode::NO_CONTENT.into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+        {
+            return ceiling_refusal(e).into_response();
+        }
+        match auth
+            .identity(&state)
+            .delete_organization(&auth.realm_id, &org_id)
+            .await
+        {
+            Ok(()) => StatusCode::NO_CONTENT.into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn member_target(
@@ -335,64 +342,71 @@ pub(super) async fn admin_add_additional_role(
         Ok(t) => t,
         Err(e) => return e,
     };
-    let role = match state.rbac.get_role_by_name(&auth.realm_id, &body.role_name) {
-        Ok(Some(r)) => r,
-        Ok(None) => {
-            return (
-                StatusCode::NOT_FOUND,
-                Json(serde_json::json!({"error": "role not found"})),
-            )
-                .into_response()
-        }
-        Err(e) => return rbac_error_to_response(&e).into_response(),
-    };
-    if let Err(refusal) = auth
-        .may_grant(
-            &state,
-            &auth.realm_id,
-            [Grant::Role(&role.id)],
-            Recipient::User(&user_id),
-        )
-        .await
-    {
-        return refusal;
-    }
-    match state
-        .identity
-        .get_membership(&auth.realm_id, &org_id, &user_id)
-        .await
-    {
-        Ok(Some(_)) => {}
-        Ok(None) => return not_a_member(),
-        Err(e) => return identity_error_to_response(&e).into_response(),
-    }
-    if let Err(e) = crate::protocol::admin_auth::refuse_admin_role_in_one_organization(
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &role.id,
-    ) {
-        return rbac_error_to_response(&e).into_response();
-    }
-    match state
-        .identity
-        .grant_organization_role(&auth.realm_id, &org_id, &user_id, &body.role_name)
-        .await
-    {
-        Ok(true) => {
-            audit_role_change(
+    check_and_write(|| async {
+        let role = match state.rbac.get_role_by_name(&auth.realm_id, &body.role_name) {
+            Ok(Some(r)) => r,
+            Ok(None) => {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(serde_json::json!({"error": "role not found"})),
+                )
+                    .into_response()
+            }
+            Err(e) => return rbac_error_to_response(&e).into_response(),
+        };
+        if let Err(refusal) = auth
+            .may_grant(
                 &state,
-                &auth,
-                true,
-                &crate::rbac::Subject::User(user_id),
-                &ChangedRole::Id(&role.id),
-                &crate::rbac::Scope::Org { org_id },
-            );
-            StatusCode::NO_CONTENT.into_response()
+                &auth.realm_id,
+                [Grant::Role(&role.id)],
+                Recipient::User(&user_id),
+            )
+            .await
+        {
+            return refusal;
         }
-        Ok(false) => rbac_error_to_response(&crate::rbac::RbacError::RoleNotFound).into_response(),
-        Err(crate::identity::IdentityError::NotAMember) => not_a_member(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+        match state
+            .identity
+            .get_membership(&auth.realm_id, &org_id, &user_id)
+            .await
+        {
+            Ok(Some(_)) => {}
+            Ok(None) => return not_a_member(),
+            Err(e) => return identity_error_to_response(&e).into_response(),
+        }
+        if let Err(e) = crate::protocol::admin_auth::refuse_admin_role_in_one_organization(
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &role.id,
+        ) {
+            return rbac_error_to_response(&e).into_response();
+        }
+        match state
+            .identity
+            .grant_organization_role(&auth.realm_id, &org_id, &user_id, &body.role_name)
+            .await
+        {
+            Ok(true) => {
+                audit_role_change(
+                    &state,
+                    &auth,
+                    true,
+                    &crate::rbac::Subject::User(user_id.clone()),
+                    &ChangedRole::Id(&role.id),
+                    &crate::rbac::Scope::Org {
+                        org_id: org_id.clone(),
+                    },
+                );
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Ok(false) => {
+                rbac_error_to_response(&crate::rbac::RbacError::RoleNotFound).into_response()
+            }
+            Err(crate::identity::IdentityError::NotAMember) => not_a_member(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }
 
 pub(super) async fn admin_remove_additional_role(
@@ -404,32 +418,37 @@ pub(super) async fn admin_remove_additional_role(
         Ok(t) => t,
         Err(e) => return e,
     };
-    if let Err(e) = crate::protocol::admin_auth::check_user_admin_ceiling(
-        &state.identity,
-        state.rbac.as_ref(),
-        &auth.realm_id,
-        &user_id,
-        &auth.permissions,
-    )
-    .await
-    {
-        return ceiling_refusal(e).into_response();
-    }
-    match state
-        .rbac
-        .remove_additional_role(&auth.realm_id, &org_id, &user_id, &role_name)
-    {
-        Ok(()) => {
-            audit_role_change(
-                &state,
-                &auth,
-                false,
-                &crate::rbac::Subject::User(user_id),
-                &ChangedRole::Name(&role_name),
-                &crate::rbac::Scope::Org { org_id },
-            );
-            StatusCode::NO_CONTENT.into_response()
+    check_and_write(|| async {
+        if let Err(e) = crate::protocol::admin_auth::check_user_admin_ceiling(
+            &state.identity,
+            state.rbac.as_ref(),
+            &auth.realm_id,
+            &user_id,
+            &auth.permissions,
+        )
+        .await
+        {
+            return ceiling_refusal(e).into_response();
         }
-        Err(e) => rbac_error_to_response(&e).into_response(),
-    }
+        match state
+            .rbac
+            .remove_additional_role(&auth.realm_id, &org_id, &user_id, &role_name)
+        {
+            Ok(()) => {
+                audit_role_change(
+                    &state,
+                    &auth,
+                    false,
+                    &crate::rbac::Subject::User(user_id.clone()),
+                    &ChangedRole::Name(&role_name),
+                    &crate::rbac::Scope::Org {
+                        org_id: org_id.clone(),
+                    },
+                );
+                StatusCode::NO_CONTENT.into_response()
+            }
+            Err(e) => rbac_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }

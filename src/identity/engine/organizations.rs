@@ -475,6 +475,14 @@ impl OrganizationEngine for EmbeddedIdentityEngine {
         self.load_membership(realm_id, org_id, user_id)
     }
 
+    fn organization_as_stored(
+        &self,
+        realm_id: &RealmId,
+        org_id: &OrganizationId,
+    ) -> Result<Precondition, IdentityError> {
+        self.row_as_seen(realm_id, keys::encode_org_id(org_id))
+    }
+
     fn membership_as_stored(
         &self,
         realm_id: &RealmId,

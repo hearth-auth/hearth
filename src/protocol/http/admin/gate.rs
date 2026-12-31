@@ -14,9 +14,11 @@ use crate::identity::keys::{is_system_realm, system_realm_id};
 use crate::identity::{IdentityError, IdentityFacade};
 use crate::protocol::admin_auth::{
     check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
-    check_user_admin_ceiling, operator_limit, OperatorLimit, RoleChange, UserCeilingError,
+    check_user_admin_ceiling, is_superuser, operator_limit, write_only_while, OperatorLimit,
+    RoleChange, UserCeilingError,
 };
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
+use crate::rbac::Watched;
 
 use super::super::{
     ceiling_refusal, check_export_capability, extract_access_token, extract_admin_auth,
@@ -362,6 +364,10 @@ impl AdminAuth {
         grants: impl IntoIterator<Item = Grant<'g>>,
         to: Recipient<'_>,
     ) -> Result<(), Response> {
+        if !is_superuser(&self.permissions) {
+            write_only_while(state.rbac.as_ref(), realm_id, Watched::AdminRights)
+                .map_err(|e| ceiling_refusal(e).into_response())?;
+        }
         let missing =
             permission_beyond_caller(state.rbac.as_ref(), realm_id, &self.permissions, grants)
                 .map_err(|e| rbac_error_to_response(&e).into_response())?;

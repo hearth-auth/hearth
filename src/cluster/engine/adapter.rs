@@ -4,7 +4,7 @@ use std::sync::Arc;
 use crate::cluster::types::AuditedWrite;
 use crate::core::RealmId;
 use crate::storage::{
-    EmbeddedStorageEngine, InTimeWrite, LeaderChain, Precondition, RepeatMark, RowWrite, ScanEntry,
+    EmbeddedStorageEngine, FirstWrite, InTimeWrite, LeaderChain, Precondition, RowWrite, ScanEntry,
     StorageDurabilityHandle, StorageDurabilityHandleKind, StorageEngine, WriteTrace,
 };
 
@@ -101,28 +101,33 @@ impl ClusterStorageAdapter {
         if rows.puts.is_empty() && rows.deletes.is_empty() {
             return None;
         }
-        let mark = WriteTrace::take_repeat_mark()?;
-        let written = self.write_with_mark(&mark, stores, realm_id, rows);
+        let first = match WriteTrace::take_first_write(realm_id) {
+            Ok(first) => first?,
+            Err(overtaken) => return Some(Err(overtaken)),
+        };
+        let written = self.first_write(&first, stores, realm_id, rows);
         let may_be_written = matches!(
             written,
             Ok(true) | Err(crate::storage::StorageError::ClusterWriteOutcomeUnknown { .. })
         );
         if !may_be_written {
-            mark.not_written();
+            first.not_written();
         }
         Some(written)
     }
 
-    fn write_with_mark(
+    fn first_write(
         &self,
-        mark: &RepeatMark,
+        first: &FirstWrite,
         stores: bool,
         realm_id: &RealmId,
         rows: RowWrite<'_>,
     ) -> Result<bool, crate::storage::StorageError> {
-        let now = self.engine.leader_timestamp_now().to_be_bytes().to_vec();
-        let conditions = [rows.conditions, &[Precondition::absent(mark.key.clone())]].concat();
-        let puts = [rows.puts, &[(mark.key.clone(), now)]].concat();
+        let mark = first.repeat_mark.as_ref();
+        let unmarked = mark.map(|key| Precondition::absent(key.clone()));
+        let now = || self.engine.leader_timestamp_now().to_be_bytes().to_vec();
+        let conditions = [rows.conditions, &first.checked, unmarked.as_slice()].concat();
+        let puts = [rows.puts, mark.map(|key| (key.clone(), now())).as_slice()].concat();
         let on_one_node = self.single_node_write(stores, |inner| {
             inner.write_batch_if(realm_id, &conditions, &puts, rows.deletes)
         });
@@ -136,11 +141,22 @@ impl ClusterStorageAdapter {
                 ))
             }))
         })?;
-        let marked_before = || self.engine.inner.get_uncached(realm_id, &mark.key);
-        if !written && (rows.conditions.is_empty() || marked_before()?.is_some()) {
-            return Err(crate::storage::StorageError::RequestRepeated);
+        if written {
+            return Ok(true);
         }
-        Ok(written)
+        let row_now = |key: &[u8]| self.engine.inner.get_uncached(realm_id, key);
+        if let Some(key) = mark {
+            let only_the_mark = rows.conditions.is_empty() && first.checked.is_empty();
+            if only_the_mark || row_now(key)?.is_some() {
+                return Err(crate::storage::StorageError::RequestRepeated);
+            }
+        }
+        for row in &first.checked {
+            if rows.conditions.is_empty() || row_now(&row.key)? != row.expected {
+                return Err(first.overtaken());
+            }
+        }
+        Ok(false)
     }
 
     fn refuse_if_disk_full(&self, stores: bool) -> Result<(), crate::storage::StorageError> {

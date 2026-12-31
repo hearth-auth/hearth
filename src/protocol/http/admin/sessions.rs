@@ -6,7 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 
 use super::super::{identity_error_to_response, require_user_admin_ceiling, AdminAuth, AppState};
-use super::common::{require_user_in_realm, PaginationParams};
+use super::common::{check_and_write, require_user_in_realm, PaginationParams};
 use super::gate::{Admin, UsersAdmin};
 
 async fn require_session_owner_ceiling(
@@ -41,14 +41,14 @@ pub(super) async fn admin_list_user_sessions(
     if let Err(resp) = require_user_in_realm(&state, &auth.realm_id, &user_id) {
         return resp;
     }
+    let listed = state
+        .identity
+        .list_sessions_by_user(&auth.realm_id, &user_id, &params.as_page_request())
+        .await;
     if let Err(e) = require_user_admin_ceiling(&state, &auth, &auth.realm_id, &user_id).await {
         return e.into_response();
     }
-    match state
-        .identity
-        .list_sessions_by_user(&auth.realm_id, &user_id, &params.as_page_request())
-        .await
-    {
+    match listed {
         Ok(page) => {
             let items: Vec<serde_json::Value> = page
                 .items
@@ -96,15 +96,18 @@ pub(super) async fn admin_revoke_session(
             .into_response();
     };
     let session_id = crate::core::SessionId::new(uuid);
-    if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
-        return e.into_response();
-    }
-    match auth
-        .identity(&state)
-        .revoke_session(&auth.realm_id, &session_id)
-        .await
-    {
-        Ok(()) => (StatusCode::NO_CONTENT, ()).into_response(),
-        Err(e) => identity_error_to_response(&e).into_response(),
-    }
+    check_and_write(|| async {
+        if let Err(e) = require_session_owner_ceiling(&state, &auth, &session_id).await {
+            return e.into_response();
+        }
+        match auth
+            .identity(&state)
+            .revoke_session(&auth.realm_id, &session_id)
+            .await
+        {
+            Ok(()) => (StatusCode::NO_CONTENT, ()).into_response(),
+            Err(e) => identity_error_to_response(&e).into_response(),
+        }
+    })
+    .await
 }

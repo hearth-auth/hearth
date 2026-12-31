@@ -7,8 +7,17 @@ use crate::core::{RealmId, UserId};
 use crate::rbac::GroupId;
 
 use super::super::{
-    identity_error_to_response, rbac_error_to_response, require_superuser, AdminAuth, AppState,
+    ceiling_refusal, identity_error_to_response, rbac_error_to_response, require_superuser,
+    AdminAuth, AppState,
 };
+
+pub(super) async fn check_and_write<F: std::future::Future<Output = Response>>(
+    step: impl Fn() -> F,
+) -> Response {
+    crate::protocol::admin_auth::check_and_write(step)
+        .await
+        .unwrap_or_else(|e| ceiling_refusal(e).into_response())
+}
 
 #[derive(Debug, Default, Deserialize)]
 pub(in crate::protocol::http) struct PaginationParams {

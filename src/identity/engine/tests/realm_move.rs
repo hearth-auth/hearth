@@ -326,6 +326,7 @@ impl Portal {
             "audit:",
             "mfa:dek:",
             "usr:srch:ob:",
+            "rba:rights",
             "rba:role_use:",
             "rba:group_use:",
             "org:id:",

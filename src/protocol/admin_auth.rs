@@ -5,6 +5,8 @@ use std::time::Duration;
 use axum::response::IntoResponse as _;
 
 use crate::core::{rate_limit_key_str, ClientId, ExpiringMap, RealmId, UserId};
+use crate::rbac::Watched;
+use crate::storage::WriteTrace;
 
 pub const LIMITER_CAPACITY: usize = 100_000;
 
@@ -367,6 +369,32 @@ fn ceiling_too_large(realm_id: &RealmId, what: &str) -> UserCeilingError {
     UserCeilingError::Unresolved
 }
 
+const STEP_ATTEMPTS: usize = 16;
+
+pub(crate) async fn check_and_write<T, F: std::future::Future<Output = T>>(
+    step: impl Fn() -> F,
+) -> Result<T, UserCeilingError> {
+    for _ in 0..STEP_ATTEMPTS {
+        if let Some(answer) = WriteTrace::in_one_step(step()).await {
+            return Ok(answer);
+        }
+    }
+    tracing::warn!("admin ceiling: admin rights changed in each attempt; refusing");
+    Err(UserCeilingError::Unresolved)
+}
+
+pub(crate) fn write_only_while(
+    rbac: &dyn crate::rbac::RbacEngine,
+    realm_id: &RealmId,
+    unchanged: Watched<'_>,
+) -> Result<(), UserCeilingError> {
+    let row = rbac
+        .row_to_watch(realm_id, unchanged)
+        .map_err(|e| ceiling_unresolved(realm_id, "the rows it depends on", &e))?;
+    WriteTrace::next_write_only_while(realm_id, row);
+    Ok(())
+}
+
 pub async fn check_user_admin_ceiling(
     identity: &crate::identity::IdentityFacade,
     rbac: &dyn crate::rbac::RbacEngine,
@@ -377,6 +405,7 @@ pub async fn check_user_admin_ceiling(
     if is_superuser(actor_permissions) {
         return Ok(());
     }
+    write_only_while(rbac, realm_id, Watched::AdminRights)?;
     let mut budget = usize::MAX;
     user_ceiling(
         identity,
@@ -390,7 +419,7 @@ pub async fn check_user_admin_ceiling(
     .await
 }
 
-fn is_superuser(actor_permissions: &[String]) -> bool {
+pub(crate) fn is_superuser(actor_permissions: &[String]) -> bool {
     actor_permissions.iter().any(|p| p == SUPERUSER_PERMISSION)
 }
 
@@ -439,7 +468,7 @@ async fn target_admin_permissions(
         }
         *budget -= 1;
         let resolved = rbac
-            .resolve_uncapped(target, realm_id, org)
+            .resolve_without(target, realm_id, org, None)
             .map_err(|e| ceiling_unresolved(realm_id, "the target's permissions", &e))?;
         each(&resolved);
         held.extend(
@@ -572,8 +601,9 @@ impl<'a> CeilingWalk<'a> {
         rbac: &'a dyn crate::rbac::RbacEngine,
         realm_id: &'a RealmId,
         actor: &'a [String],
-    ) -> Self {
-        Self {
+    ) -> Result<Self, UserCeilingError> {
+        write_only_while(rbac, realm_id, Watched::AdminRights)?;
+        Ok(Self {
             identity,
             rbac,
             realm_id,
@@ -583,7 +613,7 @@ impl<'a> CeilingWalk<'a> {
             groups: std::collections::HashSet::new(),
             budget: MAX_CEILING_RESOLUTIONS,
             holders: None,
-        }
+        })
     }
 
     fn holds_nothing_admin(&mut self, user: &UserId) -> Result<bool, UserCeilingError> {
@@ -624,6 +654,7 @@ impl<'a> CeilingWalk<'a> {
             if !self.groups.insert(gid.clone()) {
                 continue;
             }
+            write_only_while(self.rbac, self.realm_id, Watched::MembersOf(&gid))?;
             let mut cursor: Option<String> = None;
             loop {
                 let page = self
@@ -656,7 +687,7 @@ pub async fn check_group_admin_ceiling(
     if is_superuser(actor_permissions) {
         return Ok(());
     }
-    CeilingWalk::new(identity, rbac, realm_id, actor_permissions)
+    CeilingWalk::new(identity, rbac, realm_id, actor_permissions)?
         .group(group)
         .await
 }
@@ -671,7 +702,7 @@ pub async fn check_users_admin_ceiling<'u>(
     if is_superuser(actor_permissions) {
         return Ok(());
     }
-    let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions);
+    let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions)?;
     for user in users {
         walk.user(user).await?;
     }
@@ -688,7 +719,12 @@ pub async fn check_org_admin_ceiling(
     if is_superuser(actor_permissions) {
         return Ok(());
     }
-    let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions);
+    let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions)?;
+    let members = identity
+        .organization_as_stored(realm_id, org)
+        .await
+        .map_err(|e| ceiling_unresolved(realm_id, "the organization", &e))?;
+    WriteTrace::next_write_only_while(realm_id, members);
     let mut cursor: Option<String> = None;
     loop {
         let page = identity
@@ -730,13 +766,13 @@ pub async fn check_role_change_admin_ceiling(
             return Ok(());
         }
     }
+    let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions)?;
     let Some(role) = rbac
         .get_role(realm_id, role_id)
         .map_err(|e| ceiling_unresolved(realm_id, "the role", &e))?
     else {
         return Ok(());
     };
-    let mut walk = CeilingWalk::new(identity, rbac, realm_id, actor_permissions);
     if !role_change_removes_admin_permission(rbac, realm_id, &role, change)? {
         if let RoleChange::Update(req) = change {
             walk.addition = RoleAddition::of(rbac, realm_id, &role, req)
@@ -748,6 +784,7 @@ pub async fn check_role_change_admin_ceiling(
     }
     let roles = roles_inheriting_from(rbac, realm_id, &role)?;
     for (id, _) in &roles {
+        write_only_while(rbac, realm_id, Watched::HoldersOf(id))?;
         let mut cursor: Option<String> = None;
         loop {
             let page = rbac
@@ -877,7 +914,7 @@ pub(crate) fn holds_admin_without(
     user: &UserId,
     removal: Option<&crate::rbac::AccessRemoval>,
 ) -> Result<bool, crate::rbac::RbacError> {
-    let held = rbac.resolve_without(user, realm_id, removal)?;
+    let held = rbac.resolve_without(user, realm_id, None, removal)?;
     Ok(gives_admin(&held))
 }
 
