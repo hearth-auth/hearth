@@ -34,4 +34,4 @@
 - [x] 6.2 Update `docs/guides/configuration-reference.md` (realm fields, the metric) and the passkey guide (the prompt, the policy values, the enrolment ticket).
 - [x] 6.3 Write the changelog entry (Added): the passkey prompt, the realm policy fields, the metric.
 - [x] 6.4 Record the owner's default policy in `design.md`.
-- [ ] 6.5 Run `make check` and `make test-detached`.
+- [x] 6.5 Run `make check` and `make test-detached`.
