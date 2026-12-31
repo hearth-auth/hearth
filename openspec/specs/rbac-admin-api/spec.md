@@ -2,9 +2,7 @@
 
 ## Purpose
 The admin HTTP API for permissions, roles, groups and assignments, its authorization, and the bootstrap seed data of a realm.
-
 ## Requirements
-
 ### Requirement: RBAC admin endpoints require an admin permission
 Every RBAC admin endpoint SHALL require, in the caller's access token, either the endpoint's sub-admin permission or `hearth.admin`. The role, group, membership, assignment, role-member and direct-permission endpoints SHALL require `hearth.realm.admin`. `GET /admin/groups/{id}` and `GET /admin/groups/{id}/members` SHALL also accept `hearth.users.admin`. `GET /admin/users/{user_id}/effective-permissions` SHALL require `hearth.users.admin`. A caller without the required permission SHALL receive `403` with `{"error": "forbidden", "error_description": "<permission> or hearth.admin permission required"}` and no data.
 
@@ -195,6 +193,7 @@ A sub-admin, a caller that holds realm-scoped admin permissions but not `hearth.
 A sub-admin MUST NOT demote, modify or sign out a user who holds an admin-grade permission (`hearth.admin`, `hearth.users.admin`, `hearth.clients.admin`, `hearth.realm.admin`, `hearth.agents.admin`) that the sub-admin lacks. The user's permissions SHALL count at realm level and in each of the user's organizations. Organization-scoped permissions SHALL count for every organization the user belongs to and for every organization named by one of the user's organization-scoped role assignments (direct or through a group) or direct grants. Operations that affect several users SHALL apply the check to each of them. The check SHALL cover:
 
 - role unassignment, permission revocation, extra-role removal, group-member removal and group deletion;
+- adding a member to a group, for the user, or for every user the added group holds at any depth;
 - organization member removal (SCIM `PUT`/`PATCH /Groups`) and organization deletion (`DELETE /admin/organizations/{id}`, SCIM `DELETE /Groups`), for every affected member;
 - a role update or deletion (`PATCH`/`DELETE /admin/roles/{id}`) that removes an admin permission from the role's transitive set, including a rename, for every holder of the role or of a role inheriting from it: directly, through a group, or as an extra organization role.
 
@@ -207,6 +206,10 @@ A caller holding `hearth.admin` SHALL bypass the check. The web console SHALL ad
 #### Scenario: An organization-scoped admin permission counts
 - **WHEN** a user holds `hearth.clients.admin` through an organization-scoped assignment and a sub-admin without it deletes that organization
 - **THEN** the deletion is refused
+
+#### Scenario: A sub-admin adds somebody who outranks them to a group
+- **WHEN** a caller holding only `hearth.realm.admin` adds to a group a user who holds `hearth.admin`, or a group that holds such a user at any depth
+- **THEN** the response is `403` and the group's members stay as they were
 
 ### Requirement: Multi-user ceiling checks are bounded and fail closed
 A ceiling check that affects several users SHALL resolve only the affected users who are among the realm's admin holders. An admin holder is every user reachable from a role whose transitive permissions include an admin-grade permission (by direct or group assignment at any scope, or as an extra organization role), plus every direct grantee of an admin-grade permission. Other affected users hold no admin permission and SHALL pass without resolution. The check SHALL fail closed with `503` past 100 000 affected users, 10 000 admin holders, or 50 000 permission resolutions.
@@ -231,9 +234,8 @@ Every fresh realm SHALL have these permissions registered:
 | `hearth.users.admin` | Manage users, credentials, sessions and consents; sub-admin delegation for user management. |
 | `hearth.clients.admin` | Manage OAuth clients and application registrations; sub-admin delegation for application management. |
 | `hearth.realm.admin` | Manage realm settings, roles, groups, webhooks and audit logs; sub-admin delegation for realm configuration. |
-| `hearth.agents.admin` | Manage agent identities, API keys and credential lifecycle. |
+| `hearth.agents.admin` | Manage agents, their logins and their lifecycle. |
 | `hearth.export` | Export and restore realm data; required in addition to an admin permission on every data-export and backup-restore endpoint. |
-| `hearth.sv_feed` | Subscribe to the session-version delta feed. |
 | `realm.read`, `realm.write`, `realm.admin` | Realm configuration read and write. |
 | `org.read`, `org.write`, `org.admin`, `org.billing` | Organization-scoped administration. |
 | `user.read`, `user.write`, `user.impersonate` | User administration. |
@@ -249,7 +251,7 @@ On realm creation Hearth SHALL write these roles:
 
 | Role | Own permissions | Parent | Effective permissions | Notes |
 |------|-----------------|--------|-----------------------|-------|
-| `realm.admin` | every seed permission: `hearth.admin`, `hearth.users.admin`, `hearth.clients.admin`, `hearth.realm.admin`, `hearth.agents.admin`, `hearth.export`, `hearth.sv_feed`, `realm.read`, `realm.write`, `realm.admin`, `org.read`, `org.write`, `org.admin`, `org.billing`, `user.read`, `user.write`, `user.impersonate` | — | the same | Full realm admin. Realm-scoped. |
+| `realm.admin` | every seed permission: `hearth.admin`, `hearth.users.admin`, `hearth.clients.admin`, `hearth.realm.admin`, `hearth.agents.admin`, `hearth.export`, `realm.read`, `realm.write`, `realm.admin`, `org.read`, `org.write`, `org.admin`, `org.billing`, `user.read`, `user.write`, `user.impersonate` | — | the same | Full realm admin. Realm-scoped. |
 | `realm.member` | none | — | none | Application-customizable. Hearth never assigns it automatically. Realm-scoped. |
 | `hearth.users.admin` | `hearth.users.admin` | — | the same | Sub-admin for users, credentials, sessions and consents. Realm-scoped. |
 | `hearth.clients.admin` | `hearth.clients.admin` | — | the same | Sub-admin for OAuth clients and application registrations. Realm-scoped. |
@@ -318,3 +320,298 @@ Operators MAY declare roles, permissions, groups and scope mappings in realm YAM
 - **WHEN** an admin updates or deletes, through the admin API or the console, a group declared in `hearth.yaml`
 - **THEN** the request is refused with an error that points to `hearth.yaml`
 - **AND** the group and its members remain
+
+### Requirement: First-party apps need a full admin
+Only a caller with `hearth.admin` SHALL create an OAuth client with `trust_level` `first_party`, change a client's `trust_level` to `first_party`, or change, delete or regenerate the secret of a client that is `first_party`. Any other caller SHALL get `403`, and nothing SHALL change. `hearth.clients.admin` SHALL be enough for the same operations on `third_party` clients, and to list and read every client.
+
+#### Scenario: Registering a first-party app as a clients admin
+- **WHEN** a caller with `hearth.clients.admin` only posts a client with `trust_level` `first_party` to `POST /admin/applications` or `POST /clients`
+- **THEN** the response is `403` and no client is created
+
+#### Scenario: Making an app first-party as a clients admin
+- **WHEN** that caller sends `PATCH /admin/applications/{id}` with `trust_level` `first_party` for a third-party client
+- **THEN** the response is `403` and the client stays third-party
+
+#### Scenario: Changing a first-party app as a clients admin
+- **WHEN** that caller changes the redirect URIs of a first-party client, regenerates its secret or deletes it
+- **THEN** the response is `403`, no secret is returned, and the client is unchanged
+
+#### Scenario: Third-party apps
+- **WHEN** that caller creates, changes or deletes a third-party client, or regenerates its secret
+- **THEN** the operation succeeds
+
+### Requirement: Admin permissions work in the whole realm
+A permission in the `hearth.*` namespace SHALL authorize a request only when the caller holds it in the whole realm. Hearth SHALL ignore a `hearth.*` permission that the caller holds only in one organization, even when the token was issued for that organization. The same SHALL hold for every other permission the caller holds only in one organization: it does not count on these routes, for example when the caller hands out a role. The limit on how many permissions a token carries SHALL NOT refuse an admin request. This SHALL apply to the admin API, to SCIM requests with an admin token, and to dynamic client registration with an admin token.
+
+Hearth SHALL refuse to assign a role whose transitive permissions include a `hearth.*` permission for one organization: to a user, to a group, or as an extra organization role. The REST API SHALL answer `400` with `invalid_request`, and no assignment SHALL be stored.
+
+#### Scenario: An admin role held in one organization
+- **WHEN** a user holds `hearth.users.admin` only in organization O and calls `GET /admin/users` with a token issued for O
+- **THEN** the response is `403`
+
+#### Scenario: A realm-wide role in an organization's token
+- **WHEN** a user holds `hearth.clients.admin` in the whole realm and calls `GET /admin/applications` with a token issued for organization O
+- **THEN** the applications are returned
+
+#### Scenario: Assigning an admin role for one organization
+- **WHEN** an admin posts `{ "role_id": "<hearth.users.admin>", "org_id": "<O>" }` to `POST /admin/users/{user_id}/roles`
+- **THEN** the response is `400` with `invalid_request`
+- **AND** no assignment is stored
+
+### Requirement: A role's name decides nothing about who holds it
+Renaming a role SHALL keep every holder of the role, including the members who hold it as an extra organization role, and SHALL list the role under its new name. A role that takes a name no other role has, by creation, by rename, from `hearth.yaml` or by a restore, SHALL NOT be conferred on anyone who held an earlier role of that name. The role and its extra organization roles SHALL change in one atomic write. Two roles SHALL NOT get one name, also when two cluster nodes take the role writes at the same moment.
+
+#### Scenario: A renamed role
+- **WHEN** a member holds the extra organization role `billing` and an admin renames `billing` to `finance`
+- **THEN** the member's next token for that organization carries the same permissions
+- **AND** `GET /admin/organizations/{id}/members/{user_id}/roles` lists `finance`
+
+#### Scenario: Another role takes the old name
+- **WHEN** an admin then gives another role the name `billing`
+- **THEN** the member does not hold that role
+
+### Requirement: Realm settings are written in hearth.yaml only
+Hearth SHALL refuse `PATCH /admin/realms/{id}/config`, `PATCH /admin/realms/{id}/branding`, `PUT /admin/realms/{id}/email-templates/{kind}` and `DELETE /admin/realms/{id}/email-templates/{kind}` with `405` and `{"error": "method_not_allowed"}`, whose `message` SHALL name `hearth.yaml`. The console SHALL refuse its realm settings write in the same way. A refused write SHALL change nothing. The authentication, permission and realm checks SHALL run before the refusal. The reads of branding and email templates SHALL stay available.
+
+#### Scenario: An admin writes a realm setting through the API
+- **WHEN** a caller with `hearth.realm.admin` sends `PATCH /admin/realms/{id}/config` for its own realm
+- **THEN** the answer is `405`, its message names `hearth.yaml`, and the stored realm is unchanged
+
+#### Scenario: An admin aims the write at another realm
+- **WHEN** a realm-scoped admin sends the same request for a realm that is not its own
+- **THEN** the answer is `403`
+
+### Requirement: Organizations are not in hearth.yaml
+Hearth SHALL refuse a `hearth.yaml` that holds `realms.<name>.organizations`, and the error SHALL name the key and `/admin/organizations`. An upgrade SHALL NOT archive or change an organization that an earlier version created from the file.
+
+#### Scenario: A file from an earlier version
+- **WHEN** Hearth starts with a file that holds `realms.acme.organizations`
+- **THEN** it does not start, and the error says that organizations are managed through the console and `/admin/organizations`
+
+### Requirement: A declared application changes in hearth.yaml only
+Hearth SHALL refuse a change or a deletion of an application that `hearth.yaml` declares, through the admin API and the console, with `409`, and SHALL change nothing. A request that names only values which the application already has SHALL NOT be refused. Every reconcile SHALL apply each declared field, and SHALL apply the default of a field that the file no longer holds. This includes `client_secret` and `confidential`: Hearth SHALL refuse to generate a secret for a declared application. When the file leaves a confidential application without a secret and without `jwks`, and does not say `confidential: false`, Hearth SHALL leave the application as it is and SHALL log a warning. An application is declared when the reconcile stored it as declared, not because of the form of its identifier.
+
+#### Scenario: An admin changes a declared application
+- **WHEN** an admin sends `PATCH /admin/applications/{id}` for a declared application
+- **THEN** the answer is `409` and the application is unchanged
+
+#### Scenario: The operator removes a key
+- **WHEN** the operator removes `cors_origins` from a declared application and Hearth reconciles again
+- **THEN** the application has no allowed origins
+
+#### Scenario: The operator changes the secret
+- **WHEN** the operator changes `client_secret` of a declared application and Hearth reconciles again
+- **THEN** the new secret authenticates the application and the old secret does not
+
+#### Scenario: The operator removes an application or the whole block
+- **WHEN** `hearth.yaml` no longer names an application that it declared
+- **THEN** the application is archived, and an authorization code issued before is refused, also after the application returns to the file
+
+#### Scenario: A suspended realm
+- **WHEN** a realm that declares applications is suspended and Hearth reconciles
+- **THEN** the settings of the file are stored and the reconcile continues with the other realms
+
+#### Scenario: A declared application whose change is refused
+- **WHEN** Hearth refuses a change because it would remove the last credential of a declared application
+- **THEN** the application still counts as declared, and a change or deletion through the admin API answers `409`
+
+### Requirement: Consent of a declared application
+An application without `trust_level` SHALL be third party, unless it says `require_consent: false`, which makes it first party. Hearth SHALL refuse a file in which `trust_level` and `require_consent` contradict each other.
+
+#### Scenario: No trust level
+- **WHEN** `hearth.yaml` declares an application without `trust_level` and without `require_consent`
+- **THEN** the user approves the application on the consent screen
+
+### Requirement: The state of one realm does not stop the server
+Hearth SHALL refuse everything that the file alone shows to be wrong before the first write. It SHALL then apply the file to every realm, also after one realm failed, and SHALL report every realm and part that failed in one message. A suspended realm SHALL take the whole file and stay suspended. A realm whose deletion did not finish, and a declared realm whose name is in the cooldown after its deletion, SHALL be skipped with a log entry and SHALL NOT stop the start.
+
+#### Scenario: A suspended realm
+- **WHEN** a realm is suspended and the file changes its applications, providers and protected resources
+- **THEN** the server starts, the realm has the new settings, and it is still suspended
+
+#### Scenario: A deleted realm that the file still declares
+- **WHEN** an admin deletes a realm that `hearth.yaml` declares, and the server starts within the cooldown
+- **THEN** the server starts, the realm does not exist, and the other realms have the settings of the file
+
+#### Scenario: Two realms fail
+- **WHEN** the file cannot be applied to two realms because of damaged records
+- **THEN** the server starts, one log message names both realms and the parts that failed, `/readyz` answers `200` with `"config": "not_applied"`, and the other realms have the settings of the file
+
+### Requirement: An operator keeps their own admin rights
+An operator is a user of the system realm who holds `hearth.admin`. A request that would delete the caller's own operator account, give it a status other than active, or take away what gives the caller `hearth.admin` in the system realm SHALL be refused, and nothing SHALL be written. This holds for each way to hold the permission: a role, a parent of a role, a group, a nested group, and a direct permission. A bulk request that names the caller SHALL be refused as a whole. For the account, the admin API SHALL answer `409` with `own_account`, and SCIM SHALL answer `409`. The admin API SHALL answer `403` with `system_realm_protected` to every change to a role, group, membership, assignment or direct permission in the system realm, whoever sends it. The console SHALL show that another administrator has to make the change. A change that leaves the caller `hearth.admin` in another way SHALL be accepted.
+
+#### Scenario: The only operator deletes the own account
+- **WHEN** an operator sends `DELETE /admin/users/{id}` with their own id in the system realm
+- **THEN** the response is `409` with `own_account`, and the account stays
+
+#### Scenario: SCIM
+- **WHEN** an operator sends SCIM `DELETE` for their own account, or `PUT` or `PATCH` with `active` false
+- **THEN** the response is `409`, and the account stays active
+
+#### Scenario: The rights come from a group
+- **WHEN** an operator who holds `hearth.admin` only through a group deletes that group in the console
+- **THEN** the console refuses the change and the group stays
+
+#### Scenario: Another operator
+- **WHEN** an operator deletes the account of another operator
+- **THEN** the account is deleted
+
+### Requirement: Changes at the same moment leave an operator
+The check that an operator stays and the write of a removal in the system realm SHALL be one step, also over two nodes of a cluster. This holds for a deleted or disabled account, a removed assignment, membership or direct permission, a deleted group or role, and a role that loses permissions. When another such change was written after the check, the server SHALL check again before it writes. A caller who is no longer an active operator SHALL NOT remove an operator: the admin API and SCIM SHALL answer `403`, and nothing SHALL be written. When the server cannot finish because other changes keep coming, it SHALL write nothing and the admin API and SCIM SHALL answer `409`. `POST /admin/users/bulk` SHALL answer `200` and name such a refusal in the result of that user.
+
+#### Scenario: Two operators remove each other
+- **WHEN** two operators send a request at the same moment that removes the other one, each to another node
+- **THEN** one request succeeds and the other is refused
+- **AND** one operator stays
+
+#### Scenario: Two sources of the own rights
+- **WHEN** an operator who holds `hearth.admin` from a role and from a group gives up both at the same moment in two requests
+- **THEN** one request is refused and the operator keeps the rights
+
+#### Scenario: Changes that do not touch each other
+- **WHEN** two operators each remove another user at the same moment
+- **THEN** both requests succeed
+
+### Requirement: The token limits do not end console access
+The console SHALL decide who holds `hearth.admin` without the limits on the number of permissions, roles and groups in a token: a console session carries no token. Access tokens keep these limits.
+
+#### Scenario: An operator in 51 groups
+- **WHEN** an operator who holds `hearth.admin` is in 51 groups
+- **THEN** the console stays open to them, and they can leave a group there
+- **AND** they get no access token until then
+
+### Requirement: The console shows who holds `hearth.admin`
+The table of administrators of a realm SHALL list every user who holds `hearth.admin` in the realm, whether through a role, a group or a direct permission. When an administrator revokes the admin role of a user who also gets `hearth.admin` from another role, a group or a direct permission, the console SHALL change nothing, SHALL write no audit event for a revoked role, and SHALL name each of these sources.
+
+#### Scenario: Rights from a group
+- **WHEN** an operator revokes the admin role of a user who is also in the group `admins` that holds `realm.admin`
+- **THEN** nothing is changed, and the console says that the rights also come from the group `admins`
+
+#### Scenario: The role is the only source
+- **WHEN** an operator revokes the admin role of a user who holds `hearth.admin` only through that role
+- **THEN** the role is removed and an audit event records it
+
+### Requirement: An operator can be created on the host
+`hearth admin create` SHALL create a new active account in the system realm that holds `hearth.admin`, and SHALL print to stdout one link that sets the password of the account and works once. It SHALL work whether or not other operators exist, and SHALL say when they do. It SHALL NOT change an existing account. The sign-in rules of the system realm, the second factor included, SHALL hold for the new account. The audit trail of the system realm SHALL record the account and its rights with the issuer `host CLI`. The link's token SHALL NOT be written to a log or to the audit trail.
+
+The command SHALL refuse, and create no account, when another process holds the store, when the store is a cluster node's and `--sole-cluster-node` is not given, when the key-encryption key is missing or not the store's, when the role `realm.admin` of the system realm does not give `hearth.admin`, and when the store has no realm and no account in the system realm, because the setup page is the way in there. It SHALL refuse a folder that holds no store and leave that folder as it is.
+
+When the command succeeds, the setup link of the first start SHALL NOT work any more, also after a restart. A server SHALL open the setup page at its start only when it has no realm and no account in the system realm, or when an earlier setup was not completed.
+
+#### Scenario: Nobody is left
+- **WHEN** no account holds `hearth.admin` in the system realm and `hearth admin create --user ops@example.com` runs on the stopped server
+- **THEN** the account exists, holds `hearth.admin`, and its password can be set once with the printed link
+
+#### Scenario: The address is taken
+- **WHEN** an account in the system realm already has the address
+- **THEN** the command fails, names another address as the way out, and the account is unchanged
+
+#### Scenario: The setup page was never used
+- **WHEN** a server still has the setup link of its first start and `hearth admin create` succeeds
+- **THEN** that link shows no setup page after the next start
+
+#### Scenario: The folder holds no store
+- **WHEN** the data directory is empty
+- **THEN** the command fails and the data directory is still empty
+
+#### Scenario: The server is running
+- **WHEN** `hearth serve` holds the store
+- **THEN** the command fails and says to stop the server
+
+### Requirement: The check refuses what the server cannot run
+`hearth config validate`, the start and the reload SHALL use the same check. It SHALL refuse a file in which one key is written twice in one block, a realm has both `applications` and `oauth_clients`, an identity provider has an unknown type or lacks a value that it needs, `server.bind_address` is not an IP address, `server.default_realm` is not a realm of the file, `security.dpop_nonce_secret` is neither `auto` nor a usable 32-byte key, `security.key_encryption_key` is not a usable 32-byte key, or `email.transport` is `mailcatcher` outside the development mode. It SHALL refuse the provider type `microsoft`, and an endpoint of Microsoft that serves every tenant. It SHALL refuse a provider with an empty `client_id` or an endpoint that is no `http` or `https` URL, a group without a name or with the slug of another group, and a seed user whose address, name, password or role Hearth would refuse.
+
+A file that passes the check SHALL be one that an empty store takes completely. What only the stored data can refuse, such as a role of the same name that was made by hand, SHALL be reported as a failure of the start or reload.
+
+#### Scenario: A file that applying would refuse
+- **WHEN** a file declares a role with the name `a b` and a new realm
+- **THEN** the check, the start and the reload refuse it, and the new realm is not created
+
+#### Scenario: A realm is written twice
+- **WHEN** a file holds two `acme` realms
+- **THEN** the check fails and names the repeated entry
+
+#### Scenario: Two names for the applications
+- **WHEN** a realm has both `applications` and `oauth_clients`
+- **THEN** the check fails, and no application is archived
+
+#### Scenario: A provider without a client id
+- **WHEN** a realm declares `{ type: google }` without `client_id`
+- **THEN** the check fails and names the provider and the key
+
+### Requirement: What leaves hearth.yaml is switched off
+On each start and reload Hearth SHALL switch off every connector, role and permission that `hearth.yaml` declared earlier and no longer names, also when the whole block that held it is absent. Hearth SHALL NOT delete it, and SHALL switch the same object on again when its entry returns. A connector that is off SHALL answer as an unknown one, and SHALL keep the links of its users. Built-in roles and permissions SHALL stay active. A group that leaves the file SHALL keep its members and roles, and SHALL become editable in the console.
+
+#### Scenario: The federation block is removed
+- **WHEN** a realm no longer has a `federation` block and Hearth reconciles
+- **THEN** no user can sign in with a connector of that realm
+
+#### Scenario: A connector returns
+- **WHEN** the connector is declared again under the same key
+- **THEN** a user who was linked to it before signs in to the same account
+
+#### Scenario: The roles block is removed
+- **WHEN** a realm no longer has a `roles` block and Hearth reconciles
+- **THEN** the roles that the file declared are archived
+
+#### Scenario: A file declares one permission
+- **WHEN** a realm declares a `permissions` list without the built-in names
+- **THEN** the built-in permissions stay active
+
+### Requirement: A role that cannot be applied is refused
+Hearth SHALL refuse a `hearth.yaml` with a role that names an unknown parent, that is declared twice, that has the name of a built-in role, whose name Hearth would not store, that holds a `hearth.*` permission, or whose `scope_kind` is not `realm`, `organization` or `any`. The order of the roles in the file SHALL NOT matter. A parent MAY be a built-in role. When roles, permissions, scopes or groups cannot be stored, the file SHALL NOT count as applied: a server that starts SHALL keep running with what is stored and name the part, and a reload SHALL fail.
+
+#### Scenario: A parent that does not exist
+- **WHEN** the operator runs `hearth config validate` on a file with a role whose parent is neither declared nor built in
+- **THEN** the check fails and names the role and the parent
+
+#### Scenario: A built-in role in the file
+- **WHEN** the file declares `realm.admin`
+- **THEN** the check fails and names the role, and its holders keep their permissions
+
+#### Scenario: A built-in role that an earlier file changed
+- **WHEN** Hearth starts with a store in which an earlier file took permissions from `realm.admin`
+- **THEN** the role has its built-in permissions again
+
+#### Scenario: A role before its parent
+- **WHEN** a role stands before its parent in the file
+- **THEN** both roles are applied
+
+### Requirement: Only a list of realms switches realms off
+Hearth SHALL leave every stored realm as it is when `hearth.yaml` has no `realms` key, or a `realms:` key with nothing behind it. An empty list, `realms: {}`, SHALL switch every realm off.
+
+#### Scenario: A template leaves the key empty
+- **WHEN** a reload meets `realms:` with nothing behind it
+- **THEN** every realm stays active
+
+### Requirement: An application that is switched off is unknown
+The authorization endpoints SHALL answer a request for an application that is switched off as they answer a request for an unknown application.
+
+#### Scenario: An application left the file
+- **WHEN** a signed-in user follows a link of an application that is no longer in the file
+- **THEN** Hearth answers `400` with the page for an unknown application
+
+### Requirement: Admin access ends with the right that gave it
+For each admin request Hearth SHALL read the permissions the caller holds in the whole realm at that moment. A permission SHALL count only when the access token carries it and the caller still holds it. After a change that takes an admin permission away, the next admin request with a token issued before SHALL be refused, on every node of a cluster that has applied the change. This SHALL hold for every way to lose the permission: a role assignment of the user or of a group removed, a group membership removed, a group deleted, a direct permission revoked, a role or one of its parent roles changed, or a role deleted.
+
+A token SHALL NOT gain a permission that the caller received after the token was issued. When Hearth cannot read the caller's permissions, it SHALL refuse the request with `503` and SHALL NOT fall back to the token.
+
+This SHALL apply to the admin API, to SCIM requests with an admin token, to dynamic client registration with an admin token, to the decisions of an agent administrator, and to operator tokens of the system realm. Hearth SHALL NOT end the user's sessions because of such a change.
+
+#### Scenario: The admin role is taken away
+- **WHEN** an administrator with an unexpired access token loses the role that gives `hearth.users.admin`, and calls `GET /admin/users` with that token
+- **THEN** the response is `403`
+
+#### Scenario: One of two admin roles is taken away
+- **WHEN** a caller whose token carries `hearth.users.admin` and `hearth.clients.admin` loses only the first
+- **THEN** `GET /admin/users` answers `403`
+- **AND** `GET /admin/applications` with the same token returns the applications
+
+#### Scenario: A role is added after the token was issued
+- **WHEN** a user receives an admin role and calls the admin API with a token issued before
+- **THEN** the response is `403`, and a new token opens the admin API
+
+#### Scenario: The rights cannot be read
+- **WHEN** the caller's permissions cannot be read from storage
+- **THEN** the response is `503`
+

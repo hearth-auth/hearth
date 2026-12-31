@@ -140,3 +140,65 @@ No admin template MAY emit a URL that matches the regex `/ui/admin/(users|groups
 - **WHEN** a crawler follows every link and form action on the admin pages
 - **THEN** no URL matches `/ui/admin/(users|groups|organizations|applications|sessions|audit|rbac|permissions)(\/|$)`
 
+### Requirement: The config editor does not write the file
+The console's config editor SHALL offer to edit, check, compare and download a copy of `hearth.yaml`, and SHALL have no route that writes the file on the server. The page, the comparison and the download SHALL show a literal secret, every header value of `observability.otlp.headers` and the user part of every URL as `<hidden-secret>` and a `${VAR}` reference as it is written. Hearth SHALL refuse to load a file in which a value holds `<hidden-secret>`. The answer to a check SHALL NOT hold the value of an environment variable or of a hidden secret.
+
+#### Scenario: An operator downloads the file
+- **WHEN** `hearth.yaml` holds a literal `client_secret` and an operator downloads it from the console
+- **THEN** the download holds `<hidden-secret>` in its place, and the file on the server is unchanged
+
+#### Scenario: A checked document refers to a server secret
+- **WHEN** a document that puts `${HEARTH_KEK}` in a field that echoes its value is checked
+- **THEN** the answer names the field and says that the value is not valid, without the value
+
+### Requirement: The check names the realms that the file would archive
+The answer to a check and the comparison SHALL name each active or suspended realm that the edited file does not declare, when the file has a `realms` block, and SHALL say that Hearth archives such a realm.
+
+#### Scenario: A realm is missing from the edited file
+- **WHEN** realms `alpha` and `bravo` exist and an operator checks a file that declares only `alpha`
+- **THEN** the answer names `bravo`
+
+### Requirement: The setup wizard creates no realm
+The first step of the setup wizard SHALL show how to declare a realm in `hearth.yaml` and SHALL create no realm. The application step SHALL answer `404` for a realm that does not exist.
+
+#### Scenario: The realm is not loaded yet
+- **WHEN** an operator continues with realm `acme` before Hearth has loaded a file that declares it
+- **THEN** the answer is `404`, says to declare the realm in `hearth.yaml`, and no realm exists
+
+### Requirement: A hosted form can be sent again after an error
+A hosted sign-in, second-factor, set-up or registration page that shows its form again after an error SHALL carry a valid form token, so that the next correct input is accepted.
+
+#### Scenario: Right password after a wrong one
+- **WHEN** a user enters a wrong password, and then the right one on the page that follows
+- **THEN** the user is signed in
+
+#### Scenario: Right code after a wrong one
+- **WHEN** a user enters a wrong e-mail code or a wrong first TOTP code, and then the right one on the page that follows
+- **THEN** the code is accepted
+
+#### Scenario: Corrected registration
+- **WHEN** the two passwords of a registration differ, and the user corrects them on the page that follows
+- **THEN** the registration goes through
+
+### Requirement: The overload page leads back
+When Hearth refuses a password or recovery code because it is too busy, it SHALL answer `503` with `Retry-After` and a link to the page the user came from, with the same realm and `return_to`. A page that asks a signed-in user to confirm an action SHALL show its form again, with `Retry-After`, instead. The refusal SHALL NOT use up a single-use ticket.
+
+#### Scenario: Overload at a realm's sign-in page
+- **WHEN** the server refuses a sign-in at `/ui/realms/acme/login` because it is too busy
+- **THEN** the page links to `/ui/realms/acme/login` with the same `return_to`
+
+#### Scenario: Overload while linking an outside sign-in
+- **WHEN** the server is too busy to check the password that links an outside sign-in
+- **THEN** the same confirmation page opens again and accepts the password
+
+### Requirement: Only operators see the console and server-wide data
+An operator is an account of the system realm that holds `hearth.admin`. Every page SHALL show the console's menu to operators only. The dashboard SHALL show totals over all realms, configuration warnings and dropped realms to operators only.
+
+#### Scenario: An administrator of an ordinary realm
+- **WHEN** a user who holds `hearth.admin` in realm `acme` opens the dashboard
+- **THEN** the page shows no link into `/ui/admin`, no total, no configuration warning and no dropped realm
+
+#### Scenario: An operator
+- **WHEN** a system-realm user who holds `hearth.admin` opens the dashboard
+- **THEN** the page shows the console's menu, the totals, the configuration warnings and the dropped realms
+

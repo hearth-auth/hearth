@@ -110,8 +110,6 @@ When a validated access token carries a `cnf.jkt` claim, the endpoints below MUS
 | `POST` | `/oauth/authorize` (decide-permission) | Agent tool-permission decision; fails closed to `{"allowed":false}` on an invalid proof |
 | `GET` | `/oauth/consents` | Self-service consent listing |
 | `DELETE` | `/oauth/consents/{client_id}` | Self-service consent revocation |
-| `GET` | `/oauth/session-versions` | Session-version delta feed |
-| `GET` | `/oauth/session-versions/snapshot` | Session-version snapshot |
 | `POST` | `/register`, `/realms/{realm}/register` | Authenticated DCR with an initial access token |
 | `POST` | `/webauthn/register/begin` | WebAuthn credential registration |
 | `POST` | `/webauthn/register/complete` | WebAuthn credential registration |
