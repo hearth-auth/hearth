@@ -42,7 +42,7 @@ auth = HearthFastAPIDep(client=client, mode="embedded")
 Verification always checks the token's `aud` against the client's `audience`, default `"hearth"` — the audience Hearth mints when a client names no resource. If your API is registered as a protected resource, pass its resource URI: `HearthClient(..., audience="https://api.example.com")`. The client ID is not the audience.
 
 :::info[What is `mode`?]
-The `mode` parameter controls how Hearth checks permissions. `"embedded"` (the default) reads claims directly from the JWT — zero extra network calls. See [Permission delivery modes](#permission-delivery-modes) for all options.
+The `mode` parameter controls how Hearth checks permissions. It has no default. `"embedded"` reads claims directly from the JWT — zero extra network calls. See [Permission delivery modes](#permission-delivery-modes) for all options.
 :::
 
 ## Protect a route
@@ -126,7 +126,7 @@ def list_docs(claims: VerifiedClaims = Depends(auth)):
 
 | Mode | How it works | When to use |
 |------|-------------|-------------|
-| `"embedded"` (default) | Permissions baked into the JWT at issuance. Zero extra network calls on the hot path. | Most services |
+| `"embedded"` | Permissions baked into the JWT at issuance. Zero extra network calls on the hot path. | Most services |
 | `"decision"` | Live per-request `POST /oauth/authorize`. Fail-closed on errors. | When post-issuance role changes must take effect immediately |
 | `"introspection"` | `POST /realms/{id}/introspect` (RFC 7662). Echoes a `mode` field that is validated. | Stateless resource servers delegating trust to the authorization server |
 
