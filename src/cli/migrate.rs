@@ -84,7 +84,16 @@ fn run_import(
     };
     let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
-    let setup = match data_dir.filter(|_| !dry_run) {
+    let setup_enabled = match config {
+        Some(path) => {
+            hearth::config::Config::from_file_unchecked(path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?
+                .onboarding
+                .enabled
+        }
+        None => true,
+    };
+    let setup = match data_dir.filter(|_| setup_enabled && !dry_run) {
         Some(data_dir) => setup_token(identity.as_ref(), rbac.as_ref(), data_dir, false)?
             .map(|_| data_dir.join(SETUP_TOKEN_FILENAME)),
         None => None,

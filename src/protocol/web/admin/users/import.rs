@@ -53,6 +53,7 @@ struct ImportSummary {
     unchanged: usize,
     not_imported: usize,
     not_read: usize,
+    stopped_before: usize,
     problems: Vec<String>,
 }
 
@@ -144,11 +145,14 @@ async fn process_csv_import(
         if fields.iter().all(String::is_empty) {
             continue;
         }
+        let number = index + 2;
         if Instant::now() >= until {
+            if summary.not_read == 0 {
+                summary.stopped_before = number;
+            }
             summary.not_read += 1;
             continue;
         }
-        let number = index + 2;
         if fields.len() > header.len() {
             let reason = "more fields than the header. Put a value that holds a comma in quotes";
             summary.refuse(number, reason);
@@ -454,8 +458,10 @@ impl ImportPage {
         let error = match summary.not_read {
             0 => error,
             rows => format!(
-                "{error} The import stopped at the time limit for one request: {rows} more rows \
-                 were not read. Import the same file again to go on."
+                "{error} The import stopped before row {next}, at the time limit for one request: \
+                 {rows} more rows were not read. Import the same file again to go on, or a file \
+                 with the header and the rows from row {next}.",
+                next = summary.stopped_before
             ),
         };
         self.render(Some(error), summary.problems)

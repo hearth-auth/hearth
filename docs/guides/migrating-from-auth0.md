@@ -13,7 +13,7 @@ This guide walks you through moving an existing Auth0 tenant to Hearth. Because 
 | Auth0 concept | Hearth equivalent | Notes |
 |---|---|---|
 | **Tenant** | **Realm** | One Auth0 tenant maps to one Hearth realm. The tenant `name` becomes the realm name. |
-| **Application** (client) | **Application** (OAuth client) | `callbacks` (redirect URIs) and grant types map directly. The client ID changes. |
+| **Application** (client) | **Application** (OAuth client) | Exact `callbacks` (redirect URIs) and grant types map directly. The client ID changes. |
 | **User** | **User** | Email, name, email-verified, and blocked status all import. A user with an unverified address verifies it at the first sign-in. |
 | **Role** | **Role** | Auth0 roles become Hearth RBAC roles. Assignments are preserved. See [Role names](#role-names). |
 | **Organization** | **Organization** | Auth0 organizations import with their member lists. Every user is a plain member; the report names the roles that each one had. |
@@ -130,7 +130,7 @@ The Auth0 importer (`src/identity/migration/auth0.rs`) processes:
 - **Users** — email, given name, family name, nickname, email-verified flag, blocked (→ `UserStatus::Disabled`)
 - **Password credentials** — bcrypt hashes via `custom_password_hash` are passed through as PHC strings and verified natively. Unsupported algorithms are noted in the report; those users import without a credential.
 - **Auth0 user IDs** — when the `user_id` is a valid UUID (e.g. `550e8400-e29b-41d4-a716-446655440000`), it is preserved as the Hearth `UserId`. Non-UUID IDs (e.g. `auth0|abc123`, `google-oauth2|...`) generate a fresh UUID — record the mapping if you need to correlate.
-- **OAuth clients** — redirect URIs (`callbacks`), grant types, public/confidential designation, trust level (`is_first_party`)
+- **OAuth clients** — exact redirect URIs (`callbacks`; the report names each one with a wildcard, which is left out), grant types, public/confidential designation, trust level (`is_first_party`)
 - **Roles** — created in the Hearth RBAC engine; assignments to users are preserved
 - **Organizations** — created as Hearth Organizations; member lists are applied, without the per-member roles
 

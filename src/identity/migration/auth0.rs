@@ -8,8 +8,8 @@ use crate::identity::migration::auth0_credentials::parse_auth0_credential;
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, Entries};
 use crate::identity::migration::restrictions::{
-    client_settings_note, first_party_note, pkce_note, realm_mfa_note, service_note,
-    third_party_note,
+    client_settings_note, exact_redirect_uris, first_party_note, pkce_note, realm_mfa_note,
+    redirect_uri_notes, service_note, third_party_note,
 };
 use crate::identity::migration::target::{
     finish_realm, renamed_role_notes, role_names, start_realm,
@@ -197,7 +197,8 @@ impl Auth0Importer {
         let (mut first_party, mut third_party) = (Vec::new(), Vec::new());
         let mut clients = Vec::new();
         for (idx, ac) in bundle.clients.iter().enumerate() {
-            match self.import_single_client(&realm_id, ac) {
+            let (callbacks, refused) = exact_redirect_uris("", &ac.callbacks);
+            match self.import_single_client(&realm_id, ac, callbacks) {
                 Ok(client) => {
                     report.clients_imported += 1;
                     let listed = match client.trust_level() {
@@ -209,6 +210,9 @@ impl Auth0Importer {
                         client.client_name(),
                         &settings_left_out(ac),
                     ));
+                    report
+                        .warnings
+                        .extend(redirect_uri_notes(&client, &refused));
                     report.applications.push(ImportedApplication {
                         name: client.client_name().to_string(),
                         source_client_id: ac.client_id.clone(),
@@ -333,6 +337,7 @@ impl Auth0Importer {
         &self,
         realm_id: &RealmId,
         ac: &Auth0Client,
+        redirect_uris: Vec<String>,
     ) -> Result<OAuthClient, MigrationError> {
         let id: Option<ClientId> = None;
 
@@ -374,7 +379,7 @@ impl Auth0Importer {
         let request = ImportClientRequest {
             id,
             client_name,
-            redirect_uris: ac.callbacks.clone(),
+            redirect_uris,
             client_secret,
             grant_types,
             slug: None,

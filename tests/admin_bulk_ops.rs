@@ -539,6 +539,8 @@ async fn a_csv_import_that_runs_out_of_time_says_how_to_go_on() {
     let rest = format!("{} more rows were not read", ROWS - created);
     assert!(page.contains(&rest), "{rest}: {page}");
     assert!(page.contains("Import the same file again"), "{page}");
+    let next = format!("stopped before row {}", created + 2);
+    assert!(page.contains(&next), "{next}: {page}");
 }
 
 #[tokio::test]

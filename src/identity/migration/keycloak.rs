@@ -8,14 +8,13 @@ use crate::identity::migration::credentials::{parse_keycloak_credential, Keycloa
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, total, Entries};
 use crate::identity::migration::restrictions::{
-    client_settings_note, no_consent_note, pkce_note, realm_mfa_note, service_note,
-    third_party_note, KeptRestrictions,
+    client_settings_note, exact_redirect_uris, no_consent_note, pkce_note, realm_mfa_note,
+    redirect_uri_notes, service_note, third_party_note, KeptRestrictions,
 };
 use crate::identity::migration::target::{
     finish_realm, renamed_role_notes, role_names, start_realm,
 };
 use crate::identity::totp::StoredMfaState;
-use crate::identity::validation::validate_redirect_uri;
 use crate::identity::{
     IdentityEngine, IdentityError, ImportClientRequest, ImportUserRequest, ImportedApplication,
     MfaFactorExport, MigrationReport, OAuthClient, RawCredential, RequiredAction,
@@ -75,19 +74,23 @@ pub struct KeycloakUser {
     pub federated_identities: Entries,
 }
 
+fn filled(text: &Option<String>) -> Option<&str> {
+    text.as_deref().filter(|text| !text.is_empty())
+}
+
 impl KeycloakUser {
     fn is_service_account(&self) -> bool {
         let named = |name: &String| name.starts_with("service-account-");
         self.service_account_client_id.is_some()
-            || (self.email.is_none() && self.username.as_ref().is_some_and(named))
+            || (filled(&self.email).is_none() && self.username.as_ref().is_some_and(named))
     }
 
     fn named(&self) -> String {
-        let name = self.email.as_deref().or(self.username.as_deref());
+        let name = filled(&self.email).or(filled(&self.username));
         format!(
             "'{}' (Keycloak ID {})",
             name.unwrap_or("without a name"),
-            self.id.as_deref().unwrap_or("unknown")
+            filled(&self.id).unwrap_or("unknown")
         )
     }
 
@@ -270,8 +273,8 @@ impl KeycloakImporter {
                     .push(format!("skipped disabled client '{}'", kc.client_id));
                 continue;
             }
-            let (redirect_uris, refused) = redirect_uris(kc);
-            let nowhere_to_return = kc.standard_flow_enabled && redirect_uris.is_empty();
+            let root = kc.root_url.as_deref().unwrap_or_default();
+            let (redirect_uris, refused) = exact_redirect_uris(root, &kc.redirect_uris);
             match self.import_single_client(realm_id, kc, redirect_uris) {
                 Ok(client) => {
                     report.clients_imported += 1;
@@ -279,18 +282,9 @@ impl KeycloakImporter {
                     report
                         .warnings
                         .extend(client_settings_note(&client_name, &settings_left_out(kc)));
-                    for (uri, reason) in refused {
-                        report.warnings.push(format!(
-                            "application '{client_name}': not imported: the redirect URI '{uri}' \
-                             ({reason})"
-                        ));
-                    }
-                    if nowhere_to_return {
-                        report.warnings.push(format!(
-                            "application '{client_name}' has no redirect URI, so nobody can sign \
-                             in to it: add its exact address in Hearth"
-                        ));
-                    }
+                    report
+                        .warnings
+                        .extend(redirect_uri_notes(&client, &refused));
                     report.applications.push(ImportedApplication {
                         name: client_name.clone(),
                         source_client_id: kc.client_id.clone(),
@@ -587,23 +581,6 @@ const BUILT_IN_CLIENTS: [&str; 6] = [
     "realm-management",
     "security-admin-console",
 ];
-
-fn redirect_uris(kc: &KeycloakClient) -> (Vec<String>, Vec<(&str, IdentityError)>) {
-    let root = kc.root_url.as_deref().unwrap_or_default();
-    let (mut kept, mut refused) = (Vec::new(), Vec::new());
-    for uri in &kc.redirect_uris {
-        let full = if uri.starts_with('/') && !root.is_empty() {
-            format!("{}{uri}", root.trim_end_matches('/'))
-        } else {
-            uri.clone()
-        };
-        match validate_redirect_uri(&full) {
-            Ok(()) => kept.push(full),
-            Err(reason) => refused.push((uri.as_str(), reason)),
-        }
-    }
-    (kept, refused)
-}
 
 fn username_note(users: usize) -> Option<String> {
     (users > 0).then(|| {

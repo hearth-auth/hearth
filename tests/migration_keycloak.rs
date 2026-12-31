@@ -803,6 +803,7 @@ async fn a_service_account_is_no_failure_and_a_failure_names_the_user() {
             "username": "alice2", "email": "alice@acme.test"
         }));
         users.push(serde_json::json!({"username": "no-address"}));
+        users.push(serde_json::json!({"id": "", "username": "empty-address", "email": ""}));
     });
 
     let report = KeycloakImporter::new(identity, authz)
@@ -816,7 +817,7 @@ async fn a_service_account_is_no_failure_and_a_failure_names_the_user() {
         .collect();
     assert_eq!(
         (report.users_imported, report.failures),
-        (2, 2),
+        (2, 3),
         "{report:?}"
     );
     assert!(
@@ -825,6 +826,10 @@ async fn a_service_account_is_no_failure_and_a_failure_names_the_user() {
         "{failed:?}"
     );
     assert!(failed[1].contains("'no-address'"), "{failed:?}");
+    assert!(
+        failed[2].contains("'empty-address' (Keycloak ID unknown)"),
+        "{failed:?}"
+    );
     for note in [
         "2 service account(s)",
         "2 user(s) have a username that is not their email address",

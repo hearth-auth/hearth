@@ -3,6 +3,7 @@ use serde::Deserialize;
 use crate::identity::migration::credentials::KeycloakCredential;
 use crate::identity::migration::keycloak::KeycloakUser;
 use crate::identity::totp::StoredMfaState;
+use crate::identity::validation::validate_redirect_uri;
 use crate::identity::{
     ClientTrustLevel, ImportedApplication, OAuthClient, RealmConfig, RequiredAction,
 };
@@ -29,6 +30,41 @@ pub(super) fn third_party_note(client_names: &[String]) -> Option<String> {
             client_names.join(", ")
         )
     })
+}
+
+pub(super) fn exact_redirect_uris(root: &str, uris: &[String]) -> (Vec<String>, Vec<String>) {
+    let (mut kept, mut refused) = (Vec::new(), Vec::new());
+    for uri in uris {
+        let full = if uri.starts_with('/') && !root.is_empty() {
+            format!("{}{uri}", root.trim_end_matches('/'))
+        } else {
+            uri.clone()
+        };
+        match validate_redirect_uri(&full) {
+            Ok(()) => kept.push(full),
+            Err(reason) => refused.push(format!("the redirect URI '{uri}' ({reason})")),
+        }
+    }
+    (kept, refused)
+}
+
+pub(super) fn redirect_uri_notes(client: &OAuthClient, refused: &[String]) -> Vec<String> {
+    let name = client.client_name();
+    let mut notes: Vec<String> = refused
+        .iter()
+        .map(|uri| format!("application '{name}': not imported: {uri}"))
+        .collect();
+    let signs_people_in = client
+        .grant_types()
+        .iter()
+        .any(|grant| grant == "authorization_code");
+    if signs_people_in && client.redirect_uris().is_empty() {
+        notes.push(format!(
+            "application '{name}' has no redirect URI, so nobody can sign in to it: add its \
+             exact address in Hearth"
+        ));
+    }
+    notes
 }
 
 pub(super) fn service_note(clients: &[OAuthClient]) -> Option<String> {

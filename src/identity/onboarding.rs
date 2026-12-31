@@ -160,12 +160,19 @@ pub fn setup_token(
     }
 
     if !dev_mode {
-        tracing::warn!(
-            "this server has no active administrator and its setup page is closed; to make one, \
-             stop the server and run `hearth admin create`"
-        );
+        tracing::warn!("{}", no_active_administrator(data_dir));
     }
     Ok(None)
+}
+
+fn no_active_administrator(data_dir: &Path) -> &'static str {
+    if data_dir.join(VERIFICATION_URL_FILENAME).exists() {
+        "the first administrator has not confirmed the email address yet; the link for it is in \
+         the email and in the file .verification_url in the data directory"
+    } else {
+        "this server has no active administrator and its setup page is closed; to make one, stop \
+         the server and run `hearth admin create`"
+    }
 }
 
 fn log_and_notify_setup_url(
@@ -327,6 +334,7 @@ pub struct OnboardingService {
     email: Arc<EmailService>,
     data_dir: PathBuf,
     dev_mode: bool,
+    enabled: bool,
 }
 
 impl OnboardingService {
@@ -343,7 +351,14 @@ impl OnboardingService {
             email,
             data_dir,
             dev_mode: false,
+            enabled: true,
         }
+    }
+
+    #[must_use]
+    pub fn with_enabled(mut self, enabled: bool) -> Self {
+        self.enabled = enabled;
+        self
     }
 
     #[must_use]
@@ -357,7 +372,8 @@ impl OnboardingService {
     }
 
     fn is_closed(&self) -> Result<bool, OnboardingError> {
-        Ok(!self.dev_mode && setup_is_closed(self.identity.as_ref(), self.rbac.as_ref())?)
+        Ok(!self.enabled
+            || (!self.dev_mode && setup_is_closed(self.identity.as_ref(), self.rbac.as_ref())?))
     }
 
     pub fn verify_setup_token(&self, supplied: &str) -> Result<(), OnboardingError> {
@@ -476,6 +492,16 @@ mod tests {
     fn setup_token_path_is_hidden_file_in_data_dir() {
         let p = setup_token_path(Path::new("/var/lib/hearth"));
         assert_eq!(p, PathBuf::from("/var/lib/hearth/.setup_token"));
+    }
+
+    #[test]
+    fn a_waiting_administrator_is_told_where_the_link_is() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert!(no_active_administrator(dir.path()).contains("hearth admin create"));
+        std::fs::write(dir.path().join(VERIFICATION_URL_FILENAME), "url").expect("write");
+        let told = no_active_administrator(dir.path());
+        assert!(told.contains(VERIFICATION_URL_FILENAME), "{told}");
+        assert!(!told.contains("hearth admin create"), "{told}");
     }
 
     #[test]

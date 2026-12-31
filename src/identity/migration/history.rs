@@ -67,6 +67,8 @@ impl MigrationHistoryRecord {
     }
 }
 
+const KEPT_RUNS: usize = 20;
+
 pub(crate) fn record_round(
     storage: &dyn StorageEngine,
     (source, destination): (&str, &str),
@@ -76,18 +78,19 @@ pub(crate) fn record_round(
 ) -> Result<(), StorageError> {
     let kind = if opts.move_semantics { "move" } else { "copy" };
     let runs = format!("{source}:{destination}:{kind}:");
-    let earlier = if opts.after.is_some() {
-        let prefix = keys::config_migration_history_key(&runs);
-        storage
-            .scan(
-                &keys::system_realm_id(),
-                &prefix,
-                &keys::prefix_end(&prefix),
-            )?
-            .pop()
-    } else {
-        None
-    };
+    let prefix = keys::config_migration_history_key(&runs);
+    let mut stored = storage.scan(
+        &keys::system_realm_id(),
+        &prefix,
+        &keys::prefix_end(&prefix),
+    )?;
+    let earlier = opts.after.as_ref().and_then(|_| stored.pop());
+    let too_old: Vec<Vec<u8>> = stored
+        .iter()
+        .rev()
+        .skip(KEPT_RUNS - 1)
+        .map(|row| row.key.clone())
+        .collect();
     let key = earlier.as_ref().map_or_else(
         || keys::config_migration_history_key(&format!("{runs}{:020}", now.as_micros())),
         |row| row.key.clone(),
@@ -121,7 +124,7 @@ pub(crate) fn record_round(
     let Ok(row) = serde_json::to_vec(&record) else {
         return Ok(());
     };
-    storage.put(&keys::system_realm_id(), &key, &row)
+    storage.write_batch(&keys::system_realm_id(), &[(key, row)], &too_old)
 }
 
 pub(crate) fn load(

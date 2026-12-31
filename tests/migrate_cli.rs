@@ -150,6 +150,27 @@ fn an_import_into_a_new_data_directory_leaves_setup_open() {
 }
 
 #[test]
+fn an_import_writes_no_setup_token_when_setup_is_switched_off() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let data_dir = temp.path().join("data");
+    let file = temp.path().join("export.json");
+    std::fs::write(&file, r#"{"realm": "acme"}"#).expect("write export");
+    let config = temp.path().join("hearth.yaml");
+    std::fs::write(&config, "onboarding:\n  enabled: false\n").expect("write config");
+
+    let output = command("keycloak", &file, &data_dir)
+        .arg("--config")
+        .arg(&config)
+        .output()
+        .expect("run");
+
+    let text = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{text}");
+    assert!(!text.contains("/ui/setup"), "{text}");
+    assert!(!data_dir.join(".setup_token").exists());
+}
+
+#[test]
 fn an_import_uses_the_key_encryption_key_of_the_data_directory() {
     let key = "22".repeat(32);
     for (source, export) in [

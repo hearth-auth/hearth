@@ -961,4 +961,11 @@ async fn the_history_has_one_entry_for_each_run_and_not_for_each_round() {
     let history = identity.realm_move_history().expect("history");
     let counts: Vec<u64> = history.iter().map(|run| run.users_migrated).collect();
     assert_eq!(counts, [4, 3], "{history:?}");
+
+    for _ in 0..30 {
+        run(100);
+    }
+    let history = identity.realm_move_history().expect("history");
+    assert_eq!(history.len(), 20, "the newest runs are kept");
+    assert!(history.iter().all(|run| run.users_migrated == 4));
 }
