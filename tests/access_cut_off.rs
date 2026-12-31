@@ -206,6 +206,7 @@ impl Rig {
                 MfaProof::None,
                 Some(&self.browser),
                 None,
+                false,
             )
             .map(|answer| answer.code().to_string())
     }
@@ -604,6 +605,7 @@ impl Member {
                 &CreateRoleRequest {
                     name: "team-manager".to_string(),
                     permissions: vec![Permission::new("team.manage").expect("permission")],
+                    scope_kind: hearth::rbac::RoleScopeKind::Any,
                     ..Default::default()
                 },
             )

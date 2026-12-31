@@ -443,29 +443,32 @@ pub(crate) fn validate_logout_uri(
             reason: format!("{field} must not contain wildcards"),
         });
     }
-    let scheme_end = uri.find("://").ok_or_else(|| IdentityError::InvalidInput {
-        reason: format!("{field} must contain a scheme (https://)"),
-    })?;
-    let scheme = uri[..scheme_end].to_ascii_lowercase();
+    let (scheme, rest) = uri
+        .split_once("://")
+        .ok_or_else(|| IdentityError::InvalidInput {
+            reason: format!("{field} must contain a scheme (https://)"),
+        })?;
+    let scheme = scheme.to_ascii_lowercase();
+    let authority = rest.split(['/', '?']).next().unwrap_or_default();
+    if authority.is_empty() || authority.starts_with(':') {
+        return Err(IdentityError::InvalidInput {
+            reason: format!("{field} must name a host"),
+        });
+    }
+    if authority.contains('@') || uri.contains('\\') {
+        return Err(IdentityError::InvalidInput {
+            reason: format!("{field} must not contain a user name or a backslash"),
+        });
+    }
     match scheme.as_str() {
         "https" => Ok(()),
-        "http" if allow_loopback_http => {
-            let host_start = scheme_end + 3;
-            let host_end = uri[host_start..]
-                .find(['/', ':', '?', '#'])
-                .map_or(uri.len(), |i| host_start + i);
-            let host = &uri[host_start..host_end];
-            if host == "localhost" || host == "127.0.0.1" || host == "[::1]" {
-                Ok(())
-            } else {
-                Err(IdentityError::InvalidInput {
-                    reason: format!(
-                        "http {field} is only permitted for loopback addresses \
-                         (localhost, 127.0.0.1, [::1])"
-                    ),
-                })
-            }
-        }
+        "http" if allow_loopback_http && loopback_redirect(uri).is_some() => Ok(()),
+        "http" if allow_loopback_http => Err(IdentityError::InvalidInput {
+            reason: format!(
+                "http {field} is only permitted for loopback addresses \
+                 (localhost, 127.0.0.1, [::1])"
+            ),
+        }),
         _ => Err(IdentityError::InvalidInput {
             reason: format!("{field} scheme '{scheme}' is not permitted; use https"),
         }),
@@ -621,7 +624,7 @@ pub fn fuzz_validate_redirect_uri(data: &[u8]) {
     let _ = validate_scope_tokens(&input);
 }
 
-const MAX_ATTRIBUTE_COUNT: usize = 50;
+pub(crate) const MAX_ATTRIBUTE_COUNT: usize = 50;
 
 const MAX_ATTRIBUTE_KEY_LENGTH: usize = 64;
 
@@ -689,21 +692,12 @@ pub(crate) fn validate_attributes(
                     reason: format!("attribute key '{key}' is not defined for this realm"),
                 }
             })?;
-            if matches!(def.type_, crate::identity::types::AttributeType::Enum)
-                && !def.enum_values.is_empty()
-                && !def.enum_values.contains(value)
-            {
-                return Err(IdentityError::InvalidAttribute {
-                    reason: format!(
-                        "attribute '{key}' value '{value}' is not in the allowed enum values"
-                    ),
-                });
-            }
+            check_attribute_type(def, value)?;
         }
     }
 
     if let Some(defs) = definitions {
-        for def in defs.iter().filter(|d| d.required) {
+        for def in defs.iter().filter(|d| d.required && !d.ask_user) {
             if !attrs.contains_key(&def.key) {
                 return Err(IdentityError::InvalidAttribute {
                     reason: format!("required attribute '{}' is missing", def.key),
@@ -713,6 +707,46 @@ pub(crate) fn validate_attributes(
     }
 
     Ok(())
+}
+
+pub(crate) fn is_invisible(c: char) -> bool {
+    (c.is_whitespace() && c != ' ')
+        || c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}'
+            | '\u{feff}' | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{e0000}'..='\u{e0fff}')
+}
+
+pub(crate) fn is_blank(value: &str) -> bool {
+    value.chars().all(|c| c == ' ' || is_invisible(c))
+}
+
+fn check_attribute_type(
+    def: &crate::identity::types::AttributeDefinition,
+    value: &str,
+) -> Result<(), IdentityError> {
+    use crate::identity::types::AttributeType;
+
+    let (fits, wanted) = match def.type_ {
+        AttributeType::String => return Ok(()),
+        AttributeType::Number => (value.parse().is_ok_and(f64::is_finite), "a number"),
+        AttributeType::Boolean => (matches!(value, "true" | "false"), "'true' or 'false'"),
+        AttributeType::Enum => (
+            def.enum_values.is_empty() || def.enum_values.iter().any(|v| v == value),
+            "one of the allowed enum values",
+        ),
+    };
+    if fits {
+        return Ok(());
+    }
+    Err(IdentityError::InvalidAttribute {
+        reason: format!(
+            "the value '{value}' of attribute '{}' is not {wanted}",
+            def.key
+        ),
+    })
 }
 
 #[cfg(test)]
@@ -962,6 +996,7 @@ mod tests {
             label: None,
             type_,
             required,
+            ask_user: false,
             description: None,
             enum_values,
         }
@@ -1037,6 +1072,34 @@ mod tests {
         attrs.insert("tier".to_string(), "enterprise".to_string());
         let err = validate_attributes(&attrs, Some(&defs)).expect_err("invalid enum value");
         assert!(matches!(err, IdentityError::InvalidAttribute { .. }));
+    }
+
+    #[test]
+    fn number_and_boolean_attributes_take_only_values_of_their_type() {
+        let defs = [
+            make_def("level", false, AttributeType::Number, vec![]),
+            make_def("contractor", false, AttributeType::Boolean, vec![]),
+        ];
+        let check = |key: &str, value: &str| {
+            let attrs = BTreeMap::from([(key.to_string(), value.to_string())]);
+            validate_attributes(&attrs, Some(&defs)).map_err(|e| e.to_string())
+        };
+        for value in ["3", "-1.5"] {
+            assert_eq!(check("level", value), Ok(()), "{value}");
+        }
+        for value in ["true", "false"] {
+            assert_eq!(check("contractor", value), Ok(()), "{value}");
+        }
+        for (key, value) in [
+            ("level", "abc"),
+            ("level", "NaN"),
+            ("level", ""),
+            ("contractor", "maybe"),
+            ("contractor", ""),
+        ] {
+            let refused = check(key, value).expect_err(value);
+            assert!(refused.contains(key), "{refused}");
+        }
     }
 
     #[test]

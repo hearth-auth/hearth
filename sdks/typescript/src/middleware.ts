@@ -7,6 +7,7 @@ import {
 } from "./errors.js";
 import { Claims, refuseSenderBound } from "./claims.js";
 import type { HearthClient } from "./hearth-client.js";
+import type { IntrospectionResult } from "./introspection-client.js";
 import type { AccessTokenAuthorizationMode, AuthorizePermissionOptions } from "./types.js";
 
 /** Options for {@link requirePermission}. */
@@ -92,6 +93,22 @@ export function requirePermission(
   };
 }
 
+/**
+ * The claims with the roles, permissions and groups of the live answer. A list
+ * that the answer lacks is empty: the one in the token can be out of date.
+ * Hearth's answer has no `org_groups`.
+ */
+function withLiveRbac(claims: Claims, live: IntrospectionResult): Claims {
+  const list = (value: unknown): string[] => (Array.isArray(value) ? value : []);
+  return new Claims({
+    ...claims.raw(),
+    roles: list(live.roles),
+    permissions: list(live.permissions),
+    groups: list(live.groups),
+    org_groups: list(live.org_groups),
+  });
+}
+
 /** Whether `list` is an array that holds `value`. */
 function includes(list: unknown, value: string): boolean {
   return Array.isArray(list) && list.includes(value);
@@ -110,7 +127,8 @@ export interface HearthMiddlewareOptions extends AuthorizePermissionOptions {
    * - `"embedded"` — read `permissions` from the verified JWT. No network call.
    * - `"introspection"` — introspect the token on every request. An inactive
    *   token answers 401; a missing live role or permission, a missing or
-   *   different echoed mode, or a failed introspection call answers 403.
+   *   different echoed mode, or a failed introspection call answers 403. The
+   *   claims that the route gets hold the live roles, permissions and groups.
    * - `"decision"` — ask `POST /oauth/authorize` for `requiredPermission` on
    *   every request. Any failure counts as a denial (403). Needs
    *   `requiredPermission`, and refuses `requiredRole`: the endpoint decides
@@ -146,7 +164,8 @@ export interface HearthAuthErrorBody {
  * Outcome of {@link authenticateRequest}.
  *
  * `ok: true` means the request may proceed; `claims` is `null` when no token
- * was sent and `required` is `false`. `ok: false` carries the response to send.
+ * was sent and `required` is `false`. In introspection mode its roles,
+ * permissions and groups are the live ones. `ok: false` carries the response to send.
  */
 export type HearthAuthResult =
   | { ok: true; claims: Claims | null }
@@ -312,7 +331,7 @@ export async function authenticateRequest(
       if (opts.requiredPermission && !includes(result.permissions, opts.requiredPermission)) {
         return FORBIDDEN;
       }
-      return { ok: true, claims };
+      return { ok: true, claims: withLiveRbac(claims, result) };
     }
 
     default:
@@ -384,6 +403,18 @@ export function hearthMiddleware(opts: HearthMiddlewareOptions) {
 }
 
 // ── Fastify ────────────────────────────────────────────────────────────────
+
+// Without Fastify there is no module to extend, and with it `ts-expect-error`
+// would fail. A JSDoc comment, because tsc copies only that into the .d.ts file.
+/* eslint-disable @typescript-eslint/ban-ts-comment */
+/** @ts-ignore */
+declare module "fastify" {
+  interface FastifyRequest {
+    /** Verified claims, set by `hearthFastifyHook()`. */
+    hearthClaims?: Claims;
+  }
+}
+/* eslint-enable @typescript-eslint/ban-ts-comment */
 
 /** The request fields {@link hearthFastifyHook} reads and writes. */
 export interface FastifyRequestLike {

@@ -4,6 +4,7 @@ mod declared;
 mod names_and_references;
 mod organization_roles;
 mod removed_rights;
+mod role_scope;
 
 use super::*;
 use crate::core::{FakeClock, OrganizationId, RealmId, Timestamp, UserId};
@@ -13,7 +14,7 @@ use crate::rbac::prelude::*;
 use crate::rbac::resolve::{Resolver, ScopeLookup};
 use crate::rbac::types::{
     AssignRoleRequest, CreateGroupRequest, CreateRoleRequest, CycleKind, GroupMember, Permission,
-    RoleId, RoleSubject, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
+    RoleId, RoleScopeKind, RoleSubject, Scope, Subject, UpdateRoleRequest, UserPermissionGrant,
 };
 use crate::storage::{EmbeddedStorageEngine, StorageConfig, StorageEngine, StorageError};
 
@@ -237,7 +238,7 @@ fn mk_role(engine: &EmbeddedRbacEngine, realm: &RealmId, name: &str, p: &str) ->
                 name: name.to_string(),
                 description: None,
                 permissions: vec![perm(p)],
-                parent_roles: vec![],
+                scope_kind: RoleScopeKind::Any,
                 ..Default::default()
             },
         )
@@ -1052,34 +1053,34 @@ fn list_additional_role_holders_spans_orgs_and_dedups() {
     );
     let (a, b, c) = (UserId::generate(), UserId::generate(), UserId::generate());
     for (org, user, role) in [
-        (&org1, &a, "realm.admin"),
-        (&org2, &a, "realm.admin"),
-        (&org2, &b, "realm.admin"),
-        (&org1, &c, "realm.member"),
+        (&org1, &a, "org.admin"),
+        (&org2, &a, "org.admin"),
+        (&org2, &b, "org.admin"),
+        (&org1, &c, "org.member"),
     ] {
         e.add_additional_role(&realm, org, user, role, None)
             .expect("extra role");
     }
 
     let mut admins = e
-        .list_additional_role_holders(&realm, &["realm.admin"], 10)
+        .list_additional_role_holders(&realm, &["org.admin"], 10)
         .expect("list");
     admins.sort_by_key(|u| *u.as_uuid());
     let mut expected = vec![a.clone(), b.clone()];
     expected.sort_by_key(|u| *u.as_uuid());
     assert_eq!(admins, expected, "each holder once, across orgs");
     assert_eq!(
-        e.list_additional_role_holders(&realm, &["realm.member"], 10)
+        e.list_additional_role_holders(&realm, &["org.member"], 10)
             .expect("list"),
         vec![c],
     );
     assert_eq!(
-        e.list_additional_role_holders(&realm, &["realm"], 10)
+        e.list_additional_role_holders(&realm, &["org"], 10)
             .expect("list"),
         [] as [crate::core::UserId; 0]
     );
     assert_eq!(
-        e.list_additional_role_holders(&realm, &["realm.admin"], 1)
+        e.list_additional_role_holders(&realm, &["org.admin"], 1)
             .expect("list")
             .len(),
         1,

@@ -17,3 +17,5 @@ Each task starts with a failing test (red), then the fix (green).
 
 - [x] 3.1 ASGI, WSGI, FastAPI and Django share one check (test: `tests/test_token_check.py`)
 - [x] 3.2 `503` when the keys cannot be fetched
+
+- [ ] Compare the requirements with the code again before the archive: the check of 2026-12-31 left a point open

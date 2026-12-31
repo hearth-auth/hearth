@@ -4,6 +4,7 @@ import type { JsonWebKey } from "./types.js";
 import { Claims, refuseSenderBound } from "./claims.js";
 import {
   ConfigurationError,
+  failureReason,
   JWKSFetchError,
   TokenExpiredError,
   TokenInvalidError,
@@ -283,10 +284,11 @@ export class JwksClient {
     ) {
       throw new TokenInvalidError(
         err instanceof Error ? err.message : "JWT signature verification failed",
+        err,
       );
     }
     if (err instanceof Error) {
-      throw new TokenInvalidError(err.message);
+      throw new TokenInvalidError(err.message, err);
     }
     throw new TokenInvalidError("Unknown token verification error");
   }
@@ -306,7 +308,10 @@ export class JwksClient {
         signal: AbortSignal.timeout(this.httpTimeout),
       });
     } catch (err) {
-      throw new JWKSFetchError(`JWKS endpoint unreachable: ${this.jwksUri}`, err);
+      throw new JWKSFetchError(
+        `JWKS endpoint unreachable: ${this.jwksUri}: ${failureReason(err)}`,
+        err,
+      );
     }
     if (!resp.ok) {
       throw new JWKSFetchError(`JWKS fetch failed with HTTP ${resp.status}`);

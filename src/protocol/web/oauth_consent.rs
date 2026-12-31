@@ -62,6 +62,8 @@ pub struct AuthorizeQuery {
     #[serde(default)]
     pub id_token_hint: Option<String>,
     #[serde(default)]
+    pub login_hint: Option<String>,
+    #[serde(default)]
     pub response_mode: Option<String>,
     #[serde(default)]
     pub request: Option<String>,
@@ -192,7 +194,7 @@ async fn metadata_client(
     user: &UserId,
     url: &str,
 ) -> Result<OAuthClient, Response> {
-    let http = state.outgoing_http();
+    let http = state.public_http();
     match state
         .identity
         .client_of_metadata_document(realm, user, url, &http)
@@ -428,6 +430,21 @@ pub(super) fn require_redirect_uri(client: &OAuthClient, uri: &str) -> Result<()
     }
 }
 
+async fn require_code_response(
+    state: &Arc<WebState>,
+    realm: &RealmId,
+    response_type: &str,
+    to: &ErrorReturn<'_>,
+) -> Result<(), Response> {
+    let error = match response_type {
+        "code" => return Ok(()),
+        "" => "invalid_request",
+        _ => "unsupported_response_type",
+    };
+    let why = "response_type must be 'code'";
+    Err(authorization_error_redirect(state, realm, to, error, why).await)
+}
+
 fn address_host(address: &str) -> String {
     address
         .parse::<axum::http::Uri>()
@@ -443,14 +460,7 @@ async fn plain_params(
     q: &AuthorizeQuery,
 ) -> Result<AuthorizeParams, Response> {
     let client_id = client.client_id();
-    if q.response_type != "code" {
-        return Err(handlers_common::bad_request("response_type must be 'code'"));
-    }
-    if !has_csrf_protection(&q.state, Some(&q.code_challenge), Some(&q.nonce)) {
-        return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
-    }
     require_redirect_uri(client, &q.redirect_uri)?;
-
     let Some(response_mode) = parse_response_mode(q.response_mode.as_deref()) else {
         return Err(authorization_error_redirect(
             state,
@@ -470,6 +480,10 @@ async fn plain_params(
         state: &q.state,
         response_mode: response_mode.as_ref(),
     };
+    require_code_response(state, realm, &q.response_type, &error_return).await?;
+    if !has_csrf_protection(&q.state, Some(&q.code_challenge), Some(&q.nonce)) {
+        return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
+    }
 
     let Some(code_challenge_method) = parse_method(&q.code_challenge_method) else {
         return Err(authorization_error_redirect(
@@ -525,6 +539,7 @@ async fn plain_params(
         nonce: optional(&q.nonce),
         prompt: q.prompt.clone(),
         id_token_hint: q.id_token_hint.clone(),
+        login_hint: q.login_hint.clone(),
         response_mode,
         resource,
         organization: q.organization.clone().filter(|o| !o.is_empty()),
@@ -587,6 +602,7 @@ async fn par_params(
         nonce: stored.nonce,
         prompt: stored.prompt.unwrap_or_default(),
         id_token_hint: stored.id_token_hint,
+        login_hint: stored.login_hint,
         response_mode,
         resource,
         organization: stored.organization,
@@ -801,11 +817,14 @@ async fn approve_consent(
     let client_id = pending.client_id.as_uuid().to_string();
     let still_there = current_client(state, &session.realm_id, Some(&session.user_id), &client_id)
         .await
-        .and_then(|client| require_redirect_uri(&client, &pending.redirect_uri));
-    if let Err(mut refusal) = still_there {
-        append_cookie(&mut refusal, clear_cookie);
-        return refusal;
-    }
+        .and_then(|client| require_redirect_uri(&client, &pending.redirect_uri).map(|()| client));
+    let client = match still_there {
+        Ok(client) => client,
+        Err(mut refusal) => {
+            append_cookie(&mut refusal, clear_cookie);
+            return refusal;
+        }
+    };
 
     let requested: BTreeSet<&String> = pending.requested_scopes.iter().collect();
     let approved = canonicalize_scopes(form.scopes.clone());
@@ -848,6 +867,7 @@ async fn approve_consent(
         nonce: pending.nonce.clone(),
         prompt: String::new(),
         id_token_hint: None,
+        login_hint: None,
         response_mode,
         resource: pending.resource.clone(),
         organization: pending.organization.clone(),
@@ -863,21 +883,23 @@ async fn approve_consent(
         return refusal;
     }
 
-    let Some(key) = pending_consent_key(pending) else {
-        return handlers_common::bad_request("consent ticket invalid");
-    };
-    let grant = crate::identity::ConsentGrant {
-        key,
-        scopes: approved.clone(),
-        via: crate::identity::ConsentSurface::Web,
-    };
-    if let Err(e) = state
-        .identity
-        .grant_consent(&session.realm_id, &grant)
-        .await
-    {
-        tracing::warn!(error = %e, "grant_consent failed");
-        return handlers_common::server_error();
+    if client.has_consent_step() {
+        let Some(key) = pending_consent_key(pending) else {
+            return handlers_common::bad_request("consent ticket invalid");
+        };
+        let grant = crate::identity::ConsentGrant {
+            key,
+            scopes: approved.clone(),
+            via: crate::identity::ConsentSurface::Web,
+        };
+        if let Err(e) = state
+            .identity
+            .grant_consent(&session.realm_id, &grant)
+            .await
+        {
+            tracing::warn!(error = %e, "grant_consent failed");
+            return handlers_common::server_error();
+        }
     }
 
     let mut response = issue_code(
@@ -886,6 +908,7 @@ async fn approve_consent(
         &session.user_id,
         &params,
         &params.scope,
+        pending.scope_narrowed,
         pending.amr_values.clone(),
     )
     .await;
@@ -1057,9 +1080,16 @@ async fn jar_params(
         }
     };
 
-    if signed.response_type != "code" {
-        return Err(handlers_common::bad_request("response_type must be 'code'"));
-    }
+    require_redirect_uri(client, &signed.redirect_uri)?;
+    let Some(response_mode) = parse_response_mode(signed.response_mode.as_deref()) else {
+        return Err(handlers_common::bad_request("unsupported response_mode"));
+    };
+    let to = ErrorReturn {
+        redirect_uri: &signed.redirect_uri,
+        state: &signed.state,
+        response_mode: response_mode.as_ref(),
+    };
+    require_code_response(state, realm, &signed.response_type, &to).await?;
     if !has_csrf_protection(
         &signed.state,
         signed.code_challenge.as_deref(),
@@ -1067,7 +1097,6 @@ async fn jar_params(
     ) {
         return Err(handlers_common::bad_request(NO_CSRF_PROTECTION));
     }
-    require_redirect_uri(client, &signed.redirect_uri)?;
     if signed.code_challenge.is_some() != signed.code_challenge_method.is_some()
         || (signed.code_challenge.is_none() && client.pkce_required())
     {
@@ -1075,9 +1104,6 @@ async fn jar_params(
             "PKCE is required (code_challenge with code_challenge_method=S256)",
         ));
     }
-    let Some(response_mode) = parse_response_mode(signed.response_mode.as_deref()) else {
-        return Err(handlers_common::bad_request("unsupported response_mode"));
-    };
     let resource = match signed.resource.as_deref() {
         None => None,
         Some(r) => Some(registered_resource_or_refusal(state, realm, r).await?),
@@ -1094,6 +1120,7 @@ async fn jar_params(
         nonce: signed.nonce.filter(|n| !n.is_empty()),
         prompt: signed.prompt.unwrap_or_default(),
         id_token_hint: signed.id_token_hint,
+        login_hint: signed.login_hint,
         response_mode,
         resource,
         organization: signed.organization.filter(|o| !o.is_empty()),

@@ -302,7 +302,7 @@ async fn org_scoped_assignments_stripped_when_orgs_false() {
                 name: "member".to_string(),
                 description: None,
                 permissions: vec![],
-                scope_kind: RoleScopeKind::Realm,
+                scope_kind: RoleScopeKind::Any,
                 parent_roles: vec![],
             },
         )
@@ -930,4 +930,42 @@ async fn a_moved_user_has_no_session_or_refresh_token_in_the_source_realm() {
             refreshed.err()
         );
     }
+}
+
+#[tokio::test]
+async fn the_history_has_one_entry_for_each_run_and_not_for_each_round() {
+    let h = common::TestHarness::in_process().await.expect("harness");
+    let identity = h.identity();
+    let src = make_realm(identity, "history-src");
+    let dst = make_realm(identity, "history-dst");
+    for name in ["ann", "ben", "cat"] {
+        make_user(identity, &src, &format!("{name}@example.com"));
+    }
+    let run = |limit| {
+        let mut opts = CrossRealmMigrateOptions {
+            limit,
+            ..default_opts(false)
+        };
+        opts.on_conflict = MigrateConflictPolicy::Skip;
+        loop {
+            let round = identity.move_realm_users(&src, &dst, &opts).expect("round");
+            let Some(next) = round.next else { break };
+            opts.after = Some(next);
+        }
+    };
+
+    run(1);
+    make_user(identity, &src, "dan@example.com");
+    run(100);
+
+    let history = identity.realm_move_history().expect("history");
+    let counts: Vec<u64> = history.iter().map(|run| run.users_migrated).collect();
+    assert_eq!(counts, [4, 3], "{history:?}");
+
+    for _ in 0..30 {
+        run(100);
+    }
+    let history = identity.realm_move_history().expect("history");
+    assert_eq!(history.len(), 20, "the newest runs are kept");
+    assert!(history.iter().all(|run| run.users_migrated == 4));
 }

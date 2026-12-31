@@ -1088,12 +1088,12 @@ async fn jar_with_a_non_code_response_type_is_refused() {
         &serde_json::json!({ "response_type": "token" }),
     )
     .await;
+    let to = location(&resp);
     assert!(
-        !location(&resp).starts_with(REDIRECT),
-        "a JAR with response_type=token must not get a code; got {}",
-        location(&resp)
+        to.starts_with(REDIRECT) && to.contains("error=unsupported_response_type"),
+        "the app gets the refusal; got {to}"
     );
-    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert!(!to.contains("code="), "no code; got {to}");
 }
 
 #[tokio::test]
@@ -1143,6 +1143,7 @@ async fn par_resource_reaches_the_access_token_audience() {
                 prompt: None,
                 max_age: None,
                 id_token_hint: None,
+                login_hint: None,
             },
         )
         .await

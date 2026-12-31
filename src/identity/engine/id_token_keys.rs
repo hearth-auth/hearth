@@ -157,49 +157,51 @@ impl EmbeddedIdentityEngine {
     pub(super) fn get_or_load_realm_id_token_rsa_retiring_keys(
         &self,
         realm_id: &RealmId,
-    ) -> Arc<Vec<RetiringRsaIdTokenKey>> {
+    ) -> Result<Arc<Vec<RetiringRsaIdTokenKey>>, IdentityError> {
         if let Some(entries) = self.realm_id_token_rsa_retiring_keys.get(realm_id) {
-            return entries;
+            return Ok(entries);
         }
         let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
-        let loaded = Arc::new(self.load_realm_id_token_rsa_retiring_keys(realm_id));
+        let loaded = Arc::new(self.load_realm_id_token_rsa_retiring_keys(realm_id)?);
         self.realm_id_token_rsa_retiring_keys
             .insert(realm_id, Arc::clone(&loaded));
         if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
             self.realm_id_token_rsa_retiring_keys.remove(realm_id);
         }
-        loaded
+        Ok(loaded)
     }
 
     fn load_realm_id_token_rsa_retiring_keys(
         &self,
         realm_id: &RealmId,
-    ) -> Vec<RetiringRsaIdTokenKey> {
+    ) -> Result<Vec<RetiringRsaIdTokenKey>, IdentityError> {
         let sys_realm = keys::system_realm_id();
         let prefix = keys::realm_id_token_rsa_retiring_scan_prefix(realm_id);
         let end = keys::prefix_end(&prefix);
         let mut out = Vec::new();
-        let Ok(entries) = self.storage.scan(&sys_realm, &prefix, &end) else {
-            return out;
-        };
-        for entry in entries {
+        for entry in self.storage.scan(&sys_realm, &prefix, &end)? {
             let Some(deadline_secs) = keys::parse_id_token_rsa_retiring_deadline(&entry.key) else {
                 continue;
             };
-            let Ok(pkcs8) = crate::identity::key_encryption::unwrap_key_strict(
+            match crate::identity::key_encryption::unwrap_key_strict(
                 &entry.value,
                 self.id_token_kek(),
-            ) else {
-                continue;
-            };
-            if let Ok(key) = RsaIdTokenSigningKey::from_pkcs8(&pkcs8) {
-                out.push(RetiringRsaIdTokenKey {
+            )
+            .map_err(IdentityError::from)
+            .and_then(|pkcs8| RsaIdTokenSigningKey::from_pkcs8(&pkcs8))
+            {
+                Ok(key) => out.push(RetiringRsaIdTokenKey {
                     deadline_secs,
                     key: Arc::new(key),
-                });
+                }),
+                Err(e) => tracing::error!(
+                    realm = %realm_id.as_uuid(),
+                    error = %e,
+                    "a retiring RS256 ID-token key could not be read; its tokens are refused"
+                ),
             }
         }
-        out
+        Ok(out)
     }
 
     pub(super) fn purge_realm_id_token_rsa_retiring_keys(
@@ -320,10 +322,17 @@ impl EmbeddedIdentityEngine {
             ),
         }
         let now_secs = self.clock.now().as_unix_secs();
-        for entry in self
+        let retiring = self
             .get_or_load_realm_id_token_rsa_retiring_keys(realm_id)
-            .iter()
-        {
+            .unwrap_or_else(|e| {
+                tracing::error!(
+                    realm = %realm_id.as_uuid(),
+                    error = %e,
+                    "the retiring RS256 ID-token keys could not be read; omitted from the JWKS"
+                );
+                Arc::default()
+            });
+        for entry in retiring.iter() {
             if entry.deadline_secs <= now_secs {
                 continue;
             }
@@ -348,7 +357,7 @@ impl EmbeddedIdentityEngine {
         }
         let now_secs = self.clock.now().as_unix_secs();
         for entry in self
-            .get_or_load_realm_id_token_rsa_retiring_keys(realm_id)
+            .get_or_load_realm_id_token_rsa_retiring_keys(realm_id)?
             .iter()
         {
             if entry.deadline_secs <= now_secs {

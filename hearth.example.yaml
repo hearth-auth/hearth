@@ -419,6 +419,18 @@ oidc:
 #   backup:
 #     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
 #     export_rate_limit: 10                       # default: 10/hr per admin
+#     tokens:                                     # tokens that only make backups
+#       nightly: "<SHA-256>"                      # from `hearth backup token`
+
+# --- Login providers inside your own network -------------------------------
+# Hearth calls login providers at public addresses only. Name your own private
+# networks here to reach a provider inside them. This does not count for
+# webhooks and logout notices. A change needs a restart.
+#
+# security:
+#   login_providers:
+#     allowed_networks: ["10.20.0.0/16"]
+#     ca_file: /etc/hearth/company-ca.pem   # your company's own authority
 
 # --- Return-to redirect allowlist (A-52) -----------------------------------
 # Relative paths (/ui/…) are always accepted. Absolute URLs require a match here.
@@ -570,7 +582,8 @@ oidc:
 #     # Declare the allowed attribute keys for user and organization records
 #     # in this realm. When defined, the identity engine enforces:
 #     #   • Only keys listed here are accepted (unknown keys → 400)
-#     #   • Keys with required: true must be present on record creation
+#     #   • Keys with required: true must be present on record creation,
+#     #     or with ask_user: true the user is asked at the first sign-in
 #     #   • Enum keys reject values not in enum_values (→ 400)
 #     #
 #     # When attribute_definitions is omitted, free-form key-value pairs
@@ -578,8 +591,7 @@ oidc:
 #     # 50 keys per record, 64-byte keys, 1024-byte values).
 #     #
 #     # All values are stored as UTF-8 strings regardless of declared type.
-#     # The type field is a UI hint (drives input type in the admin UI) and
-#     # a lightweight format validator — it is not enforced on raw string input.
+#     # A value of another type than the declared one is refused.
 #     #
 #     attribute_definitions:
 #       users:
@@ -594,6 +606,12 @@ oidc:
 #           type: string
 #           required: true           # must be present when creating a user
 #           description: "HR system employee identifier"
+#
+#         - key: phone               # the user fills it in at the first sign-in
+#           label: Phone number
+#           type: string
+#           required: true
+#           ask_user: true           # only with required: true, and only for users
 #
 #         - key: office_count        # rendered as <input type="number"> in the UI
 #           label: Office Count

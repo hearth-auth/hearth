@@ -2,7 +2,7 @@ use std::fmt;
 
 use crate::storage::StorageError;
 
-use super::types::{CycleKind, TraversalKind};
+use super::types::{CycleKind, RoleScopeKind, TraversalKind};
 
 #[non_exhaustive]
 #[derive(Debug)]
@@ -47,6 +47,13 @@ pub enum RbacError {
     OperatorTurnTaken,
     NotAMemberOfTheOrganization,
     RoleArchived,
+    BuiltInRole {
+        name: String,
+    },
+    RoleScopeKind {
+        role: String,
+        kind: RoleScopeKind,
+    },
     RoleInUse {
         assignments: usize,
         child_roles: usize,
@@ -118,6 +125,23 @@ impl fmt::Display for RbacError {
                 f.write_str("the administrators changed at the same moment; try again")
             }
             Self::RoleArchived => f.write_str("role is archived; restore it before assigning"),
+            Self::BuiltInRole { name } => write!(
+                f,
+                "'{name}' is a built-in role: it keeps its name, its own permissions, its parent \
+                 roles and its scope kind, and it cannot be deleted; make a role of your own instead"
+            ),
+            Self::RoleScopeKind { role, kind } => match kind {
+                RoleScopeKind::Organization => write!(
+                    f,
+                    "role '{role}' has the scope kind 'organization': assign it in one \
+                     organization, not for the whole realm"
+                ),
+                RoleScopeKind::Realm | RoleScopeKind::Any => write!(
+                    f,
+                    "role '{role}' has the scope kind 'realm': assign it for the whole realm, \
+                     not in one organization"
+                ),
+            },
             Self::RoleInUse {
                 assignments,
                 child_roles,

@@ -133,6 +133,7 @@ fn par_request(client: &ClientId) -> PushedAuthorizationRequest {
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     }
 }
 

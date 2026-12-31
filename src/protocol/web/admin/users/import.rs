@@ -1,3 +1,5 @@
+use std::time::{Duration, Instant};
+
 use super::*;
 use crate::protocol::web::auth::UiSession;
 use crate::rbac::{Role, Scope, Subject};
@@ -48,7 +50,10 @@ async fn read_user_import_upload(multipart: &mut axum::extract::Multipart) -> Us
 struct ImportSummary {
     created: usize,
     updated: usize,
+    unchanged: usize,
     not_imported: usize,
+    not_read: usize,
+    stopped_before: usize,
     problems: Vec<String>,
 }
 
@@ -56,6 +61,14 @@ impl ImportSummary {
     fn refuse(&mut self, row: usize, reason: impl std::fmt::Display) {
         self.not_imported += 1;
         self.problems.push(format!("Row {row}: {reason}."));
+    }
+
+    fn counts(&self) -> String {
+        let counts = format!("{} created, {} updated", self.created, self.updated);
+        match self.unchanged {
+            0 => counts,
+            unchanged => format!("{counts}, {unchanged} unchanged"),
+        }
     }
 }
 
@@ -109,6 +122,7 @@ async fn process_csv_import(
     realm_id: &RealmId,
     upload: &UserImportUpload,
     text: &str,
+    until: Instant,
 ) -> Result<ImportSummary, String> {
     let records = csv_records(text)?;
     let (header, rows) = records.split_first().ok_or("The file is empty.")?;
@@ -132,6 +146,13 @@ async fn process_csv_import(
             continue;
         }
         let number = index + 2;
+        if Instant::now() >= until {
+            if summary.not_read == 0 {
+                summary.stopped_before = number;
+            }
+            summary.not_read += 1;
+            continue;
+        }
         if fields.len() > header.len() {
             let reason = "more fields than the header. Put a value that holds a comma in quotes";
             summary.refuse(number, reason);
@@ -186,11 +207,15 @@ async fn import_row(
     if row.email.is_empty() {
         return Err("missing email".to_owned());
     }
-    let role = named_role(roles, row.role)?;
+    let mut role = named_role(roles, row.role)?;
     let failed = |e: crate::identity::IdentityError| e.to_string();
     let existing = state.identity.get_user_by_email(realm_id, row.email);
     let user_id = if let Some(user) = existing.map_err(failed)? {
-        if !row.name.is_empty() {
+        let renamed = !row.name.is_empty() && row.name != user.display_name();
+        if let Some(named) = role {
+            role = lacks_role(state, realm_id, &user, named)?.then_some(named);
+        }
+        if renamed {
             let request = UpdateUserRequest {
                 display_name: Some(row.name.to_owned()),
                 ..UpdateUserRequest::default()
@@ -199,12 +224,21 @@ async fn import_row(
             let updated = identity.update_user(realm_id, user.id(), &request).await;
             updated.map_err(failed)?;
         }
+        if !renamed && role.is_none() {
+            summary.unchanged += 1;
+            return Ok(());
+        }
         summary.updated += 1;
         user.id().clone()
     } else {
         let request = CreateUserRequest {
             email: row.email.to_owned(),
-            display_name: row.name.to_owned(),
+            display_name: if row.name.is_empty() {
+                row.email
+            } else {
+                row.name
+            }
+            .to_owned(),
             ..CreateUserRequest::default()
         };
         let identity = state.identity_as(session);
@@ -229,6 +263,19 @@ async fn import_row(
         }
     }
     Ok(())
+}
+
+fn lacks_role(
+    state: &WebState,
+    realm_id: &RealmId,
+    user: &crate::identity::User,
+    role: &Role,
+) -> Result<bool, String> {
+    let held = state.rbac.list_user_assignments(realm_id, user.id());
+    let held = held.map_err(|e| format!("the roles of the user could not be read: {e}"))?;
+    Ok(!held
+        .iter()
+        .any(|a| a.role_id == role.id && a.scope == Scope::Realm))
 }
 
 fn give_role(
@@ -309,6 +356,14 @@ impl ImportPage {
         }
     }
 
+    fn time_to_import(&self) -> Duration {
+        let limit = self.state.config.as_ref().map_or_else(
+            || crate::config::OperationalConfig::default().request_timeout_secs,
+            |config| config.operational.request_timeout_secs,
+        );
+        Duration::from_secs(limit) * 2 / 3
+    }
+
     fn list_url(&self) -> String {
         if self.realm_name.is_empty() {
             return "/ui/admin/admin-users".to_owned();
@@ -347,6 +402,7 @@ impl ImportPage {
         headers: &axum::http::HeaderMap,
         mut multipart: axum::extract::Multipart,
     ) -> Response {
+        let until = Instant::now() + self.time_to_import();
         let mut upload = read_user_import_upload(&mut multipart).await;
         if let Err(resp) = verify_csrf_form_field(&self.session, &upload.csrf_token) {
             return resp;
@@ -362,7 +418,14 @@ impl ImportPage {
             return refuse("Email column mapping is required.");
         }
 
-        let import = process_csv_import(&self.state, &self.session, &self.realm_id, &upload, &text);
+        let import = process_csv_import(
+            &self.state,
+            &self.session,
+            &self.realm_id,
+            &upload,
+            &text,
+            until,
+        );
         let summary = match crate::identity::user_create_gate().admitted(import).await {
             Ok(Ok(summary)) => summary,
             Ok(Err(reason)) => return refuse(&reason),
@@ -380,8 +443,8 @@ impl ImportPage {
                 return page;
             }
         };
-        let counts = format!("{} created, {} updated", summary.created, summary.updated);
-        if summary.problems.is_empty() {
+        let counts = summary.counts();
+        if summary.problems.is_empty() && summary.not_read == 0 {
             let secure = self.state.is_secure_request(headers);
             let message = format!("CSV import: {counts}.");
             return super::templates::redirect_with_flash(
@@ -392,6 +455,15 @@ impl ImportPage {
             );
         }
         let error = format!("{counts}, {} not imported.", summary.not_imported);
+        let error = match summary.not_read {
+            0 => error,
+            rows => format!(
+                "{error} The import stopped before row {next}, at the time limit for one request: \
+                 {rows} more rows were not read. Import the same file again to go on, or a file \
+                 with the header and the rows from row {next}.",
+                next = summary.stopped_before
+            ),
+        };
         self.render(Some(error), summary.problems)
     }
 }

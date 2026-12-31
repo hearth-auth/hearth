@@ -71,7 +71,7 @@ import { HearthClient } from "@hearth-auth/sdk";
 const client = new HearthClient({
   issuerUrl: "http://127.0.0.1:8420/realms/<realm-name>", // the realm's address
   clientId: "<client_id>",             // optional — required for flows needing a client identity
-  clientSecret: "<client_secret>",     // optional — required for confidential client flows
+  clientSecret: "<client_secret>",     // optional — for confidential clients, on a server only
 });
 ```
 
@@ -109,10 +109,17 @@ sessionStorage.setItem("oauth_state", state);
 window.location.href = url;
 ```
 
+`startLogin` also takes `organization` (ID or slug, to sign in to that organization),
+`prompt` (`"login"` asks for the credentials again) and `resource` (the protected resource
+that the access token is for). So do `HearthClient.beginLogin`, as its third argument, and
+`auth.startLogin` of [`createHearthAuth`](#browser-token-storage).
+
 ### Step 2 — Exchange the code
 
 After the user authenticates, Hearth redirects to your `redirect_uri` with
-`?code=…&state=…`. Verify state and exchange the code:
+`?code=…&state=…`. When the user presses Deny, or the sign-in is refused, it is
+`?error=access_denied&state=…`, without a code. Verify state, look for an error, and
+exchange the code:
 
 ```typescript
 import { HearthApiClient } from "@hearth-auth/sdk";
@@ -123,9 +130,13 @@ const client = new HearthApiClient({
 });
 
 // Verify state before exchanging the code
+const query = new URLSearchParams(window.location.search);
 const state = sessionStorage.getItem("oauth_state");
-if (!state || new URLSearchParams(window.location.search).get("state") !== state) {
+if (!state || query.get("state") !== state) {
   throw new Error("state mismatch");
+}
+if (query.get("error")) {
+  throw new Error(`sign-in failed: ${query.get("error")}`); // show your sign-in page again
 }
 
 const tokens = await client.handleCallback({
@@ -144,7 +155,7 @@ const tokens = await client.handleCallback({
 ### Step 3 — Refresh before expiry
 
 ```typescript
-const refreshed = await client.refreshTokens("<client_id>", tokens.refresh_token);
+const refreshed = await client.refreshTokens("<client_id>", tokens.refresh_token!);
 ```
 
 ## RBAC checks
@@ -155,10 +166,11 @@ Mount `HearthProvider` once at the root of your React tree and use hooks
 anywhere in the component tree. Each check **verifies the token** before it
 reads a claim: the EdDSA signature against the realm JWKS (fetched once, then
 cached), plus `exp`, `nbf`, `iat`, `iss` and `aud`. A token that does not verify
-holds nothing. The hooks return `boolean`: `false` until the check resolves,
-and they re-check after every render.
+holds nothing. The hooks return `boolean`: `false` until the check resolves.
+They re-check after every render, and when `onTokenChange` tells of a new token.
 
 ```tsx
+import { useEffect } from "react";
 import {
   createHearth,
   createHearthAuth,
@@ -186,9 +198,17 @@ const hearth = createHearth({
   realmId:   "<realm-name>",
   issuerUrl: "http://127.0.0.1:8420/realms/<realm-slug>", // the realm issuer (`iss`)
   getToken:  () => auth.getAccessToken(),                  // in-memory access token
+  onTokenChange: auth.onTokenChange,                       // re-check after login, refresh, logout
 });
 
 function App() {
+  // After a reload: get a new access token with the stored refresh token
+  useEffect(() => {
+    auth.restoreSession().catch(() => {
+      // Hearth cannot be reached. The session is kept: try again later.
+    });
+  }, []);
+
   return (
     <HearthProvider client={hearth}>
       <NavBar />
@@ -254,12 +274,30 @@ the object `createHearthAuth` returns: `auth.getAccessToken()`,
 | `AuthConfig` option | Meaning |
 |---|---|
 | `storage` | `"sessionStorage"` (default), `"localStorage"` (survives the tab closing), `"memory"` (lost on reload; does not survive the login redirect), or your own `{ getItem, setItem, removeItem }` object |
-| `storageKeyPrefix` | Prefix of every key the SDK writes. Default `"hearth_"`. |
+| `storageKeyPrefix` | Prefix of every key the SDK writes. Default `"hearth_"`. Two apps on one origin need different prefixes. |
+| `scope` | Scopes that `startLogin()` asks for. Default `"openid profile email"`. |
 
-At creation, `createHearthAuth` removes `hearth_refresh_token` and
-`hearth_id_token` from `localStorage` unless `localStorage` is the configured
-store. See [Browser SPA Token Handling](../browser-spa-tokens.md) for the
+At creation, `createHearthAuth` removes the `hearth_refresh_token` and
+`hearth_id_token` that earlier releases left in `localStorage`; it keeps those of a
+live session. See [Browser SPA Token Handling](../browser-spa-tokens.md) for the
 trade-offs.
+
+A reload loses the access token, because it is only in memory. Call
+`auth.restoreSession()` when your app starts:
+
+```typescript
+const signedIn = await auth.restoreSession();
+```
+
+It gets a new access token with the stored refresh token and resolves `true`. It
+resolves `false` when the user must sign in: no session is stored, Hearth refused it,
+or another tab continued it. It rejects when Hearth cannot be reached; the session is
+kept, so call it again. Two calls at once, as React's `StrictMode` makes them, send one
+request.
+
+`auth.onTokenChange(listener)` calls `listener` after a login, a refresh, a logout and
+`clearTokens()`, also when another tab did it. It returns a function that stops it. Give
+it to `createHearth`, as above, and the React hooks update by themselves.
 
 If a tab reloads again before an in-flight refresh has finished, two loads can
 present the same refresh token; Hearth rotates refresh tokens and rejects the
@@ -275,7 +313,8 @@ post-issuance accuracy — e.g., after an admin grants a new role — call:
 const { roles, groups, permissions } = await hearth.client.permissions();
 ```
 
-This hits `GET /v1/me/permissions` and returns the freshly-resolved RBAC set.
+This hits `GET /v1/me/permissions` and returns the freshly-resolved RBAC set. The page needs its
+origin in the `cors_origins` of the client, like for `/token` and `/userinfo`.
 
 ## Verify tokens
 
@@ -377,6 +416,7 @@ For CLI tools or headless servers that need interactive user approval:
 const resp = await client.startDeviceFlow("openid");
 // resp.user_code          — display this to the user (e.g. "WDJB-MJHT")
 // resp.verification_uri   — URL the user visits to approve
+// resp.verification_uri_complete — the same page with the code filled in, for a QR code
 console.log(`Visit ${resp.verification_uri} and enter code: ${resp.user_code}`);
 
 // Poll until the user approves (or the device code expires)
@@ -445,6 +485,10 @@ app.get("/callback", async (req, res) => {
   if (!req.session.oauth || req.query.state !== req.session.oauth.state) {
     return res.status(400).send("state mismatch");
   }
+  // The user pressed Deny, or the sign-in was refused: there is no code
+  if (req.query.error) {
+    return res.redirect("/?login=failed");
+  }
   const tokens = await client.completeLogin(
     req.query.code as string,
     req.session.oauth.codeVerifier,
@@ -479,7 +523,8 @@ token. See [Browser SPA Token Handling](../browser-spa-tokens.md) for the trade-
 
 `hearthMiddleware` (Express) and `hearthFastifyHook` (Fastify) verify the bearer token on each
 request, apply optional scope, role and permission guards, and attach the verified `Claims`
-as `hearthClaims`.
+as `hearthClaims`. In `introspection` mode their roles, permissions and groups are the live
+ones from the server, not those of the token.
 
 ```typescript
 import express from "express";
@@ -606,18 +651,42 @@ const page = await admin.listUsers({ limit: 50 });
 await admin.deleteUser(user.id);
 ```
 
+Give a user a role, for the whole realm or (with `org_id`) in one organization:
+
+```typescript
+const assignment = await admin.assignUserRole(userId, { role_id: roleId });
+const assignments = await admin.listUserRoles(userId); // direct ones, not through a group
+await admin.unassignRole(assignment.id);
+```
+
+Only a role that was made with `scope_kind: "organization"` or `"any"` (in `createRole`) can be given in one organization. The default
+is `realm`; the server answers `400` when the two do not fit.
+
 Organizations and a member's extra organization roles:
 
 ```typescript
 const org = await admin.createOrganization({ slug: "acme", display_name: "Acme" });
 await admin.updateOrganization(org.id, { status: "suspended" });
 await admin.addMemberRole(org.id, userId, "billing-admin");
-const roles = await admin.listMemberRoles(org.id, userId); // { items: string[] }
+const roles = await admin.listMemberRoles(org.id, userId); // ["billing-admin"]
 await admin.removeMemberRole(org.id, userId, "billing-admin");
 ```
 
 `listOrganizations`, `getOrganization` and `deleteOrganization` complete the set.
-Organization membership itself has no REST route.
+
+Members and invitations of an organization:
+
+```typescript
+await admin.addMember(orgId, { user_id: userId, role: "member" }); // at once, without an email
+await admin.updateMember(orgId, userId, { role: "admin" }); // owner, admin or member
+const members = await admin.listMembers(orgId, { limit: 50 }); // members.items
+await admin.removeMember(orgId, userId); // 409 for the last owner
+
+// Hearth sends the link by email and never returns it
+const invitation = await admin.createInvitation(orgId, { email: "bob@example.com", role: "member" });
+const invitations = await admin.listInvitations(orgId);
+await admin.revokeInvitation(orgId, invitation.id);
+```
 
 A non-2xx response throws `HearthError` with `status` and `body`.
 
@@ -640,11 +709,14 @@ Errors raised by the SDK itself extend `HearthSdkError`:
 | `TokenInvalidError` | Bad signature, wrong algorithm, malformed JWT |
 | `TokenIssuerError`, `TokenAudienceError` | `iss` mismatch / `aud` does not contain the configured `audience` |
 | `IntrospectionError` | The introspection request failed or returned non-JSON |
-| `OAuthFlowError` | A token, userinfo, or permissions request failed (`statusCode`, `errorCode`) |
+| `OAuthFlowError` | A token, userinfo, or permissions request failed, or its answer cannot be used (`statusCode`, `errorCode`) |
+| `RequiredActionError` | Hearth issues no tokens until the user completes the actions in `requiredActions`, for example `["VERIFY_EMAIL"]`. A magic-link exchange can throw it. A new login leads the user through them. |
 | `AuthorizationModeMismatchError` | Introspection echoed a mode other than `expectedMode` |
 
 `AdminClient` and `HearthApiClient` throw `HearthError` on a non-2xx response, with `status`
-and `body`. Any JWT-shaped string in an error message is replaced with `[redacted]`.
+and `body`. When the server cannot be reached they throw the `TypeError` of `fetch`, with
+the reason in its message. The other errors keep the original error in `cause`. Any
+JWT-shaped string in an error message is replaced with `[redacted]`.
 
 ```typescript
 import {

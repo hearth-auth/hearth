@@ -101,7 +101,7 @@ A referenced variable that is **not set** is a **startup error** — there is no
 
 ## The Config Editor in the Console
 
-The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
+The editor (**Settings → Config Editor**) opens a copy of `hearth.yaml`. You can edit it, check it, compare it with the file on the server and download it. The visual editor writes the file anew: comments go and the keys are sorted, so the comparison shows many changed lines. To keep your comments, edit in **Raw YAML**. The console does not write the file. Put the downloaded file on the server, then reload (`hearth config reload`) or restart.
 
 - A secret that is written into the file as a literal value shows as `<hidden-secret>`, on the page and in the download. So do the values of `observability.otlp.headers` and the user part of a URL (`https://user:password@host`). Put your value back before you use the file: Hearth refuses a file that still holds `<hidden-secret>`. A `${VAR}` reference shows as it is written.
 - The check uses the server's environment variables, but its answer never holds their values. When a value from the environment is not valid, the answer names the key only. Run `hearth config validate` on the server for the details.
@@ -897,13 +897,16 @@ Generate a key pair with `hearth backup keygen`; sign archives with `hearth back
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `verify_key` | string | — | Base64url-encoded Ed25519 public key (32 bytes, URL-safe no-padding). When set, every restore must carry a matching `detached_signature_b64` in its manifest or it is rejected. **When unset, restore is refused outside dev mode** (the CLI accepts `--allow-unsigned`). `hearth backup restore` reads it from `--config`, or takes `--verify-key`. A value that does not decode to exactly 32 bytes is a startup error — a key that cannot verify is refused rather than silently ignored. |
-| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user per hour. Set to `0` to disable per-export rate limiting. |
+| `export_rate_limit` | integer | `10` | Maximum backup/export calls per admin user, or per backup token, per hour. Set to `0` to disable per-export rate limiting. |
+| `tokens` | map | `{}` | Tokens that can only make backups: a name of your choice, and the SHA-256 of the token (64 hex characters). Create one with `hearth backup token`; never put the token itself in the file. `hearth config reload` applies a change. To revoke a token, remove its line on every node and reload every node; a node takes the token until its reload answers `hearth.yaml is applied`. Every node of a cluster needs the same tokens. See [Scheduled backups](./backup.md#scheduled-backups). |
 
 ```yaml
 security:
   backup:
     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"  # base64url Ed25519 public key
     export_rate_limit: 10
+    tokens:
+      nightly: "0000000000000000000000000000000000000000000000000000000000000000"
 ```
 
 #### `security.captcha`
@@ -920,7 +923,7 @@ CAPTCHA provider integration (P-1). When configured, Hearth renders a CAPTCHA ch
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `site_key` | string | *required* | Cloudflare Turnstile site key (public — safe to embed in HTML). Obtain from the Cloudflare Zero Trust dashboard. |
-| `secret_key` | string | — | Cloudflare Turnstile secret key (private). Set via the `HEARTH_TURNSTILE_SECRET_KEY` environment variable rather than embedding in the config file. |
+| `secret_key` | string | — | **Required**, here or in the environment: Hearth does not start without it. Cloudflare Turnstile secret key (private). Set via the `HEARTH_TURNSTILE_SECRET_KEY` environment variable rather than embedding in the config file. |
 | `verify_url` | string | Cloudflare default | Override for the Turnstile siteverify URL. Omit in production; useful only for testing with a mock server. |
 
 ```yaml
@@ -1107,6 +1110,30 @@ security:
     username_per_ip_threshold: 20
     ip_per_username_threshold: 20
 ```
+
+#### `security.login_providers`
+
+Which servers Hearth may call as a login provider (`token_endpoint`, `jwks_uri` and
+`userinfo_endpoint` of `realms.<name>.federation.providers`), besides public ones. Read at the start:
+a change needs a restart.
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `allowed_networks` | list of strings | `[]` | Private networks (CIDR) or single addresses that Hearth may call. Only parts of `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `100.64.0.0/10` and `fc00::/7` are accepted. Loopback, link-local and cloud metadata addresses stay refused, whatever you name. |
+| `ca_file` | path | — | PEM file with the certificate of your company's own authority, or several. Hearth trusts them for these calls, besides the public authorities. An unreadable file fails `hearth config validate` and the start. |
+
+```yaml
+security:
+  login_providers:
+    allowed_networks: ["10.20.0.0/16"]
+    ca_file: /etc/hearth/company-ca.pem
+```
+
+`https` stays required, and Hearth follows no redirect. The setting counts for the providers of every
+realm. Providers are set in `hearth.yaml` only, so an administrator in the console or with the admin
+API cannot use it. **It does not count for webhooks and back-channel logout addresses**, which such an
+administrator can enter: those stay limited to public addresses. In a cluster, set the same values on
+every node.
 
 ##### `security.outbound_volume_shield` (A-4)
 
@@ -1415,15 +1442,15 @@ Per-realm authentication policy. These are policy declarations stored in `RealmC
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). |
+| `mfa_required` | bool | inherits `auth.mfa_required`; `true` when both are unset | Whether MFA is required for all users in this realm. The realm value wins over the global value. MFA is required by default; set `false` to opt out. The YAML loader records `mfa_required: true` on a realm when both values are absent. This holds under `serve --dev` too. When it is `false`, startup logs one `WARN` that names the realm, and the realm page in the admin console shows "MFA is disabled for this realm". The system realm always requires MFA. Only a user-verified passkey, a TOTP code or a recovery code satisfies MFA. Email OTP and magic links do not. After a password and email OTP, the user must enrol a passkey or TOTP (`ENROLL_MFA`). The rule holds at once: when it starts to require a second factor, an app that holds a refresh token, an authorization code, a device code or a token to exchange from a sign-in without one gets `invalid_grant`, and the user signs in again. An access token that is already issued works until it expires. |
 | `mfa_required_roles` | list | — | Names of roles whose holders must use MFA, also when `mfa_required` is `false`. It does not matter how a user holds the role: directly, through a group, through a parent role, or in an organization. A role that no one holds has no effect, so check the spelling. The effective `mfa_methods`, when set, must include `totp` or `webauthn`. |
-| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. |
+| `default_required_actions` | list | `[]` | Actions that every new user must complete at the first sign-in: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`. Existing users do not change. Do not list `COMPLETE_PROFILE`: Hearth adds it to a new user who lacks a value with [`ask_user`](#ask-the-user-for-a-value). |
 | `email_code.ttl` | duration | `"10m"` | How long a sign-in code sent by e-mail is valid. From `"1s"` to `"1h"`. |
 | `email_code.max_attempts` | integer | `5` | Wrong tries before an e-mail code stops working. From 1 to 10. |
 | `passkey_requires_mfa` | bool | `false` | Whether passkey (WebAuthn) login still requires a TOTP challenge. Passkeys are inherently multi-factor, but regulated environments (healthcare, finance) may require an additional TOTP step. When `true` and the user has TOTP enrolled, passkey login redirects to the MFA challenge page. When `true` but the user has no TOTP enrolled, login proceeds normally. |
 | `mfa_methods` | list | inherits `auth.mfa_methods` | Allowed MFA methods: `"totp"`, `"webauthn"`, `"email_otp"`. When set, only the listed methods may be **enrolled or presented**; a request to enrol or verify a method not in the list is refused with `HEARTH_MFA_METHOD_NOT_ALLOWED` (HTTP 403). This applies to factors users already hold: a dropped method no longer counts. A user who also holds an offered factor is asked for that one. If you drop `"totp"` and it was the user's only factor, one more authenticator or recovery code is accepted at sign-in, only to set up an offered method. When MFA is required, a passkey that you drop works the same way: Hearth asks for it once more before set-up. A user who cannot use the dropped factor any more needs an administrator to reset their second factors. Absent (here and globally) = all methods allowed. Unknown method names (including `"sms"`, removed in 3.0.0) are refused. When the realm requires MFA and the list is set (here or inherited), it must include `"totp"` or `"webauthn"`. A list with only `"email_otp"` is a validation error that stops startup. See [Requirements that nobody can meet](#requirements-that-nobody-can-meet). |
 | `allowed_auth_methods` | list | — | Allowed login methods: `"password"`, `"magic_link"`, `"passkey"`, `"federation"` (every provider of the realm, SAML included). This key, not `mfa_methods`, decides whether a passkey opens a sign-in, on the login page and at `POST /webauthn/auth/complete`. A realm with providers must have `"federation"` in its list, or the configuration is refused. Absent = all methods allowed. |
-| `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`; otherwise startup stops with a validation error), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. |
+| `webauthn_required` | bool | inherits `auth.webauthn_required` | Whether every user in this realm must hold a passkey **and** use it. When `true`, a user with no registered WebAuthn credential is intercepted by the `ENROLL_MFA` required action, which registers a user-verified passkey during login (the realm's `mfa_methods`, when set, must include `webauthn`; otherwise startup stops with a validation error), and `create_session` refuses any authentication whose second factor was not a user-verified WebAuthn assertion. A TOTP secret does **not** satisfy it, at enrolment or at use — the key names a passkey, and an operator setting it after a phishing incident is asking for a phishing-resistant factor specifically. Like `mfa_required`, it holds at once for the tokens of apps. |
 | `webauthn_resident_key` | string | inherits `auth.webauthn_resident_key` | `residentKey` preference sent in `authenticatorSelection` during registration: `"required"`, `"preferred"` or `"discouraged"`. An unrecognised value is refused at startup — the browser would silently ignore it and fall back to `"preferred"`. |
 | `webauthn_user_verification` | string | inherits `auth.webauthn_user_verification` | `userVerification` preference sent during registration and authentication: `"required"`, `"preferred"` or `"discouraged"`. Set `"required"` to make a passkey a genuine second factor; a ceremony that proves user *presence* only is possession alone. |
 | `password_policy` | object | — | Password complexity requirements (see below). |
@@ -1460,7 +1487,7 @@ warning per realm at startup with the names of these organizations and applicati
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `access_token_ttl` | duration | inherits `token.access_token_ttl` | Per-realm access token lifetime. |
+| `access_token_ttl` | duration | inherits `token.access_token_ttl` | Per-realm access token lifetime, for the tokens of users and of machines (`client_credentials`, `jwt-bearer`). |
 | `refresh_token_ttl` | duration | inherits `token.refresh_token_ttl` | Per-realm refresh token lifetime. |
 | `password_reset_token_ttl` | duration | `"30m"` | Per-realm password reset token lifetime. Hard-capped at `1h` unless `allow_unsafe_ttl: true`. |
 | `magic_link_ttl` | duration | `"15m"` | Per-realm magic link token lifetime. Hard-capped at `30m` unless `allow_unsafe_ttl: true`. |
@@ -1651,9 +1678,13 @@ Each entry under `providers` declares one external identity provider. The `type`
 | `client_id` | string | — | OAuth client ID registered at the upstream IdP. |
 | `client_secret` | string | — | OAuth client secret. Use `${ENV_VAR}` substitution — never commit plaintext. |
 | `issuer` | string | — | OIDC issuer URL. **Required** for `type: oidc`; optional for presets. |
+| `authorization_endpoint`, `token_endpoint`, `jwks_uri` | string | preset default | **Required** for `type: oidc`. Hearth calls the last two itself, over `https`; for a private address see [`security.login_providers`](#securitylogin_providers). |
+| `userinfo_endpoint` | string | preset default | Asked for details that the ID token leaves out: `email`, `email_verified`, `name`, and claims named in `claim_mappings`. |
+| `entity_id`, `sso_url`, `idp_certificate_pem` | string | — | **Required** for `type: saml`. See the [SAML field reference](./federation.md#saml-field-reference), also for `attribute_map`, `sign_authn_requests`, `portal_sign_in`, `want_assertions_signed` and `trust_asserted_email`. |
+| `slo_url` | string | — | Not used: signing out of Hearth does not sign the user out of the provider. |
 | `allow_new_users` | bool | `false` | Whether somebody without an account here gets one at their first sign-in through this provider. With `true`, this provider admits every user it signs in, whatever `auth.registration` says. With `false`, `auth.registration` decides: `open` admits everybody, `domain_restricted` admits addresses in `allowed_domains`, and `invite_only` and `disabled` (the default) admit nobody. A user who already has an account linked to this provider signs in either way. |
 | `scopes` | list | preset default | OAuth scopes to request. Defaults to `["openid", "email", "profile"]` for OIDC types. |
-| `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. |
+| `claim_mappings` | map | — | Per-claim renames for IdPs that use non-standard claim names. Maps a Hearth field name (e.g. `"email"`) to the upstream claim name the IdP sends (e.g. `"upn"`). Useful for Azure AD (`"email": "upn"`) and custom Okta apps. Used for `oidc` and `google` only. |
 | `leeway_seconds` | integer | `60` | Clock-skew allowance in seconds applied to OIDC ID-token `exp` and `nbf` checks. The default (60 s) follows standard OIDC RP tolerance. Raise only for enterprise IdPs with known clock drift; **maximum 300 s**. |
 | `apple_team_id` | string | — | **Required for `type: apple`.** Apple Developer Team ID (10 characters, e.g. `A1B2C3D4E5`). |
 | `apple_key_id` | string | — | **Required for `type: apple`.** Key ID of the Sign In with Apple key from the Apple Developer portal. |
@@ -1925,8 +1956,9 @@ Each entry in the list is a `SeedUserYamlConfig`:
 | `email` | string | — | Email address, unique within the realm. **Required.** |
 | `display_name` | string | — | Human-readable display name. **Required.** |
 | `password` | string | — | Initial plaintext password. Hashed with Argon2id at startup before storage. **Required.** Use `${ENV_VAR}` substitution to avoid committing passwords. |
-| `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. |
+| `roles` | string[] | `[]` | Role names to assign at creation time. Must match roles declared under `realms.<name>.roles` or the built-in RBAC seed roles for this realm. The user gets them for the whole realm, so `hearth config validate` refuses a role with `scope_kind: organization`, such as `org.owner`. |
 | `email_verified` | bool | `true` | When `true`, the account is activated immediately with no email verification step. Set to `false` to leave the account in `PendingVerification`. |
+| `attributes` | map of strings | `{}` | Attributes of the account. Must hold every attribute that `attribute_definitions.users` marks as `required`, except one with `ask_user`; `hearth config validate` refuses the file otherwise. |
 
 ```yaml
 realms:
@@ -1995,8 +2027,9 @@ Each list entry declares one attribute:
 |-------|------|---------|-------------|
 | `key` | string | *required* | Machine-readable attribute key. Used as the storage key; must be URL-safe. |
 | `label` | string | same as `key` | Human-readable label shown in the admin UI. |
-| `type` | string | `"string"` | Data type hint for validation and UI rendering: `"string"`, `"number"`, `"boolean"`, or `"enum"`. |
-| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. |
+| `type` | string | `"string"` | `"string"`, `"number"`, `"boolean"` (`true` or `false`), or `"enum"`. A value of another type is refused at create and update; the admin UI shows the matching input. |
+| `required` | bool | `false` | When `true`, the attribute must be present when creating a record. For a value that the user can supply, see `ask_user`. |
+| `ask_user` | bool | `false` | Users only, and only with `required: true`. When a new user lacks the value, Hearth creates the account and asks the user for the value at the first sign-in. See [Ask the user for a value](#ask-the-user-for-a-value). |
 | `description` | string | — | Short description shown as a placeholder or tooltip in the admin UI. |
 | `enum_values` | list of strings | `[]` | Allowed values when `type: enum`. Ignored for other types. |
 
@@ -2021,6 +2054,32 @@ realms:
           enum_values: [free, pro, enterprise]
           required: true
 ```
+
+#### Ask the user for a value
+
+A person who signs up, accepts an invitation or comes from an identity provider cannot supply a `required` attribute, so Hearth creates no account. Set `ask_user: true` on the attributes that such a person may fill in:
+
+```yaml
+realms:
+  shop:
+    attribute_definitions:
+      users:
+        - key: phone
+          label: "Phone number"
+          description: "We call it when a delivery is late."
+          required: true
+          ask_user: true
+```
+
+Hearth then creates the account with the required action `COMPLETE_PROFILE`. At the first sign-in, the page `/required-action/COMPLETE_PROFILE` asks for each missing value and then continues to the application. See [Required actions](required-actions.md).
+
+- Set `ask_user` only on values that a user may choose freely. Hearth does not check that a phone number belongs to the user. An application that trusts the attribute, for example as a token claim, trusts what the user typed.
+- Hearth refuses the configuration when a user could not answer the question: a `key` that another attribute also has or that holds other characters than letters, digits, `.`, `_` and `-`, a `type: enum` without `enum_values`, an enum value that is empty or has spaces at its ends, or more than 50 attributes.
+- An empty value counts as missing. Nobody can empty the value later.
+- A required attribute without `ask_user` still stops the sign-up. The page never shows it, and a user cannot set it.
+- The action is added when an account is created, whichever way: sign-up, invitation, provider, mail link, SCIM, CSV, import or the admin API. Existing users are not asked. To ask one, assign `COMPLETE_PROFILE` to the user.
+- Until the user has filled in the page, the user gets no tokens. An application without a browser sign-in gets `required_actions_pending`.
+- In a cluster, set `ask_user` after every node runs a version that knows it. An older version cannot read a user who has the action. Before you go back to an older version, clear `COMPLETE_PROFILE` from the users who still have it.
 
 ---
 
@@ -2272,6 +2331,7 @@ Every field's default value at a glance.
 | `security.rate_limiting.login_per_account` | `lockout_seconds` | `300` |
 | `security.rate_limiting` | `admin_per_minute` | `100` |
 | `security.rate_limiting` | `token_per_minute` | `200` |
+| `security.login_providers` | `allowed_networks` / `ca_file` | `[]` / *(unset)*: public addresses and authorities only |
 | `security.captcha` | `challenge_threshold` | *(unset)* — A-16 challenge disabled |
 | `security.captcha` | `window_secs` | `60` |
 | `security.captcha` | `challenge_ttl_secs` | `1800` (30 min) |

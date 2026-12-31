@@ -1,7 +1,6 @@
 #![deny(clippy::print_stdout, clippy::print_stderr, clippy::dbg_macro)]
 
 use std::io::Write as _;
-use std::time::Duration;
 
 use clap::{CommandFactory, Parser};
 
@@ -11,18 +10,18 @@ mod realm_cli;
 use cli::admin_create::run_admin_create;
 use cli::admin_token::run_admin_token;
 use cli::alloc::cap_malloc_arenas;
+use cli::app_create::run_app_create;
 use cli::args::{
     AdminAction, AppAction, BackupAction, Cli, ClusterAction, Commands, ConfigAction, MigrateSource,
 };
 use cli::backup::{
     run_backup_create, run_backup_inspect, run_backup_keygen, run_backup_restore, run_backup_sign,
-    run_backup_verify, RestoreFlags,
+    run_backup_token, run_backup_verify, RestoreFlags,
 };
 use cli::config_cmd::{run_config_example, run_config_reload, run_config_validate};
 use cli::migrate::{run_migrate_auth0, run_migrate_keycloak, run_migrate_rotate_pepper};
 use cli::rbac::run_rbac_command;
 use cli::serve::run_serve;
-use hearth::webhook::outbound;
 use tracing::error;
 
 const MAX_BLOCKING_THREADS: usize =
@@ -61,20 +60,14 @@ async fn async_main() {
                 std::process::exit(code);
             }
         }
-        Commands::App { action } => match action {
-            AppAction::Create {
-                server,
-                realm_id,
-                name,
-                redirect_uri,
-                token,
-            } => {
-                if let Err(e) = run_app_create(&server, &realm_id, &name, &redirect_uri, &token) {
-                    error!("{e}");
-                    std::process::exit(1);
-                }
+        Commands::App {
+            action: AppAction::Create(args),
+        } => {
+            if let Err(e) = run_app_create(args) {
+                report_startup_fatal(&format!("error: {e}"));
+                std::process::exit(1);
             }
-        },
+        }
         Commands::Migrate { source } => {
             let _tracing_guard = init_cli_tracing();
             run_migrate_command(source);
@@ -105,12 +98,25 @@ async fn async_main() {
             }
         }
         Commands::Completions { shell } => {
-            clap_complete::generate(shell, &mut Cli::command(), "hearth", &mut std::io::stdout());
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "hearth", &mut script);
+            let written = std::io::stdout().lock().write_all(&script);
+            if let Err(e) = written.or_else(unless_the_reader_stopped) {
+                report_startup_fatal(&format!("error: {e}"));
+                std::process::exit(1);
+            }
         }
         Commands::Rbac { action } => {
             let _tracing_guard = init_cli_tracing();
             run_rbac_command(action);
         }
+    }
+}
+
+fn unless_the_reader_stopped(e: std::io::Error) -> std::io::Result<()> {
+    match e.kind() {
+        std::io::ErrorKind::BrokenPipe => Ok(()),
+        _ => Err(e),
     }
 }
 
@@ -211,7 +217,7 @@ fn run_config_command(action: ConfigAction) {
         }
         ConfigAction::Example { output } => {
             if let Err(e) = run_config_example(output.as_ref()) {
-                tracing::error!("error: {e}");
+                report_startup_fatal(&format!("error: {e}"));
                 std::process::exit(1);
             }
         }
@@ -287,6 +293,7 @@ fn backup_exit_code(action: BackupAction) -> i32 {
             output,
         } => error_exit_code(run_backup_sign(&input, &key_file, output.as_deref())),
         BackupAction::Keygen { output } => error_exit_code(run_backup_keygen(&output)),
+        BackupAction::Token { name, output } => error_exit_code(run_backup_token(&name, &output)),
         BackupAction::Inspect { input } => error_exit_code(run_backup_inspect(&input)),
     }
 }
@@ -318,32 +325,6 @@ fn error_exit_code(result: Result<(), Box<dyn std::error::Error>>) -> i32 {
             2
         }
     }
-}
-
-fn run_app_create(
-    server: &str,
-    realm_id: &str,
-    name: &str,
-    redirect_uri: &str,
-    token: &str,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let url = format!("{server}/clients");
-    let body = serde_json::json!({
-        "client_name": name,
-        "redirect_uris": [redirect_uri],
-    });
-
-    let calls = outbound::config(Duration::from_secs(10), Duration::from_secs(60)).build();
-    let answer = outbound::agent_for_one_call(calls)
-        .post(&url)
-        .header("Authorization", &format!("Bearer {token}"))
-        .header("X-Realm-ID", realm_id)
-        .header("Content-Type", "application/json")
-        .send_json(&body)?;
-    let response: serde_json::Value = outbound::json(answer)?;
-
-    writeln!(std::io::stdout().lock(), "{response}")?;
-    Ok(())
 }
 
 fn init_cli_tracing() -> Option<hearth::telemetry::TracingGuard> {

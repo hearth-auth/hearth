@@ -1,11 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-use crate::core::{ClientId, UserId};
+use crate::core::{ClientId, RealmId, UserId};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Actor {
     User(UserId),
     Client(ClientId),
+    ProvisioningToken(RealmId),
     System,
     Anonymous,
 }
@@ -16,6 +17,7 @@ impl Actor {
         match self {
             Actor::User(id) => id.as_uuid().to_string(),
             Actor::Client(id) => id.as_uuid().to_string(),
+            Actor::ProvisioningToken(realm) => format!("scim_token:{}", realm.as_uuid()),
             Actor::System => "system".to_string(),
             Actor::Anonymous => "anonymous".to_string(),
         }

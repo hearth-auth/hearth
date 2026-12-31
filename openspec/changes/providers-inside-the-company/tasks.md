@@ -1,0 +1,6 @@
+- [x] 1.1 Tests first (`tests/provider_answers.rs`, `tests/federation_ssrf_guard.rs`, `tests/cli_config.rs`, `src/webhook/outbound_policy/tests.rs`, `src/config/provider_advice/tests.rs`).
+- [x] 1.2 `security.login_providers`, used by provider calls only.
+- [x] 1.3 Userinfo, signature algorithms, causes in the log and the audit log.
+- [x] 1.4 Warnings for provider settings.
+- [x] 1.5 Provider page in the console.
+- [x] 1.6 Guides and configuration reference.

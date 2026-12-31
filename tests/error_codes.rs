@@ -26,6 +26,7 @@ fn make_assertion(key: &SigningKey, client_id: &str, audience: &str) -> String {
         exp: now + 300,
         jti: Some(uuid::Uuid::new_v4().to_string()),
         iat: Some(now),
+        nbf: None,
     };
     key.issue_assertion_jwt(&claims).expect("sign assertion")
 }

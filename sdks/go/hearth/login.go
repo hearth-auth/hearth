@@ -18,8 +18,14 @@ import (
 //  3. Redirect the browser to AuthorizationURL.
 //  4. On the callback route, call CompleteLogin(code, codeVerifier, redirectURI).
 //
-// scopes is the space-delimited scope string; defaults to "openid" when empty.
+// The scopes are joined with a space; the default is "openid".
+// [Client.BeginLoginWith] takes further options, for example the organization.
 func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...string) (BeginLoginResult, error) {
+	return c.BeginLoginWith(ctx, redirectURI, LoginOptions{Scopes: scopes})
+}
+
+// BeginLoginWith is [Client.BeginLogin] with the parameters in opts.
+func (c *Client) BeginLoginWith(ctx context.Context, redirectURI string, opts LoginOptions) (BeginLoginResult, error) {
 	if c.configErr != nil {
 		return BeginLoginResult{}, c.configErr
 	}
@@ -40,9 +46,9 @@ func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...s
 		return BeginLoginResult{}, err
 	}
 
-	scope := "openid"
-	if len(scopes) > 0 && scopes[0] != "" {
-		scope = strings.Join(scopes, " ")
+	scope := joinScopes(opts.Scopes)
+	if scope == "" {
+		scope = "openid"
 	}
 
 	authURL, err := url.Parse(c.issuer + "/authorize")
@@ -60,6 +66,15 @@ func (c *Client) BeginLogin(ctx context.Context, redirectURI string, scopes ...s
 	q.Set("state", state)
 	q.Set("code_challenge", pkce.Challenge)
 	q.Set("code_challenge_method", pkce.Method)
+	for name, value := range map[string]string{
+		"organization": opts.Organization,
+		"prompt":       opts.Prompt,
+		"resource":     opts.Resource,
+	} {
+		if value != "" {
+			q.Set(name, value)
+		}
+	}
 	authURL.RawQuery = q.Encode()
 
 	return BeginLoginResult{
@@ -82,6 +97,12 @@ func (c *Client) CompleteLogin(ctx context.Context, code, codeVerifier, redirect
 		RedirectURI:  redirectURI,
 		CodeVerifier: codeVerifier,
 	})
+}
+
+// joinScopes returns the scope parameter (RFC 6749 §3.3): the scopes joined with
+// one space, without empty ones.
+func joinScopes(scopes []string) string {
+	return strings.Join(strings.Fields(strings.Join(scopes, " ")), " ")
 }
 
 // generateRandomState returns 16 bytes of CSPRNG entropy encoded as base64url.

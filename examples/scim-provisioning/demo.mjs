@@ -83,11 +83,11 @@ async function discovery(scim) {
   ok(`ServiceProviderConfig — patch=${spc.body.patch.supported} filter=${spc.body.filter.supported} bulk=${spc.body.bulk.supported}`);
 
   const schemas = await scim("GET", "/scim/v2/Schemas");
-  const ids = schemas.body.map((s) => s.id).join(", ");
+  const ids = schemas.body.Resources.map((s) => s.id).join(", ");
   ok(`Schemas advertised: ${ids}`);
 
   const rtypes = await scim("GET", "/scim/v2/ResourceTypes");
-  const endpoints = rtypes.body.map((r) => `${r.id} @ ${r.endpoint}`).join(", ");
+  const endpoints = rtypes.body.Resources.map((r) => `${r.id} @ ${r.endpoint}`).join(", ");
   ok(`ResourceTypes: ${endpoints}`);
 }
 

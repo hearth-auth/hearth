@@ -55,6 +55,7 @@ mod passkey_rows;
 mod passkeys;
 mod password_reset;
 mod passwords;
+mod profile;
 mod prompt_none;
 mod protected_resources;
 mod rate_limit;

@@ -247,6 +247,8 @@ pub struct AttributeDefinitionYaml {
     #[serde(default)]
     pub required: bool,
     #[serde(default)]
+    pub ask_user: bool,
+    #[serde(default)]
     pub description: Option<String>,
     #[serde(default)]
     pub enum_values: Vec<String>,
@@ -505,6 +507,8 @@ pub struct SeedUserYamlConfig {
     pub roles: Vec<String>,
     #[serde(default = "SeedUserYamlConfig::default_email_verified")]
     pub email_verified: bool,
+    #[serde(default)]
+    pub attributes: std::collections::BTreeMap<String, String>,
 }
 
 impl SeedUserYamlConfig {

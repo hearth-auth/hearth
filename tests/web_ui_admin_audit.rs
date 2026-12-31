@@ -1,258 +1,10 @@
-use std::collections::BTreeMap;
-use std::sync::Arc;
-
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
-use hearth::audit::{AuditEvent, AuditQuery};
-use hearth::core::{OrganizationId, RealmId, SessionId, UserId};
-use hearth::identity::onboarding::OnboardingService;
-use hearth::identity::{
-    CreateUserRequest, EmailBranding, EmailService, LoggingEmailSender, OrganizationRole,
-    RequiredAction, SessionContext, UpdateUserRequest, UserStatus,
-};
-use hearth::protocol::web::{self, CookieSecret, WebState};
+use hearth::core::OrganizationId;
+use hearth::identity::{OrganizationRole, RequiredAction, SessionContext, UpdateUserRequest};
 use hearth::rbac::{AssignRoleRequest, Scope, Subject};
-use hearth_test_support::browser::{body_text, opened_field};
-use hearth_test_support::common::TestHarness;
+use hearth_test_support::console::{Console, CSRF};
 use tower::ServiceExt as _;
-
-const COOKIE_SECRET: [u8; 32] = [42u8; 32];
-const CSRF: &str = "csrf-audit";
-
-struct Console {
-    harness: TestHarness,
-    app: axum::Router,
-    cookie: String,
-    admin: String,
-    realm: RealmId,
-    realm_name: String,
-}
-
-impl Console {
-    async fn open() -> Self {
-        let harness = TestHarness::in_process().await.expect("harness");
-        let realm = harness.create_realm();
-        let realm_name = harness
-            .identity()
-            .get_realm(&realm)
-            .expect("realm read")
-            .expect("realm")
-            .name()
-            .to_string();
-        let system = RealmId::new(uuid::Uuid::nil());
-        let admin = harness
-            .identity()
-            .create_admin_user(&user_request("admin@console.test"))
-            .expect("admin")
-            .id()
-            .clone();
-        activate(&harness, &system, &admin);
-        harness.rbac().seed_realm(&system).expect("seed");
-        let role = harness
-            .rbac()
-            .get_role_by_name(&system, "realm.admin")
-            .expect("role read")
-            .expect("role");
-        harness
-            .rbac()
-            .assign_role(
-                &system,
-                &AssignRoleRequest {
-                    subject: Subject::User(admin.clone()),
-                    role_id: role.id,
-                    scope: Scope::Realm,
-                    assigned_by: None,
-                },
-            )
-            .expect("assign");
-        let session = harness
-            .identity()
-            .create_session(&system, &admin, &SessionContext::default())
-            .expect("session")
-            .id()
-            .clone();
-        let email = EmailService::new(
-            Arc::new(LoggingEmailSender::new()),
-            "Hearth".to_string(),
-            None,
-            EmailBranding::default(),
-            String::new(),
-            None,
-        )
-        .expect("email service");
-        let email = Arc::new(email);
-        let onboarding = OnboardingService::new(
-            harness.identity_arc(),
-            harness.rbac_arc(),
-            Arc::clone(&email),
-            std::env::temp_dir(),
-        );
-        let webhooks =
-            hearth::webhook::EmbeddedWebhookEngine::new(harness.storage_arc(), harness.clock_arc());
-        let state = WebState::new(
-            harness.identity_arc(),
-            harness.rbac_arc(),
-            harness.audit_arc(),
-            Arc::new(onboarding),
-            CookieSecret::from_bytes(COOKIE_SECRET),
-            Some(email),
-            harness.clock_arc(),
-        )
-        .with_webhook(Arc::new(webhooks))
-        .with_reload_notify(Arc::new(tokio::sync::Notify::new()))
-        .with_dev_mode(true);
-        Self {
-            app: web::router(state),
-            cookie: cookie(&session, &system),
-            admin: admin.as_uuid().to_string(),
-            harness,
-            realm,
-            realm_name,
-        }
-    }
-
-    fn user(&self, email: &str) -> UserId {
-        let user = self
-            .harness
-            .identity()
-            .create_user(&self.realm, &user_request(email))
-            .expect("user")
-            .id()
-            .clone();
-        activate(&self.harness, &self.realm, &user);
-        user
-    }
-
-    fn events_of(&self, realm: &RealmId) -> Vec<AuditEvent> {
-        self.harness
-            .audit()
-            .query(&AuditQuery::for_realm(realm.clone()))
-            .expect("audit query")
-    }
-
-    async fn submit(&self, path: &str, fields: &str) -> (String, Vec<AuditEvent>) {
-        let opened = if path.ends_with("/edit") {
-            self.opened(path).await
-        } else {
-            String::new()
-        };
-        self.send(self.form(path, &format!("{fields}{opened}")))
-            .await
-    }
-
-    fn form(&self, path: &str, fields: &str) -> Request<Body> {
-        Request::post(format!("/ui/admin/realms/{}/{path}", self.realm_name))
-            .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .header(header::COOKIE, &self.cookie)
-            .body(Body::from(format!("{fields}&_csrf={CSRF}")))
-            .expect("request")
-    }
-
-    async fn opened(&self, path: &str) -> String {
-        let path = format!("/ui/admin/realms/{}/{path}", self.realm_name);
-        opened_field(&self.app, &self.cookie, &path).await
-    }
-
-    async fn keeps_the_version_on_an_error_page(&self, path: &str, fields: &str) {
-        let opened = self.opened(path).await;
-        assert!(!opened.is_empty(), "{path}");
-        let request = self.form(path, &format!("{fields}{opened}"));
-        let answer = self.app.clone().oneshot(request).await.expect("response");
-        assert!(!answer.status().is_redirection(), "{path}");
-        let version = opened.trim_start_matches("&opened=");
-        assert!(body_text(answer).await.contains(version), "{path}");
-    }
-
-    async fn is_refused_as_stale(&self, path: &str, fields: &str, opened: &str) {
-        let before = self.events_of(&self.realm).len();
-        let request = self.form(path, &format!("{fields}{opened}"));
-        let answer = self.app.clone().oneshot(request).await.expect("response");
-        assert_eq!(answer.status(), StatusCode::CONFLICT, "{path}");
-        assert!(body_text(answer).await.contains("nothing is saved"));
-        assert_eq!(self.events_of(&self.realm).len(), before, "{path}");
-    }
-
-    async fn send(&self, mut request: Request<Body>) -> (String, Vec<AuditEvent>) {
-        let path = request.uri().path().to_string();
-        request
-            .headers_mut()
-            .insert(header::COOKIE, self.cookie.parse().expect("cookie"));
-        let system = RealmId::new(uuid::Uuid::nil());
-        let before = [self.events_of(&self.realm), self.events_of(&system)].concat();
-        let response = self.app.clone().oneshot(request).await.expect("response");
-        let status = response.status();
-        assert!(
-            status.is_success() || status.is_redirection(),
-            "{path}: {status}"
-        );
-        let location = response
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|v| v.to_str().ok())
-            .unwrap_or_default()
-            .to_string();
-        let mut after = [self.events_of(&self.realm), self.events_of(&system)].concat();
-        after.retain(|e| before.iter().all(|b| b.id != e.id));
-        (location, after)
-    }
-
-    async fn changes(&self, path: &str, fields: &str, expected: &[&str]) -> String {
-        let (location, events) = self.submit(path, fields).await;
-        self.name_the_admin(path, &events, expected);
-        location
-    }
-
-    fn name_the_admin(&self, path: &str, events: &[AuditEvent], expected: &[&str]) {
-        let mut actions: Vec<_> = events.iter().map(|e| e.action.as_str()).collect();
-        actions.sort_unstable();
-        assert_eq!(actions, expected, "{path}: each change has one event");
-        for event in events {
-            assert_eq!(
-                event.actor,
-                self.admin,
-                "{path}: {} must name the admin",
-                event.action.as_str()
-            );
-        }
-    }
-}
-
-fn user_request(email: &str) -> CreateUserRequest {
-    CreateUserRequest {
-        email: email.to_string(),
-        display_name: "Someone".to_string(),
-        first_name: String::new(),
-        last_name: String::new(),
-        attributes: BTreeMap::new(),
-    }
-}
-
-fn activate(harness: &TestHarness, realm: &RealmId, user: &UserId) {
-    harness
-        .identity()
-        .update_user(
-            realm,
-            user,
-            &UpdateUserRequest {
-                status: Some(UserStatus::Active),
-                ..Default::default()
-            },
-        )
-        .expect("activate");
-}
-
-fn cookie(session: &SessionId, realm: &RealmId) -> String {
-    let key = aws_lc_rs::hmac::Key::new(aws_lc_rs::hmac::HMAC_SHA256, &COOKIE_SECRET);
-    let mut signed = session.as_uuid().as_bytes().to_vec();
-    signed.push(b'|');
-    signed.extend_from_slice(realm.as_uuid().as_bytes());
-    let tag = data_encoding::BASE64URL_NOPAD.encode(aws_lc_rs::hmac::sign(&key, &signed).as_ref());
-    format!(
-        "hearth_ui_session={}.{}.{tag}; hearth_ui_csrf={CSRF}",
-        session.as_uuid(),
-        realm.as_uuid()
-    )
-}
 
 fn totp_code(secret: &str, unix_secs: u64) -> String {
     let secret = data_encoding::BASE32_NOPAD
@@ -702,4 +454,65 @@ async fn an_edit_form_older_than_its_record_saves_nothing() {
     console
         .is_refused_as_stale(edit, &records[0].1, &opened)
         .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_audit_filter_finds_a_person_by_mail_address() {
+    let console = Console::open().await;
+    console
+        .submit(
+            "users/new",
+            "email=new%40console.test&display_name=New&password=super-secret-password-12",
+        )
+        .await;
+
+    for (actor, rows) in [
+        ("admin@console.test", true),
+        (console.admin.as_str(), true),
+        ("nobody@console.test", false),
+    ] {
+        let (status, page) = console.page(&format!("audit?actor={actor}")).await;
+        assert_eq!(status, StatusCode::OK, "{actor}");
+        assert_eq!(page.contains("No audit events found"), !rows, "{actor}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_wrong_audit_filter_is_refused_and_never_answers_with_everything() {
+    let console = Console::open().await;
+    console
+        .submit(
+            "users/new",
+            "email=new%40console.test&display_name=New&password=super-secret-password-12",
+        )
+        .await;
+
+    for filter in [
+        "action=user_creatd",
+        "start_date=yesterday",
+        "end_date=2026-13-01",
+        "start_date=2026-02-31",
+    ] {
+        for page in ["audit", "audit/export"] {
+            let (status, body) = console.page(&format!("{page}?{filter}")).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{page}?{filter}: {body}");
+        }
+    }
+    for name in ["user_created", "UserCreated"] {
+        let (status, lines) = console.page(&format!("audit/export?action={name}")).await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        assert!(!lines.is_empty(), "{name}");
+        assert!(lines.lines().all(|l| l.contains("UserCreated")), "{lines}");
+    }
+}
+
+#[tokio::test]
+async fn an_address_of_two_accounts_hides_nobodys_events() {
+    let console = Console::open().await;
+    let twin = console.user("admin@console.test").as_uuid().to_string();
+    let (status, page) = console.page("audit?actor=admin%40console.test").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for id in [&twin, &console.admin] {
+        assert!(page.contains(id.as_str()), "{id} is missing in {page}");
+    }
 }

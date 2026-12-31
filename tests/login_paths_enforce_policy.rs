@@ -281,6 +281,19 @@ async fn magic_link_grant(
         .identity()
         .request_magic_link(realm, user.email())
         .expect("mint magic link");
+    let link_app = h
+        .identity()
+        .register_client(
+            realm,
+            &hearth::identity::RegisterClientRequest {
+                client_name: "Link App".into(),
+                grant_types: vec!["authorization_code".into()],
+                redirect_uris: vec!["https://app.example.com/cb".into()],
+                trust_level: hearth::identity::ClientTrustLevel::FirstParty,
+                ..Default::default()
+            },
+        )
+        .expect("application");
     let response = rest_app(h)
         .oneshot(
             Request::builder()
@@ -292,6 +305,7 @@ async fn magic_link_grant(
                     serde_json::json!({
                         "grant_type": "urn:hearth:grant-type:magic-link",
                         "token": minted.token(),
+                        "client_id": link_app.client_id().as_uuid().to_string(),
                     })
                     .to_string(),
                 ))

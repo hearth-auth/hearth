@@ -7,4 +7,4 @@
 
 ## 2. SDKs
 
-- [ ] 2.1 Refuse a token whose header `typ` is not `at+jwt` where an access token is expected.
+- [x] 2.1 Refuse a token whose header `typ` is not `at+jwt` where an access token is expected. Done by the change `sdk-token-kind` in the TypeScript, Python and Go SDKs.

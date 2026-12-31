@@ -174,6 +174,15 @@ pub enum RoleScopeKind {
     Any,
 }
 
+impl RoleScopeKind {
+    pub(crate) fn allows(self, scope: &Scope) -> bool {
+        match scope {
+            Scope::Realm => self != Self::Organization,
+            Scope::Org { .. } => self != Self::Realm,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
 #[serde(rename_all = "snake_case")]
@@ -329,6 +338,7 @@ pub struct ScopeRequest<'a> {
     pub resource: Option<&'a crate::core::Uri>,
     pub mode: ScopeMode,
     pub narrowed: bool,
+    pub user_follows: bool,
     pub tool_groups: &'a crate::rbac::tool_permissions::ToolGroupMap,
 }
 

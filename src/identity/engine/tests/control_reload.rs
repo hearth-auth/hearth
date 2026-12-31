@@ -1090,3 +1090,44 @@ fn the_owed_gauge_sums_every_engine_and_forgets_a_dropped_one() {
         "a dropped engine's owed bumps leave the gauge"
     );
 }
+
+#[test]
+fn retiring_keys_come_back_after_a_failed_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let fault = FaultStorage::over(open_storage(&dir));
+    let storage = Arc::clone(&fault) as Arc<dyn StorageEngine>;
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let engine = engine_over(&storage, &clock);
+    let (realm, token) = seed_token(&engine);
+    engine
+        .ensure_realm_id_token_rsa_key(&realm)
+        .expect("RS256 key");
+    engine
+        .rotate_realm_signing_key(&realm, 3600)
+        .expect("rotate with a grace period");
+    engine.realm_retiring_keys.remove(&realm);
+    engine.realm_id_token_rsa_retiring_keys.remove(&realm);
+
+    fault.fail_scans.store(true, Ordering::SeqCst);
+    let refused = engine.validate_token(&realm, &token);
+    assert!(
+        matches!(refused, Err(IdentityError::Storage(_))),
+        "an unread key list is not the same as a wrong token: {refused:?}"
+    );
+    assert!(matches!(
+        engine.get_or_load_realm_id_token_rsa_retiring_keys(&realm),
+        Err(IdentityError::Storage(_))
+    ));
+
+    fault.fail_scans.store(false, Ordering::SeqCst);
+    engine
+        .validate_token(&realm, &token)
+        .expect("the old key counts again once the storage answers");
+    assert_eq!(
+        engine
+            .get_or_load_realm_id_token_rsa_retiring_keys(&realm)
+            .expect("RS256 list")
+            .len(),
+        1
+    );
+}

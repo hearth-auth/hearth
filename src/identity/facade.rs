@@ -22,8 +22,8 @@ use super::{
     PushedAuthorizationRequest, PushedAuthorizationResponse, Realm, RealmId, RealmStatus,
     RefreshBindContext, RegisterClientRequest, RegisterUserRequest, RegisterUserResponse,
     RegistrationOptions, RequiredAction, ResourceServerId, ResponseMode, RetiringSigningKeyExport,
-    RevocationExport, ScimMappingExport, ScimMembersStored, SecondFactors, Session, SessionContext,
-    SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
+    RevocationExport, ScimMappingExport, ScimMembersStored, ScimUserChange, SecondFactors, Session,
+    SessionContext, SessionId, SignInMethod, Timestamp, TokenClaims, TokenExchangeRequest,
     TokenIntrospectionRequest, TokenIssuanceContext, TokenPair, TokenRevocationRequest,
     TotpEnrollment, UpdateClientRequest, UpdateOrganizationRequest, UpdateRealmRequest,
     UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
@@ -164,7 +164,7 @@ identity_facade! {
             user_id: &UserId,
             request: &UpdateScimUserRequest,
             turn: Option<&crate::rbac::OperatorTurn>,
-        ) -> Result<User, IdentityError>;
+        ) -> Result<ScimUserChange, IdentityError>;
         fn delete_user(realm_id: &RealmId, user_id: &UserId) -> Result<(), IdentityError>;
         fn update_user_in_turn(
             realm_id: &RealmId,
@@ -190,6 +190,11 @@ identity_facade! {
             request: &UpdateUserRequest,
             audit_ctx: &AuditContext,
         ) -> Result<User, IdentityError>;
+        fn complete_profile(
+            realm_id: &RealmId,
+            user_id: &UserId,
+            answers: &std::collections::BTreeMap<String, String>,
+        ) -> Result<bool, IdentityError>;
         fn delete_user_attributed(
             realm_id: &RealmId,
             user_id: &UserId,
@@ -337,6 +342,7 @@ identity_facade! {
             mfa_proof: MfaProof,
             session_id: Option<&SessionId>,
             client_ip: Option<&str>,
+            scope_narrowed: bool,
         ) -> Result<AuthorizationResponse, IdentityError>;
         fn authorize_non_interactive(
             realm_id: &RealmId,
@@ -595,6 +601,10 @@ identity_facade! {
             realm_id: &RealmId,
             email: &str,
         ) -> Result<MagicLinkResponse, IdentityError>;
+        fn magic_link_user(
+            realm_id: &RealmId,
+            token: &str,
+        ) -> Result<Option<UserId>, IdentityError>;
         fn redeem_magic_link(
             realm_id: &RealmId,
             token: &str,

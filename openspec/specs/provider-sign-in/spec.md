@@ -1,0 +1,147 @@
+# provider-sign-in Specification
+
+## Purpose
+What a user sees and what Hearth stores when a sign-in goes through an external provider (OIDC, SAML, or a social preset): the provider buttons, linking, new accounts, failed sign-ins, and the sessions of a removed link.
+## Requirements
+### Requirement: Provider buttons
+The login page SHALL show a button for each connector of the realm, whatever its type, and the button SHALL start the sign-in at that provider. The button SHALL carry the page the user was going to. The registration page SHALL show the same buttons when anyone may register.
+
+#### Scenario: Sign-in for an app
+- **WHEN** an app sends a user to the login page and the user signs in with a provider button
+- **THEN** the user returns to the app, also when an account link had to be confirmed on the way
+- **AND** after an e-mail verification in the same browser, the next sign-in still leads to the app
+
+#### Scenario: A SAML provider
+- **WHEN** a user clicks the button of a SAML connector
+- **THEN** the browser goes to that provider's sign-in address
+
+### Requirement: A sign-in that does not finish
+When the provider refuses, the user cancels, or the answer cannot be used, the server SHALL send the browser to the login page of the same realm, and the page SHALL say what happened. The page SHALL show only its own texts, never text from the URL. Three answers are different: a SAML response that fails its checks is refused with `HEARTH_SAML_INVALID`, a first sign-in that the realm's registration policy does not admit, or whose verified address is still reserved after a deletion, is refused with `403`, and an OIDC callback with neither `code` nor `error`, in the browser that started the sign-in, is refused with `400`.
+
+#### Scenario: The user cancels
+- **WHEN** the provider answers that the user cancelled, over OIDC or SAML
+- **THEN** the realm's login page shows a message and still knows where the user was going
+
+### Requirement: Confirming a link
+In `confirm` mode the server SHALL link the outside identity only after the user proves that the local account is theirs, with the strongest proof that the account has (see `mfa-policy`), or with the link mailed to an active account that has no password, no TOTP and no passkey. A session of that account SHALL count only if it began after the link was offered. A form that carries no proof, and a refused proof of a signed-in user, SHALL NOT use up the offer. A wrong password of a user who is not signed in, on an account that has only a password, SHALL use it up. In `auto` mode the server SHALL ask in the same way when the local account holds an administrative permission in the realm, or is owner or administrator of an organization. In both modes, an account that still waits for its first proof of the address SHALL be joined without the question when the provider verified the address, an administrator's account included. It SHALL get no session before the person opens the mailed link. A magic link SHALL lead back to the confirm page while a link waits for that account.
+
+#### Scenario: An account without a password
+- **WHEN** the local account has no password
+- **THEN** the page asks for no password and offers a sign-in to the account, and after it the link can be made
+
+#### Scenario: An older session, or another user's
+- **WHEN** the session began before the link was offered, or belongs to another account
+- **THEN** no link is made
+
+### Requirement: One identity of each provider
+An account SHALL hold at most one identity of each connector, also when two are linked at the same time. A second one SHALL be refused until the first is unlinked. An account that still waits for its first proof of the address SHALL take the new identity in place of the earlier one. Both rows of a link SHALL be written together or not at all.
+
+#### Scenario: The address moved to another person
+- **WHEN** another user of the same connector arrives with the address of an account that is already linked
+- **THEN** no link is made, and the first identity keeps its access
+
+### Requirement: Links belong to the issuer
+When a connector's issuer or type changes under the same key, the server SHALL remove the connector's links before it uses the new settings. A link that was offered, or a sign-in that was answered, under the old issuer SHALL be refused.
+
+#### Scenario: The key points at another provider
+- **WHEN** a user of the new issuer has the same user ID as a linked user of the old one
+- **THEN** that user does not reach the old user's account
+
+### Requirement: A mapped address is unverified
+When `claim_mappings` takes the address from another claim and it differs from the token's own `email`, the server SHALL treat it as unverified, unless `email_verified` is mapped too.
+
+#### Scenario: A user may edit the mapped claim
+- **WHEN** a token says `email_verified: true` for its own address and the mapped claim names another address
+- **THEN** no existing account is linked
+
+### Requirement: User IDs that are not addresses
+The server SHALL give a new account an address of its own when the provider names no usable address, or when links are switched off and an account has the address that the provider verified. That address SHALL be random, so that an account whose link is gone is never joined again by itself.
+
+#### Scenario: A name with a colon or an at sign
+- **WHEN** the user ID is `f:123:alice` or an address that a local account already uses, and the provider names no address
+- **THEN** the sign-in creates a second account
+
+#### Scenario: The link is gone
+- **WHEN** a user without a usable address signs in after the link was removed
+- **THEN** the sign-in follows the rules for a new user, and the old account is not joined
+
+### Requirement: Return address
+At a sign-in through a provider, the server SHALL refuse a `return_to` that contains a backslash or a control character, or that begins with two slashes. An absolute URL SHALL be accepted only for a configured origin.
+
+#### Scenario: A value that a browser reads as another host
+- **WHEN** a sign-in starts with such a `return_to`
+- **THEN** the user lands on the account page of Hearth
+
+### Requirement: Microsoft sign-in
+The server SHALL refuse `type: microsoft` when it reads the configuration, and SHALL name `type: oidc` as the other way.
+
+#### Scenario: Startup with a Microsoft connector
+- **WHEN** `hearth.yaml` contains a connector with `type: microsoft`
+- **THEN** the configuration is refused with that message
+
+### Requirement: A new account comes with its link
+The server SHALL write a new account and its link to the provider in one step, or neither. When another request made the link first, the person SHALL be signed in to the account that the link names. A first sign-in that fails SHALL NOT keep the person or an administrator from using the address later.
+
+#### Scenario: Two first sign-ins at the same moment
+- **WHEN** a new person finishes two sign-ins at the same moment
+- **THEN** both end in one account
+
+#### Scenario: An account with the address appears during the sign-in
+- **WHEN** a directory creates an account with the address while the person signs in for the first time
+- **THEN** no second account is made, and the sign-in goes on as it does for an address that has an account
+
+#### Scenario: The first sign-in fails
+- **WHEN** the connector changes while the account is being made
+- **THEN** no account is made, and the next sign-in works
+
+### Requirement: Mail to an address that gets no account
+The server SHALL answer an unverified address that the registration policy admits and that gets no account in the same way as one that gets an account. The mail to it SHALL contain no link and SHALL say that the sign-in was not accepted.
+
+#### Scenario: The address has an account
+- **WHEN** a provider sends the address of an existing account and does not mark it as verified
+- **THEN** the person sees the "check your email" page, and the mail has no link
+
+### Requirement: Answers that sign nobody in
+The server SHALL refuse a provider's answer with an empty user ID, also when the user ID comes from another claim or attribute. An answer whose address belongs to a disabled account SHALL make no other account, in every link mode; when the provider did not verify that address, it SHALL get the same page as every unverified address. An account disabled while its user signs in SHALL get no session. A refused answer, a disabled account and a suspended realm SHALL lead to the realm's login page with a message.
+
+#### Scenario: A disabled account
+- **WHEN** a provider sends the verified address of a disabled account and links are switched off
+- **THEN** no account is made and the login page shows a message
+
+#### Scenario: An empty user ID
+- **WHEN** the user ID in the provider's answer is empty
+- **THEN** no account is made and the login page shows a message
+
+### Requirement: A realm's methods cover providers
+When a realm lists its sign-in methods, the server SHALL allow sign-in through a provider only if the list holds `federation`. This SHALL cover every connector type, the start of a sign-in, the answer of the provider and an offered link. A configuration in which a realm has providers and its list leaves out `federation` SHALL be refused, with the realm and the setting in the message.
+
+#### Scenario: The configuration contradicts itself
+- **WHEN** a realm has providers and its list does not hold `federation`
+- **THEN** the server does not start, and a reload keeps the settings from before
+
+#### Scenario: The list leaves providers out
+- **WHEN** the list of a realm with providers does not hold `federation`
+- **THEN** the login page shows no provider button, a sign-in that is started or answered returns to the login page with a message, and no account, link or session is created
+
+### Requirement: Sessions end with their link
+A session SHALL record the connector that it began through. When the connector is removed or its issuer changes, the server SHALL end those sessions, and other sessions of the user SHALL stay. When a user unlinks a provider, the server SHALL end every session of the user in the same step. A refused unlink SHALL end none.
+
+#### Scenario: The user unlinks a provider
+- **WHEN** a user has one session through a provider and one through a password, and unlinks the provider
+- **THEN** both sessions and their tokens end, and the browser goes to the login page of the user's realm, which says so
+
+#### Scenario: The provider leaves the configuration
+- **WHEN** a user has one session through a provider and one through a password, and the provider is removed
+- **THEN** the session through the provider ends and the other one stays
+
+#### Scenario: The link goes during a sign-in
+- **WHEN** the link is removed while a session through it is being created
+- **THEN** no session through it remains
+
+### Requirement: Audit events name the Hearth user
+The audit events of a completed provider sign-in, a new account and a new link SHALL name the ID of the Hearth user as the actor. The events of a completed SAML sign-in, a new account and a new link SHALL hold the user ID at the provider in their details.
+
+#### Scenario: A SAML sign-in
+- **WHEN** a person signs in through a SAML provider for the first time
+- **THEN** the events for the sign-in, the account and the link have the Hearth user as the actor and the provider's user ID in the details
+

@@ -155,6 +155,8 @@ security:
   backup:
     verify_key: "${HEARTH_BACKUP_VERIFY_KEY}"   # base64url Ed25519 public key
     export_rate_limit: 5                    # backup exports per hour per admin
+    tokens:                                 # tokens that only make backups
+      nightly: "0000000000000000000000000000000000000000000000000000000000000000"
 
   rate_limiting:
     login_per_ip:
@@ -192,6 +194,15 @@ security:
       site_key: "1x00000000000000000000AA"  # Cloudflare's always-passes test key
       secret_key: "${TURNSTILE_SECRET_KEY}"
       verify_url: "https://challenges.cloudflare.com/turnstile/v0/siteverify"
+
+  # --- Login providers inside your own network ---------------------------------
+  # Hearth calls public addresses only. Name your own private networks here to
+  # reach a login provider inside them. Webhooks and logout notices stay public.
+  login_providers:
+    allowed_networks: ["10.20.0.0/16"]      # default []; inside 10/8, 172.16/12,
+                                            # 192.168/16, 100.64/10 or fc00::/7 only
+    ca_file: null                           # e.g. /etc/hearth/company-ca.pem; trusted
+                                            # besides the public authorities
 
   # --- Abuse guards constructed on the production path (audit §4.17#9) ------
   adaptive_backoff:

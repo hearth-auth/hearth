@@ -18,6 +18,24 @@ pub struct WizardStepParams {
     pub app: String,
 }
 
+impl WizardStepParams {
+    fn link_to(&self, step: &str) -> String {
+        format!(
+            "/ui/admin/onboarding/{step}?realm={}&client_id={}&app={}&invited={}",
+            qenc(&self.realm),
+            qenc(&self.client_id),
+            qenc(&self.app),
+            qenc(&self.invited),
+        )
+    }
+}
+
+fn unknown_realm() -> Response {
+    handlers_common::not_found(
+        "Realm not found. Declare it in hearth.yaml and reload Hearth first.",
+    )
+}
+
 #[derive(Template)]
 #[template(path = "ui/admin/onboarding/wizard.html")]
 struct WizardTemplate {
@@ -76,6 +94,7 @@ struct StepAppTemplate {
     is_admin: bool,
     flash: Option<Flash>,
     narrow: bool,
+    skip_url: String,
     realm_name: String,
     error: Option<String>,
     form_app_name: String,
@@ -91,9 +110,7 @@ pub async fn admin_onboarding_app_get(
     Query(params): Query<WizardStepParams>,
 ) -> Response {
     if resolve_realm_by_name(&state, &params.realm).await.is_none() {
-        return handlers_common::not_found(
-            "Realm not found. Declare it in hearth.yaml and reload Hearth first.",
-        );
+        return unknown_realm();
     }
     render(&StepAppTemplate {
         product_name: state.product_name.clone(),
@@ -107,6 +124,7 @@ pub async fn admin_onboarding_app_get(
         is_admin: true,
         flash: None,
         narrow: false,
+        skip_url: params.link_to("invite"),
         realm_name: params.realm,
         error: None,
         form_app_name: String::new(),
@@ -156,6 +174,7 @@ fn render_step_app_error(
         is_admin: true,
         flash: None,
         narrow: false,
+        skip_url: format!("/ui/admin/onboarding/invite?realm={}", qenc(&realm_name)),
         realm_name,
         error: Some(error),
         form_app_name: app_name,
@@ -187,7 +206,7 @@ fn wizard_register_client_request(
 
     crate::identity::oidc::RegisterClientRequest {
         client_name: app_name.to_string(),
-        redirect_uris: vec![redirect_uri.to_string()],
+        redirect_uris: Vec::from_iter(Some(redirect_uri.to_string()).filter(|uri| !uri.is_empty())),
         cors_origins: Vec::new(),
         client_secret: None,
         generated_client_secret: None,
@@ -205,6 +224,7 @@ fn wizard_register_client_request(
         dpop_bound_access_tokens: false,
         mfa_required: None,
         require_pkce: true,
+        ..Default::default()
     }
 }
 
@@ -225,13 +245,13 @@ pub async fn admin_onboarding_app_post(
         return Redirect::to("/ui/admin/onboarding").into_response();
     }
 
-    if app_name.is_empty() || redirect_uri.is_empty() {
+    if app_name.is_empty() {
         return render_step_app_error(
             &state,
             &session,
             &form,
             realm_name.clone(),
-            "Application name and redirect URI are required.".to_string(),
+            "The application needs a name.".to_string(),
             app_name,
             redirect_uri,
         );
@@ -292,7 +312,7 @@ struct StepInviteTemplate {
     is_admin: bool,
     flash: Option<Flash>,
     narrow: bool,
-    realm_name: String,
+    carried: WizardStepParams,
     error: Option<String>,
     form_email: String,
     form_role: String,
@@ -304,6 +324,9 @@ pub async fn admin_onboarding_invite_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
+    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
+        return unknown_realm();
+    }
     render(&StepInviteTemplate {
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),
@@ -316,7 +339,7 @@ pub async fn admin_onboarding_invite_get(
         is_admin: true,
         flash: None,
         narrow: false,
-        realm_name: params.realm,
+        carried: params,
         error: None,
         form_email: String::new(),
         form_role: "admin".to_string(),
@@ -343,7 +366,7 @@ pub struct InviteWizardForm {
 fn render_step_invite_error(
     state: &WebState,
     session: &super::auth::UiSession,
-    realm_name: String,
+    carried: WizardStepParams,
     error: String,
     email: String,
     role: String,
@@ -360,7 +383,7 @@ fn render_step_invite_error(
         is_admin: true,
         flash: None,
         narrow: false,
-        realm_name,
+        carried,
         error: Some(error),
         form_email: email,
         form_role: role,
@@ -417,54 +440,10 @@ fn grant_onboarding_realm_admin(
     Ok(())
 }
 
-async fn send_onboarding_invitation(
-    state: &WebState,
-    session: &super::auth::UiSession,
-    realm_id: &RealmId,
-    realm_name: &str,
-    email: &str,
-) {
-    let base_url = state.public_base_url();
-
-    if let Ok(Some(token)) = state
-        .identity_as(session)
-        .request_password_reset(realm_id, email)
-        .await
-    {
-        let reset_url = format!(
-            "{}/ui/realms/{}/reset-password?token={}",
-            base_url.trim_end_matches('/'),
-            qenc(realm_name),
-            token
-        );
-        tracing::warn!(
-            reset_url = %crate::protocol::redact::Redact(&reset_url),
-            invited = %crate::identity::email::mask_email_address(email),
-            "onboarding: invitation link issued (configure email.transport to deliver it)"
-        );
-
-        if let Some(ref email_service) = state.email {
-            let realm = state.identity.get_realm(realm_id).await.ok().flatten();
-            let config = realm.as_ref().map(crate::identity::Realm::config);
-
-            if let Err(e) = email_service.send_password_reset_email(
-                email,
-                &reset_url,
-                config.and_then(|c| c.email_branding.as_ref()),
-                config.and_then(|c| c.email_templates.get("password_reset")),
-            ) {
-                tracing::warn!(
-                    error = %crate::protocol::redact::sanitize_log_text(&e.to_string()),
-                    "onboarding: invitation email delivery failed"
-                );
-            }
-        }
-    }
-}
-
 pub async fn admin_onboarding_invite_post(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
     FriendlyForm(form): FriendlyForm<InviteWizardForm>,
 ) -> Response {
     if let Err(resp) = verify_csrf_form_field(&session, &form.csrf) {
@@ -483,11 +462,18 @@ pub async fn admin_onboarding_invite_post(
         return Redirect::to("/ui/admin/onboarding").into_response();
     }
 
+    let mut step = WizardStepParams {
+        realm: realm_name.clone(),
+        client_id: form.client_id,
+        invited: String::new(),
+        app: form.app,
+    };
+
     if email.is_empty() {
         return render_step_invite_error(
             &state,
             &session,
-            realm_name.clone(),
+            step,
             "Email address is required.".to_string(),
             email,
             role,
@@ -513,14 +499,7 @@ pub async fn admin_onboarding_invite_post(
         Ok(u) => u,
         Err(e) => {
             let msg = friendly_identity_error(&e);
-            return render_step_invite_error(
-                &state,
-                &session,
-                realm_name.clone(),
-                msg,
-                email,
-                role,
-            );
+            return render_step_invite_error(&state, &session, step, msg, email, role);
         }
     };
 
@@ -528,27 +507,23 @@ pub async fn admin_onboarding_invite_post(
         if let Err(msg) =
             grant_onboarding_realm_admin(&state, &session, &realm_id, &realm_name, &user)
         {
-            return render_step_invite_error(
-                &state,
-                &session,
-                realm_name.clone(),
-                msg,
-                email.clone(),
-                role.clone(),
-            );
+            return render_step_invite_error(&state, &session, step, msg, email, role);
         }
     }
 
-    send_onboarding_invitation(&state, &session, &realm_id, &realm_name, &email).await;
-
-    Redirect::to(&format!(
-        "/ui/admin/onboarding/email?realm={}&invited={}&client_id={}&app={}",
-        qenc(&realm_name),
-        qenc(&email),
-        qenc(&form.client_id),
-        qenc(&form.app),
-    ))
-    .into_response()
+    let delivery = super::users::deliver_password_email(&state, &session, &realm_id, user.id());
+    let undelivered = delivery.await.err();
+    step.invited = email;
+    let next = step.link_to("email");
+    match undelivered {
+        None => Redirect::to(&next).into_response(),
+        Some(reason) => super::templates::redirect_with_flash(
+            &next,
+            &format!("The account was made, but it got no invitation. {reason}"),
+            "error",
+            state.is_secure_request(&headers),
+        ),
+    }
 }
 
 #[derive(Template)]
@@ -565,6 +540,7 @@ struct StepEmailTemplate {
     is_admin: bool,
     flash: Option<Flash>,
     narrow: bool,
+    finish_url: String,
     realm_name: String,
     configured_transport: String,
     admin_email: String,
@@ -573,15 +549,19 @@ struct StepEmailTemplate {
 pub async fn admin_onboarding_email_get(
     State(state): State<Arc<WebState>>,
     RequireAdmin(session): RequireAdmin,
+    headers: axum::http::HeaderMap,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
+    if resolve_realm_by_name(&state, &params.realm).await.is_none() {
+        return unknown_realm();
+    }
     let transport = email_transport_name(&state);
     let admin_email = if params.invited.is_empty() {
         session.user_email.clone()
     } else {
         params.invited.clone()
     };
-    render(&StepEmailTemplate {
+    let page = render(&StepEmailTemplate {
         product_name: state.product_name.clone(),
         logo_url: state.logo_url.clone(),
         realm_theme_url: state.realm_theme_url(),
@@ -591,12 +571,14 @@ pub async fn admin_onboarding_email_get(
         active: "onboarding",
         user_email: Some(session.user_email.clone()),
         is_admin: true,
-        flash: None,
+        flash: super::templates::take_flash_cookie(&headers),
         narrow: false,
+        finish_url: params.link_to("complete"),
         realm_name: params.realm,
         configured_transport: transport,
         admin_email,
-    })
+    });
+    super::templates::drop_shown_flash(page, &headers, state.is_secure_request(&headers))
 }
 
 #[derive(Debug, Deserialize)]
@@ -677,6 +659,8 @@ struct CompleteTemplate {
     app_name: Option<String>,
     app_client_id: Option<String>,
     base_url: String,
+    realm_id: String,
+    discovery: crate::identity::OidcDiscoveryDocument,
     invited_email: Option<String>,
 }
 
@@ -685,6 +669,16 @@ pub async fn admin_onboarding_complete_get(
     RequireAdmin(session): RequireAdmin,
     Query(params): Query<WizardStepParams>,
 ) -> Response {
+    let Some(realm_id) = resolve_realm_by_name(&state, &params.realm).await else {
+        return unknown_realm();
+    };
+    let discovery = match state.identity.realm_oidc_discovery(&realm_id).await {
+        Ok(discovery) => discovery,
+        Err(e) => {
+            tracing::warn!(error = %e, "the endpoints of the realm could not be read");
+            return handlers_common::server_error();
+        }
+    };
     let base_url = state.public_base_url();
 
     let app_name = if params.app.is_empty() {
@@ -719,20 +713,15 @@ pub async fn admin_onboarding_complete_get(
         app_name,
         app_client_id,
         base_url,
+        realm_id: realm_id.as_uuid().to_string(),
+        discovery,
         invited_email,
     })
 }
 
 async fn resolve_realm_by_name(state: &WebState, realm_name: &str) -> Option<RealmId> {
-    let page = state
-        .identity
-        .list_realms(&crate::core::PageRequest::new(0, 50))
-        .await
-        .ok()?;
-    page.items
-        .into_iter()
-        .find(|r| r.name() == realm_name)
-        .map(|r| r.id().clone())
+    let realm = state.identity.get_realm_by_name(realm_name).await.ok()??;
+    Some(realm.id().clone())
 }
 
 fn email_transport_name(state: &WebState) -> String {
@@ -766,6 +755,7 @@ fn friendly_identity_error(e: &crate::identity::IdentityError) -> String {
         | crate::identity::IdentityError::EmailReserved => {
             "A user with that email already exists.".to_string()
         }
+        crate::identity::IdentityError::InvalidInput { reason } => reason.clone(),
         _ => {
             tracing::warn!(error = %e, "onboarding identity error");
             "An unexpected error occurred. Please try again.".to_string()

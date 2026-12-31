@@ -63,6 +63,7 @@ pub async fn admin_apps_list(
 #[template(path = "ui/admin/applications/detail.html")]
 struct AppDetailTemplate {
     app: OAuthClient,
+    endpoints: Option<[(&'static str, String); 5]>,
     realm_name: String,
     client_secret: Option<String>,
     chrome: bool,
@@ -76,6 +77,49 @@ struct AppDetailTemplate {
     logo_url: String,
     realm_theme_url: Option<String>,
     inline_theme_css: Option<String>,
+}
+
+async fn endpoints_of(state: &WebState, realm_id: &RealmId) -> Option<[(&'static str, String); 5]> {
+    match state.identity.realm_oidc_discovery(realm_id).await {
+        Ok(doc) => Some([
+            (
+                "OIDC Discovery",
+                format!("{}/.well-known/openid-configuration", doc.issuer),
+            ),
+            ("Issuer", doc.issuer),
+            ("Authorization", doc.authorization_endpoint),
+            ("Token", doc.token_endpoint),
+            ("UserInfo", doc.userinfo_endpoint),
+        ]),
+        Err(e) => {
+            tracing::warn!(error = %e, "the endpoints of the realm could not be read");
+            None
+        }
+    }
+}
+
+async fn refuse_taken_slug(
+    state: &WebState,
+    realm_id: &RealmId,
+    slug: Option<&str>,
+) -> Result<(), IdentityError> {
+    let Some(slug) = slug else {
+        return Ok(());
+    };
+    let mut offset = 0;
+    loop {
+        let request = crate::core::PageRequest::new(offset, crate::core::MAX_PAGE_LIMIT);
+        let page = state.identity.list_clients(realm_id, &request).await?;
+        if page.items.iter().any(|app| app.slug() == slug) {
+            return Err(IdentityError::InvalidInput {
+                reason: format!("another application of this realm has the slug '{slug}'"),
+            });
+        }
+        offset += page.items.len() as u64;
+        if page.items.is_empty() || offset >= page.total {
+            return Ok(());
+        }
+    }
 }
 
 pub async fn admin_app_detail(
@@ -94,6 +138,7 @@ pub async fn admin_app_detail(
         Ok(Some(app)) => {
             let page = render(&AppDetailTemplate {
                 app,
+                endpoints: endpoints_of(&state, target.id()).await,
                 realm_name: target.0.name().to_string(),
                 client_secret: state
                     .secret_reveals
@@ -375,6 +420,7 @@ fn parse_app_create_form(form: &AppCreateForm) -> RegisterClientRequest {
         dpop_bound_access_tokens: false,
         mfa_required: None,
         require_pkce: true,
+        ..Default::default()
     }
 }
 
@@ -392,11 +438,16 @@ pub async fn admin_app_create_submit(
     let req = parse_app_create_form(&form);
     let realm_name = target.0.name().to_string();
 
-    match state
-        .identity_as(&session)
-        .register_client(target.id(), &req)
-        .await
-    {
+    let registered = match refuse_taken_slug(&state, target.id(), req.slug.as_deref()).await {
+        Ok(()) => {
+            state
+                .identity_as(&session)
+                .register_client(target.id(), &req)
+                .await
+        }
+        Err(e) => Err(e),
+    };
+    match registered {
         Ok(client) => {
             if let Some(secret) = &req.generated_client_secret {
                 state.secret_reveals.stash(
@@ -777,6 +828,10 @@ fn render_app_edit_invalid(
     tpl.error = Some(reason);
     tpl.opened.clone_from(&form.opened);
     tpl.form_client_name.clone_from(&form.client_name);
+    tpl.form_slug.clone_from(&form.slug);
+    tpl.form_redirect_uris.clone_from(&form.redirect_uris);
+    tpl.form_declared_scopes.clone_from(&form.declared_scopes);
+    tpl.form_client_logo_url.clone_from(&form.client_logo_url);
     if let Some(exchangers) = &form.token_exchange_clients {
         tpl.form_token_exchange_clients.clone_from(exchangers);
     }
@@ -835,10 +890,16 @@ pub async fn admin_app_edit_submit(
     let updated = match parse_exchange_clients(&form) {
         Ok(exchangers) => {
             let req = build_app_update_request(&form, Some(&existing), exchangers);
-            state
-                .identity_as(&session)
-                .update_client(target.id(), &client_id, &req)
-                .await
+            let new_slug = req.slug.as_deref().filter(|slug| *slug != existing.slug());
+            match refuse_taken_slug(&state, target.id(), new_slug).await {
+                Ok(()) => {
+                    state
+                        .identity_as(&session)
+                        .update_client(target.id(), &client_id, &req)
+                        .await
+                }
+                Err(e) => Err(e),
+            }
         }
         Err(e) => Err(e),
     };

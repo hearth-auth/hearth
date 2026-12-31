@@ -25,12 +25,18 @@ pub struct DPopJwk {
 }
 
 #[derive(Debug, Deserialize)]
+struct PublicJwk {
+    #[serde(flatten)]
+    jwk: DPopJwk,
+    #[serde(rename = "d")]
+    private_key: Option<serde::de::IgnoredAny>,
+}
+
+#[derive(Debug, Deserialize)]
 struct DPopHeader {
     typ: String,
     alg: String,
-    jwk: DPopJwk,
-    #[serde(rename = "d")]
-    private_key_d: Option<serde::de::IgnoredAny>,
+    jwk: PublicJwk,
 }
 
 #[derive(Debug, Deserialize)]
@@ -237,15 +243,16 @@ pub fn validate_dpop_proof(
             reason: format!("typ must be dpop+jwt, got {}", header.typ),
         });
     }
-    if header.private_key_d.is_some() {
+    if header.jwk.private_key.is_some() {
         return Err(IdentityError::InvalidDPopProof {
             reason: "JWK in header must not contain private key material".to_string(),
         });
     }
 
-    check_alg_matches_jwk(&header.alg, &header.jwk)?;
+    let jwk = header.jwk.jwk;
+    check_alg_matches_jwk(&header.alg, &jwk)?;
 
-    verify_dpop_signature(header_b64, payload_b64, sig_b64, &header.jwk, &header.alg)?;
+    verify_dpop_signature(header_b64, payload_b64, sig_b64, &jwk, &header.alg)?;
 
     let payload_bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD
         .decode(payload_b64)
@@ -319,7 +326,7 @@ pub fn validate_dpop_proof(
         }
     }
 
-    let jkt = compute_jwk_thumbprint(&header.jwk)?;
+    let jkt = compute_jwk_thumbprint(&jwk)?;
 
     Ok(ValidatedDPopProof {
         jkt,
@@ -477,6 +484,18 @@ mod tests {
             res.is_ok(),
             "a well-formed EdDSA/OKP proof must be accepted, got {res:?}"
         );
+    }
+
+    #[test]
+    fn a_proof_that_shows_a_private_key_is_rejected() {
+        let (kp, x) = ed25519_key();
+        let jwk = serde_json::json!({ "crv": "Ed25519", "kty": "OKP", "x": x, "d": "c2VjcmV0" });
+        match validate_fixture(&signed_proof(&kp, "EdDSA", &jwk)) {
+            Err(IdentityError::InvalidDPopProof { reason }) => {
+                assert!(reason.contains("private key"), "{reason}");
+            }
+            other => panic!("a proof with a private key must be refused, got {other:?}"),
+        }
     }
 
     #[test]

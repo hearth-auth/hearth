@@ -31,6 +31,7 @@ struct DashboardTemplate {
     app_count: usize,
     org_count: usize,
     greeting_name: String,
+    offer_setup: bool,
 }
 
 pub async fn dashboard(
@@ -120,6 +121,7 @@ pub async fn dashboard(
         app_count,
         org_count,
         greeting_name,
+        offer_setup: is_admin && state.onboarding.is_wizard_needed().unwrap_or(false),
     })
 }
 
@@ -185,7 +187,7 @@ pub async fn logout_submit(
         Ok(frames) => frames,
         Err(e) => {
             tracing::warn!(error = %e, "logout: sign_out failed");
-            Vec::new()
+            return super::handlers_common::lookup_failed(&e);
         }
     };
 

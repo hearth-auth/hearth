@@ -466,17 +466,19 @@ async fn token_token_exchange() {
 }
 
 #[tokio::test]
-async fn token_grants_without_client_authentication() {
+async fn token_grants_without_a_code() {
     let env = env().await;
     let id = env.id();
-    for (grant, extra) in [
+    for (grant, extra, authenticates) in [
         (
             "urn:ietf:params:oauth:grant-type:jwt-bearer",
             vec![("assertion", "not-a-jwt".to_string())],
+            false,
         ),
         (
             "urn:hearth:grant-type:magic-link",
             vec![("token", "not-a-magic-link".to_string())],
+            true,
         ),
     ] {
         check_surface(
@@ -484,7 +486,7 @@ async fn token_grants_without_client_authentication() {
             &format!("/token {grant}"),
             "token",
             None,
-            false,
+            authenticates,
             || {
                 let mut form = vec![("grant_type", grant.to_string()), ("client_id", id.clone())];
                 form.extend(extra.clone());

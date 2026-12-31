@@ -6,6 +6,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use serde::Deserialize;
 
+use crate::audit::AuditAction;
 use crate::core::UserId;
 
 use super::super::{
@@ -15,12 +16,15 @@ use super::common::require_user_in_realm;
 use super::gate::{Admin, RealmAdmin, UsersAdmin};
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct AuditQueryParams {
     actor: Option<String>,
     action: Option<String>,
     start_time: Option<i64>,
     end_time: Option<i64>,
     limit: Option<usize>,
+    start_date: Option<String>,
+    end_date: Option<String>,
 }
 
 pub(super) async fn admin_list_audit(
@@ -40,16 +44,32 @@ pub(super) async fn admin_list_audit(
         }
     }
 
-    let action = params
-        .action
-        .as_deref()
-        .and_then(|s| s.parse::<crate::audit::AuditAction>().ok());
+    let refused = |reason: &str| {
+        let body = serde_json::json!({ "error": "invalid_request", "error_description": reason });
+        (StatusCode::BAD_REQUEST, Json(body)).into_response()
+    };
+    if params.start_date.is_some() || params.end_date.is_some() {
+        return refused("use start_time and end_time, in microseconds since the Unix epoch");
+    }
+    let action = params.action.as_deref().filter(|s| !s.is_empty());
+    let action = match action.map(str::parse::<AuditAction>).transpose() {
+        Ok(action) => action,
+        Err(reason) => return refused(&reason),
+    };
+
+    let actor = params.actor.map(|actor| {
+        crate::protocol::audit_log::actor_named(&state.identity, &[&auth.realm_id], &actor)
+    });
+    let actor = match actor.transpose() {
+        Ok(actor) => actor,
+        Err(reason) => return refused(&reason),
+    };
 
     let query = crate::audit::AuditQuery {
         realm_id: auth.realm_id.clone(),
         start_time: params.start_time.map(crate::core::Timestamp::from_micros),
         end_time: params.end_time.map(crate::core::Timestamp::from_micros),
-        actor: params.actor,
+        actor,
         action,
         limit: Some(params.limit.unwrap_or(50).min(200)),
         agent_id: None,

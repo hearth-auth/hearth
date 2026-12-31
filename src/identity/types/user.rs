@@ -34,6 +34,7 @@ pub enum RequiredAction {
     UpdatePassword,
     EnrollMfa,
     EnrollEmailOtp,
+    CompleteProfile,
 }
 
 impl RequiredAction {
@@ -44,6 +45,7 @@ impl RequiredAction {
             Self::UpdatePassword => 2,
             Self::EnrollMfa => 3,
             Self::EnrollEmailOtp => 4,
+            Self::CompleteProfile => 5,
         }
     }
 
@@ -54,6 +56,7 @@ impl RequiredAction {
             Self::UpdatePassword => "UPDATE_PASSWORD",
             Self::EnrollMfa => "enroll-mfa",
             Self::EnrollEmailOtp => "ENROLL_EMAIL_OTP",
+            Self::CompleteProfile => "COMPLETE_PROFILE",
         }
     }
 
@@ -63,6 +66,7 @@ impl RequiredAction {
             "UPDATE_PASSWORD" => Some(Self::UpdatePassword),
             "enroll-mfa" => Some(Self::EnrollMfa),
             "ENROLL_EMAIL_OTP" => Some(Self::EnrollEmailOtp),
+            "COMPLETE_PROFILE" => Some(Self::CompleteProfile),
             _ => None,
         }
     }
@@ -351,6 +355,7 @@ mod tests {
             Just(RequiredAction::UpdatePassword),
             Just(RequiredAction::EnrollMfa),
             Just(RequiredAction::EnrollEmailOtp),
+            Just(RequiredAction::CompleteProfile),
         ]
     }
 

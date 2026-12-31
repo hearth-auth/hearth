@@ -78,6 +78,7 @@ fn pushed(client: &OAuthClient) -> PushedAuthorizationRequest {
         prompt: None,
         max_age: None,
         id_token_hint: None,
+        login_hint: None,
     }
 }
 
@@ -153,6 +154,7 @@ fn a_pushed_request_keeps_what_was_sent_and_drops_empty_values() {
         let request = PushedAuthorizationRequest {
             prompt: Some(value.to_string()),
             id_token_hint: Some(value.to_string()),
+            login_hint: None,
             organization: Some(value.to_string()),
             ..pushed(&client)
         };

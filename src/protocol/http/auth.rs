@@ -180,6 +180,7 @@ pub(crate) fn rate_limit_body(limiter: &str, description: &str) -> serde_json::V
         "error": "too_many_requests",
         "error_description": description,
         "limiter": limiter,
+        "error_code": crate::protocol::error_codes::RATE_LIMITED,
     })
 }
 
@@ -344,7 +345,7 @@ pub(crate) fn check_export_rate_limit(
 pub(crate) fn emit_export_watermark(
     state: &AppState,
     realm_id: &RealmId,
-    user_id: &UserId,
+    actor: &str,
     export_type: &str,
     realm_slug: Option<&str>,
     export_id: &str,
@@ -360,7 +361,7 @@ pub(crate) fn emit_export_watermark(
         state.audit.as_ref(),
         &crate::audit::CreateAuditEvent {
             realm_id: realm_id.clone(),
-            actor: user_id.as_uuid().to_string(),
+            actor: actor.to_string(),
             action: crate::audit::AuditAction::RealmExportWatermarked,
             resource_type: "export".to_string(),
             resource_id: export_id.to_string(),
@@ -406,21 +407,30 @@ pub(crate) fn extract_realm_id(
         .ok_or_else(|| {
             (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "missing X-Realm-ID header"})),
+                Json(serde_json::json!({
+                    "error": "missing X-Realm-ID header",
+                    "error_code": crate::protocol::error_codes::INVALID_INPUT,
+                })),
             )
         })?
         .to_str()
         .map_err(|_| {
             (
                 StatusCode::BAD_REQUEST,
-                Json(serde_json::json!({"error": "invalid X-Realm-ID header"})),
+                Json(serde_json::json!({
+                    "error": "invalid X-Realm-ID header",
+                    "error_code": crate::protocol::error_codes::INVALID_INPUT,
+                })),
             )
         })?;
 
     let uuid: uuid::Uuid = header_value.parse().map_err(|_| {
         (
             StatusCode::BAD_REQUEST,
-            Json(serde_json::json!({"error": "X-Realm-ID must be a valid UUID"})),
+            Json(serde_json::json!({
+                "error": "X-Realm-ID must be a valid UUID",
+                "error_code": crate::protocol::error_codes::INVALID_INPUT,
+            })),
         )
     })?;
 
@@ -482,10 +492,12 @@ pub(crate) fn identity_error_to_response(
     }
 
     let error_code = crate::protocol::error_codes::for_identity_error(err);
-    (
-        status,
-        Json(serde_json::json!({"error": message, "error_code": error_code})),
-    )
+    let mut body = serde_json::json!({"error": message, "error_code": error_code});
+    if let IdentityError::InvalidInput { reason } | IdentityError::InvalidAttribute { reason } = err
+    {
+        body["error_description"] = serde_json::json!(reason);
+    }
+    (status, Json(body))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -542,7 +554,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::DeviceCodeExpired => (StatusCode::BAD_REQUEST, "expired_token"),
         IdentityError::DeviceCodeDenied => (StatusCode::BAD_REQUEST, "access_denied"),
         IdentityError::TokenRevoked => (StatusCode::UNAUTHORIZED, "token revoked"),
-        IdentityError::UnsupportedGrantType => (StatusCode::BAD_REQUEST, "unsupported_grant_type"),
+        IdentityError::UnsupportedGrantType => (StatusCode::BAD_REQUEST, "unauthorized_client"),
         IdentityError::MfaRequired => (StatusCode::FORBIDDEN, "MFA verification required"),
         IdentityError::InvalidMfaCode => (StatusCode::UNAUTHORIZED, "invalid MFA code"),
         IdentityError::MfaNotEnabled => (StatusCode::BAD_REQUEST, "MFA not enabled"),
@@ -629,7 +641,7 @@ fn identity_error_status(err: &crate::identity::IdentityError) -> (StatusCode, &
         IdentityError::FederationUpstreamError { .. } => {
             (StatusCode::BAD_GATEWAY, "federation upstream error")
         }
-        IdentityError::FederationTokenVerificationFailed => (
+        IdentityError::FederationTokenVerificationFailed { .. } => (
             StatusCode::UNAUTHORIZED,
             "federation token verification failed",
         ),
@@ -857,6 +869,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         | RbacError::InvalidRoleName { .. }
         | RbacError::InvalidGroupSlug { .. }
         | RbacError::AdminRoleNeedsRealmScope { .. }
+        | RbacError::RoleScopeKind { .. }
         | RbacError::NotAMemberOfTheOrganization => (StatusCode::BAD_REQUEST, "invalid_request"),
         RbacError::CycleDetected { .. } => (StatusCode::BAD_REQUEST, "cycle_detected"),
         RbacError::DepthExceeded { .. }
@@ -864,6 +877,7 @@ pub(crate) fn rbac_error_to_response(err: &RbacError) -> (StatusCode, Json<serde
         | RbacError::TokenSizeExceeded { .. } => {
             (StatusCode::PAYLOAD_TOO_LARGE, "resource_exhausted")
         }
+        RbacError::BuiltInRole { .. } => (StatusCode::CONFLICT, "built_in_role"),
         RbacError::RoleArchived => (StatusCode::CONFLICT, "role_archived"),
         RbacError::OperatorTurnTaken => (StatusCode::CONFLICT, "conflict"),
         RbacError::RoleInUse { .. } => (StatusCode::CONFLICT, "role_in_use"),
@@ -953,7 +967,8 @@ async fn enforce_dpop_binding(
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
                 "error": "invalid_token",
-                "error_description": "DPoP proof required for cnf-bound access token"
+                "error_description": "DPoP proof required for cnf-bound access token",
+                "error_code": crate::protocol::error_codes::TOKEN_INVALID,
             })),
         )
     })?;
@@ -969,7 +984,8 @@ async fn enforce_dpop_binding(
             StatusCode::UNAUTHORIZED,
             Json(serde_json::json!({
                 "error": "invalid_token",
-                "error_description": "DPoP proof key does not match token cnf.jkt binding"
+                "error_description": "DPoP proof key does not match token cnf.jkt binding",
+                "error_code": crate::protocol::error_codes::TOKEN_INVALID,
             })),
         ));
     }
@@ -1025,12 +1041,7 @@ pub(crate) async fn extract_first_party_user_sign_in(
     let session = match claims.sid.parse::<crate::core::SessionId>() {
         Ok(sid) => {
             let open = state.identity.get_session(realm_id, &sid);
-            Some(open.map_err(refused)?.ok_or_else(|| {
-                (
-                    StatusCode::UNAUTHORIZED,
-                    Json(serde_json::json!({"error": "invalid_token"})),
-                )
-            })?)
+            Some(open.map_err(refused)?.ok_or_else(invalid_token)?)
         }
         Err(_) => None,
     };
@@ -1103,10 +1114,7 @@ pub(crate) async fn extract_user_session_auth(
 > {
     let (user_id, claims) = user_auth_claims(headers, state, realm_id, htm, htu).await?;
     if claims.sid.parse::<crate::core::SessionId>().is_err() {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        ));
+        return Err(invalid_token());
     }
     Ok((user_id, claims))
 }
@@ -1122,10 +1130,7 @@ async fn user_auth_claims(
     (StatusCode, Json<serde_json::Value>),
 > {
     let Some((_, token)) = access_token(headers) else {
-        return Err((
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        ));
+        return Err(invalid_token());
     };
 
     let claims = validate_user_token_with_dpop(headers, state, realm_id, token, htm, htu).await?;
@@ -1133,12 +1138,7 @@ async fn user_auth_claims(
     let sub_str = claims.sub.strip_prefix("user_").unwrap_or(&claims.sub);
     let user_id = uuid::Uuid::parse_str(sub_str)
         .map(UserId::new)
-        .map_err(|_| {
-            (
-                StatusCode::UNAUTHORIZED,
-                Json(serde_json::json!({"error": "invalid_token"})),
-            )
-        })?;
+        .map_err(|_| invalid_token())?;
     Ok((user_id, claims))
 }
 
@@ -1193,11 +1193,51 @@ fn refused_token_response(
     err: &crate::identity::IdentityError,
 ) -> (StatusCode, Json<serde_json::Value>) {
     credential_unavailable_response(err).unwrap_or_else(|| {
-        (
-            StatusCode::UNAUTHORIZED,
-            Json(serde_json::json!({"error": "invalid_token"})),
-        )
+        let (status, Json(mut body)) = invalid_token();
+        if matches!(
+            err,
+            crate::identity::IdentityError::TokenExpired
+                | crate::identity::IdentityError::TokenRevoked
+        ) {
+            body["error_code"] = crate::protocol::error_codes::for_identity_error(err).into();
+        }
+        (status, Json(body))
     })
+}
+
+pub(crate) fn invalid_token() -> (StatusCode, Json<serde_json::Value>) {
+    (
+        StatusCode::UNAUTHORIZED,
+        Json(serde_json::json!({
+            "error": "invalid_token",
+            "error_code": crate::protocol::error_codes::TOKEN_INVALID,
+        })),
+    )
+}
+
+pub(crate) fn token_refusal(
+    headers: &HeaderMap,
+    (status, Json(body)): (StatusCode, Json<serde_json::Value>),
+) -> Response {
+    let challenge = (status == StatusCode::UNAUTHORIZED).then(|| {
+        let Some((scheme, token)) = access_token(headers) else {
+            return "Bearer realm=\"hearth\"".to_string();
+        };
+        if scheme == TokenScheme::Bearer && !claims_a_binding(token) {
+            return "Bearer realm=\"hearth\", error=\"invalid_token\"".to_string();
+        }
+        let error = body["error"]
+            .as_str()
+            .filter(|error| ["invalid_dpop_proof", "use_dpop_nonce"].contains(error))
+            .unwrap_or("invalid_token");
+        format!("DPoP realm=\"hearth\", error=\"{error}\", algs=\"ES256 EdDSA\"")
+    });
+    let mut resp = (status, Json(body)).into_response();
+    if let Some(value) = challenge.and_then(|c| axum::http::HeaderValue::try_from(c).ok()) {
+        resp.headers_mut()
+            .insert(axum::http::header::WWW_AUTHENTICATE, value);
+    }
+    resp
 }
 
 fn claims_a_binding(token: &str) -> bool {
@@ -1264,6 +1304,7 @@ pub(crate) fn check_token_scheme(
         Json(serde_json::json!({
             "error": "invalid_token",
             "error_description": description,
+            "error_code": crate::protocol::error_codes::TOKEN_INVALID,
         })),
     ))
 }

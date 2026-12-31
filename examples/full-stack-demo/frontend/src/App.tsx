@@ -9,20 +9,15 @@ import Admin from "./pages/Admin.js";
 import ProtectedRoute from "./components/ProtectedRoute.js";
 
 export default function App() {
-  // Restore the session from the stored refresh token on page load.
-  const [restoring, setRestoring] = useState(() => {
-    return hearthAuth.getRefreshToken() !== null && !hearthAuth.isAuthenticated();
-  });
+  const [restoring, setRestoring] = useState(true);
 
   useEffect(() => {
-    if (!restoring) return;
     hearthAuth
-      .refreshAccessToken()
-      // The SDK drops a refused token itself; after any other failure the
-      // session is still good, and the next reload tries again.
+      .restoreSession()
+      // Hearth cannot be reached: the session is kept, and the next reload tries again.
       .catch(() => {})
       .finally(() => setRestoring(false));
-  }, [restoring]);
+  }, []);
 
   if (restoring) {
     return (

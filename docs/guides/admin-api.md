@@ -186,7 +186,7 @@ Returns a single user record by UUID.
 }
 ```
 
-`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`.
+`required_actions` and `attributes` are omitted from the response when they are empty. Possible values: `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, `COMPLETE_PROFILE`.
 
 ---
 
@@ -358,7 +358,7 @@ Adds or removes required actions on a specific user. The body uses a diff model 
 }
 ```
 
-Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, and `ENROLL_EMAIL_OTP`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
+Both `add` and `remove` accept any combination of `VERIFY_EMAIL`, `UPDATE_PASSWORD`, `ENROLL_MFA`, `ENROLL_EMAIL_OTP`, and `COMPLETE_PROFILE`. Unknown action strings return `400`. Duplicates in `add` are silently ignored.
 
 **Response (200 OK):** The updated user object (same shape as `GET /admin/users/{id}`).
 
@@ -489,6 +489,29 @@ invitations and SCIM `externalId` mappings. The member users are not deleted.
 
 ---
 
+### Organization members and invitations
+
+These routes need `hearth.realm.admin` or `hearth.admin`. `role` is `owner`, `admin` or `member`.
+
+| Method and path | What it does |
+|---|---|
+| `GET /admin/organizations/{id}/members` | Lists the members (`user_id`, `role`, `joined_at`), with `cursor` and `limit` |
+| `POST /admin/organizations/{id}/members` | Adds a user of the realm. Body: `{"user_id": "<uuid>", "role": "member"}` |
+| `PATCH /admin/organizations/{id}/members/{user_id}` | Changes the role. Body: `{"role": "admin"}` |
+| `DELETE /admin/organizations/{id}/members/{user_id}` | Removes the member, with the roles that the user holds in this organization |
+| `GET /admin/organizations/{id}/invitations` | Lists the invitations (`id`, `email`, `role`, `status`, `created_at`, `expires_at`) |
+| `POST /admin/organizations/{id}/invitations` | Invites an address. Body: `{"email": "alex@example.com", "role": "member"}` |
+| `DELETE /admin/organizations/{id}/invitations/{invitation_id}` | Revokes a pending invitation |
+
+```bash
+curl -X POST https://auth.example.com/admin/organizations/<org-id>/members \
+  -H "Authorization: Bearer $ADMIN_TOKEN" -H "X-Realm-ID: $REALM_ID" \
+  -H "Content-Type: application/json" \
+  -d '{"user_id": "<user-id>", "role": "member"}'
+```
+
+An invitation goes out by e-mail. `email_sent` in the answer is `false` when no mail could be sent, for example because the realm has no mail settings. The answer never holds the link. The last owner of an organization can be neither removed nor given another role. A caller cannot change the membership of a user who holds an admin permission that the caller lacks (`403`).
+
 ### Extra organization roles
 
 An organization member can hold extra roles that apply only inside that organization.
@@ -524,8 +547,8 @@ When no `attribute_definitions` are configured for the realm, any well-formed ke
 When `attribute_definitions.users` or `attribute_definitions.organizations` is declared in the realm YAML, the identity engine enforces additional rules:
 
 - **Unknown keys rejected** — any key not listed in `attribute_definitions` returns `400 Invalid attribute`.
-- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`.
-- **Enum values validated** — `type: enum` attributes reject values not in `enum_values`.
+- **Required keys enforced on create** — attributes with `required: true` must be present when creating the record; omitting them returns `400`. A user attribute that also has `ask_user: true` may be missing: the user is created with the required action `COMPLETE_PROFILE` and fills in the value at the first sign-in.
+- **Values checked against the type** — `type: enum` attributes reject values not in `enum_values`, `type: number` accepts only a number such as `3` or `-1.5` (not `1,000`), and `type: boolean` accepts only `true` and `false`. The check covers every attribute in a create or update, so correct older values that do not fit before you change the attributes of that record.
 - **Update semantics** — on update, omitting a required key leaves the existing value unchanged (required enforcement only applies at create time).
 
 ### Configuring attribute schemas
@@ -576,15 +599,15 @@ realms:
 
 See `hearth.example.yaml` for a commented full example with all four type variants.
 
-### Type hints
+### Types
 
-All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and performs lightweight validation:
+All values are stored as UTF-8 strings. The `type` field controls how the Admin UI renders the input and which values are accepted at create and update:
 
 | Type | Admin UI input | Extra validation |
 |---|---|---|
 | `string` | `<input type="text">` | None beyond length limit |
-| `number` | `<input type="number">` | None (value stored as string) |
-| `boolean` | Checkbox | None (stored as `"true"` or `"false"`) |
+| `number` | `<input type="number">` | Must be a number, such as `3` or `-1.5` |
+| `boolean` | `<select>` | Must be `true` or `false` |
 | `enum` | `<select>` | Value must be in `enum_values` |
 
 ---
@@ -671,7 +694,7 @@ declared in `hearth.yaml` answers `409` and does not change: edit the file inste
 | `frontchannel_logout_uri` | Front-channel logout URI; `null` clears it |
 | `post_logout_redirect_uris` | Replacement post-logout redirect list. Each entry is validated by the same rules as `redirect_uris` (absolute; `https`, or `http` for loopback; native custom schemes; no fragment; no wildcard); an invalid entry is refused with `400`. |
 | `token_exchange_clients` | Replacement list of the `client_id` values that may exchange a token of this client. Empty by default; the client itself may always do so. An agent is listed by its agent ID |
-| `require_consent` | Whether to show the OAuth consent screen |
+| `require_consent` | Whether to show the OAuth consent screen. It follows `trust_level`: a third-party client always shows it, so `false` gets `400` there, and a first-party client never does |
 | `access_token_authorization` | `"EMBEDDED"`, `"INTROSPECTION"`, or `"DECISION"` (lower case works too). Any other value is refused with `422`. |
 | `trust_level` | `"first_party"` or `"third_party"`, or the proto names `"CLIENT_TRUST_LEVEL_FIRST_PARTY"` and `"CLIENT_TRUST_LEVEL_THIRD_PARTY"`. Any other value gets `400`. `first_party` clients receive full roles, permissions, and groups claims in issued JWTs. `third_party` clients receive a minimal claim set and trigger the OAuth consent screen. |
 

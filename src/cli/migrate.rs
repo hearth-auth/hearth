@@ -4,6 +4,7 @@ use hearth::core::RealmId;
 use hearth::identity::migration::{
     Auth0Bundle, Auth0Importer, KeycloakImporter, KeycloakRealmExport, MigrationError,
 };
+use hearth::identity::onboarding::{setup_token, SETUP_TOKEN_FILENAME};
 use hearth::identity::{
     credential_history_prefix, credential_prefix, IdentityEngine, MigrationReport, PepperConfig,
     StoredCredential,
@@ -72,7 +73,6 @@ fn run_import(
             "--data-dir is required for a real migration (use --dry-run to validate without \
              writing)",
         )?;
-        std::fs::create_dir_all(data_dir)?;
         cli_storage_config(data_dir)
     };
     let storage: Arc<dyn StorageEngine> = Arc::new(open_store(storage_config)?);
@@ -83,8 +83,42 @@ fn run_import(
     };
     let (identity, _, rbac) = build_all_engines(&storage, kek)?;
 
-    let report = import(identity, rbac, requested_realm)?;
+    let setup_enabled = match config {
+        Some(path) => {
+            hearth::config::Config::from_file_unchecked(path)
+                .map_err(|e| format!("failed to read {}: {e}", path.display()))?
+                .onboarding
+                .enabled
+        }
+        None => true,
+    };
+    let setup = match data_dir.filter(|_| setup_enabled && !dry_run) {
+        Some(data_dir) => setup_token(identity.as_ref(), rbac.as_ref(), data_dir, false)?
+            .map(|_| data_dir.join(SETUP_TOKEN_FILENAME)),
+        None => None,
+    };
+    let report = import(Arc::clone(&identity), rbac, requested_realm)?;
     print_migration_report(&report, dry_run);
+    if let Some(realm) = report
+        .realm_id
+        .as_ref()
+        .map(|id| identity.get_realm(id))
+        .transpose()?
+        .flatten()
+    {
+        tracing::info!(
+            "hearth.yaml must name this realm, as `realms.{}`: a start or a reload archives a \
+             realm that the file does not name",
+            realm.name()
+        );
+    }
+    if let Some(file) = setup {
+        tracing::info!(
+            "this server has no administrator yet: start it and open /ui/setup?token=<token>; the \
+             token is in {}",
+            file.display()
+        );
+    }
     if dry_run {
         tracing::info!(
             "dry run: nothing was written; users and applications that are already in your data \

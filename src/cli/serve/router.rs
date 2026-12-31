@@ -7,6 +7,7 @@ use std::time::Duration;
 use tokio::sync::Notify;
 use tracing::{error, info, warn};
 
+use hearth::backup::BackupTokens;
 use hearth::config::reconcile::ConfigStatus;
 use hearth::config::{Config, EmailTransport};
 use hearth::core::TrustedProxies;
@@ -29,6 +30,7 @@ pub(super) struct Protocol {
     pub(super) reload_notify: Arc<Notify>,
     pub(super) config_status: Arc<ConfigStatus>,
     pub(super) reload_config_path: Option<PathBuf>,
+    pub(super) backup_tokens: Arc<BackupTokens>,
 }
 
 pub(super) fn build_router(
@@ -48,7 +50,8 @@ pub(super) fn build_router(
             Arc::clone(&onboarding.email_service),
             onboarding.data_dir.clone(),
         )
-        .with_dev_mode(config.dev_mode),
+        .with_dev_mode(config.dev_mode)
+        .with_enabled(config.onboarding.enabled),
     );
     let app_state = app_state(config, node, engines, audit_chain, &guards, onboarding);
 
@@ -154,6 +157,7 @@ pub(super) fn build_router(
         reload_notify,
         config_status: Arc::clone(&node.config_status),
         reload_config_path,
+        backup_tokens: guards.backup_tokens,
     })
 }
 
@@ -193,6 +197,7 @@ fn app_state(
         )
         .with_rate_limiters_disabled(guards.load_test_unthrottled)
         .with_backup_verify_key(guards.backup_verify_key)
+        .with_backup_tokens(Arc::clone(&guards.backup_tokens))
         .with_config_status(Arc::clone(&node.config_status))
         .with_backup_marker_dir(Some(node.config.data_dir.clone()))
         .with_agent_identity(agents.identity)

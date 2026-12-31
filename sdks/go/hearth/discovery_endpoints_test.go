@@ -215,6 +215,31 @@ func TestFlows_UseDiscoveredRealmEndpoints(t *testing.T) {
 			form:   url.Values{"client_id": {"svc"}, "client_secret": {"s3cret"}, "scope": {"openid"}},
 		},
 		{
+			name: "ClientCredentials with several scopes",
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.ClientCredentials(ctx, "read:users", "write:reports")
+				return err
+			},
+			method: http.MethodPost,
+			path:   "/realms/acme/token",
+			form: url.Values{
+				"grant_type":    {"client_credentials"},
+				"client_id":     {"svc"},
+				"client_secret": {"s3cret"},
+				"scope":         {"read:users write:reports"},
+			},
+		},
+		{
+			name: "StartDeviceFlow with an empty first scope",
+			call: func(ctx context.Context, c *Client) error {
+				_, err := c.StartDeviceFlow(ctx, "", "openid", "read:users")
+				return err
+			},
+			method: http.MethodPost,
+			path:   "/realms/acme/device_authorization",
+			form:   url.Values{"client_id": {"svc"}, "client_secret": {"s3cret"}, "scope": {"openid read:users"}},
+		},
+		{
 			name: "PollDeviceToken",
 			call: func(ctx context.Context, c *Client) error {
 				_, err := c.PollDeviceToken(ctx, "DEV123")

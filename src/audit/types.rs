@@ -35,10 +35,10 @@ macro_rules! audit_actions {
             type Err = String;
 
             fn from_str(s: &str) -> Result<Self, Self::Err> {
-                match s {
-                    $($wire => Ok(Self::$variant),)+
-                    other => Err(format!("unknown audit action: {other}")),
-                }
+                $(if s == $wire || s == stringify!($variant) {
+                    return Ok(Self::$variant);
+                })+
+                Err(format!("unknown audit action: {s}"))
             }
         }
     };
@@ -484,6 +484,10 @@ mod tests {
         for (action, name, policy) in actions {
             assert_eq!(action.as_str(), name);
             assert_eq!(name.parse::<AuditAction>(), Ok(action.clone()));
+            assert_eq!(
+                format!("{action:?}").parse::<AuditAction>(),
+                Ok(action.clone())
+            );
             assert!(AuditAction::all().contains(&action), "{name}");
             assert_eq!(action.failure_policy(), policy, "{name}");
         }

@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use tracing::{error, info, warn};
 
+use hearth::backup::BackupTokens;
 use hearth::config::reconcile::{
     failed_parts, reconcile_realms, AppReconcileAction, Applied, ConfigStatus, ReloadAnswer,
 };
@@ -74,6 +75,7 @@ pub(crate) struct Reloader {
     pub(crate) running: RestartSettings,
     pub(crate) cluster: Option<ClusterFile>,
     pub(crate) status: Arc<ConfigStatus>,
+    pub(crate) backup_tokens: Arc<BackupTokens>,
     pub(crate) answer_file: PathBuf,
 }
 
@@ -134,8 +136,11 @@ impl Reloader {
     }
 
     fn checked(&self) -> Result<Config, String> {
-        load_config(self.dev, self.config_path.as_deref())
-            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))
+        let config = load_config(self.dev, self.config_path.as_deref())
+            .map_err(|e| format!("hearth.yaml was not loaded; the earlier settings stay: {e}"))?;
+        self.backup_tokens
+            .replace(config.security.backup.token_hashes());
+        Ok(config)
     }
 
     fn adopt(&self) -> bool {
@@ -162,6 +167,9 @@ impl Reloader {
             "configuration reconciliation complete"
         );
         crate::cli::serve::reconcile::warn_about_unmet_mfa(self.engine.as_ref());
+        for warning in hearth::config::provider_warnings(config) {
+            tracing::warn!("{warning}");
+        }
         if report.left_out.is_empty() {
             Ok(())
         } else {
@@ -375,6 +383,7 @@ fn config_validate_cluster_master_key_warning(config: &Config) -> Option<String>
 }
 
 fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>) {
+    let found = issues.len();
     for (field, path_opt) in [
         ("server.tls_cert_path", &config.server.tls_cert_path),
         ("server.tls_key_path", &config.server.tls_key_path),
@@ -390,6 +399,18 @@ fn config_validate_tls_files(config: &Config, issues: &mut Vec<ValidationIssue>)
                     reason: format!("file not found at path '{}'", path.display()),
                 });
             }
+        }
+    }
+    let (Some(cert), Some(key)) = (&config.server.tls_cert_path, &config.server.tls_key_path)
+    else {
+        return;
+    };
+    if issues.len() == found {
+        if let Err(e) = crate::cli::tls::build_tls_acceptor(config, cert, key) {
+            issues.push(ValidationIssue {
+                field: "server.tls_cert_path".to_string(),
+                reason: format!("{e} ('{}' and '{}')", cert.display(), key.display()),
+            });
         }
     }
 }
@@ -434,6 +455,11 @@ fn config_validate_print_summary(
     {
         writeln!(out)?;
         writeln!(out, "  ! cluster.join_existing: {warning}")?;
+    }
+
+    for warning in hearth::config::provider_warnings(config) {
+        writeln!(out)?;
+        writeln!(out, "  ! {warning}")?;
     }
     Ok(())
 }
@@ -492,7 +518,8 @@ pub(crate) fn run_config_example(
     const EXAMPLE_YAML: &str = include_str!("../../hearth.example.yaml");
 
     if let Some(path) = output {
-        std::fs::write(path, EXAMPLE_YAML)
+        std::fs::File::create_new(path)
+            .and_then(|mut file| file.write_all(EXAMPLE_YAML.as_bytes()))
             .map_err(|e| format!("failed to write {}: {e}", path.display()))?;
         writeln!(
             std::io::stdout().lock(),

@@ -1,5 +1,7 @@
 use axum::body::{Body, Bytes};
 use axum::http::StatusCode;
+use hearth::audit::{AuditAction, AuditQuery};
+use hearth::backup::{new_backup_token, BackupTokens};
 use hearth::core::{RealmId, UserId};
 use hearth::identity::{
     CreateUserRequest, MfaProof, SessionContext, UpdateUserRequest, UserStatus,
@@ -22,12 +24,14 @@ const ADMIN_ROUTE_FILES: [(&str, &str); 7] = [
     ("src/protocol/http/oauth.rs", ""),
 ];
 
-const OPEN_TO_SEVERAL_AREAS: [&str; 5] = [
+const OPEN_TO_SEVERAL_AREAS: [&str; 7] = [
     "GET /admin/groups/{id}",
     "GET /admin/groups/{id}/members",
     "GET /scim/v2/ServiceProviderConfig",
     "GET /scim/v2/ResourceTypes",
+    "GET /scim/v2/ResourceTypes/{id}",
     "GET /scim/v2/Schemas",
+    "GET /scim/v2/Schemas/{id}",
 ];
 
 const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
@@ -38,7 +42,7 @@ const ALSO_FOR_THE_USER_OF_AN_AGENT: [&str; 5] = [
     "POST /v1/approval-requests/{id}/deny",
 ];
 
-const ADMIN_BODIES: [(&str, &str); 32] = [
+const ADMIN_BODIES: [(&str, &str); 35] = [
     (
         "POST /admin/realms/{id}/move-users",
         r#"{"destination":"00000000-0000-0000-0000-0000000000ff"}"#,
@@ -63,6 +67,18 @@ const ADMIN_BODIES: [(&str, &str); 32] = [
     (
         "POST /admin/organizations",
         r#"{"slug":"acme","display_name":"Acme"}"#,
+    ),
+    (
+        "POST /admin/organizations/{id}/members",
+        r#"{"user_id":"00000000-0000-0000-0000-0000000000ff","role":"member"}"#,
+    ),
+    (
+        "PATCH /admin/organizations/{id}/members/{user_id}",
+        r#"{"role":"admin"}"#,
+    ),
+    (
+        "POST /admin/organizations/{id}/invitations",
+        r#"{"email":"invited@example.com","role":"member"}"#,
     ),
     (
         "POST /admin/organizations/{id}/members/{user_id}/roles",
@@ -150,6 +166,7 @@ type Answer = (u16, Bytes);
 struct Rig {
     h: TestHarness,
     app: axum::Router,
+    backup_tokens: Arc<BackupTokens>,
 }
 
 struct Caller {
@@ -161,6 +178,10 @@ struct Caller {
 
 impl Rig {
     async fn new() -> Self {
+        Self::with(|state, _| state).await
+    }
+
+    async fn with(more: impl FnOnce(AppState, &TestHarness) -> AppState) -> Self {
         let h = TestHarness::in_process().await.expect("harness");
         let shaper = hearth::abuse::shaper::RequestShaper::disabled();
         let state = AppState::new_dev(h.identity_arc(), h.rbac_arc(), h.audit_arc(), h.clock_arc())
@@ -169,8 +190,14 @@ impl Rig {
             .with_agent_advanced(true)
             .with_request_shaper(Arc::new(shaper))
             .with_rate_limiters_disabled(true);
+        let state = more(state, &h);
+        let backup_tokens = Arc::clone(&state.backup_tokens);
         let app = hearth::protocol::http::router(Arc::new(state));
-        Self { h, app }
+        Self {
+            h,
+            app,
+            backup_tokens,
+        }
     }
 
     fn user(&self, name: &'static str, realm: &RealmId, role: Option<&str>) -> Caller {
@@ -273,6 +300,9 @@ fn admin_routes(tenant: &RealmId) -> Vec<AdminRoute> {
         let Some(prefix) = admin_prefix(&route) else {
             continue;
         };
+        if route.handler == "unknown_address" {
+            continue;
+        }
         let path = format!("{prefix}{}", route.path);
         let template = format!("{} {path}", route.method);
         let key = format!("{} {} {}", route.method, route.path, route.handler);
@@ -417,6 +447,7 @@ async fn every_console_admin_route_refuses_the_admin_of_a_realm() {
     let rig = Rig {
         h: fx.h,
         app: fx.rest,
+        backup_tokens: Arc::default(),
     };
     let system = RealmId::new(uuid::Uuid::nil());
     let tenant = rig.h.create_realm();
@@ -553,6 +584,56 @@ async fn a_realm_admin_is_refused_at_the_backup_before_the_body_is_read() {
 }
 
 #[tokio::test]
+async fn a_backup_token_opens_the_backup_and_nothing_else() {
+    std::env::set_var("HEARTH_BACKUP_PASSPHRASE", "backup passphrase of the tests");
+    let rig = Rig::with(|state, h| state.with_webhook(h.webhooks_arc())).await;
+    let tenant = rig.h.create_realm();
+    let system = RealmId::new(uuid::Uuid::nil());
+    let (token, sha256) = new_backup_token();
+    let hash = hex::decode(sha256).expect("hex").try_into();
+    let hash: [u8; 32] = hash.expect("32 bytes");
+    rig.backup_tokens.replace([("nightly".into(), hash)].into());
+    let with = |bearer: &str, realm: &RealmId| Caller {
+        name: "a job",
+        bearer: Some(bearer.to_string()),
+        realm: realm.clone(),
+        id: UserId::new(uuid::Uuid::nil()),
+    };
+
+    let mut opened = Vec::new();
+    for route in admin_routes(&tenant) {
+        let body = ADMIN_BODIES.iter().find(|(r, _)| *r == route.template);
+        let body = body.map_or("{}", |(_, body)| body);
+        for realm in [&system, &tenant] {
+            let ask = |bearer| {
+                let caller = with(bearer, realm);
+                let rig = &rig;
+                let (method, uri) = (&route.method, &route.uri);
+                async move { rig.send(method, uri, body, &caller).await }
+            };
+            let (bad, held) = (ask("not-a-token").await, ask(&token).await);
+            let elsewhere = route.template == "POST /admin/backup" && held.0 == 403;
+            if held != bad && !elsewhere {
+                opened.push((route.template.clone(), realm.clone()));
+            }
+        }
+    }
+    assert_eq!(opened, [("POST /admin/backup".to_string(), system.clone())]);
+    for action in [
+        AuditAction::RealmExportWatermarked,
+        AuditAction::BackupCreated,
+    ] {
+        let query = AuditQuery {
+            action: Some(action),
+            ..AuditQuery::for_realm(system.clone())
+        };
+        let events = rig.h.audit().query(&query).expect("audit log");
+        let actors: Vec<_> = events.iter().map(|event| event.actor.as_str()).collect();
+        assert_eq!(actors, ["backup_token:nightly"]);
+    }
+}
+
+#[tokio::test]
 async fn no_route_ends_the_callers_own_operator_account() {
     let rig = Rig::new().await;
     let system = RealmId::new(uuid::Uuid::nil());
@@ -599,6 +680,7 @@ async fn no_console_page_shows_a_message_from_its_link() {
     let rig = Rig {
         h: fx.h,
         app: fx.rest,
+        backup_tokens: Arc::default(),
     };
     let system = RealmId::new(uuid::Uuid::nil());
     let operator = rig.user("an operator", &system, Some("realm.admin"));

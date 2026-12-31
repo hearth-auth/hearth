@@ -361,8 +361,8 @@ in high-threat environments.
 
 ## Webhook Egress Security
 
-Hearth enforces several protections on all outbound webhook HTTP calls (event dispatcher
-and the admin webhook test-ping):
+Hearth enforces several protections on webhook calls (event dispatcher and the admin webhook
+test-ping), on back-channel logout notices, and on calls to identity providers:
 
 - **SSRF guard with connect-time DNS validation.** Before connecting, Hearth validates the
   destination URL against a blocklist of private, link-local, and loopback address ranges
@@ -379,10 +379,22 @@ and the admin webhook test-ping):
 
 - **HTTPS required.** Only `https://` destinations are accepted.
 
-> **Operator note:** these protections are enforced in code and cannot be disabled via
-> configuration. If your webhook destination requires a private network route (internal
-> SIEM, intranet receiver), deploy a dedicated HTTPS relay at a public-resolvable address
-> that Hearth can reach, then forward from the relay.
+- **With `HTTPS_PROXY`, the proxy makes the connection.** Hearth still checks the destination before
+  the call, but the check at connect time then looks at the address of the proxy. Block private
+  addresses on the proxy too, or do not set the variable for Hearth.
+
+- **The refusal does not say why.** Whoever enters an address that Hearth does not call gets the same
+  answer for an unknown host and for a private address, so the answer does not map your network. The
+  server log names the host and the address.
+
+> **Operator note:** none of these protections can be switched off. For a **login provider** inside
+> your own network, name that network under
+> [`security.login_providers.allowed_networks`](./configuration-reference.md#securitylogin_providers),
+> and name the smallest one that works. Loopback, link-local and cloud metadata addresses cannot be
+> allowed. The setting does not count for webhooks and logout notices, because an administrator of a
+> single realm can enter those addresses. If such a destination is inside your network (internal
+> SIEM, intranet receiver), deploy a dedicated HTTPS relay at a public address that Hearth can reach,
+> then forward from the relay.
 
 ---
 
@@ -392,7 +404,7 @@ Hearth's audit log uses a per-realm HMAC-SHA256 hash chain for tamper evidence. 
 - Back it up independently of the main data store.
 - Monitor for gaps or out-of-order entries.
 - Do not delete audit log entries to cover tracks — the hash chain and signed chain head will reveal the deletion or truncation.
-- Run `POST /admin/realms/{realm}/audit/verify` periodically as an integrity check; a clean run returns 200 with a summary of verified event count and chain head status.
+- Run `POST /admin/audit/verify` (with `X-Realm-ID`) periodically as an integrity check. It answers `200` with `{"ok": <bool>, "event_count": <n>}`: raise an alarm when `ok` is `false`.
 
 ---
 

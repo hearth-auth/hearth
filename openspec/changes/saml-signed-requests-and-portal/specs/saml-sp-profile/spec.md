@@ -52,7 +52,7 @@ When the connector sets `sign_authn_requests`, Hearth SHALL sign the `AuthnReque
 ### Requirement: A portal message starts a sign-in and is never accepted
 A posted response that no sign-in of this browser is waiting for is a portal message when it has no `InResponseTo`. When exactly one SAML connector of the realm sets `portal_sign_in` and has the message's `Issuer` as its entity ID, the ACS SHALL start a sign-in with that connector, as `begin` does. The ACS SHALL use nothing else of the message, neither the subject nor the `RelayState`. In every other case it SHALL answer `400`. The default of `portal_sign_in` is `false`.
 
-A portal message that starts a sign-in SHALL set the cookie `hearth_saml_portal` for 60 seconds. A portal message that arrives with that cookie SHALL be refused with `400`. An accepted sign-in SHALL clear the cookie.
+A portal message that starts a sign-in SHALL set the cookie `hearth_saml_portal_<connector id>` for 60 seconds. A portal message that arrives with the cookie of the connector that it names SHALL be refused with `400`. An accepted sign-in SHALL clear the cookie of its connector.
 
 #### Scenario: A tile in the portal
 - **WHEN** the IdP's portal posts a message to the ACS, and the connector sets `portal_sign_in`
@@ -66,3 +66,10 @@ A portal message that starts a sign-in SHALL set the cookie `hearth_saml_portal`
 #### Scenario: Two connectors for one provider
 - **WHEN** two connectors with `portal_sign_in` have the message's `Issuer` as their entity ID
 - **THEN** the ACS answers `400`
+
+### Requirement: The portal round counts per connector
+The refusal of a second portal message within 60 seconds SHALL apply to the connector that the first message named, and to no other connector.
+
+#### Scenario: Two portals in one browser
+- **WHEN** a portal message of one connector started a sign-in, and a message of another connector arrives
+- **THEN** the second one starts a sign-in too

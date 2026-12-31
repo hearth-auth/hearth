@@ -816,11 +816,15 @@ class TestMagicLink:
         from hearth.client import HearthClient
 
         HearthClient(
-            "http://localhost:8420", realm_id="realm-1", client_id="cid"
+            "http://localhost:8420",
+            realm_id="realm-1",
+            client_id="cid",
+            client_secret="sec",
         ).exchange_magic_link("magic-token-xyz")
         assert "grant_type=urn%3Ahearth%3Agrant-type%3Amagic-link" in captured["body"]
         assert "token=magic-token-xyz" in captured["body"]
         assert "client_id=cid" in captured["body"]
+        assert "client_secret=sec" in captured["body"]
 
     def test_exchange_raises_hearth_error_on_invalid_token(self, respx_mock):
         from hearth.errors import HearthError
@@ -993,6 +997,13 @@ def test_split_base_table(base, setting, root, realm):
         ),
         ("https://h.example.com?x=1", "acme"),
         ("https://h.example.com#frag", "acme"),
+        # Not a realm name: each would send the request to another address.
+        ("https://h.example.com", "../x?y="),
+        ("https://h.example.com", ".."),
+        ("https://h.example.com", "acme/../other"),
+        ("https://h.example.com", "acme#"),
+        ("https://h.example.com", "acme\n"),
+        ("https://h.example.com/realms/acme%2F..%2Fother", ""),
     ],
 )
 def test_split_base_rejects(base, setting):

@@ -220,6 +220,7 @@ fn reloader_for(
         dev,
         cluster,
         status: Arc::clone(&protocol.config_status),
+        backup_tokens: Arc::clone(&protocol.backup_tokens),
         answer_file: onboarding.data_dir.join(ReloadAnswer::FILE),
     })
 }
@@ -343,6 +344,9 @@ fn log_startup_notices(config: &hearth::config::Config) {
         .as_ref()
         .and_then(hearth::config::cluster_join_existing_warning)
     {
+        warn!("{warning}");
+    }
+    for warning in hearth::config::provider_warnings(config) {
         warn!("{warning}");
     }
 

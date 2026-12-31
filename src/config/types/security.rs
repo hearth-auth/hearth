@@ -1,5 +1,10 @@
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
+
+use crate::config::ConfigError;
+use crate::core::hide_backup_tokens;
+use crate::webhook::OutboundPolicy;
 
 #[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -46,6 +51,50 @@ pub struct SecurityYaml {
     pub cross_realm_aggregation_cap: CrossRealmAggCapYaml,
     #[serde(default)]
     pub adaptive_backoff: AdaptiveBackoffYaml,
+    #[serde(default)]
+    pub login_providers: LoginProvidersYaml,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LoginProvidersYaml {
+    #[serde(default)]
+    pub allowed_networks: Vec<String>,
+    #[serde(default)]
+    pub ca_file: Option<PathBuf>,
+}
+
+const MAX_CA_FILE_BYTES: u64 = 1024 * 1024;
+
+fn read_ca_file(path: &std::path::Path) -> std::io::Result<Vec<u8>> {
+    let file = std::fs::metadata(path)?;
+    if !file.is_file() {
+        return Err(std::io::Error::other("not a regular file"));
+    }
+    if file.len() > MAX_CA_FILE_BYTES {
+        return Err(std::io::Error::other("the file is larger than 1 MiB"));
+    }
+    std::fs::read(path)
+}
+
+impl LoginProvidersYaml {
+    pub fn policy(&self) -> Result<OutboundPolicy, ConfigError> {
+        let refused = |key: &str, reason: String| ConfigError::ValidationError {
+            field: format!("security.login_providers.{key}"),
+            reason,
+        };
+        OutboundPolicy::new(&self.allowed_networks, None)
+            .map_err(|e| refused("allowed_networks", e))?;
+        let ca =
+            match &self.ca_file {
+                None => None,
+                Some(path) => Some(read_ca_file(path).map_err(|e| {
+                    refused("ca_file", format!("cannot read {}: {e}", path.display()))
+                })?),
+            };
+        OutboundPolicy::new(&self.allowed_networks, ca.as_deref())
+            .map_err(|e| refused("ca_file", e))
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -319,6 +368,7 @@ impl Default for SecurityYaml {
             outbound_volume_shield: OutboundVolumeShieldYaml::default(),
             cross_realm_aggregation_cap: CrossRealmAggCapYaml::default(),
             adaptive_backoff: AdaptiveBackoffYaml::default(),
+            login_providers: LoginProvidersYaml::default(),
         }
     }
 }
@@ -410,6 +460,17 @@ pub struct TurnstileYaml {
     pub verify_url: Option<String>,
 }
 
+impl TurnstileYaml {
+    #[must_use]
+    pub fn secret(&self) -> Option<String> {
+        let from_env = std::env::var("HEARTH_TURNSTILE_SECRET_KEY").ok();
+        [from_env, self.secret_key.clone()]
+            .into_iter()
+            .flatten()
+            .find(|secret| !secret.is_empty())
+    }
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BackupSecurityYaml {
@@ -417,9 +478,36 @@ pub struct BackupSecurityYaml {
     pub verify_key: Option<String>,
     #[serde(default)]
     pub export_rate_limit: Option<u32>,
+    #[serde(default)]
+    pub tokens: BTreeMap<String, String>,
 }
 
 impl BackupSecurityYaml {
+    pub fn token_hash(name: &str, sha256: &str) -> Result<[u8; 32], &'static str> {
+        let word = |b: u8| b.is_ascii_alphanumeric() || b"._-".contains(&b);
+        if name.is_empty() || name.len() > 64 || !name.bytes().all(word) {
+            return Err("the name takes 1 to 64 letters, digits, '.', '_' and '-'");
+        }
+        if hide_backup_tokens(name, "") != name {
+            return Err("the name must not be the token itself; choose a name for it");
+        }
+        hex::decode(sha256)
+            .ok()
+            .and_then(|hash| hash.try_into().ok())
+            .ok_or(
+                "must be the 64 hex characters that `hearth backup token` printed: the SHA-256 \
+                 of the token, never the token itself",
+            )
+    }
+
+    #[must_use]
+    pub fn token_hashes(&self) -> BTreeMap<String, [u8; 32]> {
+        self.tokens
+            .iter()
+            .filter_map(|(name, sha256)| Some((name.clone(), Self::token_hash(name, sha256).ok()?)))
+            .collect()
+    }
+
     pub fn verify_key_bytes(&self) -> Result<Option<[u8; 32]>, String> {
         use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
         let Some(encoded) = self.verify_key.as_ref() else {
