@@ -684,7 +684,13 @@ async fn too_many_tool_calls_suspend_an_agent_on_default_limits_until_an_admin_l
     assert_eq!(refused["error"], "agent_rate_limit_exceeded");
     assert_suspended_once_by_its_rate(&f.h, &f.realm, &login.agent);
 
-    let (status, _) = call(token.to_string()).await;
+    let status = loop {
+        pace.tick().await;
+        let (status, body) = call(token.to_string()).await;
+        if body["limiter"] != "shaper" {
+            break status;
+        }
+    };
     assert_eq!(status, StatusCode::UNAUTHORIZED, "its token ended");
     let mut sign_in = async |scope| loop {
         pace.tick().await;
