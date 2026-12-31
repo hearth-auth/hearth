@@ -11,7 +11,7 @@ use crate::identity::federation::saml::SamlError;
 use crate::identity::hibp::{HibpError, HibpTransport};
 use crate::identity::magic_link::{StoredMagicLink, MAGIC_LINK_EXPIRY_MICROS};
 use crate::identity::oidc::{
-    AuthorizationRequest, CodeChallengeMethod, OAuthClient, OidcConfig, RegisterClientRequest,
+    AuthorizationRequest, CodeChallengeMethod, OAuthClient, RegisterClientRequest,
     StoredGrantFamily, TokenExchangeRequest,
 };
 use crate::identity::tokens::{SigningKey, TokenClaims, TokenConfig, TokenPair};

@@ -838,6 +838,28 @@ async fn the_device_page_answers_503_when_the_code_cannot_be_read() {
 }
 
 #[tokio::test]
+async fn a_sign_out_that_did_not_happen_is_not_shown_as_one() {
+    let device = DeviceSignIn::new();
+    let sign_out = || {
+        let body = format!("_csrf={}", device.csrf_token());
+        device.signed_in(form("/ui/logout", body))
+    };
+    for outage in [1, 2] {
+        device.fixture.outage(outage);
+        let answer = device.fixture.web().oneshot(sign_out()).await;
+        let answer = answer.expect("answer");
+        assert_eq!(answer.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            answer.headers().get("set-cookie").is_none(),
+            "the browser keeps its session and can sign out again"
+        );
+    }
+    device.fixture.outage(0);
+    let answer = device.fixture.web().oneshot(sign_out()).await;
+    assert_eq!(answer.expect("answer").status(), StatusCode::SEE_OTHER);
+}
+
+#[tokio::test]
 async fn a_device_code_that_was_approved_twice_is_invalid_not_an_error() {
     let device = DeviceSignIn::new();
     let approve = "&decision=approve";

@@ -112,7 +112,7 @@ The command prints the same migration report as the dry run, but this time all r
 
 An import that stops half way is not live: the realm stays suspended until the last record is written. Run the same command again. It deletes the unfinished realm and imports everything from the start. To give up the import instead, take the realm out of `hearth.yaml`, reload Hearth and delete the realm. The unfinished realm cannot be unsuspended (`409`, `HEARTH_REALM_IMPORT_UNFINISHED`). It never deletes another realm: when a finished import or any other realm has the name, the command stops, names the realm and writes nothing.
 
-The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure.
+The command ends with exit code 1 when a user, an application or a role assignment in the file failed. The rest is imported, and the warnings name each failure: a user with the position in the file and the Keycloak ID, without personal data. The users that Keycloak makes for service accounts are not imported and are no failure.
 
 ---
 
@@ -124,15 +124,16 @@ The Keycloak importer (`src/identity/migration/keycloak.rs`) processes:
 - **Users** — email, given name, family name, email-verified flag, enabled/disabled status
 - **Password credentials** — PBKDF2-SHA256 is preserved verbatim as a PHC string. Hearth verifies it natively without re-hashing. On the user's next successful login, Hearth transparently upgrades the credential to Argon2id. A hash with more than 1,200,000 iterations (600,000 when the digest is longer than 32 bytes) is above the [import limit](./admin-api.md#bulk-import): the user is imported without a password, and the report names the user. Send that user a password email.
 - **Realm roles** — created and assigned to the users who held them in Keycloak
-- **OAuth clients** — redirect URIs, sign-in with the authorization code, service accounts, and confidential/public designation. The clients that Keycloak makes for itself (`account`, `admin-cli` and others) and SAML clients are not imported
+- **OAuth clients** — exact redirect URIs (see [Redirect URIs](#redirect-uris)), sign-in with the authorization code, service accounts, and confidential/public designation. The clients that Keycloak makes for itself (`account`, `admin-cli` and others) and SAML clients are not imported
 - **Second factor** — an authenticator app (TOTP, SHA-1, 6 digits, 30 seconds, 20-byte secret) keeps working when the export contains its secret
 - **Required actions** — `VERIFY_EMAIL`, `UPDATE_PASSWORD` and `CONFIGURE_TOTP` (see [Required Actions](#required-actions))
 
-Three things to know before you switch traffic:
+Four things to know before you switch traffic:
 
 - **The imported realm requires MFA**, like a realm in `hearth.yaml`. A user without a second factor sets one up at the first sign-in. Set `realms.<name>.auth.mfa_required: false` to opt out.
 - **A user whose e-mail address Keycloak does not mark as verified** (`emailVerified` is `false` or absent) must verify it at the first sign-in. Set up [email delivery](configuration-reference.md) first.
-- **Every client is imported as a third party application.** Its tokens carry only the permissions of the scopes that it requests, and users see a consent page unless the export says `"consentRequired": false`. The report lists the applications that have no consent page. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API.
+- **Users sign in with their e-mail address.** Usernames are not imported. The report counts the users whose username is not their address: tell them before you switch traffic.
+- **Every client is imported as a third party application.** Its tokens carry no roles and no permissions except `tool.*` ones, whatever scopes it requests, and users see a consent page unless the export says `"consentRequired": false`. The report lists the applications that have no consent page. After the import, set the trust level of your own applications to `first_party` in the admin console or the admin API. Do this for each application that reads roles or permissions from the token.
 
 The command prints each user's required actions and credentials that it cannot carry over.
 
@@ -145,6 +146,14 @@ The import stops before it writes anything when a role has the name of a built-i
 ### Applications
 
 The client ID of an application changes. The report lists the old and the new client ID of each application: put the new one into the configuration of the application. Every imported application must use PKCE. For an application that cannot, set `require_pkce` to `false` after the import. The report also names the settings that are not imported.
+
+### Redirect URIs
+
+Hearth accepts only exact redirect URIs. The import keeps these, and joins a relative one such as `/callback` with the client's `rootUrl` when that is a full address. It leaves out the others, such as `https://app.example.com/*`, and the report names each one. Add the exact address of the application in Hearth. An application with no redirect URI left is imported too, but nobody can sign in to it before you add one.
+
+### Service applications
+
+An application that asks for tokens in its own name (`client_credentials`) must name a scope, for example `scope=openid`. Without one, a third party application gets `invalid_scope`. Your own service can also become `first_party`: then the request works without a scope. The report lists these applications.
 
 ---
 
@@ -170,6 +179,24 @@ curl http://127.0.0.1:8420/readyz
 # → {"status":"ready","storage":"ok"}
 ```
 
+### Create the first administrator
+
+An import into a new data directory leaves the setup page open. Start Hearth and open
+`https://auth.example.com/ui/setup?token=<token>`. The token is in the file `.setup_token` in the
+data directory. The setup page closes when the first administrator exists, and a later import does
+not open it again.
+
+When the import was made by an older version of Hearth, there may be no `.setup_token` file and
+no administrator. Stop the server and run `hearth admin create`, see
+[No administrator can sign in](disaster-recovery.md#no-administrator-can-sign-in).
+
+This administrator signs in at `/ui/admin/login` and manages every realm in the console.
+
+The admin API commands in this guide need a token of the imported realm itself. A user of that realm
+with the role `realm.admin` gets one by signing in to a first party application. A token from the
+console page **API Tokens** belongs to the system realm: these commands answer `401` to it. The
+migration report shows the realm ID for the `X-Realm-ID` header.
+
 ---
 
 ## Step 5 — Post-migration checklist
@@ -178,12 +205,8 @@ Work through this list before directing production traffic to Hearth.
 
 ### Verify users imported correctly
 
-```bash
-# Requires an admin token — /admin/bootstrap in dev (needs a `--features dev-endpoints`
-# build) or your hearth.yaml admin config
-curl -H "Authorization: Bearer <admin-token>" \
-  http://127.0.0.1:8420/admin/realms/<realm-id>/users | jq length
-```
+The migration report shows the number of imported users. The console lists them at
+`/ui/admin/realms/<realm-name>/users`.
 
 Compare the count against Keycloak. Users skipped during import appear in the migration report with a reason.
 
@@ -219,8 +242,8 @@ curl http://127.0.0.1:8420/realms/<realm-name>/.well-known/openid-configuration 
 curl http://127.0.0.1:8420/realms/<realm-name>/.well-known/jwks.json | jq '.keys | length'
 ```
 
-The `issuer` field must exactly match the value configured in `oidc.issuer` and the
-value your applications have hard-coded or discovered previously.
+The `issuer` is `<oidc.issuer>/realms/<realm-name>`. Your applications must use exactly this
+value as their issuer.
 
 > The server-root `/.well-known/openid-configuration` answers for the default issuer
 > and returns 200 even when the migrated realm itself is unreachable — so it is not a
@@ -229,8 +252,8 @@ value your applications have hard-coded or discovered previously.
 ### Update redirect URIs in your applications
 
 Keycloak's client admin URL is no longer relevant. For each OAuth application, confirm that the redirect URIs configured on the application in Hearth match what your app sends. Edit via:
-- Admin UI: `/ui/admin/applications/<client-id>/edit`
-- Or update `hearth.yaml` under `realms.<name>.applications` and run `hearth config reload`
+- Admin UI: `/ui/admin/realms/<realm-name>/applications/<client-id>/edit`
+- Admin API: `PATCH /admin/applications/<client-id>` with the `X-Realm-ID` header
 
 ### Rotate signing keys (recommended)
 
@@ -240,16 +263,21 @@ Migrated clients receive EdDSA ID tokens. A relying party whose OIDC library onl
 
 Inform your application teams of the new JWKS endpoint:
 ```
-GET /.well-known/jwks.json
+GET /realms/<realm-name>/.well-known/jwks.json
 ```
+
+The JWKS at the server root does not have the keys of a realm.
 
 Any application that hard-codes or long-caches the Keycloak public key must be updated to fetch from the Hearth JWKS endpoint.
 
 ### Verify role assignments
 
+Open a user in the console, or ask the admin API:
+
 ```bash
 curl -H "Authorization: Bearer <admin-token>" \
-  "http://127.0.0.1:8420/admin/realms/<realm-id>/users/<user-id>/roles"
+  -H "X-Realm-ID: <realm-id>" \
+  http://127.0.0.1:8420/admin/users/<user-id>/roles
 ```
 
 Cross-check at least a representative sample of role assignments against Keycloak.
@@ -337,14 +365,15 @@ The importer skips four categories of Keycloak data that have no direct equivale
 
 **Why not imported:** Hearth uses realm-scoped roles only. There is no per-client role namespace. Client roles would conflict with or shadow realm roles of the same name across multiple clients.
 
-**Workaround:** Recreate client roles as realm roles using a naming convention that encodes the client. For example, use `my-app.billing-admin` instead of `billing-admin` scoped to `my-app`. Assign those roles to the same users who held them in Keycloak:
+**Workaround:** Recreate client roles as realm roles using a naming convention that encodes the client. For example, use `my-app.billing-admin` instead of `billing-admin` scoped to `my-app`. Assign those roles to the same users who held them in Keycloak. `GET /admin/roles` lists the role IDs:
 
 ```bash
 curl -X POST \
   -H "Authorization: Bearer <admin-token>" \
+  -H "X-Realm-ID: <realm-id>" \
   -H "Content-Type: application/json" \
-  -d '{"role": "my-app:billing-admin"}' \
-  http://127.0.0.1:8420/admin/realms/<realm-id>/users/<user-id>/roles
+  -d '{"role_id": "<role-id>"}' \
+  http://127.0.0.1:8420/admin/users/<user-id>/roles
 ```
 
 ### Composite-role parent links
@@ -373,9 +402,10 @@ curl -X POST \
 ```bash
 curl -X POST \
   -H "Authorization: Bearer <admin-token>" \
+  -H "X-Realm-ID: <realm-id>" \
   -H "Content-Type: application/json" \
-  -d '{"name": "Acme Corp", "slug": "acme-corp"}' \
-  http://127.0.0.1:8420/admin/realms/<realm-id>/organizations
+  -d '{"slug": "acme-corp", "display_name": "Acme Corp"}' \
+  http://127.0.0.1:8420/admin/organizations
 ```
 
 ### Required Actions
@@ -550,18 +580,14 @@ Replace the Keycloak OIDC discovery URL with Hearth's:
 # Keycloak
 https://keycloak.example.com/realms/my-realm/.well-known/openid-configuration
 
-# Hearth — realm-scoped (use realm slug, not UUID)
-https://hearth.example.com/realms/<realm_slug>/.well-known/openid-configuration
-
-# Hearth — system-level (uses X-Realm-ID header; works with all Hearth SDKs)
-https://hearth.example.com/.well-known/openid-configuration
+# Hearth (use the realm name, not the UUID)
+https://hearth.example.com/realms/<realm-name>/.well-known/openid-configuration
 ```
 
 Any library that reads the discovery document (e.g., `openid-client`,
 `passport-openidconnect`, Go's `coreos/go-oidc`) will auto-configure from the
-new URL — no other changes needed for standard OIDC flows. Note: `<realm_slug>`
-is the human-readable realm name, not the UUID. Hearth SDKs use the system-level
-discovery URL by default (base URL only) and resolve realm context via `client_id`.
+new URL. The document at the server root is not the one of your realm: its keys do not verify the
+tokens of your realm.
 
 ## Verify in staging
 
@@ -575,9 +601,9 @@ discovery URL by default (base URL only) and resolve realm context via `client_i
 
 **"Token signature verification failed"**
 
-Your application is still pointing at Keycloak's JWKS URL. Update it to
-`https://hearth.example.com/.well-known/jwks.json` (system-level) or
-`https://hearth.example.com/realms/<realm_slug>/.well-known/jwks.json` (realm-scoped, use slug not UUID).
+Your application is still pointing at Keycloak's JWKS URL, or at the JWKS of the Hearth server
+root, which does not have the keys of your realm. Update it to
+`https://hearth.example.com/realms/<realm-name>/.well-known/jwks.json` (the realm name, not the UUID).
 
 **"Role X not found after migration"**
 
@@ -589,13 +615,15 @@ permissions. Map them manually in the admin UI:
 
 PBKDF2-SHA256 credentials are imported and verified natively — they do not require a
 password reset. The report names the users whose password was not imported. If login fails, check:
+- Whether the user enters the e-mail address: a Keycloak username does not work
 - The user's account status (may be `inactive` if exported from Keycloak as disabled)
 - Whether the user has a pending step: verify the address, set a password or set up a second factor
 
 **"Client secret rejected"**
 
-Keycloak exports do not include plaintext secrets. Rotate the client secret in
-Hearth's admin UI and update your application's `HEARTH_CLIENT_SECRET`.
+The export of step 1 has the client secrets, and each one works after the import together with the
+new client ID of the application. Check that the application uses the new client ID. An export from
+the Keycloak admin console masks the secrets: the import refuses those clients and names them.
 
 ---
 

@@ -171,6 +171,15 @@ impl EmbeddedIdentityEngine {
         }
         client.set_require_pkce(request.require_pkce);
         Self::check_require_pkce(client)?;
+        Self::apply_client_logout_update(
+            client,
+            &UpdateClientRequest {
+                post_logout_redirect_uris: Some(request.post_logout_redirect_uris.clone()),
+                backchannel_logout_uri: request.backchannel_logout_uri.clone().map(Some),
+                frontchannel_logout_uri: request.frontchannel_logout_uri.clone().map(Some),
+                ..UpdateClientRequest::default()
+            },
+        )?;
 
         client.set_id_token_signed_response_alg(self.resolve_client_id_token_alg(
             realm_id,
@@ -489,6 +498,13 @@ impl EmbeddedIdentityEngine {
             client
                 .set_require_consent(trust_level == crate::identity::ClientTrustLevel::ThirdParty);
         }
+        if request.require_consent == Some(false)
+            && client.trust_level() == crate::identity::ClientTrustLevel::ThirdParty
+        {
+            return Err(IdentityError::InvalidInput {
+                reason: "require_consent cannot be false for a third_party application".to_string(),
+            });
+        }
         if let Some(declared_scopes) = &request.declared_scopes {
             client.set_declared_scopes(declared_scopes.clone());
         }
@@ -673,6 +689,11 @@ impl ClientEngine for EmbeddedIdentityEngine {
         if now_secs >= claims.exp {
             return Err(IdentityError::InvalidClientAssertion {
                 reason: "assertion has expired".to_string(),
+            });
+        }
+        if claims.starts_after(now_secs) {
+            return Err(IdentityError::InvalidClientAssertion {
+                reason: "assertion is not valid yet (nbf)".to_string(),
             });
         }
 

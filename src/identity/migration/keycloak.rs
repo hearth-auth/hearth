@@ -10,8 +10,8 @@ use crate::identity::migration::credentials::{
 use crate::identity::migration::error::MigrationError;
 use crate::identity::migration::left_out::{left_out_notes, total, Entries};
 use crate::identity::migration::restrictions::{
-    client_settings_note, no_consent_note, pkce_note, realm_mfa_note, third_party_note,
-    KeptRestrictions,
+    client_settings_note, exact_redirect_uris, no_consent_note, pkce_note, realm_mfa_note,
+    redirect_uri_notes, service_note, third_party_note, KeptRestrictions,
 };
 use crate::identity::migration::target::{
     finish_realm, renamed_role_notes, role_names, start_realm,
@@ -54,6 +54,8 @@ pub struct KeycloakUser {
     pub last_name: Option<String>,
     #[serde(default)]
     pub username: Option<String>,
+    #[serde(default, rename = "serviceAccountClientId")]
+    pub service_account_client_id: Option<String>,
     #[serde(default = "default_enabled")]
     pub enabled: bool,
     #[serde(default)]
@@ -74,6 +76,33 @@ pub struct KeycloakUser {
     pub federated_identities: Entries,
 }
 
+fn filled(text: Option<&str>) -> Option<&str> {
+    text.filter(|text| !text.is_empty())
+}
+
+impl KeycloakUser {
+    fn is_service_account(&self) -> bool {
+        let named = |name: &String| name.starts_with("service-account-");
+        self.service_account_client_id.is_some()
+            || (filled(self.email.as_deref()).is_none()
+                && self.username.as_ref().is_some_and(named))
+    }
+
+    fn named(&self, idx: usize) -> String {
+        format!(
+            "number {} of the export (Keycloak ID {})",
+            idx + 1,
+            filled(self.id.as_deref()).unwrap_or("unknown")
+        )
+    }
+
+    fn signs_in_with_another_name(&self) -> bool {
+        let username = self.username.as_deref().unwrap_or_default();
+        let email = self.email.as_deref().unwrap_or_default();
+        !username.is_empty() && !username.eq_ignore_ascii_case(email)
+    }
+}
+
 fn default_enabled() -> bool {
     true
 }
@@ -87,6 +116,8 @@ pub struct KeycloakClient {
     pub name: Option<String>,
     #[serde(default)]
     pub secret: Option<String>,
+    #[serde(default, rename = "rootUrl")]
+    pub root_url: Option<String>,
     #[serde(default, rename = "redirectUris")]
     pub redirect_uris: Vec<String>,
     #[serde(default, rename = "publicClient")]
@@ -169,71 +200,8 @@ impl KeycloakImporter {
         report.realm_id = Some(realm_id.clone());
         report.warnings.push(realm_mfa_note(&export.realm));
 
-        let mut user_ids_by_keycloak_key: std::collections::HashMap<String, UserId> =
-            std::collections::HashMap::new();
-
-        for (idx, ku) in export.users.iter().enumerate() {
-            match self.import_single_user(&realm_id, ku) {
-                Ok(outcome) => {
-                    report.users_imported += 1;
-                    if outcome.credential_skipped {
-                        report.users_with_skipped_credentials += 1;
-                    }
-                    for w in outcome.warnings {
-                        report.warnings.push(w);
-                    }
-                    let key = ku.id.clone().unwrap_or_else(|| format!("__idx:{idx}"));
-                    user_ids_by_keycloak_key.insert(key, outcome.user_id);
-                }
-                Err(e) => {
-                    report.fail(format!("failed to import user #{idx}: {e}"));
-                }
-            }
-        }
-
-        let mut third_party = Vec::new();
-        let mut without_consent = Vec::new();
-        for (idx, kc) in export.clients.iter().enumerate() {
-            if BUILT_IN_CLIENTS.contains(&kc.client_id.as_str()) {
-                continue;
-            }
-            if !kc.enabled {
-                report
-                    .warnings
-                    .push(format!("skipped disabled client '{}'", kc.client_id));
-                continue;
-            }
-            match self.import_single_client(&realm_id, kc) {
-                Ok(client) => {
-                    report.clients_imported += 1;
-                    let client_name = client.client_name().to_string();
-                    report
-                        .warnings
-                        .extend(client_settings_note(&client_name, &settings_left_out(kc)));
-                    report.applications.push(ImportedApplication {
-                        name: client_name.clone(),
-                        source_client_id: kc.client_id.clone(),
-                        client_id: client.client_id().clone(),
-                    });
-                    if kc.consent_required == Some(false) {
-                        without_consent.push(client_name.clone());
-                    }
-                    third_party.push(client_name);
-                }
-                Err(e) => {
-                    report.fail(format!(
-                        "failed to import client #{idx} ('{}'): {e}",
-                        kc.client_id
-                    ));
-                }
-            }
-        }
-
-        report.warnings.extend(third_party_note(&third_party));
-        report.warnings.extend(no_consent_note(&without_consent));
-
-        report.warnings.extend(pkce_note(&report.applications));
-
+        let user_ids_by_keycloak_key = self.import_users(&realm_id, export, &mut report);
+        self.import_clients(&realm_id, export, &mut report);
         self.emit_role_assignments(
             &realm_id,
             export,
@@ -247,6 +215,103 @@ impl KeycloakImporter {
         finish_realm(self.identity.as_ref(), &realm_id)?;
 
         Ok(report)
+    }
+
+    fn import_users(
+        &self,
+        realm_id: &RealmId,
+        export: &KeycloakRealmExport,
+        report: &mut MigrationReport,
+    ) -> HashMap<String, UserId> {
+        let mut user_ids_by_keycloak_key: HashMap<String, UserId> = HashMap::new();
+
+        let (mut service_accounts, mut renamed) = (0, 0);
+        for (idx, ku) in export.users.iter().enumerate() {
+            if ku.is_service_account() {
+                service_accounts += 1;
+                continue;
+            }
+            match self.import_single_user(realm_id, ku) {
+                Ok(outcome) => {
+                    report.users_imported += 1;
+                    renamed += usize::from(ku.signs_in_with_another_name());
+                    if outcome.credential_skipped {
+                        report.users_with_skipped_credentials += 1;
+                    }
+                    for w in outcome.warnings {
+                        report.warnings.push(w);
+                    }
+                    let key = ku.id.clone().unwrap_or_else(|| format!("__idx:{idx}"));
+                    user_ids_by_keycloak_key.insert(key, outcome.user_id);
+                }
+                Err(e) => {
+                    report.fail(format!("failed to import user {}: {e}", ku.named(idx)));
+                }
+            }
+        }
+        report.warnings.extend(username_note(renamed));
+        report
+            .warnings
+            .extend(service_account_note(service_accounts));
+        user_ids_by_keycloak_key
+    }
+
+    fn import_clients(
+        &self,
+        realm_id: &RealmId,
+        export: &KeycloakRealmExport,
+        report: &mut MigrationReport,
+    ) {
+        let mut third_party = Vec::new();
+        let mut without_consent = Vec::new();
+        let mut clients = Vec::new();
+        for (idx, kc) in export.clients.iter().enumerate() {
+            if BUILT_IN_CLIENTS.contains(&kc.client_id.as_str()) {
+                continue;
+            }
+            if !kc.enabled {
+                report
+                    .warnings
+                    .push(format!("skipped disabled client '{}'", kc.client_id));
+                continue;
+            }
+            let root = kc.root_url.as_deref().unwrap_or_default();
+            let (redirect_uris, refused) = exact_redirect_uris(root, &kc.redirect_uris);
+            match self.import_single_client(realm_id, kc, redirect_uris) {
+                Ok(client) => {
+                    report.clients_imported += 1;
+                    let client_name = client.client_name().to_string();
+                    report
+                        .warnings
+                        .extend(client_settings_note(&client_name, &settings_left_out(kc)));
+                    report
+                        .warnings
+                        .extend(redirect_uri_notes(&client, &refused));
+                    report.applications.push(ImportedApplication {
+                        name: client_name.clone(),
+                        source_client_id: kc.client_id.clone(),
+                        client_id: client.client_id().clone(),
+                    });
+                    if kc.consent_required == Some(false) {
+                        without_consent.push(client_name.clone());
+                    }
+                    third_party.push(client_name);
+                    clients.push(client);
+                }
+                Err(e) => {
+                    report.fail(format!(
+                        "failed to import client #{idx} ('{}'): {e}",
+                        kc.client_id
+                    ));
+                }
+            }
+        }
+
+        report.warnings.extend(third_party_note(&third_party));
+        report.warnings.extend(no_consent_note(&without_consent));
+        report.warnings.extend(service_note(&clients));
+
+        report.warnings.extend(pkce_note(&report.applications));
     }
 
     fn emit_role_assignments(
@@ -282,7 +347,10 @@ impl KeycloakImporter {
 
             for role_name in &ku.realm_roles {
                 let Some(role_id) = role_ids.get(role_name.as_str()) else {
-                    report.fail(format!("missing role '{role_name}' for user {user_id}"));
+                    report.fail(format!(
+                        "missing role '{role_name}' for user {}",
+                        ku.named(idx)
+                    ));
                     continue;
                 };
                 match self.rbac.assign_role(
@@ -297,7 +365,8 @@ impl KeycloakImporter {
                     Ok(_) => written += 1,
                     Err(e) => {
                         report.fail(format!(
-                            "failed to assign role '{role_name}' to user {user_id}: {e}"
+                            "failed to assign role '{role_name}' to user {}: {e}",
+                            ku.named(idx)
                         ));
                     }
                 }
@@ -456,6 +525,7 @@ impl KeycloakImporter {
         &self,
         realm_id: &RealmId,
         kc: &KeycloakClient,
+        redirect_uris: Vec<String>,
     ) -> Result<OAuthClient, MigrationError> {
         if kc
             .protocol
@@ -505,7 +575,7 @@ impl KeycloakImporter {
         let request = ImportClientRequest {
             id,
             client_name,
-            redirect_uris: kc.redirect_uris.clone(),
+            redirect_uris,
             client_secret,
             grant_types,
             slug: None,
@@ -529,6 +599,25 @@ const BUILT_IN_CLIENTS: [&str; 6] = [
     "realm-management",
     "security-admin-console",
 ];
+
+fn username_note(users: usize) -> Option<String> {
+    (users > 0).then(|| {
+        format!(
+            "{users} user(s) have a username that is not their email address: Hearth has no \
+             usernames, so they sign in with the email address; tell them before the switch"
+        )
+    })
+}
+
+fn service_account_note(accounts: usize) -> Option<String> {
+    (accounts > 0).then(|| {
+        format!(
+            "{accounts} service account(s) of applications are not imported as users: Hearth has \
+             no such users, and a token that an application asks for in its own name carries no \
+             realm roles"
+        )
+    })
+}
 
 fn grant_types(kc: &KeycloakClient) -> Vec<String> {
     let mut grant_types = Vec::new();

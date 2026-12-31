@@ -1,14 +1,15 @@
+use crate::protocol::scim::body::without_schema;
 use crate::protocol::scim::error::ScimError;
-use crate::protocol::scim::types::{ScimGroup, ScimUser};
+use crate::protocol::scim::types::{ScimGroup, ScimName, ScimUser};
 
 #[derive(Debug, Clone)]
 pub enum FilterExpr {
-    Eq(String, Value),
-    Ne(String, Value),
-    Co(String, String),
-    Sw(String, String),
-    Ew(String, String),
-    Pr(String),
+    Eq(&'static str, Value),
+    Ne(&'static str, Value),
+    Co(&'static str, String),
+    Sw(&'static str, String),
+    Ew(&'static str, String),
+    Pr(&'static str),
     And(Box<FilterExpr>, Box<FilterExpr>),
     Or(Box<FilterExpr>, Box<FilterExpr>),
 }
@@ -23,7 +24,34 @@ pub const MAX_FILTER_LEN: usize = 4096;
 
 pub const MAX_FILTER_DEPTH: usize = 20;
 
-pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
+pub const USER_ATTRIBUTES: &[&str] = &[
+    "id",
+    "externalId",
+    "userName",
+    "displayName",
+    "name.formatted",
+    "name.givenName",
+    "name.familyName",
+    "emails",
+    "emails.value",
+    "emails.primary",
+    "emails.type",
+    "active",
+    "meta.resourceType",
+];
+
+pub const GROUP_ATTRIBUTES: &[&str] = &[
+    "id",
+    "externalId",
+    "displayName",
+    "members",
+    "members.value",
+    "meta.resourceType",
+];
+
+pub const MEMBER_ATTRIBUTES: &[&str] = &["value"];
+
+pub fn parse(input: &str, attributes: &'static [&'static str]) -> Result<FilterExpr, ScimError> {
     if input.len() > MAX_FILTER_LEN {
         return Err(ScimError::invalid_filter(format!(
             "filter is too long: {} bytes, limit is {MAX_FILTER_LEN}",
@@ -32,6 +60,7 @@ pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
     }
     let tokens = tokenize(input)?;
     let mut parser = Parser {
+        attributes,
         tokens,
         pos: 0,
         depth: 0,
@@ -44,52 +73,61 @@ pub fn parse(input: &str) -> Result<FilterExpr, ScimError> {
 }
 
 pub fn matches_user(expr: &FilterExpr, u: &ScimUser) -> bool {
-    match expr {
-        FilterExpr::Eq(attr, v) => user_attr(u, attr).is_some_and(|s| match v {
-            Value::Str(lit) => same_text(&s, lit),
-            Value::Bool(b) => *s == bool_as_str(*b),
-        }),
-        FilterExpr::Ne(attr, v) => user_attr(u, attr).is_none_or(|s| match v {
-            Value::Str(lit) => !same_text(&s, lit),
-            Value::Bool(b) => *s != bool_as_str(*b),
-        }),
-        FilterExpr::Co(attr, lit) => {
-            user_attr(u, attr).is_some_and(|s| s.to_lowercase().contains(&lit.to_lowercase()))
-        }
-        FilterExpr::Sw(attr, lit) => {
-            user_attr(u, attr).is_some_and(|s| s.to_lowercase().starts_with(&lit.to_lowercase()))
-        }
-        FilterExpr::Ew(attr, lit) => {
-            user_attr(u, attr).is_some_and(|s| s.to_lowercase().ends_with(&lit.to_lowercase()))
-        }
-        FilterExpr::Pr(attr) => user_attr(u, attr).is_some_and(|s| !s.is_empty()),
-        FilterExpr::And(a, b) => matches_user(a, u) && matches_user(b, u),
-        FilterExpr::Or(a, b) => matches_user(a, u) || matches_user(b, u),
-    }
+    matches(expr, &|attr| user_values(u, attr))
 }
 
 pub fn matches_group(expr: &FilterExpr, g: &ScimGroup) -> bool {
+    matches(expr, &|attr| group_values(g, attr))
+}
+
+fn matches(expr: &FilterExpr, values: &dyn Fn(&str) -> Vec<String>) -> bool {
+    let any = |attr: &str, test: &dyn Fn(&str) -> bool| values(attr).iter().any(|v| test(v));
+    let equal = |attr: &str, wanted: &Value| match wanted {
+        Value::Str(text) => any(attr, &|v| same_text(v, text)),
+        Value::Bool(b) => any(attr, &|v| v == bool_as_str(*b)),
+    };
     match expr {
-        FilterExpr::Eq(attr, v) => group_attr(g, attr).is_some_and(|s| match v {
-            Value::Str(lit) => same_text(&s, lit),
-            Value::Bool(_) => false,
+        FilterExpr::Eq(attr, wanted) => equal(attr, wanted),
+        FilterExpr::Ne(attr, wanted) => !equal(attr, wanted),
+        FilterExpr::Co(attr, text) => {
+            any(attr, &|v| v.to_lowercase().contains(&text.to_lowercase()))
+        }
+        FilterExpr::Sw(attr, text) => any(attr, &|v| {
+            v.to_lowercase().starts_with(&text.to_lowercase())
         }),
-        FilterExpr::Ne(attr, v) => group_attr(g, attr).is_none_or(|s| match v {
-            Value::Str(lit) => !same_text(&s, lit),
-            Value::Bool(_) => true,
-        }),
-        FilterExpr::Co(attr, lit) => {
-            group_attr(g, attr).is_some_and(|s| s.to_lowercase().contains(&lit.to_lowercase()))
+        FilterExpr::Ew(attr, text) => {
+            any(attr, &|v| v.to_lowercase().ends_with(&text.to_lowercase()))
         }
-        FilterExpr::Sw(attr, lit) => {
-            group_attr(g, attr).is_some_and(|s| s.to_lowercase().starts_with(&lit.to_lowercase()))
+        FilterExpr::Pr(attr) => any(attr, &|v| !v.is_empty()),
+        FilterExpr::And(a, b) => matches(a, values) && matches(b, values),
+        FilterExpr::Or(a, b) => matches(a, values) || matches(b, values),
+    }
+}
+
+pub fn named_members(expr: &FilterExpr) -> Result<Vec<&str>, ScimError> {
+    let is_member = |attr: &str| matches!(attr, "members" | "members.value");
+    match expr {
+        FilterExpr::Eq(attr, Value::Str(id)) | FilterExpr::Ne(attr, Value::Str(id))
+            if is_member(attr) =>
+        {
+            Ok(vec![id])
         }
-        FilterExpr::Ew(attr, lit) => {
-            group_attr(g, attr).is_some_and(|s| s.to_lowercase().ends_with(&lit.to_lowercase()))
+        FilterExpr::Eq(attr, _)
+        | FilterExpr::Ne(attr, _)
+        | FilterExpr::Co(attr, _)
+        | FilterExpr::Sw(attr, _)
+        | FilterExpr::Ew(attr, _)
+        | FilterExpr::Pr(attr) => {
+            if is_member(attr) {
+                return Err(ScimError::invalid_filter(
+                    "members can be compared only with eq or ne and a user id",
+                ));
+            }
+            Ok(Vec::new())
         }
-        FilterExpr::Pr(attr) => group_attr(g, attr).is_some_and(|s| !s.is_empty()),
-        FilterExpr::And(a, b) => matches_group(a, g) && matches_group(b, g),
-        FilterExpr::Or(a, b) => matches_group(a, g) || matches_group(b, g),
+        FilterExpr::And(a, b) | FilterExpr::Or(a, b) => {
+            Ok([named_members(a)?, named_members(b)?].concat())
+        }
     }
 }
 
@@ -97,39 +135,48 @@ fn same_text(a: &str, b: &str) -> bool {
     a.to_lowercase() == b.to_lowercase()
 }
 
-fn bool_as_str(b: bool) -> String {
+const fn bool_as_str(b: bool) -> &'static str {
     if b {
-        "true".to_string()
+        "true"
     } else {
-        "false".to_string()
+        "false"
     }
 }
 
-fn user_attr(u: &ScimUser, attr: &str) -> Option<String> {
-    match attr.to_ascii_lowercase().as_str() {
-        "username" => Some(u.user_name.clone()),
-        "externalid" => u.external_id.clone(),
-        "displayname" => u.display_name.clone(),
-        "active" => u.active.map(bool_as_str),
-        "id" => u.id.clone(),
-        "name.familyname" => u.name.as_ref().and_then(|n| n.family_name.clone()),
-        "name.givenname" => u.name.as_ref().and_then(|n| n.given_name.clone()),
-        "emails.value" => u
+fn user_values(u: &ScimUser, attr: &str) -> Vec<String> {
+    let of_name = |part: fn(&ScimName) -> &Option<String>| {
+        u.name.iter().filter_map(|n| part(n).clone()).collect()
+    };
+    let flag = |b: bool| bool_as_str(b).to_string();
+    match attr {
+        "id" => u.id.iter().cloned().collect(),
+        "externalId" => u.external_id.iter().cloned().collect(),
+        "userName" => vec![u.user_name.clone()],
+        "displayName" => u.display_name.iter().cloned().collect(),
+        "name.formatted" => of_name(|n| &n.formatted),
+        "name.givenName" => of_name(|n| &n.given_name),
+        "name.familyName" => of_name(|n| &n.family_name),
+        "emails" | "emails.value" => u.emails.iter().map(|e| e.value.clone()).collect(),
+        "emails.primary" => u
             .emails
             .iter()
-            .find(|e| e.primary.unwrap_or(false))
-            .or_else(|| u.emails.first())
-            .map(|e| e.value.clone()),
-        _ => None,
+            .filter_map(|e| e.primary.map(flag))
+            .collect(),
+        "emails.type" => u.emails.iter().filter_map(|e| e.r#type.clone()).collect(),
+        "active" => u.active.map(flag).into_iter().collect(),
+        "meta.resourceType" => vec!["User".to_string()],
+        _ => Vec::new(),
     }
 }
 
-fn group_attr(g: &ScimGroup, attr: &str) -> Option<String> {
-    match attr.to_ascii_lowercase().as_str() {
-        "displayname" => Some(g.display_name.clone()),
-        "externalid" => g.external_id.clone(),
-        "id" => g.id.clone(),
-        _ => None,
+fn group_values(g: &ScimGroup, attr: &str) -> Vec<String> {
+    match attr {
+        "id" => g.id.iter().cloned().collect(),
+        "externalId" => g.external_id.iter().cloned().collect(),
+        "displayName" => vec![g.display_name.clone()],
+        "members" | "members.value" => g.members.iter().map(|m| m.value.clone()).collect(),
+        "meta.resourceType" => vec!["Group".to_string()],
+        _ => Vec::new(),
     }
 }
 
@@ -185,7 +232,7 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, ScimError> {
         if c.is_ascii_alphabetic() {
             let start = i;
             while i < bytes.len()
-                && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_' || bytes[i] == b'.')
+                && (bytes[i].is_ascii_alphanumeric() || b"_.:-".contains(&bytes[i]))
             {
                 i += 1;
             }
@@ -208,12 +255,27 @@ fn tokenize(s: &str) -> Result<Vec<Tok>, ScimError> {
 }
 
 struct Parser {
+    attributes: &'static [&'static str],
     tokens: Vec<Tok>,
     pos: usize,
     depth: usize,
 }
 
 impl Parser {
+    fn attribute(&self, name: &str) -> Result<&'static str, ScimError> {
+        let plain = without_schema(name);
+        let mut known = self.attributes.iter();
+        known
+            .find(|a| a.eq_ignore_ascii_case(plain))
+            .copied()
+            .ok_or_else(|| {
+                ScimError::invalid_filter(format!(
+                    "'{name}' cannot be used in this filter; use {}",
+                    self.attributes.join(", ")
+                ))
+            })
+    }
+
     fn peek(&self) -> Option<&Tok> {
         self.tokens.get(self.pos)
     }
@@ -273,6 +335,7 @@ impl Parser {
             let Some(Tok::Ident(attr)) = self.bump() else {
                 return Err(ScimError::invalid_filter("expected attribute name"));
             };
+            let attr = self.attribute(&attr)?;
             let op = match self.bump() {
                 Some(Tok::Ident(s)) => s.to_lowercase(),
                 _ => return Err(ScimError::invalid_filter("expected operator")),
@@ -315,7 +378,11 @@ impl Parser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::protocol::scim::types::{ScimEmail, ScimName};
+    use crate::protocol::scim::types::ScimEmail;
+
+    fn parse(input: &str) -> Result<FilterExpr, ScimError> {
+        super::parse(input, USER_ATTRIBUTES)
+    }
 
     fn user() -> ScimUser {
         ScimUser {

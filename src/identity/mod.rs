@@ -135,10 +135,10 @@ pub use types::{
     ProviderSignIn, RawCredential, Realm, RealmConfig, RealmQuotaConfig, RealmStatus,
     RegisterUserRequest, RegisterUserResponse, RegistrationMail, RegistrationPolicy,
     RequiredAction, RestoredUserState, SamlKeyStep, ScimMappingExport, ScimMappingKind,
-    ScimMembersStored, ScopesByResource, Session, SessionContext, SessionLimitPolicy, SignInMethod,
-    UpdateOrganizationRequest, UpdateRealmRequest, UpdateScimOrganizationRequest,
-    UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest, User, UserStatus,
-    VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
+    ScimMembersStored, ScimUserChange, ScopesByResource, Session, SessionContext,
+    SessionLimitPolicy, SignInMethod, UpdateOrganizationRequest, UpdateRealmRequest,
+    UpdateScimOrganizationRequest, UpdateScimUserRequest, UpdateUserRequest, UpdateWebhookRequest,
+    User, UserStatus, VerificationOrigin, WebAuthnAttestationPolicy, Webhook,
 };
 pub use types::{
     AatClaims, AatConstraints, AatResponse, AatToolPermission, Agent, AgentExport,

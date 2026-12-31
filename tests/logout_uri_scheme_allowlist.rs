@@ -16,12 +16,24 @@ const REFUSED: &[&str] = &[
     "https://*.example.com/logout",
     "http://app.example.com/logout",
     "/logout",
+    "http://localhost:80@evil.example/x",
+    "http://localhost@evil.example/x",
+    "http://localhost.evil.example/x",
+    "http://localhost\\evil.example/x",
+    "https://app.example.com@evil.example/x",
+    "https://app.example.com\\evil.example/x",
+    "https://",
+    "https:///logout",
+    "https://:443/logout",
+    "https://?x",
 ];
 
 const FRONTCHANNEL_ACCEPTED: &[&str] = &[
     "https://app.example.com/logout",
     "http://localhost:3000/logout",
     "http://127.0.0.1:3000/logout",
+    "http://[::1]:3000/logout",
+    "https://app.example.com:8443/logout?user=a@b.example",
 ];
 
 const BACKCHANNEL_ACCEPTED: &[&str] = &["https://app.example.com/logout"];

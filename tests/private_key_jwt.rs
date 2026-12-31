@@ -49,6 +49,7 @@ fn make_assertion(
         exp: now + exp_offset_secs,
         jti,
         iat: Some(now),
+        nbf: None,
     };
     key.issue_assertion_jwt(&claims).expect("sign assertion")
 }
@@ -607,6 +608,7 @@ async fn assertion_without_jti_rejected() {
         exp: now_secs() + 60,
         jti: None,
         iat: Some(now_secs()),
+        nbf: None,
     };
     let assertion = env
         .auth_key

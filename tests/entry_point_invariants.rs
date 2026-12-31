@@ -442,8 +442,10 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /device_authorization device_authorization",
             "OPTIONS /device_authorization preflight",
             "GET /userinfo userinfo",
+            "OPTIONS /userinfo preflight",
             "POST /userinfo userinfo",
             "GET /v1/me/permissions me_permissions",
+            "OPTIONS /v1/me/permissions preflight",
             "POST /oauth/authorize oauth_decide_permission",
             "GET /oauth/consents self_list_consents",
             "DELETE /oauth/consents/{client_id} self_revoke_consent",
@@ -476,6 +478,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
         "src/protocol/http.rs",
         &[
+            "ANY /scim/v2/ unknown_address",
             "GET /dev/probe-user dev_probe_user",
             "POST /dev/seed-password dev_seed_password",
         ],
@@ -485,7 +488,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /ServiceProviderConfig service_provider_config",
             "GET /ResourceTypes resource_types",
+            "GET /ResourceTypes/{id} resource_type",
             "GET /Schemas schemas",
+            "GET /Schemas/{id} schema",
             "POST /Users create_user",
             "GET /Users list_users",
             "GET /Users/{id} get_user",
@@ -498,6 +503,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "PUT /Groups/{id} replace_group",
             "DELETE /Groups/{id} delete_group",
             "PATCH /Groups/{id} patch_group",
+            "ANY / unknown_address",
+            "ANY /{*rest} unknown_address",
         ],
     ),
     (
@@ -1413,52 +1420,7 @@ const MACHINE_GRANTS: &[&str] = &[
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
 
-const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token[refresh_token]", Invariant::MfaPolicy, "#767"),
-    ("token[refresh_token, org]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token-realm[refresh_token]", Invariant::MfaPolicy, "#767"),
-    (
-        "token-realm[refresh_token, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-];
+const TRACKED: &[(&str, Invariant, &str)] = &[];
 
 const NO_ORG: &str = "issues in realm context: no organization is named";
 const NO_CLIENT: &str = "acts for no OAuth client";
@@ -1531,10 +1493,7 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::UserStatus if machine => Na(NO_USER),
         Invariant::UserStatus => Applies,
         Invariant::ClientStatus
-            if SESSION_ONLY.contains(&e)
-                || e == "admin-api-token"
-                || AGENT_TOKENS.contains(&e)
-                || grant == Some("urn:hearth:grant-type:magic-link") =>
+            if SESSION_ONLY.contains(&e) || e == "admin-api-token" || AGENT_TOKENS.contains(&e) =>
         {
             Na(NO_CLIENT)
         }
