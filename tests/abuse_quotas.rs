@@ -206,6 +206,7 @@ async fn a_full_realm_refuses_every_way_to_create_a_user() {
         status: UserStatus::Active,
         external_id: None,
         reuse_reserved_email: false,
+        audit: None,
     };
     let registration = RegisterUserRequest {
         email: unique_email("registered"),

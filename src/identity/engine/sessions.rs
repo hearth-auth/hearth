@@ -3,13 +3,13 @@ use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditError, AuditMetadata, CreateAuditEvent};
-use crate::core::{RealmId, SessionId, Timestamp, UserId};
+use crate::core::{ClientId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::types::{
-    Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin, SignInMethod,
-    UserStatus,
+    MfaProof, Session, SessionContext, SessionLimitPolicy, SessionLimits, SessionOrigin,
+    SignInMethod, UserStatus,
 };
 use crate::storage::{Precondition, RowWrite};
 
@@ -568,7 +568,7 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        mfa_proof: crate::identity::MfaProof,
+        mfa_proof: MfaProof,
         signed_in_at: Option<Timestamp>,
         access_generation: uuid::Uuid,
         approved_in: Option<&SessionId>,
@@ -645,7 +645,7 @@ impl EmbeddedIdentityEngine {
                     );
                     return Err(IdentityError::Unauthorized);
                 }
-                self.check_session_mfa_policy(realm_id, user_id, context)?;
+                self.check_mfa_policy(realm_id, user_id, None, context.mfa_proof)?;
             }
 
             if proved_under != generation {
@@ -835,19 +835,37 @@ impl EmbeddedIdentityEngine {
         Ok(all)
     }
 
-    fn check_session_mfa_policy(
+    pub(super) fn check_grant_mfa_policy(
         &self,
         realm_id: &RealmId,
         user_id: &UserId,
-        context: &SessionContext,
+        client_id: Option<&ClientId>,
+        proof: MfaProof,
     ) -> Result<(), IdentityError> {
-        if !context.mfa_proof.satisfies_mfa_required()
-            && self.effective_mfa_requirement(realm_id, user_id, None)?
+        self.check_mfa_policy(realm_id, user_id, client_id, proof)
+            .map_err(|e| match e {
+                IdentityError::MfaRequired => IdentityError::InvalidGrant {
+                    reason: "a second factor is now required; the user has to sign in again"
+                        .to_string(),
+                },
+                other => other,
+            })
+    }
+
+    pub(super) fn check_mfa_policy(
+        &self,
+        realm_id: &RealmId,
+        user_id: &UserId,
+        client_id: Option<&ClientId>,
+        proof: MfaProof,
+    ) -> Result<(), IdentityError> {
+        if !proof.satisfies_mfa_required()
+            && self.effective_mfa_requirement(realm_id, user_id, client_id)?
         {
             return Err(IdentityError::MfaRequired);
         }
 
-        if !context.mfa_proof.satisfies_webauthn_required() {
+        if !proof.satisfies_webauthn_required() {
             if let Some(realm) = self.get_realm(realm_id)? {
                 if realm.config().webauthn_required.unwrap_or(false) {
                     return Err(IdentityError::MfaRequired);

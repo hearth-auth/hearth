@@ -18,6 +18,7 @@ use crate::rbac::error::RbacError;
 use crate::rbac::tool_permissions::{
     allows, evaluate_tool_access, permissions_of_both, ToolAccessDecision,
 };
+use crate::rbac::ResolvedPermissions;
 
 use super::access_cut::Made;
 use super::oauth::stored_row;
@@ -233,6 +234,7 @@ impl EmbeddedIdentityEngine {
             iss: Some(claims.iss),
             aud: Some(claims.aud),
             cnf: claims.cnf,
+            act: claims.act,
             mode: Some(authz_mode),
             permissions: live.permissions,
             roles: live.roles,
@@ -633,6 +635,33 @@ impl EmbeddedIdentityEngine {
         Ok(targets)
     }
 
+    fn userinfo_rights(
+        &self,
+        realm_id: &RealmId,
+        claims: &TokenClaims,
+    ) -> Result<ResolvedPermissions, IdentityError> {
+        let org_id = self.active_org_of_token(realm_id, claims);
+        let Some((user, app, mut resolved)) =
+            self.token_grant(realm_id, claims, org_id.as_ref())?
+        else {
+            return Ok(ResolvedPermissions::default());
+        };
+        if let Some(app) = &app {
+            let org_id = org_id.as_ref();
+            if !self.keep_what_was_agreed(realm_id, claims, &user, app, org_id, &mut resolved)? {
+                return Ok(ResolvedPermissions::default());
+            }
+        }
+        if claims.act.is_some() {
+            resolved.permissions.retain(|p| {
+                p.is_tool_deny() || claims.permissions.iter().any(|held| held == p.as_str())
+            });
+            resolved.roles.clear();
+            resolved.groups.clear();
+        }
+        Ok(resolved)
+    }
+
     fn post_logout_redirect(
         &self,
         realm_id: &RealmId,
@@ -673,6 +702,11 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
         let mut discovery = Self::build_discovery_document(&issuer);
         discovery.client_id_metadata_document_supported =
             realm.config().client_id_metadata_documents;
+        if realm.config().dcr_policy.clone().unwrap_or_default()
+            == crate::identity::DcrPolicy::Disabled
+        {
+            discovery.registration_endpoint = None;
+        }
         Ok(discovery)
     }
 
@@ -773,29 +807,7 @@ impl OidcEndpointEngine for EmbeddedIdentityEngine {
             Vec::new(),
             self.clock.now(),
         );
-        let mut resolved = self
-            .rbac
-            .resolve_permissions(&user_id, realm_id, None, None)
-            .map_err(|e| match e {
-                RbacError::TokenSizeExceeded {
-                    limit,
-                    limit_value,
-                    actual,
-                } => IdentityError::TokenTooLarge {
-                    limit: format!("userinfo_{limit}"),
-                    limit_value,
-                    actual,
-                },
-                e => IdentityError::Internal {
-                    reason: format!("rbac resolve failed: {e}"),
-                },
-            })?;
-        self.remove_what_denies_cover(
-            realm_id,
-            &user_id,
-            claims.oid.as_deref().and_then(parse_org_claim).as_ref(),
-            &mut resolved,
-        )?;
+        let resolved = self.userinfo_rights(realm_id, &claims)?;
         let (_roles, _groups, _permissions, mut custom) = self.apply_claim_profile(
             realm_id,
             &user,

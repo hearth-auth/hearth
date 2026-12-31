@@ -142,6 +142,20 @@ impl Resolver for Fake {
         Ok(self.archived.contains(permission))
     }
 
+    fn first_unknown_permission(
+        &self,
+        _r: &RealmId,
+        permissions: BTreeSet<Permission>,
+    ) -> Result<Option<Permission>, RbacError> {
+        Ok(permissions.into_iter().find(|permission| {
+            !self.archived.contains(permission)
+                && !self
+                    .roles
+                    .values()
+                    .any(|role| role.permissions.contains(permission))
+        }))
+    }
+
     fn resource_scope_permissions(
         &self,
         _r: &RealmId,
@@ -904,6 +918,7 @@ fn resolve_scopes(
             resource: uri.as_ref(),
             mode,
             narrowed: false,
+            user_follows: false,
             tool_groups: &ToolGroupMap::default(),
         },
     )
@@ -1289,6 +1304,7 @@ fn a_narrowed_grant_never_widens_to_the_full_set() {
             resource: None,
             mode: Reissue,
             narrowed: true,
+            user_follows: false,
             tool_groups: &ToolGroupMap::default(),
         },
     )

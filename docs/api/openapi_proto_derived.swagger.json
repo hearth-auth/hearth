@@ -2699,6 +2699,10 @@
         "interval": {
           "type": "string",
           "format": "int64"
+        },
+        "verification_uri_complete": {
+          "type": "string",
+          "description": "`verification_uri` with the `user_code` in its query, for a link or a QR\ncode. The user still confirms the sign-in on the page."
         }
       },
       "description": "Response from a device authorization request (RFC 8628 s3.2)."

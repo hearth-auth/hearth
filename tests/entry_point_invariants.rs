@@ -115,6 +115,8 @@ const ENTRY_POINTS: &[EntryPoint] = &[
     ep("ra-verify-email-page", WEB, ("GET", "/required-action/VERIFY_EMAIL", "verify_email_page"), "/required-action/VERIFY_EMAIL", Session, Always),
     ep("ra-verify-email-confirm", WEB, ("POST", "/required-action/VERIFY_EMAIL/confirm", "verify_email_confirm_submit"), "/required-action/VERIFY_EMAIL/confirm", Session, Always),
     ep("ra-update-password", WEB, ("POST", "/required-action/UPDATE_PASSWORD", "update_password_submit"), "/required-action/UPDATE_PASSWORD", Session, Always),
+    ep("ra-complete-profile-page", WEB, ("GET", "/required-action/COMPLETE_PROFILE", "complete_profile_page"), "/required-action/COMPLETE_PROFILE", Session, Always),
+    ep("ra-complete-profile", WEB, ("POST", "/required-action/COMPLETE_PROFILE", "complete_profile_submit"), "/required-action/COMPLETE_PROFILE", Session, Always),
     ep("ra-email-otp-page", WEB, ("GET", "/required-action/ENROLL_EMAIL_OTP", "enroll_email_otp_page"), "/required-action/ENROLL_EMAIL_OTP", Session, Always),
     ep("ra-email-otp-verify", WEB, ("POST", "/required-action/ENROLL_EMAIL_OTP/verify", "enroll_email_otp_verify_submit"), "/required-action/ENROLL_EMAIL_OTP/verify", Session, Always),
     ep("ra-enroll-mfa-page", WEB, ("GET", "/required-action/enroll-mfa", "enroll_mfa_page"), "/required-action/enroll-mfa", Session, Always),
@@ -440,8 +442,10 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "POST /device_authorization device_authorization",
             "OPTIONS /device_authorization preflight",
             "GET /userinfo userinfo",
+            "OPTIONS /userinfo preflight",
             "POST /userinfo userinfo",
             "GET /v1/me/permissions me_permissions",
+            "OPTIONS /v1/me/permissions preflight",
             "POST /oauth/authorize oauth_decide_permission",
             "GET /oauth/consents self_list_consents",
             "DELETE /oauth/consents/{client_id} self_revoke_consent",
@@ -474,6 +478,7 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
     (
         "src/protocol/http.rs",
         &[
+            "ANY /scim/v2/ unknown_address",
             "GET /dev/probe-user dev_probe_user",
             "POST /dev/seed-password dev_seed_password",
         ],
@@ -483,7 +488,9 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
         &[
             "GET /ServiceProviderConfig service_provider_config",
             "GET /ResourceTypes resource_types",
+            "GET /ResourceTypes/{id} resource_type",
             "GET /Schemas schemas",
+            "GET /Schemas/{id} schema",
             "POST /Users create_user",
             "GET /Users list_users",
             "GET /Users/{id} get_user",
@@ -496,6 +503,8 @@ const NON_ISSUING_ROUTES: &[(&str, &[&str])] = &[
             "PUT /Groups/{id} replace_group",
             "DELETE /Groups/{id} delete_group",
             "PATCH /Groups/{id} patch_group",
+            "ANY / unknown_address",
+            "ANY /{*rest} unknown_address",
         ],
     ),
     (
@@ -1363,6 +1372,8 @@ const SESSION_ONLY: &[&str] = &[
     "ra-verify-email-page",
     "ra-verify-email-confirm",
     "ra-update-password",
+    "ra-complete-profile-page",
+    "ra-complete-profile",
     "ra-email-otp-page",
     "ra-email-otp-verify",
     "ra-enroll-mfa-page",
@@ -1409,52 +1420,7 @@ const MACHINE_GRANTS: &[&str] = &[
     "urn:ietf:params:oauth:grant-type:jwt-bearer",
 ];
 
-const TRACKED: &[(&str, Invariant, &str)] = &[
-    ("token[authorization_code]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token[refresh_token]", Invariant::MfaPolicy, "#767"),
-    ("token[refresh_token, org]", Invariant::MfaPolicy, "#767"),
-    (
-        "token[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[authorization_code, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    ("token-realm[refresh_token]", Invariant::MfaPolicy, "#767"),
-    (
-        "token-realm[refresh_token, org]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:device_code]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-    (
-        "token-realm[urn:ietf:params:oauth:grant-type:token-exchange]",
-        Invariant::MfaPolicy,
-        "#767",
-    ),
-];
+const TRACKED: &[(&str, Invariant, &str)] = &[];
 
 const NO_ORG: &str = "issues in realm context: no organization is named";
 const NO_CLIENT: &str = "acts for no OAuth client";
@@ -1527,10 +1493,7 @@ fn base_rule(case: Case, inv: Invariant) -> Rule {
         Invariant::UserStatus if machine => Na(NO_USER),
         Invariant::UserStatus => Applies,
         Invariant::ClientStatus
-            if SESSION_ONLY.contains(&e)
-                || e == "admin-api-token"
-                || AGENT_TOKENS.contains(&e)
-                || grant == Some("urn:hearth:grant-type:magic-link") =>
+            if SESSION_ONLY.contains(&e) || e == "admin-api-token" || AGENT_TOKENS.contains(&e) =>
         {
             Na(NO_CLIENT)
         }

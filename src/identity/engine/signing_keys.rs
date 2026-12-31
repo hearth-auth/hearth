@@ -186,21 +186,24 @@ impl EmbeddedIdentityEngine {
     pub(super) fn get_or_load_realm_retiring_keys(
         &self,
         realm_id: &RealmId,
-    ) -> Arc<Vec<RetiringSigningKey>> {
+    ) -> Result<Arc<Vec<RetiringSigningKey>>, IdentityError> {
         if let Some(keys) = self.realm_retiring_keys.get(realm_id) {
-            return keys;
+            return Ok(keys);
         }
         let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
-        let loaded = Arc::new(self.load_realm_retiring_keys(realm_id));
+        let loaded = Arc::new(self.load_realm_retiring_keys(realm_id)?);
         self.realm_retiring_keys
             .insert(realm_id, Arc::clone(&loaded));
         if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
             self.realm_retiring_keys.remove(realm_id);
         }
-        loaded
+        Ok(loaded)
     }
 
-    pub(super) fn load_realm_retiring_keys(&self, realm_id: &RealmId) -> Vec<RetiringSigningKey> {
+    fn load_realm_retiring_keys(
+        &self,
+        realm_id: &RealmId,
+    ) -> Result<Vec<RetiringSigningKey>, IdentityError> {
         let sys_realm = keys::system_realm_id();
         let scan_prefix = keys::realm_retiring_key_scan_prefix(realm_id);
         let scan_end = keys::prefix_end(&scan_prefix);
@@ -210,25 +213,26 @@ impl EmbeddedIdentityEngine {
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
         let mut out = Vec::new();
-        if let Ok(entries) = self.storage.scan(&sys_realm, &scan_prefix, &scan_end) {
-            for entry in entries {
-                let Some(deadline_secs) = keys::parse_retiring_key_deadline(&entry.key) else {
-                    continue;
-                };
-                let Ok(plaintext) =
-                    crate::identity::key_encryption::unwrap_key_strict(&entry.value, kek)
-                else {
-                    continue;
-                };
-                if let Ok(retiring_key) = SigningKey::from_pkcs8(&plaintext) {
-                    out.push(RetiringSigningKey {
-                        deadline_secs,
-                        key: Arc::new(retiring_key),
-                    });
-                }
+        for entry in self.storage.scan(&sys_realm, &scan_prefix, &scan_end)? {
+            let Some(deadline_secs) = keys::parse_retiring_key_deadline(&entry.key) else {
+                continue;
+            };
+            match crate::identity::key_encryption::unwrap_key_strict(&entry.value, kek)
+                .map_err(IdentityError::from)
+                .and_then(|plaintext| SigningKey::from_pkcs8(&plaintext))
+            {
+                Ok(retiring_key) => out.push(RetiringSigningKey {
+                    deadline_secs,
+                    key: Arc::new(retiring_key),
+                }),
+                Err(e) => tracing::error!(
+                    realm = %realm_id.as_uuid(),
+                    error = %e,
+                    "a retiring signing key could not be read; its tokens are refused"
+                ),
             }
         }
-        out
+        Ok(out)
     }
 
     fn try_rotate_realm_signing_key(
@@ -456,7 +460,7 @@ impl KeyEngine for EmbeddedIdentityEngine {
         let mut jwks = active_key.to_jwks();
 
         let now_secs = self.clock.now().as_unix_secs();
-        for entry in self.get_or_load_realm_retiring_keys(realm_id).iter() {
+        for entry in self.get_or_load_realm_retiring_keys(realm_id)?.iter() {
             if entry.deadline_secs <= now_secs {
                 continue;
             }

@@ -16,10 +16,10 @@ use super::super::{extract_realm_id, identity_error_to_response, proto_to_rest_j
 
 use super::client_auth::{
     claimed_client, client_auth_refusal, invalid_client_response, non_empty_credential,
-    resolve_client_credentials, token_error_to_response, verify_assertion_client, RequestBudget,
+    resolve_client_credentials, token_error_response, verify_assertion_client, RequestBudget,
 };
 use super::token_grants::{current_token_dpop_nonce, proven_dpop_key, with_dpop_nonce};
-use super::{is_form_urlencoded, JsonOrForm};
+use super::{invalid_request, is_form_urlencoded, JsonOrForm};
 
 pub(super) async fn authorize_browser_redirect(
     axum::extract::OriginalUri(uri): axum::extract::OriginalUri,
@@ -111,29 +111,9 @@ where
         let query = serde_urlencoded::from_bytes::<Vec<(String, String)>>(&bytes)
             .ok()
             .and_then(|pairs| serde_urlencoded::to_string(pairs).ok())
-            .ok_or_else(|| {
-                (
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({
-                        "error": "invalid_request",
-                        "error_description": "malformed form body",
-                    })),
-                )
-                    .into_response()
-            })?;
+            .ok_or_else(|| invalid_request("malformed form body"))?;
         Ok(Self::Browser(query))
     }
-}
-
-fn invalid_request(description: &str) -> Response {
-    (
-        StatusCode::BAD_REQUEST,
-        Json(serde_json::json!({
-            "error": "invalid_request",
-            "error_description": description,
-        })),
-    )
-        .into_response()
 }
 
 async fn refuse_interactive_request(
@@ -177,6 +157,7 @@ async fn refuse_interactive_request(
             Json(serde_json::json!({
                 "error": error,
                 "error_description": "the request needs the browser authorization page",
+                "error_code": crate::protocol::error_codes::INVALID_INPUT,
             })),
         )
             .into_response())
@@ -272,11 +253,7 @@ async fn non_interactive_authorization_request(
         let r = match proto_authorize_to_domain(body) {
             Ok(r) => r,
             Err(msg) => {
-                return Err((
-                    StatusCode::BAD_REQUEST,
-                    Json(serde_json::json!({"error": msg})),
-                )
-                    .into_response());
+                return Err(invalid_request(&msg));
             }
         };
         AuthorizationRequest {
@@ -380,6 +357,7 @@ pub(super) struct HttpParRequest {
     prompt: Option<String>,
     max_age: Option<String>,
     id_token_hint: Option<FormSecret>,
+    login_hint: Option<String>,
     #[serde(default)]
     organization: Option<String>,
 }
@@ -480,7 +458,7 @@ async fn pushed_dpop_jkt(
     headers: &HeaderMap,
     named: Option<String>,
 ) -> Result<Option<String>, Response> {
-    let refuse = |e| token_error_to_response(&e).into_response();
+    let refuse = |e| token_error_response(&e);
     let named = named.filter(|jkt| !jkt.is_empty());
     let now_secs = state.clock.now().as_secs();
     let Some(proven) = proven_dpop_key(state, realm_id, path, headers, now_secs).await? else {
@@ -515,6 +493,17 @@ async fn par_handler(
 
     if body.request_uri.is_some() {
         return invalid_request("request_uri cannot be pushed");
+    }
+    if body.request.is_none() && body.response_type != "code" {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "unsupported_response_type",
+                "error_description": "response_type must be 'code'",
+                "error_code": crate::protocol::error_codes::INVALID_INPUT,
+            })),
+        )
+            .into_response();
     }
 
     let code_challenge_method = match body.code_challenge_method.as_deref() {
@@ -555,6 +544,7 @@ async fn par_handler(
         prompt: body.prompt,
         max_age,
         id_token_hint: body.id_token_hint.as_deref().map(str::to_string),
+        login_hint: body.login_hint,
     };
 
     match state
@@ -571,6 +561,6 @@ async fn par_handler(
         )
             .into_response(),
         Err(crate::identity::IdentityError::InvalidInput { reason }) => invalid_request(&reason),
-        Err(e) => identity_error_to_response(&e).into_response(),
+        Err(e) => token_error_response(&e),
     }
 }

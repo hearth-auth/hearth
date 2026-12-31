@@ -166,12 +166,17 @@ with zipfile.ZipFile(zip_path, "w") as z:
 EOF
 }
 mkdir -p "${TMP}/export-ok" "${TMP}/export-extra"
-export_zip "${TMP}/export-ok/oidcc-config-certification-test-plan--x.zip" resource_indicators_supported
-export_zip "${TMP}/export-extra/oidcc-config-certification-test-plan--x.zip" resource_indicators_supported new_unregistered_name
+export_zip "${TMP}/export-ok/oidcc-config-certification-test-plan--x.zip" decided_name
+export_zip "${TMP}/export-extra/oidcc-config-certification-test-plan--x.zip" decided_name new_unregistered_name
+cat >"${TMP}/decided.json" <<'EOF'
+[{"test-name": "oidcc-discovery-endpoint-verification", "variant": "*", "configuration-filename": "*",
+  "current-block": "*", "condition": "CheckForUnexpectedParametersInServerMetadata",
+  "expected-result": "warning", "unknown-properties": ["decided_name"]}]
+EOF
 expect "warning names only the decided property" 0 "WARNING 1" \
-    python3 -I "${STACK}/check-export.py" --export "${TMP}/export-ok" --expected "${STACK}/expected-warnings.json" --expected-skips "${STACK}/expected-skips.json"
+    python3 -I "${STACK}/check-export.py" --export "${TMP}/export-ok" --expected "${TMP}/decided.json" --expected-skips "${STACK}/expected-skips.json"
 expect "warning names a property with no decision" 1 "new_unregistered_name" \
-    python3 -I "${STACK}/check-export.py" --export "${TMP}/export-extra" --expected "${STACK}/expected-warnings.json" --expected-skips "${STACK}/expected-skips.json"
+    python3 -I "${STACK}/check-export.py" --export "${TMP}/export-extra" --expected "${TMP}/decided.json" --expected-skips "${STACK}/expected-skips.json"
 
 # module_zip <file> <test-name> <result> [claim...]: one exported module.
 module_zip() {

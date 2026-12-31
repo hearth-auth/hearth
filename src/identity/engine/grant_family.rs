@@ -67,6 +67,12 @@ impl EmbeddedIdentityEngine {
 
         let session = self
             .check_refresh_binding(realm_id, &family, session_id, now_secs, dpop_jkt, bind_ctx)?;
+        self.check_grant_mfa_policy(
+            realm_id,
+            user_id,
+            family.client_id.as_ref(),
+            session.mfa_proof(),
+        )?;
         if family.bound_jkt.is_none() && !client_proves_itself {
             family.bound_jkt = dpop_jkt.map(str::to_string);
         }

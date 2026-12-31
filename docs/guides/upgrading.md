@@ -623,6 +623,19 @@ application changes nowhere else. Before the upgrade:
 4. If an application has a `grant_types` list without `refresh_token`, add it when the application
    needs refresh tokens. Hearth now enforces the list.
 
+### Sign-in requests of apps
+
+These standard parameters now do what OpenID Connect says. Check an app that depends on the old answer:
+
+- Hearth no longer refuses a `nonce` that it saw before. The app has to compare the `nonce` in the ID
+  token with the one it sent.
+- `prompt=consent` shows the consent page for a first-party app too. Remove it from the request if the
+  users of that app should not see the page.
+
+Look also at the `scope` that your apps send. A permission in it that the realm does not know now gets
+`invalid_scope`. Before, Hearth left it out of the token without a word. The realm knows a permission
+when it is registered, when a role grants it, or when a user holds it directly.
+
 ### MFA that no allowed method can meet
 
 `hearth config validate` and the start now refuse `webauthn_required` where `mfa_methods` has no
@@ -657,7 +670,8 @@ The generated Go and TypeScript types of `CreateAgentApiKey`, `ListAgentCredenti
   you add each client to `token_exchange_clients` of the application that the token was issued to: in
   `hearth.yaml`, with `PATCH /admin/applications/{id}`, or in the console. For the delegated tokens of
   an agent, use `PATCH /v1/agents/{id}/login`.
-- A token that names no client, for example one from a magic link, cannot be exchanged.
+- A token that names no client cannot be exchanged. A token from a magic link names the app that
+  redeemed the link.
 - An exchange for another resource keeps only the scopes that this resource defines. For a third-party
   application, the user must have agreed to these scopes for that resource.
 - An `actor_token` without a `scope` allows nothing. Ask for the scope when you get that token.

@@ -295,7 +295,10 @@ impl EmbeddedIdentityEngine {
         }
         recorded = recorded.and(self.record_audit(
             realm_id,
-            None,
+            Some(&super::memberships::of_organization(
+                invitation.org_id(),
+                None,
+            )),
             AuditAction::GroupMemberAdded,
             "org_membership",
             &user,

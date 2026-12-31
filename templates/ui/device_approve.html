@@ -29,7 +29,7 @@
 
     <p class="mb-5 text-sm text-ht-content-secondary">
       Only approve if you started this sign-in yourself and the device shows the code
-      <code class="font-mono text-[13px] text-ht-content-primary">{{ p.user_code }}</code>.
+      <code class="font-mono text-[13px] text-ht-content-primary">{{ shown_code }}</code>.
     </p>
 
     <form method="post" action="/ui/device" class="space-y-5" data-testid="device-consent-form">
@@ -104,10 +104,11 @@
           type="text"
           id="user_code"
           name="user_code"
-          maxlength="8"
+          value="{{ shown_code }}"
+          maxlength="20"
           autocomplete="off"
           spellcheck="false"
-          placeholder="ABCD1234"
+          placeholder="ABCD-2345"
           class="block w-full rounded-sm bg-ht-surface-base px-3 py-2 text-center text-lg font-mono tracking-[0.25em] text-ht-content-primary ring-1 ring-divider-subtle placeholder:text-ht-content-muted/40 focus:outline-none focus:ring-2 focus:ring-ember-500/50"
           required>
       </div>

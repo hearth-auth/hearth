@@ -1,8 +1,8 @@
 use crate::audit::AuditContext;
 use crate::core::{RealmId, UserId};
 use crate::identity::{
-    BulkResult, IdentityError, IdentityFacade, UpdateScimUserRequest, UpdateUserRequest, User,
-    UserStatus,
+    BulkResult, IdentityError, IdentityFacade, ScimUserChange, UpdateScimUserRequest,
+    UpdateUserRequest, User, UserStatus,
 };
 use crate::protocol::admin_auth::holds_admin_without;
 use crate::rbac::{
@@ -72,7 +72,7 @@ impl Operators<'_> {
         &self,
         user_id: &UserId,
         req: &UpdateScimUserRequest,
-    ) -> Result<User, IdentityError> {
+    ) -> Result<ScimUserChange, IdentityError> {
         for _ in 0..ATTEMPTS {
             let turn = self.turn_for(user_id, &req.user)?;
             match self

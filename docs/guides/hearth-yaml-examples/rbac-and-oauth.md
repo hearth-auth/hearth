@@ -75,7 +75,7 @@ realms:
 - `parents:` is resolved in two passes at startup so role order in the YAML list does not
   matter — parents may appear after their children.
 - `scope_kind: organization` roles are only meaningful when the realm has organizations and the
-  access token was issued with an active org context (`?org_id=<id>` on the authorization
+  access token was issued with an active org context (`?organization=<id>` on the authorization
   request).
 - Hearth's seed permissions (`user.read`, `user.write`, `user.impersonate`, `session.revoke`)
   are always available; you do not need to redeclare them.

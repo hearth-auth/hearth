@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use axum::extract::{FromRequestParts, RawPathParams, Request, State};
+use axum::extract::{FromRequestParts, Path, RawPathParams, Request, State};
 use axum::http::request::Parts;
 use axum::http::HeaderValue;
 use axum::middleware::Next;
@@ -51,6 +51,17 @@ impl<S: Send + Sync> FromRequestParts<S> for ScimBase {
 #[derive(Debug, Deserialize)]
 pub struct ResourceIdPath {
     pub id: String,
+}
+
+impl<S: Send + Sync> FromRequestParts<S> for ResourceIdPath {
+    type Rejection = ScimError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, Self::Rejection> {
+        Path::from_request_parts(parts, state)
+            .await
+            .map(|Path(id)| id)
+            .map_err(|_| ScimError::not_found("resource not found"))
+    }
 }
 
 pub async fn bind_path_realm(
