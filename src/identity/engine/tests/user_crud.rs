@@ -16,8 +16,8 @@ fn create_user_with_required_fields_succeeds() {
     assert_eq!(user.email(), "alice@example.com");
     assert_eq!(user.display_name(), "Alice Smith");
     assert_eq!(user.status(), UserStatus::Active);
-    assert_eq!(user.created_at(), Timestamp::from_micros(1_000_000));
-    assert_eq!(user.updated_at(), Timestamp::from_micros(1_000_000));
+    assert_eq!(user.created_at(), Timestamp::from_micros(START));
+    assert_eq!(user.updated_at(), Timestamp::from_micros(START));
 }
 
 #[test]

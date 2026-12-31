@@ -29,7 +29,7 @@ mod serve;
 mod session;
 mod state;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 mod tool_invocation;
 mod users;
 

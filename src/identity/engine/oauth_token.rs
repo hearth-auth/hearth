@@ -13,7 +13,9 @@ use crate::identity::oidc::{
     StoredGrantFamily, TokenExchangeRequest,
 };
 use crate::identity::prelude::*;
-use crate::identity::tokens::{self, issued_client_id, Audience, SigningKey, TokenClaims};
+use crate::identity::tokens::{
+    self, groups_of_org, issued_client_id, Audience, SigningKey, TokenClaims,
+};
 use crate::identity::types::User;
 use crate::storage::Precondition;
 
@@ -231,18 +233,13 @@ impl EmbeddedIdentityEngine {
         stored_code: &StoredAuthorizationCode,
         access_groups: &[String],
     ) -> Result<Vec<String>, IdentityError> {
-        Ok(match stored_code.org_id.as_ref() {
-            Some(org_id) if !access_groups.is_empty() => self
-                .get_organization(realm_id, org_id)?
-                .map(|org| {
-                    access_groups
-                        .iter()
-                        .map(|g| format!("/{}/{g}", org.slug()))
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => Vec::new(),
-        })
+        let Some(org_id) = stored_code.org_id.as_ref() else {
+            return Ok(Vec::new());
+        };
+        Ok(self
+            .get_organization(realm_id, org_id)?
+            .map(|org| groups_of_org(org.slug(), access_groups))
+            .unwrap_or_default())
     }
 
     fn claim_authorization_code(
@@ -980,7 +977,7 @@ impl EmbeddedIdentityEngine {
         Ok((assertion_claims, now_secs))
     }
 
-    fn client_access_claims(
+    pub(super) fn client_access_claims(
         &self,
         realm_id: &RealmId,
         client_id: &ClientId,

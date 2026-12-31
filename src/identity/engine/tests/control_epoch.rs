@@ -5,7 +5,7 @@ use std::sync::{Arc, Barrier};
 const THREADS: usize = 16;
 const BUMPS_PER_THREAD: usize = 40;
 
-fn persisted_epoch(engine: &EmbeddedIdentityEngine) -> u64 {
+pub(super) fn persisted_epoch(engine: &EmbeddedIdentityEngine) -> u64 {
     let raw = engine
         .storage
         .get(&keys::system_realm_id(), &keys::encode_control_epoch())
