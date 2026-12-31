@@ -100,10 +100,12 @@ fn threads_until_stopped(
         .expect("open");
         std::thread::scope(|scope| {
             for thread in 0..THREADS {
-                let (engine, rows, realm) = (&engine, &rows, &realm);
+                let (engine, rows, realm, fs) = (&engine, &rows, &realm, &fs);
                 scope.spawn(move || {
                     for version in 1..100_000 {
-                        if !rows.write(engine, realm, thread, version) && engine.is_write_fenced() {
+                        if !rows.write(engine, realm, thread, version)
+                            && (engine.is_write_fenced() || fs.steps.dead.load(Ordering::SeqCst))
+                        {
                             return;
                         }
                     }

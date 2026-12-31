@@ -21,7 +21,7 @@ pub(super) struct Steps {
     pub(super) seen: AtomicU64,
     pub(super) fail: Mutex<Option<(u64, Fault)>>,
     kill_at: AtomicU64,
-    dead: AtomicBool,
+    pub(super) dead: AtomicBool,
     pub(super) names: Mutex<Vec<String>>,
 }
 
