@@ -905,6 +905,12 @@ impl StorageEngine for EmbeddedStorageEngine {
         wal_result
     }
 
+    fn await_writes_so_far(&self) -> Result<(), StorageError> {
+        let wal = self.wal_for_a_write();
+        wal.refuse_if_fenced()?;
+        wal.await_applied_durable(|| self.trigger_flush())
+    }
+
     fn put_if_absent(
         &self,
         realm_id: &RealmId,
