@@ -1241,10 +1241,15 @@ fn validate_mfa_is_satisfiable(
                 strong,
             );
         }
-        for (key, app) in cfg.applications.iter().flatten() {
-            if app.mfa_required == Some(true) {
-                let field = format!("applications.{key}.mfa_required");
-                refuse(field, "this application requires MFA", strong);
+        for (block, apps) in [
+            ("applications", &cfg.applications),
+            ("oauth_clients", &cfg.oauth_clients),
+        ] {
+            for (key, app) in apps.iter().flatten() {
+                if app.mfa_required == Some(true) {
+                    let field = format!("{block}.{key}.mfa_required");
+                    refuse(field, "this application requires MFA", strong);
+                }
             }
         }
     }
