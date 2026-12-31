@@ -524,9 +524,10 @@ fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
     let own_email = payload.text("email").map(str::to_owned);
     let word = cfg.claim_mappings.get("email_verified");
     let mapped_word = word.is_some_and(|source| has(payload, source));
+    let sent = payload.clone();
     for (target, source) in &cfg.claim_mappings {
-        if let Some(value) = payload.get(source).filter(|v| !v.is_null()).cloned() {
-            payload.insert(target.clone(), value);
+        if let Some(value) = sent.get(source).filter(|v| !v.is_null()) {
+            payload.insert(target.clone(), value.clone());
         }
     }
     let same_email = match (&own_email, payload.text("email")) {
@@ -1072,6 +1073,23 @@ mod tests {
         apply_claim_mappings(&mut payload, &cfg);
         assert_eq!(payload.text("email"), Some("alice@corp.example"));
         assert_eq!(payload.text("upn"), Some("alice@corp.example"));
+    }
+
+    #[test]
+    fn every_mapping_reads_the_claims_as_the_provider_sent_them() {
+        let mut cfg = sample_config();
+        for (target, source) in [("email", "upn"), ("sub", "email")] {
+            cfg.claim_mappings
+                .insert(target.to_string(), source.to_string());
+        }
+        let mut payload = claims_object(serde_json::json!({
+            "sub": "ext-1",
+            "email": "alice@mail.example",
+            "upn": "alice@corp.example",
+        }));
+        apply_claim_mappings(&mut payload, &cfg);
+        assert_eq!(payload.text("email"), Some("alice@corp.example"));
+        assert_eq!(payload.text("sub"), Some("alice@mail.example"));
     }
 
     #[test]

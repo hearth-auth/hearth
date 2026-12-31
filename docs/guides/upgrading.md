@@ -640,6 +640,12 @@ name, **nobody can sign in through that provider after the upgrade** until you c
    provider. So the old link has to go first: the user signs in another way and unlinks the provider
    on the account page, or an administrator unlinks it. Then the next sign-in makes the new link.
 
+**If `claim_mappings` maps `email` and also maps `sub` to `email`**, the ID by which Hearth knows
+people changes. Before, `sub` got the value that the `email` mapping had just written (with
+`email: upn`, the `upn`). Now every mapping reads the claims as the provider sent them, so `sub` gets
+the provider's own `email`. To keep the present links, map `sub` to the claim that `email` names, in
+this example `sub: upn`.
+
 Keep one administrator who can sign in without the provider. A refused sign-in has the reason
 `user_id` in the audit log, and the server log names the missing claim.
 

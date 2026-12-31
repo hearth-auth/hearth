@@ -809,6 +809,7 @@ realms:
 The key is the **Hearth field name**: `email`, `email_verified`, `name`, `given_name`,
 `family_name`, `picture` or `sub`. The value is the **upstream claim name** as it appears in the ID
 token or userinfo response. `hearth config validate` warns about another key, which has no effect.
+Every mapping reads the claims as the provider sent them, never the result of another mapping.
 
 **A mapped address counts as unverified.** `email_verified` in the token speaks about the token's
 own `email`. When `claim_mappings` takes the address from another claim and the two differ, Hearth
