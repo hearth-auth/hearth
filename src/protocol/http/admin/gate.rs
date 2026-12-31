@@ -9,8 +9,10 @@ use axum::response::{IntoResponse, Response};
 use axum::Json;
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::RealmId;
-use crate::identity::{keys::is_system_realm, IdentityFacade};
+use crate::core::BACKUP_TOKEN_PREFIX;
+use crate::core::{RealmId, UserId};
+use crate::identity::keys::{is_system_realm, system_realm_id};
+use crate::identity::IdentityFacade;
 use crate::protocol::admin_auth::{
     check_group_admin_ceiling, check_member_admin_ceiling, check_role_change_admin_ceiling,
     check_user_admin_ceiling, RoleChange, UserCeilingError,
@@ -18,9 +20,9 @@ use crate::protocol::admin_auth::{
 use crate::protocol::role_ceiling::{permission_beyond_caller, Grant, Recipient};
 
 use super::super::{
-    ceiling_refusal, check_export_capability, extract_admin_auth, rbac_error_to_response,
-    require_admin_permission, require_any_admin_permission, require_cluster_operator, AdminAuth,
-    AppState,
+    ceiling_refusal, check_export_capability, extract_access_token, extract_admin_auth,
+    extract_realm_id, rbac_error_to_response, require_admin_permission,
+    require_any_admin_permission, require_cluster_operator, AdminAuth, AppState,
 };
 use super::common::{
     parse_realm_id, reject_system_realm_write, require_restore_superuser,
@@ -215,6 +217,59 @@ impl<P: AdminPermission, R: RealmRule> FromRequestParts<Arc<AppState>> for Admin
             auth,
             realm_id,
             rules: PhantomData,
+        })
+    }
+}
+
+pub(crate) struct AdminOrBackupToken {
+    pub(crate) realm_id: RealmId,
+    pub(crate) actor: String,
+    pub(crate) quota: UserId,
+}
+
+impl AdminOrBackupToken {
+    fn with_backup_token(token: &str, parts: &Parts, state: &AppState) -> Result<Self, Response> {
+        let refused = |status: StatusCode, error: &str| {
+            (status, Json(serde_json::json!({ "error": error }))).into_response()
+        };
+        let holder = state
+            .backup_tokens
+            .holder(token)
+            .ok_or_else(|| refused(StatusCode::UNAUTHORIZED, "invalid token"))?;
+        if parts.headers.contains_key("x-realm-id") {
+            let named = extract_realm_id(&parts.headers).map_err(IntoResponse::into_response)?;
+            if !is_system_realm(&named) {
+                return Err(refused(
+                    StatusCode::FORBIDDEN,
+                    "a backup token belongs to the system realm; name one realm with ?realm=",
+                ));
+            }
+        }
+        Ok(Self {
+            realm_id: system_realm_id(),
+            actor: format!("backup_token:{}", holder.name),
+            quota: holder.quota,
+        })
+    }
+}
+
+impl FromRequestParts<Arc<AppState>> for AdminOrBackupToken {
+    type Rejection = Response;
+
+    async fn from_request_parts(
+        parts: &mut Parts,
+        state: &Arc<AppState>,
+    ) -> Result<Self, Self::Rejection> {
+        if let Ok(token) = extract_access_token(&parts.headers) {
+            if token.starts_with(BACKUP_TOKEN_PREFIX) {
+                return Self::with_backup_token(&token, parts, state);
+            }
+        }
+        let Admin { auth, .. } = Admin::<BackupCreator>::from_request_parts(parts, state).await?;
+        Ok(Self {
+            realm_id: auth.realm_id,
+            actor: auth.user_id.as_uuid().to_string(),
+            quota: auth.user_id,
         })
     }
 }

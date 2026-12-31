@@ -387,7 +387,7 @@ persistent storage, real email) is in [`deploy/`](deploy/).
 ```text
 hearth serve [--dev] [-c, --config <path>] [--port <u16>] [--bind <addr>] [-v]
 hearth realm create
-hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token <admin-bearer-token>
+hearth app create --server <url> --realm-id <uuid> --name <name> --redirect-uri <url> --token-env <VAR> [--ca-cert <pem>]
 hearth migrate keycloak --file <export.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate auth0 --file <bundle.json> [--data-dir <path>] [--config <path>] [--realm <uuid>] [--dry-run]
 hearth migrate rotate-pepper --data-dir <path> --config <path> [--summary-only]
@@ -404,6 +404,7 @@ hearth backup verify  -i <archive>
 hearth backup inspect -i <archive>
 hearth backup sign    -i <archive> --key-file <key.pem> [-o <archive>]
 hearth backup keygen  -o <key.pem>
+hearth backup token   --name <name> -o <file>   # a token that only makes backups of a running server
 hearth rbac orphans list  [--realm <name|uuid>] [--data-dir <path>]
 hearth rbac orphans purge [--realm <name|uuid>] [--data-dir <path>] [--dry-run]
 hearth admin token --user <email> [--ttl <1m..1h>] [--data-dir <path>] [--config <hearth.yaml>]
@@ -415,7 +416,7 @@ Run `hearth <command> --help` for the authoritative flag list; the block above i
 
 - **`serve`** starts the HTTP(S) server. `--dev` implies a throwaway data directory, relaxed validation, and the bootstrap endpoint.
 - **`realm create`** prints `{"realm_id": "<uuid>"}` on stdout. It's a pure UUID generator and does not require a running server.
-- **`app create`** registers an OAuth 2.0 client by POSTing to `/clients` on a running Hearth server. The server URL must be reachable over HTTP. `--token` is **mandatory** — client registration is a privileged operation, so pass an admin bearer token carrying `hearth.clients.admin` (or `hearth.admin`); in dev mode, the `access_token` from `POST /admin/bootstrap`.
+- **`app create`** registers an OAuth 2.0 client by POSTing to `/clients` on a running Hearth server. Client registration is a privileged operation: put an admin bearer token of the realm that carries `hearth.clients.admin` (or `hearth.admin`) in an environment variable and name the variable with `--token-env`. `--ca-cert` names the CA of a server certificate that the Mozilla root CAs do not cover. A failure is printed on stderr with exit code 1.
 - **`migrate keycloak` / `migrate auth0`** import a realm export directly into the embedded store. Both operate on the data directory offline (no running server needed) — see [Migrating from Keycloak or Auth0](#migrating-from-keycloak-or-auth0).
 - **`config validate`** parses the YAML and validates every realm's permission registry without starting the server; exits 1 on any error. It does **not** check the `HEARTH_*` environment prerequisites — a config it accepts can still be refused by `serve` (for example when `HEARTH_MASTER_KEY` is unset on a fresh production data directory).
 - **`admin token`** prints a short-lived token for the system realm (the nil UUID) for an operator-console account holding `hearth.admin` — the production source of the `$SYSTEM_TOKEN` the realm and cluster admin API need. The token goes to stdout only and its issuance is audited. A cluster node's data directory is refused; see [System-realm tokens](docs/guides/clustering.md#system-realm-tokens).

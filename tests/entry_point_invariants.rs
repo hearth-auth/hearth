@@ -184,6 +184,10 @@ const CLI_NON_ISSUING: &[(&str, &str)] = &[
         "BackupAction::Keygen",
         "creates an archive-signing key pair",
     ),
+    (
+        "BackupAction::Token",
+        "creates a key that only POST /admin/backup takes; no session, no token of a user",
+    ),
     ("BackupAction::Verify", "checks an archive signature"),
     ("BackupAction::Inspect", "reads an archive"),
     (
@@ -1150,7 +1154,10 @@ fn takes_the_admin_check(sources: &[String], handler: &str) -> bool {
     handler != "closure"
         && first_argument(sources, handler)
             .rsplit_once(": ")
-            .is_some_and(|(_, kind)| kind.starts_with("Admin<"))
+            .is_some_and(|(_, kind)| {
+                kind.starts_with("Admin<")
+                    || handler == "admin_backup_create" && kind == "AdminOrBackupToken"
+            })
 }
 
 fn takes_the_console_check(sources: &[String], handler: &str) -> bool {

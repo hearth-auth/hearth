@@ -134,10 +134,12 @@ fn apply_config_diff(
     };
 
     let baseline = prev_snapshot.clone().unwrap_or_else(|| {
-        hearth::config::ConfigSnapshot::from_config(
-            &hearth::config::Config::default(),
-            node.clock.now(),
-        )
+        let mut nothing_yet = Config::default();
+        nothing_yet
+            .storage
+            .data_dir
+            .clone_from(&config.storage.data_dir);
+        hearth::config::ConfigSnapshot::from_config(&nothing_yet, node.clock.now())
     });
     let config_diffs = hearth::config::compute_diff(&baseline, config);
     if !config_diffs.is_empty() {
