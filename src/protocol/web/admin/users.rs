@@ -878,7 +878,7 @@ pub async fn admin_users_bulk_action(
         }
         "send_invite" => bulk::send_invites(&state, &session, target.id(), &user_ids).await,
         "assign_role" => bulk::assign_role(&state, &session, target.id(), &user_ids, &form.role_id),
-        "export" => return bulk::export(&state, &session, &target.0, &user_ids),
+        "export" => return bulk::export(&state, &session, &target.0, &user_ids).await,
         _ => Flash::error("Choose an action."),
     };
     show(outcome)

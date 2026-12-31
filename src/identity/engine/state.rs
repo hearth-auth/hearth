@@ -11,7 +11,8 @@ use crate::storage::StorageEngine;
 
 use super::{
     advisory_lock, control, failed_sign_ins, id_token_keys, orphan_audit, scim_paging,
-    AttemptTracker, IdentityConfig, RecentFailures, RetiringSigningKey, ShardedEpochMap,
+    AttemptTracker, BoundedTrackers, IdentityConfig, RecentFailures, RetiringSigningKey,
+    ShardedEpochMap,
 };
 
 pub struct EmbeddedIdentityEngine {
@@ -47,15 +48,15 @@ pub struct EmbeddedIdentityEngine {
     // INVARIANT: guard released before method returns; no .await in scope.
     pub(super) mfa_dek_cache: Mutex<HashMap<RealmId, [u8; 32]>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) magic_link_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) magic_link_rate_trackers: Mutex<BoundedTrackers<AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) password_reset_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) password_reset_rate_trackers: Mutex<BoundedTrackers<AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) registration_email_rate_trackers: Mutex<HashMap<String, AttemptTracker>>,
+    pub(super) registration_email_rate_trackers: Mutex<BoundedTrackers<AttemptTracker>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) registration_ip_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
+    pub(super) registration_ip_rate_trackers: Mutex<BoundedTrackers<RecentFailures>>,
     // INVARIANT: guard released before method returns; all callers are non-async helpers.
-    pub(super) ip_login_rate_trackers: Mutex<HashMap<String, RecentFailures>>,
+    pub(super) ip_login_rate_trackers: Mutex<BoundedTrackers<RecentFailures>>,
     // INVARIANT: inner (per-user) guard held only across the sync count-check + create window; no .await in scope.
     pub(super) session_limit_locks: advisory_lock::AdvisoryLockMap,
     pub(super) token_redemption_locks: Mutex<HashMap<String, Arc<Mutex<()>>>>,

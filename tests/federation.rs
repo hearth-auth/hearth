@@ -116,6 +116,7 @@ async fn state_bag_is_single_use() {
         expires_at: Timestamp::from_micros(i64::MAX),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
     let taken = h
@@ -148,6 +149,7 @@ async fn state_bag_expiry_is_enforced() {
         expires_at: Timestamp::from_micros(0),
         apple_user_json: None,
         fresh: None,
+        replaces: None,
     };
     h.identity().put_federation_state(&bag).unwrap();
     let err = h

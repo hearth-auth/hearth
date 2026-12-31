@@ -16,8 +16,8 @@ use crate::identity::types::{Realm, RealmStatus};
 use crate::storage::{Precondition, StorageEngine};
 
 use super::{
-    control, failed_sign_ins, orphan_audit, scim_paging, EmbeddedIdentityEngine, IdentityConfig,
-    ShardedEpochMap, REALM_EPOCH_WINDOWS,
+    bounded_trackers, control, failed_sign_ins, orphan_audit, scim_paging, EmbeddedIdentityEngine,
+    IdentityConfig, ShardedEpochMap, REALM_EPOCH_WINDOWS,
 };
 
 impl EmbeddedIdentityEngine {
@@ -105,16 +105,11 @@ impl EmbeddedIdentityEngine {
             attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            magic_link_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            password_reset_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            registration_email_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            registration_ip_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            ip_login_rate_trackers: Mutex::new(HashMap::new()),
+            magic_link_rate_trackers: bounded_trackers(),
+            password_reset_rate_trackers: bounded_trackers(),
+            registration_email_rate_trackers: bounded_trackers(),
+            registration_ip_rate_trackers: bounded_trackers(),
+            ip_login_rate_trackers: bounded_trackers(),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             session_limit_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),
@@ -189,16 +184,11 @@ impl EmbeddedIdentityEngine {
             attempt_trackers: Mutex::new(HashMap::new()),
             // INVARIANT: guard released before method returns; no .await in scope.
             mfa_dek_cache: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            magic_link_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            password_reset_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            registration_email_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            registration_ip_rate_trackers: Mutex::new(HashMap::new()),
-            // INVARIANT: guard released before method returns; all callers are non-async helpers.
-            ip_login_rate_trackers: Mutex::new(HashMap::new()),
+            magic_link_rate_trackers: bounded_trackers(),
+            password_reset_rate_trackers: bounded_trackers(),
+            registration_email_rate_trackers: bounded_trackers(),
+            registration_ip_rate_trackers: bounded_trackers(),
+            ip_login_rate_trackers: bounded_trackers(),
             // INVARIANT: guard released before method returns; all callers are non-async helpers.
             session_limit_locks: Mutex::new(HashMap::new()),
             token_redemption_locks: Mutex::new(HashMap::new()),

@@ -207,7 +207,7 @@ async fn metadata_client(
         )),
         Err(e) => {
             tracing::warn!(error = %e, "client metadata document: the client was not stored");
-            Err(handlers_common::server_error())
+            Err(handlers_common::lookup_failed(&e))
         }
     }
 }
@@ -403,7 +403,7 @@ async fn current_client(
         Ok(client) => client,
         Err(e) => {
             tracing::warn!(error = %e, "authorize_get: get_client failed");
-            return Err(handlers_common::server_error());
+            return Err(handlers_common::lookup_failed(&e));
         }
     };
     let document = match &client {
@@ -523,7 +523,7 @@ async fn plain_params(
             }
             Err(e) => {
                 tracing::warn!(error = %e, "authorize_get: resource lookup failed");
-                return Err(handlers_common::server_error());
+                return Err(handlers_common::lookup_failed(&e));
             }
         },
     };
@@ -566,7 +566,7 @@ async fn par_params(
         }
         Err(e) => {
             tracing::warn!(error = %e, "consume_par failed in authorize_get_impl");
-            return Err(handlers_common::server_error());
+            return Err(handlers_common::lookup_failed(&e));
         }
     };
 
@@ -653,7 +653,7 @@ pub async fn consent_page(
         Err(PeekErr::NotFound | PeekErr::Expired) => {
             return handlers_common::bad_request("consent ticket invalid")
         }
-        Err(PeekErr::Storage) => return handlers_common::server_error(),
+        Err(PeekErr::Lookup(e)) => return handlers_common::lookup_failed(&e),
     };
 
     if pending.user_id != session.user_id {
@@ -667,7 +667,7 @@ pub async fn consent_page(
     let client = match active_client(&state, &session.realm_id, &pending.client_id).await {
         Ok(Some(c)) => c,
         Ok(None) => return handlers_common::bad_request("unknown client"),
-        Err(_) => return handlers_common::server_error(),
+        Err(e) => return handlers_common::lookup_failed(&e),
     };
     let Some(key) = pending_consent_key(&pending) else {
         return handlers_common::bad_request("consent ticket invalid");
@@ -793,7 +793,7 @@ async fn take_verified_pending(
         }
         Err(e) => {
             tracing::warn!(error = %e, "take_pending_authorization failed");
-            return Err(handlers_common::server_error());
+            return Err(handlers_common::lookup_failed(&e));
         }
     };
 
@@ -899,7 +899,7 @@ async fn approve_consent(
             .await
         {
             tracing::warn!(error = %e, "grant_consent failed");
-            return handlers_common::server_error();
+            return handlers_common::lookup_failed(&e);
         }
     }
 
@@ -1038,7 +1038,7 @@ fn cookie_ticket_matches(from_cookie: &str, submitted: &str) -> bool {
 enum PeekErr {
     NotFound,
     Expired,
-    Storage,
+    Lookup(IdentityError),
 }
 
 async fn peek_pending(
@@ -1053,7 +1053,7 @@ async fn peek_pending(
         .map_err(|e| match e {
             IdentityError::ConsentTicketNotFound => PeekErr::NotFound,
             IdentityError::ConsentTicketExpired => PeekErr::Expired,
-            _ => PeekErr::Storage,
+            other => PeekErr::Lookup(other),
         })
         .and_then(|opt| opt.ok_or(PeekErr::NotFound))
 }
@@ -1150,7 +1150,7 @@ async fn registered_resource_or_refusal(
         )),
         Err(e) => {
             tracing::warn!(error = %e, "authorize_get: resource lookup failed");
-            Err(handlers_common::server_error())
+            Err(handlers_common::lookup_failed(&e))
         }
     }
 }

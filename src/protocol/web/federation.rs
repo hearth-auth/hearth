@@ -9,8 +9,10 @@ use axum::Form;
 use serde::Deserialize;
 
 use crate::audit::{AuditAction, CreateAuditEvent};
-use crate::core::{IdpId, RealmId, Timestamp, UserId};
+use crate::core::{IdpId, RealmId, SessionId, Timestamp, UserId};
 use crate::identity::federation::http::provider_text;
+use crate::identity::federation::oidc::USER_ID_MISSING;
+use crate::identity::federation::saml::SamlError;
 use crate::identity::federation::{
     compute_federation_state_mac, placeholder_address, verify_federation_state_mac,
     ExternalIdentity, FederatedAddress, FederationOutcome, FederationService, FreshSignIn, IdpKind,
@@ -18,7 +20,7 @@ use crate::identity::federation::{
 };
 use crate::identity::{CreateUserRequest, IdentityError, RealmStatus, UserStatus};
 use crate::identity::{ProviderSignIn, SessionContext, SignedIn};
-use crate::protocol::client_info::{readable_client_ip, PeerAddr};
+use crate::protocol::client_info::PeerAddr;
 
 use super::auth;
 use super::confirm_link::confirm_link_redirect;
@@ -150,7 +152,8 @@ async fn begin_impl(
     if github && fresh.is_some_and(|fresh| fresh.required) {
         return login_error(realm_name, "federation_cannot_confirm", Some(&return_to));
     }
-    match service.begin(&realm_id, &q.idp, &return_to, fresh, now) {
+    let replaces = auth::session_in_cookie(headers, &state.cookie_secret);
+    match service.begin(&realm_id, &q.idp, &return_to, fresh, replaces, now) {
         Ok((url, state_token)) => {
             audit_federation_started(&state, &realm_id, &q.idp).await;
             let secure = state.is_secure_request(headers);
@@ -398,10 +401,11 @@ async fn callback_impl(
         }
     };
 
+    let client = client_since(&state, headers, peer_addr, bag.replaces.as_ref());
     complete_federation_outcome(
         &state,
         headers,
-        peer_addr,
+        &client,
         &realm_id,
         realm_name,
         &bag.idp_id,
@@ -504,14 +508,32 @@ pub(super) fn link_error_code(error: &IdentityError) -> &'static str {
         IdentityError::Unauthorized
         | IdentityError::RealmSuspended
         | IdentityError::UserNotVerified => "federation_account_blocked",
+        IdentityError::Saml(SamlError::UserIdMissing { .. })
+        | IdentityError::FederationTokenVerificationFailed {
+            reason: USER_ID_MISSING,
+            ..
+        } => "federation_no_user_id",
         _ => "federation_failed",
+    }
+}
+
+pub(super) fn client_since(
+    state: &WebState,
+    headers: &HeaderMap,
+    peer_addr: SocketAddr,
+    begun_under: Option<&(SessionId, RealmId)>,
+) -> SessionContext {
+    let client = super::required_action::client_context(state, headers, peer_addr);
+    SessionContext {
+        replaces: client.replaces.or_else(|| begun_under.cloned()),
+        ..client
     }
 }
 
 pub(super) async fn complete_federation_outcome(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    peer_addr: SocketAddr,
+    client: &SessionContext,
     realm_id: &RealmId,
     realm_name: &str,
     bag_idp_id: &IdpId,
@@ -519,10 +541,9 @@ pub(super) async fn complete_federation_outcome(
     return_to: &str,
     secure: bool,
 ) -> Response {
-    let client_ip = readable_client_ip(headers, peer_addr, &state.trusted_proxies);
     if let Err(e) = state
         .identity
-        .check_realm_network_policy(realm_id, client_ip.as_deref())
+        .check_realm_network_policy(realm_id, client.ip_address.as_deref())
         .await
     {
         tracing::warn!(error = %e, "federation: refused by the realm's network policy");
@@ -534,8 +555,7 @@ pub(super) async fn complete_federation_outcome(
     match outcome {
         FederationOutcome::ExistingUser(user_id, identity) => {
             sign_in_linked_user(
-                state, headers, peer_addr, realm_id, realm_name, &user_id, &identity, None,
-                return_to,
+                state, headers, client, realm_id, realm_name, &user_id, &identity, None, return_to,
             )
             .await
         }
@@ -543,7 +563,7 @@ pub(super) async fn complete_federation_outcome(
             sign_in_linked_user(
                 state,
                 headers,
-                peer_addr,
+                client,
                 realm_id,
                 realm_name,
                 &user_id,
@@ -555,7 +575,7 @@ pub(super) async fn complete_federation_outcome(
         }
         FederationOutcome::JitProvision(identity) => {
             provision_jit_user_and_login(
-                state, headers, peer_addr, realm_id, realm_name, bag_idp_id, &identity, return_to,
+                state, headers, client, realm_id, realm_name, bag_idp_id, &identity, return_to,
             )
             .await
         }
@@ -573,7 +593,7 @@ pub(super) fn provider_sign_in(identity: &ExternalIdentity) -> ProviderSignIn {
 async fn sign_in_linked_user(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    peer_addr: SocketAddr,
+    client: &SessionContext,
     realm_id: &RealmId,
     realm_name: &str,
     user_id: &UserId,
@@ -602,16 +622,13 @@ async fn sign_in_linked_user(
         mail_link_made(state, realm_id, user_id).await;
     }
     let link = (provider_sign_in(identity), first_time);
-    complete_login(
-        state, headers, peer_addr, realm_id, user_id, link, return_to,
-    )
-    .await
+    complete_login(state, headers, client, realm_id, user_id, link, return_to).await
 }
 
 async fn provision_jit_user_and_login(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    peer_addr: SocketAddr,
+    client: &SessionContext,
     realm_id: &RealmId,
     realm_name: &str,
     bag_idp_id: &IdpId,
@@ -657,8 +674,7 @@ async fn provision_jit_user_and_login(
         Ok(u) => u,
         Err(e) => {
             return decide_again(
-                state, headers, peer_addr, realm_id, realm_name, bag_idp_id, identity, return_to,
-                &e,
+                state, headers, client, realm_id, realm_name, bag_idp_id, identity, return_to, &e,
             )
             .await;
         }
@@ -688,7 +704,7 @@ async fn provision_jit_user_and_login(
     complete_login(
         state,
         headers,
-        peer_addr,
+        client,
         realm_id,
         new_user.id(),
         (provider_sign_in(identity), true),
@@ -700,7 +716,7 @@ async fn provision_jit_user_and_login(
 async fn decide_again(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    peer_addr: SocketAddr,
+    client: &SessionContext,
     realm_id: &RealmId,
     realm_name: &str,
     bag_idp_id: &IdpId,
@@ -731,7 +747,7 @@ async fn decide_again(
             Box::pin(complete_federation_outcome(
                 state,
                 headers,
-                peer_addr,
+                client,
                 realm_id,
                 realm_name,
                 bag_idp_id,
@@ -856,7 +872,7 @@ async fn uses_form_post_callback(state: &WebState, realm_id: &RealmId, idp_name:
 pub(super) async fn complete_login(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    peer_addr: SocketAddr,
+    client: &SessionContext,
     realm_id: &RealmId,
     user_id: &UserId,
     (provider, linked_this_request): (ProviderSignIn, bool),
@@ -864,7 +880,7 @@ pub(super) async fn complete_login(
 ) -> Response {
     let idp_id = provider.connector();
     let answer = sign_in_or_next_step(
-        state, headers, peer_addr, realm_id, user_id, provider, return_to,
+        state, headers, client, realm_id, user_id, provider, return_to,
     )
     .await;
     if answer.status().is_redirection() && refusal(&answer).is_none() {
@@ -876,7 +892,7 @@ pub(super) async fn complete_login(
 async fn sign_in_or_next_step(
     state: &Arc<WebState>,
     headers: &HeaderMap,
-    peer_addr: SocketAddr,
+    client: &SessionContext,
     realm_id: &RealmId,
     user_id: &UserId,
     provider: ProviderSignIn,
@@ -926,7 +942,7 @@ async fn sign_in_or_next_step(
 
     let ctx = SessionContext {
         sign_in: first.sign_in_method(),
-        ..super::required_action::client_context(state, headers, peer_addr)
+        ..client.clone()
     };
     let now = state.clock.now();
     if let Some(mut ra) = super::required_action::required_action_check_browser(

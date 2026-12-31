@@ -139,6 +139,11 @@ fn assertion_to_external_identity(
     let display_name = resolve(map, "display_name", a, &nameid)
         .unwrap_or_else(|| format!("{first_name} {last_name}").trim().to_string());
     let mapped_sub = resolve(map, "external_sub", a, &nameid);
+    if let (None, Some(attribute)) = (&mapped_sub, map.get("external_sub")) {
+        return Err(IdentityError::Saml(SamlError::UserIdMissing {
+            attribute: attribute.clone(),
+        }));
+    }
     let changes = a.subject_name_id_format.as_deref() == Some(TRANSIENT_NAME_ID);
     let from_name = mapped_sub.is_none() || map.get("external_sub").is_some_and(|s| s == "NameID");
     if changes && from_name {
@@ -323,12 +328,23 @@ mod tests {
 
         for (case, map) in [
             ("nothing mapped", &BTreeMap::new()),
-            ("mapped, but absent", &mapped),
             ("mapped to the name itself", &to_name_id),
         ] {
             let got = subject(&assertion, map);
             assert!(
                 matches!(&got, Err(IdentityError::Saml(SamlError::Parse { reason })) if reason.contains("external_sub")),
+                "{case}: {got:?}"
+            );
+        }
+        assertion.subject_name_id_format = None;
+        for (case, values) in [("absent", None), ("without a value", Some(Vec::new()))] {
+            assertion.attributes = values
+                .map(|values| ("uid".to_string(), values))
+                .into_iter()
+                .collect();
+            let got = subject(&assertion, &mapped);
+            assert!(
+                matches!(&got, Err(IdentityError::Saml(SamlError::UserIdMissing { attribute })) if attribute == "uid"),
                 "{case}: {got:?}"
             );
         }

@@ -2,7 +2,9 @@
 
 ## Purpose
 The SAML 2.0 service-provider profile: bindings, XML parsing hardening, signature and assertion validation, time windows, encryption and errors. Hearth is a SAML SP only.
+
 ## Requirements
+
 ### Requirement: Hearth is a SAML service provider for Web Browser SSO
 Hearth SHALL implement the SAML 2.0 Service Provider (relying party) role only, for inbound federation. The supported profile SHALL be the Web Browser SSO Profile of SAML 2.0 (`urn:oasis:names:tc:SAML:2.0:protocol`), SP side. Hearth SHALL serve these routes:
 
@@ -445,6 +447,7 @@ Every SAML failure SHALL map to a `SamlError` variant, converted to `IdentityErr
 | Audience, Issuer, Destination or `InResponseTo` mismatch | `AudienceMismatch`, `IssuerMismatch`, `DestinationMismatch`, `InvalidAuthnRequest` | `HEARTH_SAML_INVALID` |
 | The provider answered that it refused the sign-in | `ProviderRefused` | `HEARTH_SAML_INVALID` |
 | A step that does not fit the state of the realm's SAML signing key | `NoSigningKey`, `NoKeyWaiting`, `KeyWaiting` | `HEARTH_SAML_KEY_STEP` |
+| The attribute that `external_sub` maps to is missing | `UserIdMissing` | `HEARTH_SAML_INVALID` |
 | IdP metadata fetch failed | `MetadataFetch` | `HEARTH_SAML_METADATA_FETCH_FAILED` |
 | Unknown IdP for the realm | `UnknownIdp` | `HEARTH_SAML_ENTITY_NOT_FOUND` |
 
@@ -668,4 +671,3 @@ The refusal of a second portal message within 60 seconds SHALL apply to the conn
 #### Scenario: Two portals in one browser
 - **WHEN** a portal message of one connector started a sign-in, and a message of another connector arrives
 - **THEN** the second one starts a sign-in too
-

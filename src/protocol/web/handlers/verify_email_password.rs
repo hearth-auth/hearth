@@ -219,8 +219,8 @@ async fn verify_registered(
         )
         .await;
     match &verified {
-        Ok(_) => state.abuse_guards.record_login_success(guard_ip),
-        Err(IdentityError::VerificationTokenInvalid | IdentityError::KdfOverloaded { .. }) => {}
+        Ok(_)
+        | Err(IdentityError::VerificationTokenInvalid | IdentityError::KdfOverloaded { .. }) => {}
         Err(_) => {
             state.identity.record_ip_login_attempt(realm.id(), ip).await;
             state.abuse_guards.record_login_failure(guard_ip);

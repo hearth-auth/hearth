@@ -114,7 +114,7 @@ pub(super) fn parse_assertion(field: Option<&str>) -> Option<StepUpAssertionBody
     serde_json::from_str(field?).ok()
 }
 
-pub(super) fn generation_before_the_proof(
+pub(super) async fn generation_before_the_proof(
     state: &WebState,
     session: &UiSession,
 ) -> Result<uuid::Uuid, Response> {
@@ -124,6 +124,7 @@ pub(super) fn generation_before_the_proof(
         &session.user_id,
         Some(&session.session_id),
     )
+    .await
 }
 
 pub(in crate::protocol::web) async fn verify(

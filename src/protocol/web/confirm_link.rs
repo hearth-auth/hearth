@@ -337,7 +337,9 @@ async fn verify_link_password(
         Ok(false) | Err(IdentityError::InvalidCredential { .. }) => {
             Err(step_up_refused(state, page_realm, headers, &StepUpError::WrongPassword).await)
         }
-        Err(IdentityError::RateLimited) => Err(locked_account_response(state, realm_id, user_id)),
+        Err(IdentityError::RateLimited) => {
+            Err(locked_account_response(state, realm_id, user_id).await)
+        }
         Err(e) => {
             tracing::warn!(error = %e, "federation: the password could not be checked");
             let return_to = Some(offered.return_to.as_str());
@@ -437,13 +439,19 @@ async fn take_ticket(
     taken.map_err(|_| Redirect::to(&login_page(Some(realm_name))).into_response())
 }
 
-fn locked_account_response(state: &WebState, realm_id: &RealmId, user_id: &UserId) -> Response {
+async fn locked_account_response(
+    state: &WebState,
+    realm_id: &RealmId,
+    user_id: &UserId,
+) -> Response {
     let retry_after = crate::identity::password_retry_after(&state.identity, realm_id, user_id);
     let mut resp = handlers_common::too_many_requests(
         state,
+        realm_id,
         "Too many failed sign-in attempts for this account. Wait a few minutes, then sign in \
          with your identity provider again.",
-    );
+    )
+    .await;
     crate::protocol::step_up::set_retry_after(&mut resp, retry_after);
     resp
 }
@@ -559,7 +567,7 @@ async fn confirm_link_submit_impl(
         complete_login(
             &state,
             headers,
-            peer_addr,
+            &super::required_action::client_context(&state, headers, peer_addr),
             &realm_id,
             &ticket_rec.user_id,
             (provider_sign_in(&ticket_rec.identity), true),

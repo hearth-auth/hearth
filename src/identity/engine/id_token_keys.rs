@@ -10,7 +10,7 @@ use crate::identity::tokens::{
     self, Jwk, LogoutTokenClaims, RsaIdTokenSigningKey, SigningKey, TokenClaims,
 };
 use crate::identity::types::RetiringSigningKeyExport;
-use crate::storage::{StorageEngine, WriteTrace};
+use crate::storage::{ScanEntry, StorageEngine, WriteTrace};
 
 use super::retired_keys::KeyFamily;
 use super::EmbeddedIdentityEngine;
@@ -157,28 +157,21 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
     ) -> Result<Arc<Vec<RetiringRsaIdTokenKey>>, IdentityError> {
-        if let Some(entries) = self.realm_id_token_rsa_retiring_keys.get(realm_id) {
-            return Ok(entries);
-        }
-        let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
-        let loaded = Arc::new(self.load_realm_id_token_rsa_retiring_keys(realm_id)?);
-        self.realm_id_token_rsa_retiring_keys
-            .insert(realm_id, Arc::clone(&loaded));
-        if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
-            self.realm_id_token_rsa_retiring_keys.remove(realm_id);
-        }
-        Ok(loaded)
+        self.cached_key_rows(
+            &self.realm_id_token_rsa_retiring_keys,
+            realm_id,
+            &keys::realm_id_token_rsa_retiring_scan_prefix(realm_id),
+            |rows| self.read_realm_id_token_rsa_retiring_keys(realm_id, rows),
+        )
     }
 
-    fn load_realm_id_token_rsa_retiring_keys(
+    fn read_realm_id_token_rsa_retiring_keys(
         &self,
         realm_id: &RealmId,
-    ) -> Result<Vec<RetiringRsaIdTokenKey>, IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let prefix = keys::realm_id_token_rsa_retiring_scan_prefix(realm_id);
-        let end = keys::prefix_end(&prefix);
+        rows: &[ScanEntry],
+    ) -> Vec<RetiringRsaIdTokenKey> {
         let mut out = Vec::new();
-        for entry in self.storage.scan(&sys_realm, &prefix, &end)? {
+        for entry in rows {
             let Some(deadline_secs) = keys::parse_id_token_rsa_retiring_deadline(&entry.key) else {
                 continue;
             };
@@ -200,7 +193,7 @@ impl EmbeddedIdentityEngine {
                 ),
             }
         }
-        Ok(out)
+        out
     }
 
     pub(super) fn purge_realm_id_token_rsa_retiring_keys(

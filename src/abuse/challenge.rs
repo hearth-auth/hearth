@@ -132,7 +132,6 @@ impl IpChallengeStore {
                 if now.duration_since(entry.window_start) >= window {
                     entry.count = 0;
                     entry.window_start = now;
-                    entry.challenge_until = None;
                 }
 
                 entry.count = entry.count.saturating_add(1);
@@ -342,6 +341,26 @@ mod tests {
             "additional failures must keep IP in challenge state"
         );
         assert_eq!(store.check(ip(30)), ChallengeOutcome::ChallengeRequired);
+    }
+
+    #[test]
+    fn a_failure_after_the_window_does_not_end_a_running_challenge() {
+        let store = store_with_threshold(2);
+        let t0 = Instant::now();
+        store.record_failure_at(ip(31), t0);
+        store.record_failure_at(ip(31), t0);
+
+        let later = t0 + Duration::from_secs(61);
+        store.record_failure_at(ip(31), later);
+        assert_eq!(
+            store.check_at(ip(31), later),
+            ChallengeOutcome::ChallengeRequired,
+            "only a solved CAPTCHA or challenge_ttl_secs ends the challenge"
+        );
+        assert_eq!(
+            store.check_at(ip(31), t0 + Duration::from_secs(1_800)),
+            ChallengeOutcome::Allow
+        );
     }
 
     #[test]

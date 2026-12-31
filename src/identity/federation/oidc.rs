@@ -225,26 +225,21 @@ fn exchange_code(
                     "the ID token leaves out details, and userinfo could not add them"
                 ),
             }
-            if let Some(sub) = absent_source("sub", &payload, cfg) {
-                let missing = format!("`sub` is mapped to \"{sub}\", which the provider left out");
-                return Err(unverified("parse", missing));
-            }
             claims = mapped_claims(&payload, cfg)?;
         }
     }
 
     if let Some(source) = absent_source("sub", &payload, cfg) {
-        tracing::warn!(
-            idp = %cfg.name,
-            source,
-            "`sub` is mapped to a claim that the ID token lacks, so the plain `sub` is used"
-        );
+        let missing = format!("`sub` is mapped to \"{source}\", which the provider left out");
+        return Err(unverified(USER_ID_MISSING, missing));
     }
     Ok(ExternalIdentity {
         authenticated_at,
         ..claims_to_identity(&claims, cfg)
     })
 }
+
+pub(crate) const USER_ID_MISSING: &str = "user_id";
 
 const EXPECTED_CLAIMS: [&str; 3] = ["email", "email_verified", "name"];
 
@@ -530,7 +525,7 @@ fn apply_claim_mappings(payload: &mut CustomClaims, cfg: &IdpConfig) {
     let word = cfg.claim_mappings.get("email_verified");
     let mapped_word = word.is_some_and(|source| has(payload, source));
     for (target, source) in &cfg.claim_mappings {
-        if let Some(value) = payload.get(source).cloned() {
+        if let Some(value) = payload.get(source).filter(|v| !v.is_null()).cloned() {
             payload.insert(target.clone(), value);
         }
     }
@@ -624,6 +619,7 @@ mod tests {
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         }
     }
 

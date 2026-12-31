@@ -1037,6 +1037,7 @@ fn seed_saml_state(s: &EmbeddedStorageEngine, realm: &RealmId, token: &str, crea
         return_to: None,
         created_at: Timestamp::from_micros(created_at_secs * 1_000_000),
         fresh: None,
+        replaces: None,
     };
     let key = keys::encode_saml_state_key(token);
     s.put(
@@ -1324,6 +1325,7 @@ fn sweep_expired_removes_abandoned_provider_sign_ins_and_keeps_open_ones() {
             expires_at: Timestamp::from_micros(expires_at),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         })
         .expect("state");
         let state = keys::encode_federation_state_key(name);

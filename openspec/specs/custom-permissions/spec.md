@@ -2,7 +2,9 @@
 
 ## Purpose
 Custom permissions, OAuth scopes and scope bundles, configurable claim profiles, consent, and the registry that holds them.
+
 ## Requirements
+
 ### Requirement: The authorization vocabulary is authored per realm
 Permissions, scope bundles (realm-level and protected-resource) and claim profiles SHALL be authored in `hearth.yaml`, under the realm they belong to (`realms.<id>`). The admin console and the admin API SHALL offer them read-only. Roles MAY be declared in `hearth.yaml` or created, edited and deleted at runtime through the admin API and the admin console. Each realm owns an independent vocabulary. A definition in one realm SHALL NOT apply in another realm. Runtime data is managed at runtime: role assignments, user extra permissions, additional organization roles, OAuth consents and group memberships.
 
@@ -145,7 +147,7 @@ A request from a `third_party` client for a raw permission scope (a `.`-form nam
 - **THEN** the request fails with `invalid_scope`
 
 ### Requirement: A scope is granted only when the user satisfies all of it
-A scope bundle SHALL be granted only when the user's effective set contains every permission of the bundle. A raw permission scope SHALL be granted only when the user holds that permission. An OIDC standard scope SHALL always be granted. The token's `scope` SHALL list the granted scopes, space-delimited (RFC 6749 §3.3), and permission narrowing SHALL use the granted scopes only. When the request names at least one scope and no scope is grantable, the request SHALL fail with `invalid_scope`, for every trust level. A bundle named in `scope` is therefore always held in full, so `scope` and `permissions` never disagree. When the request names only OIDC standard scopes, a `first_party` client SHALL receive the user's full effective set, and a `third_party` client SHALL receive no permissions, in the token, in introspection and in decision mode. When the request names a bundle or a raw permission and none is granted, `permissions` SHALL be empty.
+A scope bundle SHALL be granted only when the user's effective set contains every permission of the bundle. A raw permission scope SHALL be granted only when the user holds that permission. An OIDC standard scope SHALL always be granted. The token's `scope` SHALL list the granted scopes, space-delimited (RFC 6749 §3.3), and permission narrowing SHALL use the granted scopes only. When the request names at least one scope and no scope is grantable, the request SHALL fail with `invalid_scope`, for every trust level. A bundle named in `scope` is therefore always held in full, so `scope` and `permissions` never disagree. When the request names only OIDC standard scopes, a `first_party` client SHALL receive the user's full effective set, and a `third_party` client SHALL receive no permissions, in the token, in introspection and in decision mode. When the request names a bundle or a raw permission and none is granted, `permissions` SHALL be empty, except that a tool deny the user holds (`tool.{name}.deny`, `toolgroup.{name}.deny`) SHALL stay in it.
 
 #### Scenario: A bundle the user holds in part
 - **WHEN** the bundle `read:docs` is `[docs.read, docs.list, docs.share]`, the user holds `docs.read` only, and a first-party client requests `read:docs docs.read`
@@ -162,6 +164,10 @@ A scope bundle SHALL be granted only when the user's effective set contains ever
 #### Scenario: Every requested bundle is dropped
 - **WHEN** a first-party client asks for `openid read:docs`, and the user does not fully hold `read:docs`
 - **THEN** the token's `scope` is `openid`, and its `permissions` is empty
+
+#### Scenario: A tool deny stays
+- **WHEN** the same user also holds `tool.send_email.deny`
+- **THEN** the token's `permissions` is `[tool.send_email.deny]`
 
 #### Scenario: A bundle is granted only when fully held
 - **WHEN** the bundle `read:docs` is `[docs.read, docs.list, docs.share]`, the user holds `docs.read` only, and a first-party client that declares `read:docs` and `docs.read` completes an authorization-code grant for `read:docs docs.read`
@@ -751,4 +757,3 @@ Config load SHALL reject a mapping whose target is `token_type`, `fid` or `org_g
 #### Scenario: A mapper targets `token_type`
 - **WHEN** a realm maps `token_type` to a constant
 - **THEN** config load fails and names the claim
-

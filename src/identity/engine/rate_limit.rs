@@ -1,9 +1,11 @@
 use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
 use crate::audit::{Actor, AuditAction, AuditContext, AuditMetadata};
-use crate::core::{LockUnpoisoned, RealmId, UserId};
+use crate::core::{ExpiringMap, LockUnpoisoned, RealmId, UserId};
 use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
@@ -35,6 +37,10 @@ impl AttemptTracker {
         self.failed_count = self.failed_count.saturating_add(1);
         self.last_failure_micros = now;
     }
+
+    pub(super) fn kept_until(&self, window_micros: i64) -> i64 {
+        self.last_failure_micros.saturating_add(2 * window_micros)
+    }
 }
 
 pub(super) struct PasswordGuess {
@@ -56,8 +62,9 @@ impl RecentFailures {
         Some(Self(blob.recent_micros))
     }
 
-    pub(super) fn last_micros(&self) -> i64 {
-        self.0.last().copied().unwrap_or(i64::MIN)
+    pub(super) fn kept_until(&self, window_micros: i64) -> i64 {
+        let last = self.0.last().copied().unwrap_or(i64::MIN);
+        last.saturating_add(2 * window_micros)
     }
 
     fn within(&self, window_micros: i64, now: i64) -> &[i64] {
@@ -108,6 +115,14 @@ pub(super) fn remaining_lockout(
         .ok()
         .filter(|&micros| micros > 0)
         .map(std::time::Duration::from_micros)
+}
+
+const TRACKER_CAPACITY: usize = 100_000;
+
+pub(super) type BoundedTrackers<T> = ExpiringMap<String, T, i64>;
+
+pub(super) fn bounded_trackers<T>() -> Mutex<BoundedTrackers<T>> {
+    Mutex::new(ExpiringMap::new(TRACKER_CAPACITY, Duration::from_secs(60)))
 }
 
 pub(super) const FAILURE_MEMORY_MICROS: i64 = 24 * 60 * 60 * 1_000_000;
@@ -161,14 +176,16 @@ pub(super) fn forget_failure_counts(
     before.saturating_sub(map.len() as u64)
 }
 
-pub(super) fn prune_rate_tracker<T>(
-    map: &mut HashMap<String, T>,
-    last_micros: impl Fn(&T) -> i64,
-    cutoff_micros: i64,
-) -> u64 {
-    let before = map.len() as u64;
-    map.retain(|_, t| last_micros(t) >= cutoff_micros);
-    before.saturating_sub(map.len() as u64)
+fn keep<T>(
+    trackers: &Mutex<BoundedTrackers<T>>,
+    key: String,
+    now: i64,
+    tracker: T,
+    kept_until: i64,
+) {
+    let mut trackers = trackers.lock_unpoisoned();
+    trackers.remove(&key);
+    trackers.upsert(key, now, || tracker, |_| ((), kept_until));
 }
 
 impl EmbeddedIdentityEngine {
@@ -209,24 +226,28 @@ impl EmbeddedIdentityEngine {
         self.restore_tracker_rows(
             realm_id,
             &keys::attempt_tracker_scan_prefix(),
-            &mut self.attempt_trackers.lock_unpoisoned(),
             |row| AttemptTracker::from_row(row, max_attempts, lockout_micros, now),
             user_key(Self::tracker_key),
+            |key, tracker| {
+                self.attempt_trackers.lock_unpoisoned().insert(key, tracker);
+            },
         );
 
         let rate_limit = &self.config.rate_limit;
         self.restore_tracker_rows(
             realm_id,
             &keys::ip_login_tracker_scan_prefix(),
-            &mut self.ip_login_rate_trackers.lock_unpoisoned(),
             |row| RecentFailures::from_row(row, rate_limit.ip_max_attempts),
             |ip| Some(Self::ip_login_tracker_key(realm_id, ip)),
+            |key, failures| {
+                let until = failures.kept_until(rate_limit.ip_window_micros);
+                keep(&self.ip_login_rate_trackers, key, now, failures, until);
+            },
         );
 
         self.restore_tracker_rows(
             realm_id,
             &keys::magic_link_rl_scan_prefix(),
-            &mut self.magic_link_rate_trackers.lock_unpoisoned(),
             |row| {
                 AttemptTracker::from_row(
                     row,
@@ -236,12 +257,15 @@ impl EmbeddedIdentityEngine {
                 )
             },
             |email_hash| Some(Self::magic_link_tracker_key_hashed(realm_id, email_hash)),
+            |key, tracker| {
+                let until = tracker.kept_until(Self::MAGIC_LINK_RATE_WINDOW_MICROS);
+                keep(&self.magic_link_rate_trackers, key, now, tracker, until);
+            },
         );
 
         self.restore_tracker_rows(
             realm_id,
             &keys::password_reset_rl_scan_prefix(),
-            &mut self.password_reset_rate_trackers.lock_unpoisoned(),
             |row| {
                 AttemptTracker::from_row(
                     row,
@@ -255,12 +279,15 @@ impl EmbeddedIdentityEngine {
                     realm_id, email_hash,
                 ))
             },
+            |key, tracker| {
+                let until = tracker.kept_until(Self::PASSWORD_RESET_RATE_WINDOW_MICROS);
+                keep(&self.password_reset_rate_trackers, key, now, tracker, until);
+            },
         );
 
         self.restore_tracker_rows(
             realm_id,
             &keys::registration_email_rl_scan_prefix(),
-            &mut self.registration_email_rate_trackers.lock_unpoisoned(),
             |row| {
                 AttemptTracker::from_row(
                     row,
@@ -274,6 +301,16 @@ impl EmbeddedIdentityEngine {
                     realm_id, email_hash,
                 ))
             },
+            |key, tracker| {
+                let until = tracker.kept_until(Self::REGISTRATION_RATE_WINDOW_MICROS);
+                keep(
+                    &self.registration_email_rate_trackers,
+                    key,
+                    now,
+                    tracker,
+                    until,
+                );
+            },
         );
         Ok(())
     }
@@ -282,9 +319,9 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
         prefix: &[u8],
-        map: &mut HashMap<String, T>,
         parse: impl Fn(&[u8]) -> Option<T>,
         mem_key: impl Fn(&str) -> Option<String>,
+        keep: impl Fn(String, T),
     ) {
         let end = keys::prefix_end(prefix);
         let Ok(entries) = self.storage.scan(realm_id, prefix, &end) else {
@@ -303,7 +340,7 @@ impl EmbeddedIdentityEngine {
             let Some(mem_key) = mem_key(suffix) else {
                 continue;
             };
-            map.insert(mem_key, tracker);
+            keep(mem_key, tracker);
         }
     }
 
@@ -487,9 +524,11 @@ impl EmbeddedIdentityEngine {
         let limit = &self.config.rate_limit;
         let (new_count, recent_micros) = {
             let mut trackers = self.ip_login_rate_trackers.lock_unpoisoned();
-            let failures = trackers.entry(key).or_default();
-            let count = failures.record(limit.ip_max_attempts, limit.ip_window_micros, now);
-            (count, failures.0.clone())
+            trackers.upsert(key, now, RecentFailures::default, |failures| {
+                let count = failures.record(limit.ip_max_attempts, limit.ip_window_micros, now);
+                let until = failures.kept_until(limit.ip_window_micros);
+                ((count, failures.0.clone()), until)
+            })
         };
 
         let wal_key = keys::encode_ip_login_tracker(ip);

@@ -607,7 +607,7 @@ pub async fn admin_audit_export(
         Err(reason) => return refused_filter(&reason),
     };
     query.limit = params.limit;
-    if let Err(refusal) = begin_export(&state, &session, &target.0, "audit") {
+    if let Err(refusal) = begin_export(&state, &session, &target.0, "audit").await {
         return refusal;
     }
 
@@ -650,7 +650,7 @@ pub async fn admin_audit_export(
         .unwrap_or_else(|_| super::handlers_common::server_error())
 }
 
-pub(in crate::protocol::web::admin) fn begin_export(
+pub(in crate::protocol::web::admin) async fn begin_export(
     state: &WebState,
     session: &super::auth::UiSession,
     realm: &Realm,
@@ -679,10 +679,12 @@ pub(in crate::protocol::web::admin) fn begin_export(
     }
     let now = state.clock.now().as_micros();
     if state.export_rate_limiter.check(&session.user_id, now) == ExportRateLimitOutcome::Exceeded {
-        return Err(too_many_requests(
+        let answer = too_many_requests(
             state,
+            &session.realm_id,
             "You reached the number of exports per hour. Try again later.",
-        ));
+        );
+        return Err(answer.await);
     }
     crate::protocol::http::emit_export_watermark(
         state.audit.as_ref(),

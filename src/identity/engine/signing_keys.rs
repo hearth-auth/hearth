@@ -7,9 +7,9 @@ use crate::identity::error::IdentityError;
 use crate::identity::keys;
 use crate::identity::prelude::*;
 use crate::identity::tokens::{self, JwksDocument, SigningKey};
-use crate::storage::{Precondition, StorageEngine};
+use crate::storage::{Precondition, ScanEntry, StorageEngine};
 
-use super::{EmbeddedIdentityEngine, KeyFamily};
+use super::{EmbeddedIdentityEngine, KeyFamily, ShardedEpochMap};
 
 #[derive(Clone)]
 pub(super) struct RetiringSigningKey {
@@ -187,33 +187,49 @@ impl EmbeddedIdentityEngine {
         &self,
         realm_id: &RealmId,
     ) -> Result<Arc<Vec<RetiringSigningKey>>, IdentityError> {
-        if let Some(keys) = self.realm_retiring_keys.get(realm_id) {
-            return Ok(keys);
+        self.cached_key_rows(
+            &self.realm_retiring_keys,
+            realm_id,
+            &keys::realm_retiring_key_scan_prefix(realm_id),
+            |rows| self.read_realm_retiring_keys(realm_id, rows),
+        )
+    }
+
+    pub(super) fn cached_key_rows<T>(
+        &self,
+        cache: &ShardedEpochMap<RealmId, Arc<Vec<T>>>,
+        realm_id: &RealmId,
+        prefix: &[u8],
+        read: impl FnOnce(&[ScanEntry]) -> Vec<T>,
+    ) -> Result<Arc<Vec<T>>, IdentityError> {
+        if let Some(kept) = cache.get(realm_id) {
+            return Ok(kept);
         }
-        let epoch_before = self.realm_key_epoch.get(realm_id).unwrap_or(0);
-        let loaded = Arc::new(self.load_realm_retiring_keys(realm_id)?);
-        self.realm_retiring_keys
-            .insert(realm_id, Arc::clone(&loaded));
-        if self.realm_key_epoch.get(realm_id).unwrap_or(0) != epoch_before {
-            self.realm_retiring_keys.remove(realm_id);
+        let sys_realm = keys::system_realm_id();
+        let end = keys::prefix_end(prefix);
+        let rows = self.storage.scan(&sys_realm, prefix, &end)?;
+        let loaded = Arc::new(read(&rows));
+        cache.insert(realm_id, Arc::clone(&loaded));
+        let stored = self.storage.scan_keys(&sys_realm, prefix, &end);
+        let unchanged = stored.is_ok_and(|now| now.iter().eq(rows.iter().map(|row| &row.key)));
+        if !unchanged {
+            cache.remove(realm_id);
         }
         Ok(loaded)
     }
 
-    fn load_realm_retiring_keys(
+    fn read_realm_retiring_keys(
         &self,
         realm_id: &RealmId,
-    ) -> Result<Vec<RetiringSigningKey>, IdentityError> {
-        let sys_realm = keys::system_realm_id();
-        let scan_prefix = keys::realm_retiring_key_scan_prefix(realm_id);
-        let scan_end = keys::prefix_end(&scan_prefix);
+        rows: &[ScanEntry],
+    ) -> Vec<RetiringSigningKey> {
         let kek = self
             .config
             .key_encryption_key
             .as_ref()
             .map(crate::storage::kek::StorageKek::as_bytes);
         let mut out = Vec::new();
-        for entry in self.storage.scan(&sys_realm, &scan_prefix, &scan_end)? {
+        for entry in rows {
             let Some(deadline_secs) = keys::parse_retiring_key_deadline(&entry.key) else {
                 continue;
             };
@@ -232,7 +248,7 @@ impl EmbeddedIdentityEngine {
                 ),
             }
         }
-        Ok(out)
+        out
     }
 
     fn try_rotate_realm_signing_key(

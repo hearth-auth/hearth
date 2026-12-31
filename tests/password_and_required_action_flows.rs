@@ -236,6 +236,30 @@ async fn an_expired_password_can_be_changed_on_the_account_page() {
 }
 
 #[tokio::test]
+async fn a_task_given_during_the_last_one_comes_before_the_session() {
+    let rig = Rig::new(max_age(30)).await;
+    let user = rig.user(true, vec![RequiredAction::UpdatePassword]);
+    let mut browser = Browser::new(rig.app.clone());
+    let asked = sign_in(&mut browser, EMAIL, OLD).await;
+    assert_eq!(location(&asked).as_deref(), Some(UPDATE));
+
+    let one_more = UpdateUserRequest {
+        add_required_actions: vec![RequiredAction::VerifyEmail],
+        ..UpdateUserRequest::default()
+    };
+    let id = rig.h.identity();
+    id.update_user(&rig.realm, &user, &one_more)
+        .expect("one more task");
+    let next = update_password(&mut browser, Some(OLD)).await;
+
+    assert!(rig.knows(&user, NEW));
+    assert_eq!(
+        location(&next).as_deref(),
+        Some("/required-action/VERIFY_EMAIL")
+    );
+}
+
+#[tokio::test]
 async fn a_user_without_a_password_sets_the_first_one() {
     let rig = Rig::new(max_age(30)).await;
     let user = rig.user(false, vec![RequiredAction::UpdatePassword]);

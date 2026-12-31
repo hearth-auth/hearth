@@ -311,6 +311,7 @@ fn a_saml_request_state_is_taken_once_despite_a_stale_read() {
             return_to: None,
             created_at: f.engine.clock.now(),
             fresh: None,
+            replaces: None,
         })
         .expect("put state");
     f.engine
@@ -337,6 +338,7 @@ fn a_federation_state_is_taken_once_despite_a_stale_read() {
             expires_at: f.engine.clock.now().add_micros(600_000_000),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         })
         .expect("put state");
     f.engine

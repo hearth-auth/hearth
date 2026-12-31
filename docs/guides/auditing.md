@@ -41,6 +41,7 @@ A refused SAML answer writes `saml_login_failed` instead, with the address and a
 | `portal_repeated` | The provider answered a sign-in request with another portal message |
 | `relay_state` | The `RelayState` is unknown, used or expired |
 | `parse` | The answer cannot be read |
+| `user_id` | The answer lacks the attribute that `external_sub` is mapped to |
 | `unknown_idp` | The connector is gone |
 | `provider_refused` | The provider reports that the sign-in failed |
 | `signature`, `expired`, `replay`, `audience`, `issuer`, `destination`, `algorithm` | The answer failed this check |

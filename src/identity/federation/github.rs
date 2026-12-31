@@ -248,6 +248,7 @@ mod tests {
             expires_at: Timestamp::from_micros(0),
             apple_user_json: None,
             fresh: None,
+            replaces: None,
         }
     }
 
