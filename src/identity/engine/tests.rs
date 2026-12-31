@@ -37,6 +37,7 @@ mod aat_chain_links;
 mod aat_derive_expiry;
 mod act_chain_ceiling;
 mod approval_expiry;
+mod approval_rules;
 mod delegated_checks;
 mod delegation_audit_required;
 mod delegation_revoke_race;
@@ -86,16 +87,20 @@ mod user_write_races;
 mod advisory_locks;
 mod authorization_codes;
 mod authorize_requests;
+mod authorize_rules;
 mod claims_cache;
 mod client_metadata;
+mod client_rules;
 mod client_secrets;
 mod clients;
 mod delegation;
 mod dpop_replay;
 mod email_links;
 mod failed_sign_ins;
+mod issued_tokens;
 mod locks_after_a_panic;
 mod login_rate_limit;
+mod logout_rules;
 mod mfa_verification;
 mod password_auth;
 mod provider_sessions;
@@ -105,9 +110,14 @@ mod realm_restore;
 mod scim_external_ids;
 mod scim_write_races;
 mod session_lifecycle;
+mod session_rules;
 mod signing_key_cache;
+mod user_attributes;
 mod user_crud;
+mod user_leftover_rows;
 mod validate_and_introspect;
+
+const START: i64 = 1_767_225_600_250_000;
 
 struct NeverPwnedStub;
 
@@ -136,7 +146,7 @@ fn setup_engine_with(
     let config = StorageConfig::dev(dir.path().to_path_buf());
     let storage =
         Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(START)));
     let audit = Arc::new(EmbeddedAuditEngine::new(
         Arc::clone(&storage),
         Arc::clone(&clock) as Arc<dyn Clock>,
@@ -586,7 +596,7 @@ fn setup_engine_with_rate_limit(
     let config = StorageConfig::dev(dir.path().to_path_buf());
     let storage =
         Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(START)));
     let identity_config = IdentityConfig {
         credential: CredentialConfig::fast_for_testing(),
         rate_limit: RateLimitConfig {
@@ -760,7 +770,7 @@ fn setup_engine_with_audit() -> (
     let config = StorageConfig::dev(dir.path().to_path_buf());
     let storage =
         Arc::new(EmbeddedStorageEngine::open(config).expect("open")) as Arc<dyn StorageEngine>;
-    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(1_000_000)));
+    let clock = Arc::new(FakeClock::new(Timestamp::from_micros(START)));
     let identity_config = IdentityConfig {
         credential: CredentialConfig::fast_for_testing(),
         ..IdentityConfig::default()

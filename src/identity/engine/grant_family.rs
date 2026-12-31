@@ -8,7 +8,7 @@ use crate::identity::oidc::{
     AccessTokenAuthorization, OAuthClient, RefreshBindContext, StoredGrantFamily,
 };
 use crate::identity::prelude::*;
-use crate::identity::tokens::{Audience, TokenClaims, TokenPair};
+use crate::identity::tokens::{groups_of_org, Audience, TokenClaims, TokenPair};
 use crate::identity::types::{ConsentKey, Session, UserStatus};
 
 use super::oauth::stored_row;
@@ -356,13 +356,9 @@ impl EmbeddedIdentityEngine {
                 None
             }
         });
-        match org_slug {
-            Some(slug) if !effective_groups.is_empty() => effective_groups
-                .iter()
-                .map(|g| format!("/{slug}/{g}"))
-                .collect(),
-            _ => Vec::new(),
-        }
+        org_slug
+            .map(|slug| groups_of_org(&slug, effective_groups))
+            .unwrap_or_default()
     }
 
     fn rotated_token_claims(

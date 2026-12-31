@@ -29,7 +29,7 @@ mod public_routes;
 #[cfg(feature = "dev-endpoints")]
 mod realm_scoped_admin;
 
-fn test_state(temp_dir: &std::path::Path) -> Arc<AppState> {
+pub(in crate::protocol) fn test_state(temp_dir: &std::path::Path) -> Arc<AppState> {
     let config = StorageConfig::dev(temp_dir.to_path_buf());
     let engine = Arc::new(EmbeddedStorageEngine::open(config).expect("open storage"));
     let clock = Arc::new(SystemClock) as Arc<dyn crate::core::Clock>;

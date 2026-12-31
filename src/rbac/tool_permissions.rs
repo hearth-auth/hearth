@@ -24,9 +24,6 @@ pub fn parse_tool_permission(perm: &str) -> Option<(String, ToolPermissionKind)>
     }
     let tool_name = &rest[..dot];
     let action = &rest[dot + 1..];
-    if tool_name.is_empty() || action.is_empty() {
-        return None;
-    }
     let kind = match action {
         "invoke" => ToolPermissionKind::Invoke,
         "invoke_with_approval" => ToolPermissionKind::InvokeWithApproval,
@@ -44,9 +41,6 @@ pub fn parse_toolgroup_permission(perm: &str) -> Option<(String, ToolPermissionK
     }
     let group_name = &rest[..dot];
     let action = &rest[dot + 1..];
-    if group_name.is_empty() || action.is_empty() {
-        return None;
-    }
     let kind = match action {
         "invoke" => ToolPermissionKind::Invoke,
         "invoke_with_approval" => ToolPermissionKind::InvokeWithApproval,
@@ -213,14 +207,6 @@ pub fn evaluate_tool_access(
     }
 }
 
-pub fn extract_tool_scopes(scope: &str) -> String {
-    scope
-        .split_whitespace()
-        .filter(|s| s.starts_with("tool.") || s.starts_with("toolgroup."))
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -245,6 +231,68 @@ mod tests {
         let (name, kind) = parse_tool_permission("tool.dangerous.deny").expect("should parse");
         assert_eq!(name, "dangerous");
         assert_eq!(kind, ToolPermissionKind::Deny);
+    }
+
+    #[test]
+    fn each_action_has_its_kind_and_a_part_that_is_missing_gives_none() {
+        for (action, kind) in [
+            ("invoke", Some(ToolPermissionKind::Invoke)),
+            (
+                "invoke_with_approval",
+                Some(ToolPermissionKind::InvokeWithApproval),
+            ),
+            ("deny", Some(ToolPermissionKind::Deny)),
+            ("read", None),
+            ("", None),
+        ] {
+            let named = |name: &str| kind.map(|kind| (name.to_string(), kind));
+            assert_eq!(
+                parse_tool_permission(&format!("tool.a.b.{action}")),
+                named("a.b")
+            );
+            assert_eq!(
+                parse_toolgroup_permission(&format!("toolgroup.g.{action}")),
+                named("g")
+            );
+        }
+        for missing in ["", ".invoke", "invoke"] {
+            assert_eq!(parse_tool_permission(&format!("tool.{missing}")), None);
+            assert_eq!(
+                parse_toolgroup_permission(&format!("toolgroup.{missing}")),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_group_that_asks_for_approval_never_weakens_a_direct_grant() {
+        let groups = ToolGroupMap::from([("suite".to_string(), vec!["mail".to_string()])]);
+        let decide = |held: &[&str]| {
+            let held: Vec<String> = held.iter().map(ToString::to_string).collect();
+            evaluate_tool_access(&held, "mail", &groups)
+        };
+        let ask = "toolgroup.suite.invoke_with_approval";
+        assert_eq!(decide(&[ask]), ToolAccessDecision::RequireApproval);
+        for direct in ["tool.mail.invoke", "toolgroup.suite.invoke"] {
+            assert_eq!(decide(&[direct, ask]), ToolAccessDecision::Allow);
+        }
+    }
+
+    #[test]
+    fn an_invoke_is_allowed_through_a_group_and_not_against_a_deny() {
+        let groups = ToolGroupMap::from([("suite".to_string(), vec!["mail".to_string()])]);
+        let held = |held: &[&str], asked: &str| {
+            let held: Vec<String> = held.iter().map(ToString::to_string).collect();
+            allows(&held, asked, &groups)
+        };
+        assert!(held(&["toolgroup.suite.invoke"], "tool.mail.invoke"));
+        assert!(!held(&["toolgroup.suite.invoke"], "tool.disk.invoke"));
+        assert!(!held(
+            &["tool.mail.invoke", "toolgroup.suite.deny"],
+            "tool.mail.invoke"
+        ));
+        assert!(held(&["docs.read"], "docs.read"));
+        assert!(!held(&["docs.read"], "docs.write"));
     }
 
     #[test]

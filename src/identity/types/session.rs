@@ -757,6 +757,60 @@ mod tests {
         }
     }
 
+    fn started_at(start: i64, idle: Option<i64>) -> Session {
+        let start = Timestamp::from_micros(start);
+        Session::new(
+            SessionId::new(Uuid::new_v4()),
+            UserId::new(Uuid::new_v4()),
+            start,
+            start.add_micros(1_000 * SECOND),
+            &SessionContext::default(),
+            SessionLimits {
+                idle,
+                ..SessionLimits::default()
+            },
+            SessionOrigin::SignIn,
+        )
+    }
+
+    #[test]
+    fn a_use_is_recorded_each_minute_or_ten_times_in_a_shorter_idle_window() {
+        let start = 7 * SECOND;
+        for (idle, every) in [
+            (None, 60 * SECOND),
+            (Some(3_600 * SECOND), 60 * SECOND),
+            (Some(300 * SECOND), 30 * SECOND),
+        ] {
+            let mut session = started_at(start, idle);
+            for used_at in [start, start + every] {
+                let due = Timestamp::from_micros(used_at + every);
+                assert!(
+                    !session.use_is_worth_recording(due.add_micros(-1)),
+                    "idle {idle:?}: too early at {used_at}"
+                );
+                assert!(
+                    session.use_is_worth_recording(due),
+                    "idle {idle:?}: due at {used_at}"
+                );
+                session.record_use(due, SessionLimits::default());
+                assert_eq!(
+                    session.idle_deadline,
+                    idle.map(|idle| due.add_micros(idle)),
+                    "a use moves the end of the idle window"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_session_tells_when_its_user_signed_in() {
+        let session = started_at(5, None);
+        assert_eq!(session.signed_in_at(), Some(Timestamp::from_micros(5)));
+        let earlier = Some(Timestamp::from_micros(3));
+        let session = session.with_sign_in_time(earlier);
+        assert_eq!(session.signed_in_at(), earlier);
+    }
+
     #[test]
     fn a_pre_upgrade_session_record_decodes_as_unproved() {
         let legacy = LegacySessionStorageRecord {

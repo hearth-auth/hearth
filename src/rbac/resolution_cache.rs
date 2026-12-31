@@ -141,6 +141,52 @@ mod tests {
     }
 
     #[test]
+    fn a_snapshot_ends_each_entry_and_each_fill_that_started_before_it() {
+        let cache = ShardedResolutionCache::new();
+        let realm = RealmId::generate();
+        let k = key(&realm, &UserId::generate());
+        cache.bump(&realm);
+        let before = cache.generation(&realm);
+        cache.insert(&k, before, &resolved_with("docs.view"));
+
+        cache.invalidate_all();
+        assert_eq!(cache.get(&k), None, "the entry is gone");
+        assert!(cache.generation(&realm) > before);
+        cache.insert(&k, before, &resolved_with("docs.view"));
+        assert_eq!(cache.get(&k), None, "a fill from the time before is stale");
+    }
+
+    #[test]
+    fn a_shard_is_emptied_only_by_a_new_key_over_its_limit() {
+        let cache = ShardedResolutionCache::with_shard_cap(2);
+        let realm = RealmId::generate();
+        let first = key(&realm, &UserId::generate());
+        let shard = std::ptr::from_ref(cache.shard(&first));
+        let mut same_shard = std::iter::repeat_with(|| key(&realm, &UserId::generate()))
+            .filter(|k| std::ptr::eq(cache.shard(k), shard));
+        let (second, third) = (
+            same_shard.next().expect("a key"),
+            same_shard.next().expect("a key"),
+        );
+        let value = resolved_with("docs.view");
+        let held = |keys: [&CacheKey; 3]| keys.map(|k| cache.get(k).is_some());
+
+        cache.insert(&first, 0, &value);
+        cache.insert(&second, 0, &value);
+        cache.insert(&first, 0, &value);
+        assert_eq!(held([&first, &second, &third]), [true, true, false]);
+        cache.insert(&third, 0, &value);
+        assert_eq!(held([&first, &second, &third]), [false, false, true]);
+    }
+
+    #[test]
+    fn the_shards_together_hold_50_000_entries() {
+        let cache = ShardedResolutionCache::new();
+        assert_eq!(cache.max_entries_per_shard, 781);
+        assert_eq!(cache.entries.len(), 64);
+    }
+
+    #[test]
     fn bump_is_per_realm() {
         let cache = ShardedResolutionCache::new();
         let realm_a = RealmId::generate();

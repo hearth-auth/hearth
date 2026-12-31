@@ -39,7 +39,6 @@ pub mod realm_rounds;
 pub mod search;
 pub(crate) mod search_index;
 pub mod second_factors;
-pub mod sessions;
 pub mod signing_key_probe;
 pub mod step_up;
 pub mod tokens;

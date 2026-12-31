@@ -4,7 +4,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use zeroize::Zeroize;
+use zeroize::Zeroizing;
 
 use crate::core::Timestamp;
 use crate::core::Uri;
@@ -241,6 +241,10 @@ impl TokenClaims {
     }
 }
 
+pub(crate) fn groups_of_org(slug: &str, groups: &[String]) -> Vec<String> {
+    groups.iter().map(|g| format!("/{slug}/{g}")).collect()
+}
+
 #[must_use]
 pub(crate) fn issued_client_id(client_id: &crate::core::ClientId) -> String {
     client_id.as_uuid().to_string()
@@ -332,15 +336,7 @@ pub struct JwksDocument {
 pub struct SigningKey {
     key_pair: Ed25519KeyPair,
     key_id: String,
-    pkcs8_doc: ZeroizingBytes,
-}
-
-struct ZeroizingBytes(Vec<u8>);
-
-impl Drop for ZeroizingBytes {
-    fn drop(&mut self) {
-        self.0.zeroize();
-    }
+    pkcs8_doc: Zeroizing<Vec<u8>>,
 }
 
 impl std::fmt::Debug for SigningKey {
@@ -367,7 +363,7 @@ impl SigningKey {
         Ok(Self {
             key_pair,
             key_id,
-            pkcs8_doc: ZeroizingBytes(pkcs8_bytes.as_ref().to_vec()),
+            pkcs8_doc: Zeroizing::new(pkcs8_bytes.as_ref().to_vec()),
         })
     }
 
@@ -380,12 +376,12 @@ impl SigningKey {
         Ok(Self {
             key_pair,
             key_id,
-            pkcs8_doc: ZeroizingBytes(pkcs8_der.to_vec()),
+            pkcs8_doc: Zeroizing::new(pkcs8_der.to_vec()),
         })
     }
 
     pub fn pkcs8_bytes(&self) -> &[u8] {
-        &self.pkcs8_doc.0
+        &self.pkcs8_doc
     }
 
     pub fn key_id(&self) -> &str {
@@ -542,14 +538,10 @@ impl SigningKey {
             None => Audience::single(&request.config.audience),
         };
 
-        let org_groups: Vec<String> = match request.org_slug {
-            Some(slug) if !request.groups.is_empty() => request
-                .groups
-                .iter()
-                .map(|g| format!("/{slug}/{g}"))
-                .collect(),
-            _ => Vec::new(),
-        };
+        let org_groups = request
+            .org_slug
+            .map(|slug| groups_of_org(slug, request.groups))
+            .unwrap_or_default();
 
         let access_claims = TokenClaims {
             sub: request.sub.to_string(),
@@ -803,7 +795,7 @@ fn compute_key_id(public_key_bytes: &[u8]) -> String {
 }
 
 pub struct RsaSigningKey {
-    pkcs8_doc: ZeroizingBytes,
+    pkcs8_doc: Zeroizing<Vec<u8>>,
     key_pair: aws_lc_rs::signature::RsaKeyPair,
     cert_der: Vec<u8>,
     key_id: String,
@@ -835,7 +827,7 @@ impl RsaSigningKey {
         })?;
         let key_id = compute_key_id(pkcs8_der);
         Ok(Self {
-            pkcs8_doc: ZeroizingBytes(pkcs8_der.to_vec()),
+            pkcs8_doc: Zeroizing::new(pkcs8_der.to_vec()),
             key_pair,
             cert_der: cert_der.to_vec(),
             key_id,
@@ -843,7 +835,7 @@ impl RsaSigningKey {
     }
 
     pub fn pkcs8_bytes(&self) -> &[u8] {
-        &self.pkcs8_doc.0
+        &self.pkcs8_doc
     }
 
     pub fn cert_der(&self) -> &[u8] {
@@ -888,88 +880,10 @@ impl RsaSigningKey {
     }
 }
 
-pub struct EcdsaSigningKey {
-    key_pair: aws_lc_rs::signature::EcdsaKeyPair,
-    key_id: String,
-    pkcs8_doc: ZeroizingBytes,
-}
-
-impl std::fmt::Debug for EcdsaSigningKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("EcdsaSigningKey")
-            .field("key_id", &self.key_id)
-            .finish_non_exhaustive()
-    }
-}
-
-impl EcdsaSigningKey {
-    pub fn generate() -> Result<Self, IdentityError> {
-        let rng = SystemRandom::new();
-        let pkcs8 = aws_lc_rs::signature::EcdsaKeyPair::generate_pkcs8(
-            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            &rng,
-        )
-        .map_err(|e| IdentityError::SigningError {
-            reason: format!("P-256 key generation failed: {e}"),
-        })?;
-        Self::from_pkcs8(pkcs8.as_ref())
-    }
-
-    pub fn from_pkcs8(pkcs8_der: &[u8]) -> Result<Self, IdentityError> {
-        let key_pair = aws_lc_rs::signature::EcdsaKeyPair::from_pkcs8(
-            &aws_lc_rs::signature::ECDSA_P256_SHA256_FIXED_SIGNING,
-            pkcs8_der,
-        )
-        .map_err(|e| IdentityError::SigningError {
-            reason: format!("P-256 PKCS#8 parse failed: {e}"),
-        })?;
-        let key_id = compute_key_id(key_pair.public_key().as_ref());
-        Ok(Self {
-            key_pair,
-            key_id,
-            pkcs8_doc: ZeroizingBytes(pkcs8_der.to_vec()),
-        })
-    }
-
-    pub fn pkcs8_bytes(&self) -> &[u8] {
-        &self.pkcs8_doc.0
-    }
-
-    pub fn key_id(&self) -> &str {
-        &self.key_id
-    }
-
-    pub fn public_key_bytes(&self) -> &[u8] {
-        use aws_lc_rs::signature::KeyPair as _;
-        self.key_pair.public_key().as_ref()
-    }
-
-    pub fn to_jwk(&self) -> Jwk {
-        let pub_key = self.public_key_bytes();
-        let (x, y) = if pub_key.len() == 65 && pub_key[0] == 0x04 {
-            (&pub_key[1..33], &pub_key[33..65])
-        } else {
-            (&pub_key[..0], &pub_key[..0])
-        };
-        Jwk {
-            kty: "EC".to_string(),
-            crv: Some("P-256".to_string()),
-            x: Some(URL_SAFE_NO_PAD.encode(x)),
-            y: Some(URL_SAFE_NO_PAD.encode(y)),
-            n: None,
-            e: None,
-            kid: self.key_id.clone(),
-            use_: "sig".to_string(),
-            alg: "ES256".to_string(),
-            x_key_role: Some("ecdsa-compat".to_string()),
-        }
-    }
-}
-
 pub struct RsaIdTokenSigningKey {
     key_pair: aws_lc_rs::signature::RsaKeyPair,
     key_id: String,
-    pkcs8_doc: ZeroizingBytes,
+    pkcs8_doc: Zeroizing<Vec<u8>>,
 }
 
 impl std::fmt::Debug for RsaIdTokenSigningKey {
@@ -998,7 +912,7 @@ impl RsaIdTokenSigningKey {
             .map_err(|e| IdentityError::SigningError {
                 reason: format!("RSA ID-token key generation failed: {e}"),
             })?;
-        let pkcs8 = zeroize::Zeroizing::new(key_pair.serialize_der());
+        let pkcs8 = Zeroizing::new(key_pair.serialize_der());
         key_pair.zeroize();
         Self::from_pkcs8(&pkcs8)
     }
@@ -1022,12 +936,12 @@ impl RsaIdTokenSigningKey {
         Ok(Self {
             key_pair,
             key_id,
-            pkcs8_doc: ZeroizingBytes(pkcs8_der.to_vec()),
+            pkcs8_doc: Zeroizing::new(pkcs8_der.to_vec()),
         })
     }
 
     pub fn pkcs8_bytes(&self) -> &[u8] {
-        &self.pkcs8_doc.0
+        &self.pkcs8_doc
     }
 
     pub fn key_id(&self) -> &str {

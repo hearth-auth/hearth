@@ -351,7 +351,6 @@ impl EmbeddedIdentityEngine {
     ) -> Result<(String, Vec<String>), IdentityError> {
         let org_id = self.active_org_of_token(realm_id, subject);
         let mut delegated = TokenClaims {
-            azp: subject.azp.clone(),
             permissions: subject.permissions.clone(),
             ..delegated.clone()
         };

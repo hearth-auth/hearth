@@ -485,7 +485,7 @@ impl EmbeddedIdentityEngine {
             .map(SessionId::new))
     }
 
-    fn logout_subject(
+    pub(super) fn logout_subject(
         &self,
         realm_id: &RealmId,
         request: &RpLogoutRequest,
@@ -536,7 +536,7 @@ impl EmbeddedIdentityEngine {
         }
     }
 
-    fn logout_targets(
+    pub(super) fn logout_targets(
         &self,
         realm_id: &RealmId,
         session_id: &SessionId,
@@ -556,9 +556,8 @@ impl EmbeddedIdentityEngine {
             let mut seen_client_ids = std::collections::HashSet::new();
 
             for entry in &entries {
-                let family_id = match std::str::from_utf8(&entry.key[sfam_prefix.len()..]) {
-                    Ok(s) if !s.is_empty() => s,
-                    _ => continue,
+                let Ok(family_id) = std::str::from_utf8(&entry.key[sfam_prefix.len()..]) else {
+                    continue;
                 };
 
                 let family_key = keys::encode_grant_family(family_id);

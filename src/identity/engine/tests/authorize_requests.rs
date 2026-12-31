@@ -29,79 +29,42 @@ fn setup_engine_with_nonce_enforcement(
 
 #[test]
 fn nonce_reuse_in_authorization_request_rejected() {
-    let (_dir, engine, _clock) = setup_engine_with_nonce_enforcement();
+    let (_dir, engine, clock) = setup_engine_with_nonce_enforcement();
     let realm = create_test_realm(&engine);
     let client = register_test_client(&engine, &realm);
     let user = create_test_user(&engine, &realm);
-
-    let result = engine.authorize(
-        &realm,
-        &AuthorizationRequest {
-            dpop_jkt: None,
-            organization: None,
-            client_id: client.client_id().clone(),
-            redirect_uri: "https://app.example.com/callback".to_string(),
-            scope: "openid".to_string(),
-            state: "state-1".to_string(),
-            response_type: "code".to_string(),
-            user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
-            nonce: Some("unique-nonce-abc".to_string()),
-            resource: None,
-            amr_values: Vec::new(),
-            response_mode: None,
-            request: None,
-        },
-    );
-    assert!(result.is_ok(), "first use of nonce should succeed");
-
-    let result = engine.authorize(
-        &realm,
-        &AuthorizationRequest {
-            dpop_jkt: None,
-            organization: None,
-            client_id: client.client_id().clone(),
-            redirect_uri: "https://app.example.com/callback".to_string(),
-            scope: "openid".to_string(),
-            state: "state-2".to_string(),
-            response_type: "code".to_string(),
-            user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
-            nonce: Some("unique-nonce-abc".to_string()),
-            resource: None,
-            amr_values: Vec::new(),
-            response_mode: None,
-            request: None,
-        },
-    );
+    let authorize = |nonce: &str| {
+        engine.authorize(
+            &realm,
+            &AuthorizationRequest {
+                dpop_jkt: None,
+                organization: None,
+                client_id: client.client_id().clone(),
+                redirect_uri: "https://app.example.com/callback".to_string(),
+                scope: "openid".to_string(),
+                state: "state".to_string(),
+                response_type: "code".to_string(),
+                user_id: user.id().clone(),
+                code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
+                code_challenge_method: Some(CodeChallengeMethod::S256),
+                nonce: Some(nonce.to_string()),
+                resource: None,
+                amr_values: Vec::new(),
+                response_mode: None,
+                request: None,
+            },
+        )
+    };
+    authorize("unique-nonce-abc").expect("first use of the nonce");
+    clock.advance(59 * 1_000_000);
+    let reused = authorize("unique-nonce-abc");
     assert!(
-        matches!(result, Err(IdentityError::InvalidGrant { .. })),
-        "reused nonce must be rejected, got: {result:?}"
+        matches!(reused, Err(IdentityError::InvalidGrant { .. })),
+        "reused nonce must be rejected, got: {reused:?}"
     );
-
-    let result = engine.authorize(
-        &realm,
-        &AuthorizationRequest {
-            dpop_jkt: None,
-            organization: None,
-            client_id: client.client_id().clone(),
-            redirect_uri: "https://app.example.com/callback".to_string(),
-            scope: "openid".to_string(),
-            state: "state-3".to_string(),
-            response_type: "code".to_string(),
-            user_id: user.id().clone(),
-            code_challenge: Some(pkce_challenge(TEST_PKCE_VERIFIER)),
-            code_challenge_method: Some(CodeChallengeMethod::S256),
-            nonce: Some("different-nonce-xyz".to_string()),
-            resource: None,
-            amr_values: Vec::new(),
-            response_mode: None,
-            request: None,
-        },
-    );
-    assert!(result.is_ok(), "different nonce should succeed");
+    authorize("different-nonce-xyz").expect("a different nonce");
+    clock.advance(1_000_000);
+    authorize("unique-nonce-abc").expect("the code of the first use has expired");
 }
 
 #[test]
