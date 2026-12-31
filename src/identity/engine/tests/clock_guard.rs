@@ -304,7 +304,7 @@ fn the_cleanup_forgets_the_expired_revocations_of_a_deleted_realm() {
 }
 
 #[test]
-fn a_follower_forgets_revocations_that_ended_or_that_the_leader_deleted() {
+fn a_follower_forgets_only_the_revocations_that_the_leader_deleted() {
     let host = Host::new();
     let realm = create_test_realm(&host.engine);
     let follower = EmbeddedIdentityEngine::new(
@@ -339,7 +339,7 @@ fn a_follower_forgets_revocations_that_ended_or_that_the_leader_deleted() {
 
     host.set_clock(START + 1_000);
     sweep_all_realms(&follower);
-    assert_eq!(held(), 0);
+    assert_eq!(held(), 150, "the clock of a follower can be wrong");
     let last = host.engine.storage.get(&realm, &rows[199]).expect("get");
     assert_ne!(last, None, "only the leader deletes the shared rows");
 }

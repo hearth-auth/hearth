@@ -277,7 +277,7 @@ impl EngineControl for EmbeddedIdentityEngine {
             }
         }
         self.sweep_rate_tracker_rows(realm_id, now, only, &mut stats);
-        if only.is_empty() && keys::is_system_realm(realm_id) {
+        if only.is_empty() && self.storage.accepts_writes() && keys::is_system_realm(realm_id) {
             let now_secs = shared_now.as_micros() / 1_000_000;
             self.revoked_jti_cache.retain(|_, &exp| exp > now_secs);
         }
