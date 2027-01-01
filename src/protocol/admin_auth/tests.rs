@@ -708,6 +708,17 @@ impl Ceiling {
         )
         .expect("walk")
     }
+
+    fn import(&self, records: crate::rbac::RbacImportRecords<'_>) {
+        let imported = self.state.rbac.import_records(&self.realm, records, false);
+        let refused = imported.into_iter().find_map(Result::err);
+        assert!(refused.is_none(), "{refused:?}");
+    }
+
+    fn admin_holders(&self) -> Option<usize> {
+        let holders = admin_holders(self.state.rbac.as_ref(), &self.realm);
+        holders.ok().map(|holders| holders.len())
+    }
 }
 
 #[test]
@@ -774,4 +785,45 @@ async fn the_ceiling_check_takes_as_many_users_as_its_bound() {
     walk.user(&user()).await.expect("the last one in the bound");
     let refused = walk.user(&user()).await;
     assert!(matches!(refused, Err(UserCeilingError::Unresolved)));
+}
+
+#[tokio::test]
+async fn the_list_of_admin_holders_is_whole_or_refused() {
+    use crate::rbac::{OrganizationRoleGrant, Permission, RbacImportRecords, Scope};
+
+    let by_permission = Ceiling::new().await;
+    let grants: Vec<_> = (0..=MAX_CEILING_USERS)
+        .map(|_| crate::rbac::UserPermissionGrant {
+            realm_id: by_permission.realm.clone(),
+            user_id: user(),
+            permission: Permission::new("hearth.users.admin").expect("permission"),
+            scope: Scope::Realm,
+            granted_at: crate::core::Timestamp::from_micros(1),
+            granted_by: None,
+        })
+        .collect();
+    let (last, bound) = grants.split_last().expect("grants");
+    by_permission.import(RbacImportRecords::UserPermissions(bound));
+    assert_eq!(by_permission.admin_holders(), Some(MAX_CEILING_USERS));
+    by_permission.import(RbacImportRecords::UserPermissions(std::slice::from_ref(
+        last,
+    )));
+    assert_eq!(by_permission.admin_holders(), None);
+
+    let by_org_role = Ceiling::new().await;
+    let rbac = by_org_role.state.rbac.as_ref();
+    rbac.seed_realm(&by_org_role.realm).expect("seed");
+    let role = rbac.get_role_by_name(&by_org_role.realm, "hearth.users.admin");
+    let role = role.expect("read").expect("a built-in role");
+    let org_id = crate::core::OrganizationId::generate();
+    let grants: Vec<_> = (0..=MAX_CEILING_USERS)
+        .map(|_| OrganizationRoleGrant {
+            org_id: org_id.clone(),
+            user_id: user(),
+            role_name: role.name.clone(),
+            role_id: Some(role.id.clone()),
+        })
+        .collect();
+    by_org_role.import(RbacImportRecords::OrganizationRoles(&grants));
+    assert_eq!(by_org_role.admin_holders(), None);
 }

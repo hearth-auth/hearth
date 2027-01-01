@@ -894,19 +894,18 @@ async fn a_refused_token_comes_with_a_challenge() {
     }
 
     let bound = rig.user_token(&app, "openid", Some("some-key-thumbprint".into()));
-    let answer = rig
-        .send(
-            Request::get("/userinfo").header(header::AUTHORIZATION, format!("DPoP {bound}")),
-            Body::empty(),
-        )
-        .await;
-    assert_eq!(answer.status, StatusCode::UNAUTHORIZED);
-    assert!(
-        answer.challenge().starts_with("DPoP ")
-            && answer.challenge().contains("algs=\"ES256 EdDSA\""),
-        "{}",
-        answer.challenge()
-    );
+    for scheme in ["DPoP", "Bearer"] {
+        let sent = format!("{scheme} {bound}");
+        let request = Request::get("/userinfo").header(header::AUTHORIZATION, sent);
+        let answer = rig.send(request, Body::empty()).await;
+        assert_eq!(answer.status, StatusCode::UNAUTHORIZED, "{scheme}");
+        assert!(
+            answer.challenge().starts_with("DPoP ")
+                && answer.challenge().contains("algs=\"ES256 EdDSA\""),
+            "{scheme}: {}",
+            answer.challenge()
+        );
+    }
 }
 
 #[tokio::test]

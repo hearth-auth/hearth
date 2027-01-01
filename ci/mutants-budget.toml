@@ -430,6 +430,7 @@ tests = [
     "hea_2031_dpop_userinfo_bypass",
     "account_endpoints_first_party",
     "ga3_demotion_ceiling",
+    "oauth_answers_keep_their_word",
 ]
 shards = 5
 survivors = 25
