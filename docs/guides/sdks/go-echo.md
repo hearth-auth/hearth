@@ -17,7 +17,7 @@ This page covers the `hearthecho` adapter (`hearth/echo`), which works with Echo
 ## Install
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo
+go get github.com/hearth-auth/hearth/sdks/go/v7/hearth/echo
 ```
 
 The Echo adapter lives inside the SDK module at `hearth/echo`. This command also fetches the base package `hearth` and Echo itself.
@@ -28,8 +28,8 @@ Import both the base SDK and the `hearthecho` adapter:
 
 ```go
 import (
-    hearth      "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo"
+    hearth      "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+    hearthecho  "github.com/hearth-auth/hearth/sdks/go/v7/hearth/echo"
     "github.com/labstack/echo/v5"
 )
 
@@ -88,8 +88,8 @@ Use `hearthecho.RequirePermission` as group middleware to gate a set of routes o
 import (
     "net/http"
 
-    hearth     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-    hearthecho "github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo"
+    hearth     "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+    hearthecho "github.com/hearth-auth/hearth/sdks/go/v7/hearth/echo"
     "github.com/labstack/echo/v5"
 )
 
@@ -172,8 +172,8 @@ package main
 import (
     "net/http"
 
-    hearth     "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-    hearthecho "github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo"
+    hearth     "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+    hearthecho "github.com/hearth-auth/hearth/sdks/go/v7/hearth/echo"
     "github.com/labstack/echo/v5"
 )
 

@@ -15,7 +15,7 @@ The registry pages show the current version of each SDK.
 | Language / Runtime | Package | Install | Registry |
 |--------------------|---------|---------|-----------------|
 | [TypeScript (browser, React, Node.js, Next.js)](./typescript.md) | `@hearth-auth/sdk` | `npm install @hearth-auth/sdk` | [npm](https://www.npmjs.com/package/@hearth-auth/sdk) |
-| [Go](./go.mdx) | `github.com/hearth-auth/hearth/sdks/go/v6` | `go get github.com/hearth-auth/hearth/sdks/go/v6/hearth` | [Go module proxy](https://pkg.go.dev/github.com/hearth-auth/hearth/sdks/go/v6), from v6.0.0 (`.../sdks/go/v5` holds the 5.x releases, `.../sdks/go/v4` the 4.x and `.../sdks/go/v3` the 3.x releases from 2026-10-13; the old path `.../sdks/go` stops at **v1.6.11**) |
+| [Go](./go.mdx) | `github.com/hearth-auth/hearth/sdks/go/v7` | `go get github.com/hearth-auth/hearth/sdks/go/v7/hearth` | [Go module proxy](https://pkg.go.dev/github.com/hearth-auth/hearth/sdks/go/v7), from v7.0.0 (`.../sdks/go/v6` holds the 6.x releases, `.../sdks/go/v5` the 5.x, `.../sdks/go/v4` the 4.x and `.../sdks/go/v3` the 3.x releases from 2026-10-13; the old path `.../sdks/go` stops at **v1.6.11**) |
 | [Python](./python.mdx) | `hearth-sdk` | `pip install hearth-sdk` | [PyPI](https://pypi.org/project/hearth-sdk/) |
 
 There is no supported PHP SDK. The code in `sdks/php` gets no releases and no fixes: do not use it.

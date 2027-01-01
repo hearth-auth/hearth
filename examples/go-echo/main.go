@@ -5,8 +5,8 @@ import (
 	"net/http"
 	"os"
 
-	"github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-	hearthecho "github.com/hearth-auth/hearth/sdks/go/v6/hearth/echo"
+	"github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+	hearthecho "github.com/hearth-auth/hearth/sdks/go/v7/hearth/echo"
 	"github.com/labstack/echo/v5"
 )
 

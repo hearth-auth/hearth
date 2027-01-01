@@ -17,7 +17,7 @@ This page covers the `hearthgin` adapter (`hearth/gin`), which works with Gin's 
 ## Install
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6/hearth/gin
+go get github.com/hearth-auth/hearth/sdks/go/v7/hearth/gin
 ```
 
 The Gin adapter lives inside the SDK module at `hearth/gin`. This command also fetches the base package `hearth` and Gin itself.
@@ -28,8 +28,8 @@ Import both the base SDK and the `hearthgin` adapter:
 
 ```go
 import (
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v6/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v7/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 
@@ -85,8 +85,8 @@ Use `hearthgin.RequirePermission` as group middleware to gate a set of routes on
 import (
     "net/http"
 
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v6/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v7/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 
@@ -168,8 +168,8 @@ package main
 import (
     "net/http"
 
-    hearth    "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
-    hearthgin "github.com/hearth-auth/hearth/sdks/go/v6/hearth/gin"
+    hearth    "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
+    hearthgin "github.com/hearth-auth/hearth/sdks/go/v7/hearth/gin"
     "github.com/gin-gonic/gin"
 )
 

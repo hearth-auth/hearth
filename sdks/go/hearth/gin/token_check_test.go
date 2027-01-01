@@ -6,7 +6,7 @@ import (
 	"testing"
 
 	"github.com/gin-gonic/gin"
-	hearth "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+	hearth "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
 )
 
 func TestCustomUnauthorizedHandlerWithoutAbortStopsTheChain(t *testing.T) {

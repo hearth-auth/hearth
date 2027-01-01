@@ -533,6 +533,45 @@ An application that you switched off in the last hour before the upgrade: switch
 again after the upgrade. Tokens that it got before the upgrade can otherwise work until they
 expire.
 
+### From v6 to v7
+
+v7.0.0 reads the data directory of v6 and changes nothing in its format. Users, sessions, tokens and
+signing keys are kept. An app can still have to send a user to the sign-in again, when a stricter rule
+of v7.0.0 refuses its refresh: after step 3 and step 9, and for a user who signed in without a second
+factor that is required now. To go back, you need the [copy of the data directory](#rollback-procedure).
+
+Before the upgrade:
+
+1. Run `hearth config validate` with the new version. It names what the start now refuses, among others
+   a mail template with a mistake, `security.captcha` without its keys, a required second factor that no
+   allowed method offers, an attribute of `type: enum` without `enum_values`, and a realm named `agents`.
+2. If a provider maps `sub`, `email` or `external_sub`, read
+   [Providers that match people by another user ID](#providers-that-match-people-by-another-user-id).
+   With a wrong mapping nobody can sign in through that provider. If a provider has a
+   `userinfo_endpoint`, read [Providers with a userinfo endpoint](#providers-with-a-userinfo-endpoint).
+3. Set `trust_level: first_party` on your own applications that show no consent page now. Every
+   third-party application [asks for consent](#applications-that-asked-for-no-consent) from now on, also
+   one that was imported from Keycloak or got `require_consent: false` over the admin API.
+4. Check that your mail transport delivers. A person who signed in with only a password now needs a
+   mailed code to set up the first second factor. With `email.transport: log` Hearth does not ask for it.
+5. Look at [the scopes and parameters that your apps send](#sign-in-requests-of-apps). An app of your own
+   can lose the `permissions` in its tokens without an error, and a sign-in with `prompt=login` or
+   `max_age` can be refused. An app that redeems magic links at `/token` must now send its `client_id`,
+   and its secret if it has one.
+6. Look for scripts that read a [webhook secret](#webhook-secrets),
+   [assign roles or read the audit log](#where-a-role-may-be-assigned), or rotate a realm's signing key,
+   which now needs `hearth.admin`.
+7. The hosted pages now offer a passkey after each sign-in without one. Set
+   `auth.passkey_prompt: "off"` in the new file if you do not want that.
+8. If you run a cluster, follow [the steps for a cluster](#upgrading-a-cluster-from-v6-to-v7).
+9. If `oidc.issuer` or `token.issuer` ends with a slash, tell your users that they sign in again.
+
+Then upgrade the server, and after it the SDKs. The module path of the Go SDK ends in `/v7`. The
+middleware of the Python and Go SDKs does not start in introspection mode without a client ID and a
+client secret.
+
+These are the points that concern most installations. The `CHANGELOG.md` section of 7.0.0 has them all.
+
 ### Audit chain check after the move to one audit engine
 
 Older versions wrote the audit log of a realm through two engines at once. If both wrote in the
@@ -649,10 +688,23 @@ this example `sub: upn`.
 Keep one administrator who can sign in without the provider. A refused sign-in has the reason
 `user_id` in the audit log, and the server log names the missing claim.
 
-### Applications imported from Keycloak
+### Providers with a userinfo endpoint
 
-An application that was imported with `"consentRequired": false` kept no consent page. Now every third
-party application asks. At the next sign-in its users see the page once. Until then a refresh is refused
+Hearth now asks the `userinfo_endpoint` of an OIDC provider for the details that the ID token leaves out.
+
+- If the endpoint has a private address, name its network in `security.login_providers.allowed_networks`.
+  Otherwise the call fails, and a sign-in that still lacks the address, or the claim mapped to `email` or
+  `sub`, is refused.
+- If `sub` is mapped to a claim that only this endpoint sends, that claim is now the user ID. Before, it
+  was the provider's own `sub`. An account holds only one identity of each provider, so a user who
+  already has a link is refused ("already linked") until the old link is removed, as in step 4 of the
+  section above. Or remove the `sub` mapping: then the present links stay.
+
+### Applications that asked for no consent
+
+An application that was imported from Keycloak with `"consentRequired": false`, or that got
+`require_consent: false` over the admin API, showed no consent page. Now every third-party application
+asks. At the next sign-in its users see the page once. Until then a refresh is refused
 with `invalid_grant` (`consent_required`), so the application has to send them to the sign-in again, and
 it can use no tool in their name. Before the upgrade, set `trust_level` to `first_party` for your own
 applications: they show no consent page, and their tokens carry the user's roles and permissions.
@@ -669,6 +721,16 @@ These standard parameters now do what OpenID Connect says. Check an app that dep
 Look also at the `scope` that your apps send. A permission in it that the realm does not know now gets
 `invalid_scope`. Before, Hearth left it out of the token without a word. The realm knows a permission
 when it is registered, when a role grants it, or when a user holds it directly.
+
+**A first-party app that names a permission or a bundle gets only what it names.** If it asks for
+`openid` and a permission that its user does not hold, the browser sign-in now issues a token without
+`permissions`. Before, the token held all permissions of the user. No error tells the app. If an app
+needs all permissions of its user, let it ask only for standard scopes such as `openid profile email`.
+
+An app that sends `prompt=login` or `max_age` asks for a new sign-in. Hearth now passes this on to an
+outside provider and checks when the person signed in there. GitHub, and an OIDC provider that sends no
+`auth_time`, cannot say it, so a sign-in through them is refused for such a request. Remove the parameter
+from the app, or let its users sign in another way.
 
 ### MFA that no allowed method can meet
 
@@ -760,7 +822,7 @@ URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, s
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
 name.
 
-`agents` is such a word since the version after 6.0.0, because the console has pages for agents.
+`agents` is such a word since v7.0.0, because the console has pages for agents.
 
 For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
 of the data directory first. Nobody can sign in to the old realm from step 2 until their account has
@@ -917,6 +979,24 @@ your file before the upgrade in two cases:
   `request_timeout_secs` too.
 
 `hearth config validate` on the new version names the smallest value for your file.
+
+### Upgrading a cluster from v6 to v7
+
+Do not upgrade one node at a time. A node with v6 cannot read some records that a node with v7 writes,
+for example the session of a person who signed in through a provider.
+
+1. Stop every node.
+2. On each node, copy the whole data directory aside, then install the new binary.
+3. Start all nodes, and wait until `/readyz` answers `200` on each.
+4. Run `hearth config reload` once on each node. A cluster does not apply a `hearth.yaml` again that it
+   applied on v6, so the new setting `passkey_prompt` is missing until the leader reloads the file. Without
+   this step nobody sees the page that offers a passkey after a sign-in.
+
+Signing keys, sessions and tokens stay valid. To go back, stop all nodes, put every copy back and start
+all of them on v6. What was written on v7 is lost then.
+
+A cluster that still runs 4.18.7 or v5 goes to v7 with the same steps, in one go. Read the notes of the
+versions between, too.
 
 ### Upgrading a cluster from v5 to v6
 
@@ -1188,9 +1268,8 @@ minimal service interruption as follows:
    > **leader**, or by each node's own `role` and `last_applied_index`.
 
 4. **Upgrade the leader last**, as in step 3. When it gets `SIGTERM` it hands the leadership to a
-   follower before it stops, so reads go on and writes wait in general less than a second. A leader
-   that still runs 6.0.0 or older does not do this. Step it down first, and expect the cluster to
-   answer `503` for 4.5 to 6 s:
+   follower before it stops, so reads go on and writes wait in general less than a second. You can
+   also step it down yourself first:
 
    ```bash
    curl -fsS -X POST -H "Authorization: Bearer $SYSTEM_TOKEN" \

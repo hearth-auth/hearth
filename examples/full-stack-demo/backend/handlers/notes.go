@@ -7,7 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/hearth-auth/hearth/examples/full-stack-demo/backend/middleware"
 	"github.com/hearth-auth/hearth/examples/full-stack-demo/backend/store"
-	"github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v7/hearth"
 )
 
 // Notes handles CRUD operations on the in-memory note store.

@@ -92,6 +92,13 @@ All notable changes to `hearth-go` are documented here.
   server, so an explicit empty organization now makes the decision fail closed, matching the
   TypeScript SDK. The old `string` with `omitempty` silently dropped an empty value and ran the
   check unscoped.
+- **BREAKING: from v7.0.0 the module path is `github.com/hearth-auth/hearth/sdks/go/v7`** — change
+  `/v6` to `/v7` in `go.mod` and in every import.
+- **BREAKING: introspection mode without a client ID and a client secret fails** when you construct
+  the middleware. Before, such an app answered `403` to every request.
+- **BREAKING: the generated admin client follows the routes of v7.0.0** — methods that gained a body
+  or query parameters have a new signature, and some generated types have a struct in their place. The
+  `CHANGELOG.md` of the server names them.
 - **BREAKING: from v6.0.0 the module path is `github.com/hearth-auth/hearth/sdks/go/v6`** — change
   `/v5` to `/v6` in `go.mod` and in every import. Nothing else changes from 5.0.0.
 - **BREAKING: from v5.0.0 the module path is `github.com/hearth-auth/hearth/sdks/go/v5`** — change `/v4`
