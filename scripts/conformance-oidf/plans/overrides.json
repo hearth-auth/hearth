@@ -5,8 +5,7 @@
       "oidcc-ensure-registered-redirect-uri",
       "oidcc-ensure-redirect-uri-in-authorization-request",
       "oidcc-redirect-uri-query-added",
-      "oidcc-redirect-uri-query-mismatch",
-      "oidcc-response-type-missing"
+      "oidcc-redirect-uri-query-mismatch"
     ],
     "browser": [
       {
@@ -18,7 +17,7 @@
             "task": "Expect the error page",
             "match": "https://hearth:8420/ui/realms/conformance/oauth/authorize*",
             "commands": [
-              ["wait", "xpath", "//*", 10, "invalid redirect_uri|response_type", "update-image-placeholder"]
+              ["wait", "xpath", "//*", 10, "invalid redirect_uri", "update-image-placeholder"]
             ]
           }
         ]

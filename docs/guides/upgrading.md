@@ -536,8 +536,9 @@ expire.
 ### From v6 to v7
 
 v7.0.0 reads the data directory of v6 and changes nothing in its format. Users, sessions, tokens and
-signing keys stay valid, with the exception in step 9. To go back, you need the
-[copy of the data directory](#rollback-procedure).
+signing keys are kept. An app can still have to send a user to the sign-in again, when a stricter rule
+of v7.0.0 refuses its refresh: after step 3 and step 9, and for a user who signed in without a second
+factor that is required now. To go back, you need the [copy of the data directory](#rollback-procedure).
 
 Before the upgrade:
 
@@ -546,13 +547,17 @@ Before the upgrade:
    allowed method offers, an attribute of `type: enum` without `enum_values`, and a realm named `agents`.
 2. If a provider maps `sub`, `email` or `external_sub`, read
    [Providers that match people by another user ID](#providers-that-match-people-by-another-user-id).
-   With a wrong mapping nobody can sign in through that provider.
-3. Set `trust_level: first_party` on your own applications that came from Keycloak. Every third-party
-   application now [asks for consent](#applications-imported-from-keycloak).
+   With a wrong mapping nobody can sign in through that provider. If a provider has a
+   `userinfo_endpoint`, read [Providers with a userinfo endpoint](#providers-with-a-userinfo-endpoint).
+3. Set `trust_level: first_party` on your own applications that show no consent page now. Every
+   third-party application [asks for consent](#applications-that-asked-for-no-consent) from now on, also
+   one that was imported from Keycloak or got `require_consent: false` over the admin API.
 4. Check that your mail transport delivers. A person who signed in with only a password now needs a
    mailed code to set up the first second factor. With `email.transport: log` Hearth does not ask for it.
-5. Look at [the scopes that your apps send](#sign-in-requests-of-apps). An app that redeems magic links
-   at `/token` must now send its `client_id`, and its secret if it has one.
+5. Look at [the scopes and parameters that your apps send](#sign-in-requests-of-apps). An app of your own
+   can lose the `permissions` in its tokens without an error, and a sign-in with `prompt=login` or
+   `max_age` can be refused. An app that redeems magic links at `/token` must now send its `client_id`,
+   and its secret if it has one.
 6. Look for scripts that read a [webhook secret](#webhook-secrets),
    [assign roles or read the audit log](#where-a-role-may-be-assigned), or rotate a realm's signing key,
    which now needs `hearth.admin`.
@@ -683,10 +688,21 @@ this example `sub: upn`.
 Keep one administrator who can sign in without the provider. A refused sign-in has the reason
 `user_id` in the audit log, and the server log names the missing claim.
 
-### Applications imported from Keycloak
+### Providers with a userinfo endpoint
 
-An application that was imported with `"consentRequired": false` kept no consent page. Now every third
-party application asks. At the next sign-in its users see the page once. Until then a refresh is refused
+Hearth now asks the `userinfo_endpoint` of an OIDC provider for the details that the ID token leaves out.
+
+- If the endpoint has a private address, name its network in `security.login_providers.allowed_networks`.
+  Otherwise the call fails, and a sign-in that still lacks the address, or the claim mapped to `email` or
+  `sub`, is refused.
+- If `sub` is mapped to a claim that only this endpoint sends, that claim is now the user ID. Before, it
+  was the provider's own `sub`, so people get a new identity at their next sign-in.
+
+### Applications that asked for no consent
+
+An application that was imported from Keycloak with `"consentRequired": false`, or that got
+`require_consent: false` over the admin API, showed no consent page. Now every third-party application
+asks. At the next sign-in its users see the page once. Until then a refresh is refused
 with `invalid_grant` (`consent_required`), so the application has to send them to the sign-in again, and
 it can use no tool in their name. Before the upgrade, set `trust_level` to `first_party` for your own
 applications: they show no consent page, and their tokens carry the user's roles and permissions.
@@ -703,6 +719,16 @@ These standard parameters now do what OpenID Connect says. Check an app that dep
 Look also at the `scope` that your apps send. A permission in it that the realm does not know now gets
 `invalid_scope`. Before, Hearth left it out of the token without a word. The realm knows a permission
 when it is registered, when a role grants it, or when a user holds it directly.
+
+**A first-party app that names a permission or a bundle gets only what it names.** If it asks for
+`openid` and a permission that its user does not hold, the browser sign-in now issues a token without
+`permissions`. Before, the token held all permissions of the user. No error tells the app. If an app
+needs all permissions of its user, let it ask only for standard scopes such as `openid profile email`.
+
+An app that sends `prompt=login` or `max_age` asks for a new sign-in. Hearth now passes this on to an
+outside provider and checks when the person signed in there. GitHub, and an OIDC provider that sends no
+`auth_time`, cannot say it, so a sign-in through them is refused for such a request. Remove the parameter
+from the app, or let its users sign in another way.
 
 ### MFA that no allowed method can meet
 
@@ -960,6 +986,9 @@ for example the session of a person who signed in through a provider.
 1. Stop every node.
 2. On each node, copy the whole data directory aside, then install the new binary.
 3. Start all nodes, and wait until `/readyz` answers `200` on each.
+4. Run `hearth config reload` once on each node. A cluster does not apply a `hearth.yaml` again that it
+   applied on v6, so the new setting `passkey_prompt` is missing until the leader reloads the file. Without
+   this step nobody sees the page that offers a passkey after a sign-in.
 
 Signing keys, sessions and tokens stay valid. To go back, stop all nodes, put every copy back and start
 all of them on v6. What was written on v7 is lost then.
