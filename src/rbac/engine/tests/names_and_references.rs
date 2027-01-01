@@ -52,6 +52,37 @@ fn a_reserved_permission_is_not_granted_to_a_user() {
 }
 
 #[test]
+fn a_permission_is_known_when_it_is_registered_granted_or_in_a_role() {
+    let (engine, realm) = mk_engine();
+    engine
+        .reconcile_permissions(&realm, &["docs.registered".to_string()])
+        .expect("register");
+    mk_role(&engine, &realm, "reader", "docs.role");
+    let granted = grant(&realm, &UserId::generate(), "docs.granted", Scope::Realm);
+    engine
+        .grant_user_permission(&realm, &granted)
+        .expect("grant");
+    let unknown = |names: &[&str]| {
+        let permissions = names.iter().map(|name| perm(name)).collect();
+        engine
+            .first_unknown_permission(&realm, permissions)
+            .expect("lookup")
+    };
+    for known in [
+        "docs.registered",
+        "docs.role",
+        "docs.granted",
+        "hearth.admin",
+    ] {
+        assert_eq!(unknown(&[known]), None, "{known}");
+    }
+    assert_eq!(
+        unknown(&["docs.role", "ghost.read"]),
+        Some(perm("ghost.read"))
+    );
+}
+
+#[test]
 fn the_same_role_in_another_scope_is_another_assignment() {
     let (engine, realm) = mk_engine();
     let user = UserId::generate();

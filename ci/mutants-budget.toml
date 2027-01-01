@@ -358,6 +358,9 @@ tests = [
     "search_users",
     "sign_out_ends_apps",
     "session_lifetimes",
+    "abuse_quotas",
+    "federated_email_verification",
+    "oauth_both_addresses",
 ]
 shards = 7
 survivors = 98

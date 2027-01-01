@@ -104,6 +104,7 @@ mod locks_after_a_panic;
 mod login_rate_limit;
 mod logout_rules;
 mod mfa_verification;
+mod new_users;
 mod password_auth;
 mod provider_sessions;
 mod realm_lifecycle;

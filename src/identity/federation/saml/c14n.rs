@@ -353,6 +353,13 @@ mod tests {
         assert_eq!(s, r"<root>a&amp;b&lt;c</root>");
     }
 
+    #[test]
+    fn canon_writes_cdata_as_escaped_text() {
+        let xml = b"<r>a<![CDATA[<b>&]]>c</r>";
+        let out = canonicalize(xml, EnvelopedSignature::Keep).expect("canon");
+        assert_eq!(out, b"<r>a&lt;b&gt;&amp;c</r>");
+    }
+
     fn offset_of(xml: &[u8], needle: &str, nth: usize) -> usize {
         let s = std::str::from_utf8(xml).expect("utf8");
         s.match_indices(needle)

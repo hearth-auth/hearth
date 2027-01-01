@@ -1004,6 +1004,45 @@ mod tests {
         }
     }
 
+    #[test]
+    fn parse_reads_cdata_and_line_ends_in_a_value() {
+        let xml = build_response_xml(&sample_builder())
+            .replace("alice@example.com", "a<![CDATA[<b>&amp;]]>\r\nc&amp;d");
+        let parsed = parse_response(xml.as_bytes()).expect("parse");
+        assert_eq!(
+            parsed.assertions[0].subject_name_id.as_deref(),
+            Some("a<b>&amp;\nc&d")
+        );
+    }
+
+    #[test]
+    fn parse_reads_an_attribute_by_its_whole_name() {
+        let xml = build_response_xml(&sample_builder()).replacen(
+            "Destination=\"",
+            "saml:Destination=\"https://other.example\" Destination=\"",
+            1,
+        );
+        let parsed = parse_response(xml.as_bytes()).expect("parse");
+        assert_eq!(
+            parsed.destination.as_deref(),
+            Some("https://sp.example/acs")
+        );
+    }
+
+    #[test]
+    fn parse_refuses_an_attribute_without_a_value() {
+        let xml = build_response_xml(&sample_builder()).replacen(
+            "Destination=",
+            "broken Destination=",
+            1,
+        );
+        let res = parse_response(xml.as_bytes());
+        assert!(
+            matches!(res, Err(IdentityError::Saml(SamlError::Parse { .. }))),
+            "a tag that is not XML must refuse the response, got {res:?}"
+        );
+    }
+
     fn response_with_assertion_tail(extra: &str) -> String {
         let xml = build_response_xml(&sample_builder());
         assert!(xml.contains("</saml:Assertion>"));
