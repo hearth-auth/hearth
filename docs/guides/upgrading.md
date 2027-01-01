@@ -533,6 +533,40 @@ An application that you switched off in the last hour before the upgrade: switch
 again after the upgrade. Tokens that it got before the upgrade can otherwise work until they
 expire.
 
+### From v6 to v7
+
+v7.0.0 reads the data directory of v6 and changes nothing in its format. Users, sessions, tokens and
+signing keys stay valid, with the exception in step 9. To go back, you need the
+[copy of the data directory](#rollback-procedure).
+
+Before the upgrade:
+
+1. Run `hearth config validate` with the new version. It names what the start now refuses, among others
+   a mail template with a mistake, `security.captcha` without its keys, a required second factor that no
+   allowed method offers, an attribute of `type: enum` without `enum_values`, and a realm named `agents`.
+2. If a provider maps `sub`, `email` or `external_sub`, read
+   [Providers that match people by another user ID](#providers-that-match-people-by-another-user-id).
+   With a wrong mapping nobody can sign in through that provider.
+3. Set `trust_level: first_party` on your own applications that came from Keycloak. Every third-party
+   application now [asks for consent](#applications-imported-from-keycloak).
+4. Check that your mail transport delivers. A person who signed in with only a password now needs a
+   mailed code to set up the first second factor. With `email.transport: log` Hearth does not ask for it.
+5. Look at [the scopes that your apps send](#sign-in-requests-of-apps). An app that redeems magic links
+   at `/token` must now send its `client_id`, and its secret if it has one.
+6. Look for scripts that read a [webhook secret](#webhook-secrets),
+   [assign roles or read the audit log](#where-a-role-may-be-assigned), or rotate a realm's signing key,
+   which now needs `hearth.admin`.
+7. The hosted pages now offer a passkey after each sign-in without one. Set
+   `auth.passkey_prompt: "off"` in the new file if you do not want that.
+8. If you run a cluster, follow [the steps for a cluster](#upgrading-a-cluster-from-v6-to-v7).
+9. If `oidc.issuer` or `token.issuer` ends with a slash, tell your users that they sign in again.
+
+Then upgrade the server, and after it the SDKs. The module path of the Go SDK ends in `/v7`. The
+middleware of the Python and Go SDKs does not start in introspection mode without a client ID and a
+client secret.
+
+These are the points that concern most installations. The `CHANGELOG.md` section of 7.0.0 has them all.
+
 ### Audit chain check after the move to one audit engine
 
 Older versions wrote the audit log of a realm through two engines at once. If both wrote in the
@@ -760,7 +794,7 @@ URLs, such as `users` or `webhooks`, or an entry of `security.reserved_slugs`, s
 you already have such a realm and the name is in `security.reserved_slugs`, set that list without the
 name.
 
-`agents` is such a word since the version after 6.0.0, because the console has pages for agents.
+`agents` is such a word since v7.0.0, because the console has pages for agents.
 
 For a word of the admin URLs, move the users to a realm with another name. Try the steps on a copy
 of the data directory first. Nobody can sign in to the old realm from step 2 until their account has
@@ -917,6 +951,21 @@ your file before the upgrade in two cases:
   `request_timeout_secs` too.
 
 `hearth config validate` on the new version names the smallest value for your file.
+
+### Upgrading a cluster from v6 to v7
+
+Do not upgrade one node at a time. A node with v6 cannot read some records that a node with v7 writes,
+for example the session of a person who signed in through a provider.
+
+1. Stop every node.
+2. On each node, copy the whole data directory aside, then install the new binary.
+3. Start all nodes, and wait until `/readyz` answers `200` on each.
+
+Signing keys, sessions and tokens stay valid. To go back, stop all nodes, put every copy back and start
+all of them on v6. What was written on v7 is lost then.
+
+A cluster that still runs 4.18.7 or v5 goes to v7 with the same steps, in one go. Read the notes of the
+versions between, too.
 
 ### Upgrading a cluster from v5 to v6
 
@@ -1188,9 +1237,8 @@ minimal service interruption as follows:
    > **leader**, or by each node's own `role` and `last_applied_index`.
 
 4. **Upgrade the leader last**, as in step 3. When it gets `SIGTERM` it hands the leadership to a
-   follower before it stops, so reads go on and writes wait in general less than a second. A leader
-   that still runs 6.0.0 or older does not do this. Step it down first, and expect the cluster to
-   answer `503` for 4.5 to 6 s:
+   follower before it stops, so reads go on and writes wait in general less than a second. You can
+   also step it down yourself first:
 
    ```bash
    curl -fsS -X POST -H "Authorization: Bearer $SYSTEM_TOKEN" \

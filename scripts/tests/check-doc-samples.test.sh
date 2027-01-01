@@ -55,12 +55,12 @@ import { y } from "@hearth-auth/sdk/nowhere";
 import "github.com/hearth-auth/hearth/sdks/go/hearth"
 ```
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v6/nowhere"
+import "github.com/hearth-auth/hearth/sdks/go/v7/nowhere"
 ```
 EOF
 out=$(python3 scripts/check-doc-samples.py "$tmp/undeclared.md") && { echo "FAIL: undeclared client passed"; exit 1; }
 for name in nothing_like_it nothingLikeIt nothingOfTheKind hearth.nowhere @hearth/sdk \
-  @hearth-auth/sdk/nowhere sdks/go/hearth sdks/go/v6/nowhere; do
+  @hearth-auth/sdk/nowhere sdks/go/hearth sdks/go/v7/nowhere; do
   grep -qF "$name" <<< "$out" || { echo "FAIL: $name was not reported"; echo "$out"; exit 1; }
 done
 if out=$(python3 scripts/check-doc-samples.py --lang go "$tmp/syntax.md"); then

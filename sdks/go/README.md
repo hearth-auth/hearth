@@ -7,7 +7,7 @@ Go client for the [Hearth](https://github.com/hearth-auth/hearth) identity API.
 ## Installation
 
 ```bash
-go get github.com/hearth-auth/hearth/sdks/go/v6/hearth
+go get github.com/hearth-auth/hearth/sdks/go/v7/hearth
 ```
 
 The SDK needs Go 1.26.3 or later. SDK 6.x is for Hearth server 6.x: the SDK and the server have the same major version.
@@ -16,15 +16,15 @@ Name the package (`/hearth`), not only the module: `go get` on the module path a
 leaves out the dependencies, and the build then fails with `missing go.sum entry`.
 
 The module path carries the major version:
-`.../sdks/go/v6` for 6.x (`.../sdks/go/v5` for 5.x). Go resolves a v2 or later tag only for a module path that ends in
+`.../sdks/go/v7` for 6.x (`.../sdks/go/v5` for 5.x). Go resolves a v2 or later tag only for a module path that ends in
 `/vN`. Until 2026-10, the path had no suffix, so `go get github.com/hearth-auth/hearth/sdks/go`
 still stops at `v1.6.11`; the versions are listed at
-`https://proxy.golang.org/github.com/hearth-auth/hearth/sdks/go/v6/@v/list`.
+`https://proxy.golang.org/github.com/hearth-auth/hearth/sdks/go/v7/@v/list`.
 
 ## Quick start
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
 
 client := hearth.NewClient("https://hearth.example.com/realms/<your-realm>", "<your-realm>")
 ```
@@ -346,7 +346,7 @@ import (
     "errors"
     "fmt"
 
-    "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+    "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
 )
 
 tokens, err := client.ExchangeCode(ctx, req)

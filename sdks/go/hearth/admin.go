@@ -6,7 +6,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/hearth-auth/hearth/sdks/go/v6/generated/admin"
+	"github.com/hearth-auth/hearth/sdks/go/v7/generated/admin"
 )
 
 // AdminClient provides access to the Hearth admin API.
