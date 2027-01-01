@@ -696,7 +696,9 @@ Hearth now asks the `userinfo_endpoint` of an OIDC provider for the details that
   Otherwise the call fails, and a sign-in that still lacks the address, or the claim mapped to `email` or
   `sub`, is refused.
 - If `sub` is mapped to a claim that only this endpoint sends, that claim is now the user ID. Before, it
-  was the provider's own `sub`, so people get a new identity at their next sign-in.
+  was the provider's own `sub`. An account holds only one identity of each provider, so a user who
+  already has a link is refused ("already linked") until the old link is removed, as in step 4 of the
+  section above. Or remove the `sub` mapping: then the present links stay.
 
 ### Applications that asked for no consent
 
