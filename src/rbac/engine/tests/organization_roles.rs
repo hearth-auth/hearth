@@ -242,3 +242,52 @@ fn the_holders_over_a_token_limit_are_counted_for_each_way_to_hold_a_role() {
     assert_eq!(over(&edited, 0), BTreeMap::new(), "no holder is looked at");
     const { assert!(MAX_ROLES_PER_TOKEN > 4, "the roles stay under their limit") };
 }
+
+#[test]
+fn a_preview_of_a_restore_says_what_the_restore_does() {
+    use crate::core::ImportOutcome;
+    use crate::rbac::types::{OrganizationRoleGrant, RbacImportRecords};
+
+    let (engine, realm) = mk_engine();
+    let stored = mk_role(&engine, &realm, "reader", "docs.read");
+    let role = RoleEngine::get_role(&engine, &realm, &stored)
+        .expect("read")
+        .expect("role");
+    for (overwrite, outcome) in [
+        (false, ImportOutcome::Skipped),
+        (true, ImportOutcome::Overwritten),
+    ] {
+        let roles = std::slice::from_ref(&role);
+        for answers in [
+            engine.preview_records(&realm, RbacImportRecords::Roles(roles), overwrite),
+            engine.import_records(&realm, RbacImportRecords::Roles(roles), overwrite),
+        ] {
+            assert_eq!(answers[0].as_ref().expect("answer"), &outcome);
+        }
+    }
+
+    let preview = |role_name: &str, role_id: &RoleId, overwrite| {
+        let grant = OrganizationRoleGrant {
+            org_id: OrganizationId::generate(),
+            user_id: UserId::generate(),
+            role_name: role_name.to_string(),
+            role_id: Some(role_id.clone()),
+        };
+        let records = RbacImportRecords::OrganizationRoles(std::slice::from_ref(&grant));
+        engine.preview_records(&realm, records, overwrite).remove(0)
+    };
+    let from_archive = RoleId::generate();
+    for overwrite in [false, true] {
+        for (name, id) in [("reader", &stored), ("writer", &from_archive)] {
+            let outcome = preview(name, id, overwrite).expect("preview");
+            assert_eq!(outcome, ImportOutcome::Created, "{name}");
+        }
+    }
+    let renamed = preview("old-name", &stored, false);
+    assert!(
+        matches!(renamed, Err(RbacError::RoleNotFound)),
+        "a stored role keeps its new name: {renamed:?}"
+    );
+    let replaced = preview("old-name", &stored, true).expect("preview");
+    assert_eq!(replaced, ImportOutcome::Created);
+}
