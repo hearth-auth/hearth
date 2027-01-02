@@ -2477,7 +2477,8 @@ async fn group_count(f: &FourNodes, node: &NodeSpec, realm: &str, admin: &str) -
         let page = f.client.get(url).bearer_auth(admin);
         let page = page.header("X-Realm-ID", realm).send().await;
         let page: serde_json::Value = page.expect("a page").json().await.expect("JSON");
-        let items = page["items"].as_array().expect("items");
+        let items = page["items"].as_array();
+        let items = items.unwrap_or_else(|| panic!("node {}: {page}\n{}", node.id, f.logs()));
         count += items
             .iter()
             .filter(|g| g["name"].as_str().is_some_and(|n| n.starts_with("burst-")))

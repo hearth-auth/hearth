@@ -6,6 +6,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+### Fixed
+
+- **Cluster:** a leader that is stopped, or asked to hand over, while a write is under way waits for that write first. Before, it could ask a node that did not hold the write yet; that node won no election, and the other nodes could answer `503` for some seconds.
+
 ## [7.0.0] — 2027-01-01
 
 ### Added
