@@ -1009,3 +1009,50 @@ fn blocking_a_dpop_key_goes_through_on_an_almost_full_disk() {
     assert!(w.engine.blocked_dpop_jkt_cache.contains_key("jkt"));
     assert_eq!(w.engine.control.owed_bumps(), 0, "the first bump passes");
 }
+
+#[test]
+fn an_agent_ends_its_own_capability_token_and_no_other() {
+    let w = World::new();
+    let agents = [w.agent(), w.agent()];
+    let [(own, own_id), (foreign, foreign_id)] = agents.each_ref().map(|agent| {
+        let request = IssueAatRequest {
+            agent_id: agent.clone(),
+            tools: Vec::new(),
+            scope: vec!["a".to_string()],
+            aud: None,
+            expires_in_secs: Some(600),
+        };
+        let aat = w.engine.issue_aat(&w.realm, &request).expect("aat").aat;
+        let id = w
+            .engine
+            .validate_aat(&w.realm, &aat, None)
+            .expect("valid")
+            .jti;
+        (aat, id)
+    });
+    let token = w.own_token(&agents[0]);
+    for (jti, ends) in [(&own_id, true), (&foreign_id, false)] {
+        let ended = w.engine.revoke_own_aat(&w.realm, &token, jti);
+        assert_eq!(ended.expect("answer"), ends);
+    }
+    let valid = |aat: &str| w.engine.validate_aat(&w.realm, aat, None).is_ok();
+    assert!(!valid(&own));
+    assert!(valid(&foreign));
+}
+
+#[test]
+fn a_user_ends_all_that_an_app_got_by_exchange() {
+    let w = World::new();
+    let (user, actor, _) = w.delegated();
+    let listed = || {
+        w.engine
+            .list_delegation_grants(&w.realm, &user.to_string())
+            .expect("grants")
+            .len()
+    };
+    assert_eq!(listed(), 1);
+    w.engine
+        .revoke_delegations_of_actor(&w.realm, &user, &actor)
+        .expect("end");
+    assert_eq!(listed(), 0);
+}

@@ -3,10 +3,13 @@ use super::delegation_audit_required::RefusesOneAction;
 use super::user_write_races::Fixture;
 use super::*;
 
+use std::collections::HashMap;
 use std::sync::atomic::Ordering;
 
 use crate::identity::engine::access_cut::RowChange;
+use crate::identity::oidc::StoredGrantFamily;
 use crate::identity::search::{SessionStatusFilter, SortDir};
+use crate::identity::OperatorTokenIssuer;
 use crate::storage::Precondition;
 
 const EMAIL: &str = "someone@example.com";
@@ -133,6 +136,79 @@ fn the_session_of_an_app_keeps_the_address_it_was_opened_from() {
 }
 
 #[test]
+fn a_session_of_an_app_is_listed_under_the_name_of_the_app() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let browser = sign_in(&f, &user);
+    let names = || {
+        f.engine
+            .names_of_opened_apps(&f.realm, &user)
+            .expect("names of the apps")
+    };
+    let generation = f
+        .engine
+        .access_generation(&f.realm, &user)
+        .expect("generation");
+    let app = f
+        .engine
+        .create_derived_session(
+            &f.realm,
+            &user,
+            crate::identity::MfaProof::None,
+            (None, crate::identity::AuthTime::default()),
+            generation,
+            Some(browser.id()),
+            None,
+        )
+        .expect("open the app");
+    assert!(names().is_empty(), "no app is known for the session yet");
+
+    let client = f
+        .engine
+        .register_client(
+            &f.realm,
+            &RegisterClientRequest {
+                client_name: "Team Calendar".to_string(),
+                redirect_uris: vec!["https://app.example.com/callback".to_string()],
+                grant_types: vec!["authorization_code".to_string()],
+                ..Default::default()
+            },
+        )
+        .expect("client");
+    let family = StoredGrantFamily {
+        family_id: "family-1".to_string(),
+        current_refresh_hash: String::new(),
+        session_id: app.id().clone(),
+        realm_id: f.realm.clone(),
+        revoked: false,
+        created_at: f.clock.now(),
+        expires_at: app.expires_at(),
+        client_id: Some(client.client_id().clone()),
+        resources: Vec::new(),
+        amr_values: Vec::new(),
+        bound_jkt: None,
+        scope_narrowed: false,
+        granted_scope: None,
+    };
+    let rows = [
+        (
+            keys::encode_grant_family(&family.family_id),
+            serde_json::to_vec(&family).expect("family row"),
+        ),
+        (
+            keys::encode_session_grant_family(app.id(), &family.family_id),
+            Vec::new(),
+        ),
+    ];
+    f.engine
+        .storage
+        .write_batch(&f.realm, &rows, &[])
+        .expect("grant of the app");
+    let expected = HashMap::from([(app.id().clone(), "Team Calendar".to_string())]);
+    assert_eq!(names(), expected);
+}
+
+#[test]
 fn a_sign_in_repeats_a_refused_write_and_gives_up_after_the_third() {
     let f = Fixture::new();
     let user = f.create(EMAIL).expect("user").id().clone();
@@ -226,4 +302,37 @@ fn a_late_audit_event_of_the_first_sessions_does_not_stop_the_repeat_for_the_oth
         .write_and_end_sessions(&realm, more_than_one_write, change)
         .expect("no step failed");
     assert!(written.is_none(), "the caller repeats the write");
+}
+
+#[test]
+fn a_change_of_nothing_writes_nothing_while_the_user_is_signed_in() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    sign_in(&f, &user);
+    let refusals = &f.storage.conditional_writes_to_refuse;
+    refusals.store(1, Ordering::SeqCst);
+    let (before, after) = f
+        .engine
+        .modify_user_and(&f.realm, &user, |_| Ok(()), |_, _| Ok(RowChange::default()))
+        .expect("no step failed")
+        .expect("the user exists")
+        .finish()
+        .expect("nothing is late");
+    assert_eq!(before, after);
+    assert_eq!(refusals.load(Ordering::SeqCst), 1, "no write was tried");
+}
+
+#[test]
+fn a_browser_that_calls_itself_the_server_does_not_hold_a_token_of_the_server() {
+    let f = Fixture::new();
+    let user = f.create(EMAIL).expect("user").id().clone();
+    let context = SessionContext {
+        user_agent_raw: Some(OperatorTokenIssuer::HostCli.issued_via().to_string()),
+        ..SessionContext::default()
+    };
+    let session = f
+        .engine
+        .create_session(&f.realm, &user, &context)
+        .expect("sign in");
+    assert!(!session.is_of_a_token_made_on_the_server());
 }

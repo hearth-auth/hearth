@@ -312,8 +312,11 @@ impl AuditEngine for SometimesUnmerged {
     }
 }
 
-#[test]
-fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
+fn sometimes_unmerged_engine() -> (
+    tempfile::TempDir,
+    EmbeddedIdentityEngine,
+    Arc<EmbeddedAuditEngine>,
+) {
     let dir = tempfile::tempdir().expect("tempdir");
     let mut config = StorageConfig::dev(dir.path().to_path_buf());
     config.wal_config.sync_mode = crate::storage::wal::SyncMode::EveryWrite;
@@ -338,6 +341,12 @@ fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
         audit as Arc<dyn AuditEngine>,
     )
     .expect("engine creation");
+    (dir, engine, embedded)
+}
+
+#[test]
+fn a_bulk_import_imports_one_by_one_the_users_without_a_merged_write() {
+    let (_dir, engine, embedded) = sometimes_unmerged_engine();
     let realm = create_test_realm(&engine);
     let n = 40;
     let requests: Vec<ImportUserRequest> = (0..n)
@@ -533,4 +542,21 @@ fn a_stored_password_hash_above_the_import_limit_still_signs_in() {
         let answer = engine.verify_password(&realm, user.id(), &password);
         assert_eq!(answer.expect("verify"), matches);
     }
+}
+
+#[test]
+fn a_refresh_without_a_merged_write_is_stored_and_recorded() {
+    let (_dir, engine, audit) = sometimes_unmerged_engine();
+    let realm = create_test_realm(&engine);
+    let (_, _, mut refresh, _) = super::refresh_races::seed_family(&engine, &realm);
+    for _ in 0..6 {
+        refresh = engine
+            .refresh_tokens(&realm, &refresh, None, None)
+            .expect("refresh")
+            .refresh_token()
+            .to_string();
+    }
+    let mut query = crate::audit::AuditQuery::for_realm(realm);
+    query.action = Some(AuditAction::TokenRefreshed);
+    assert_eq!(audit.query(&query).expect("query audit").len(), 6);
 }

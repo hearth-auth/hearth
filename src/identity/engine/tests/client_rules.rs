@@ -171,3 +171,44 @@ fn a_change_of_an_app_is_recorded_and_archiving_ends_its_tokens() {
     };
     assert_eq!(update(&archive), (2, true));
 }
+
+#[test]
+fn a_new_app_keeps_its_logout_addresses_and_who_must_agree() {
+    use crate::identity::ClientTrustLevel;
+
+    let (_dir, engine, _clock) = setup_engine();
+    let realm = create_test_realm(&engine);
+    for (trust_level, asks) in [
+        (ClientTrustLevel::ThirdParty, true),
+        (ClientTrustLevel::FirstParty, false),
+    ] {
+        let request = RegisterClientRequest {
+            trust_level,
+            post_logout_redirect_uris: vec!["https://app.example.com/bye".to_string()],
+            backchannel_logout_uri: Some("https://app.example.com/back".to_string()),
+            frontchannel_logout_uri: Some("https://app.example.com/front".to_string()),
+            ..app("App")
+        };
+        let client = engine.register_client(&realm, &request).expect("app");
+        assert_eq!(client.require_consent(), asks);
+        assert_eq!(
+            client.post_logout_redirect_uris(),
+            ["https://app.example.com/bye"]
+        );
+        assert_eq!(
+            client.backchannel_logout_uri(),
+            Some("https://app.example.com/back")
+        );
+        assert_eq!(
+            client.frontchannel_logout_uri(),
+            Some("https://app.example.com/front")
+        );
+
+        let without = UpdateClientRequest {
+            require_consent: Some(false),
+            ..UpdateClientRequest::default()
+        };
+        let changed = engine.update_client(&realm, client.client_id(), &without);
+        assert_eq!(changed.is_err(), asks, "{changed:?}");
+    }
+}

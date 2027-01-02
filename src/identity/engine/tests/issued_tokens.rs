@@ -708,3 +708,331 @@ fn a_token_may_fill_each_of_its_limits() {
         );
     }
 }
+
+#[test]
+fn refreshed_tokens_live_as_long_as_the_first_ones() {
+    let w = World::new();
+    let session = w.sign_in();
+    let first = w
+        .engine
+        .issue_tokens(&w.realm, w.user.id(), session.id())
+        .expect("tokens");
+    w.clock.advance(60 * SECOND);
+    let again = w
+        .engine
+        .refresh_tokens(&w.realm, first.refresh_token(), None, None)
+        .expect("refresh");
+    let config = TokenConfig::default();
+    for (token, ttl) in [
+        (again.access_token(), config.access_token_ttl_secs),
+        (again.refresh_token(), config.refresh_token_ttl_secs),
+    ] {
+        let claims = decoded(token);
+        assert_eq!(claims.iat, w.now_secs(), "{}", claims.token_type);
+        assert_eq!(claims.exp - claims.iat, ttl, "{}", claims.token_type);
+    }
+    w.assert_family_ends_with(again.refresh_token());
+}
+
+#[test]
+fn a_family_ends_once() {
+    let w = World::new();
+    let session = w.sign_in();
+    let pair = w
+        .engine
+        .issue_tokens(&w.realm, w.user.id(), session.id())
+        .expect("tokens");
+    let fid = decoded(pair.refresh_token()).fid.expect("fid");
+    for ended in [true, false] {
+        let answer = w.engine.revoke_family(&w.realm, &fid).expect("revoke");
+        assert_eq!(answer, ended);
+    }
+}
+
+#[test]
+fn the_end_of_an_app_for_a_user_leaves_other_apps_and_users_alone() {
+    let w = World::new();
+    let other_user = create_test_user(&w.engine, &w.realm);
+    let apps = [w.client(), w.client()];
+    let grants = [
+        (&w.user, &apps[0]),
+        (&w.user, &apps[1]),
+        (&other_user, &apps[0]),
+    ];
+    let device = |user: &User, app: &OAuthClient| {
+        let request = DeviceAuthorizationRequest {
+            client_id: app.client_id().clone(),
+            scope: Some("openid".to_string()),
+            resource: None,
+        };
+        let device = w
+            .engine
+            .device_authorize(&w.realm, &request)
+            .expect("device");
+        w.engine
+            .approve_device(&w.realm, &device.user_code, user.id())
+            .expect("approve");
+        keys::encode_device_code(&EmbeddedIdentityEngine::sha256_hex(
+            device.device_code.as_bytes(),
+        ))
+    };
+    let code_row =
+        |code: &str| keys::encode_oauth_code(&EmbeddedIdentityEngine::sha256_hex(code.as_bytes()));
+    let held = grants.map(|(user, app)| {
+        let spent = mint_test_code(&w.engine, &w.realm, app, user);
+        let answer = w
+            .engine
+            .exchange_authorization_code(&w.realm, &test_code_exchange(app, &spent))
+            .expect("exchange");
+        let unused = mint_test_code(&w.engine, &w.realm, app, user);
+        (
+            decoded(answer.refresh_token()),
+            code_row(&spent),
+            [code_row(&unused), device(user, app)],
+        )
+    });
+    let is_there = |key: &Vec<u8>| w.engine.storage.get(&w.realm, key).expect("read").is_some();
+
+    let ended = w
+        .engine
+        .end_client_grants(&w.realm, Some(w.user.id()), Some(apps[0].client_id()))
+        .expect("end");
+
+    assert_eq!(ended, 1);
+    for (place, (refresh, spent, unused)) in held.iter().enumerate() {
+        let stays = place != 0;
+        let fid = refresh.fid.as_deref().expect("fid");
+        let family = super::refresh_races::load_family(&w.engine, &w.realm, fid).expect("family");
+        assert_eq!(!family.revoked, stays, "family {place}");
+        let session = refresh.sid.parse().expect("session id");
+        let alive = w.engine.get_session(&w.realm, &session).expect("session");
+        assert_eq!(alive.is_some(), stays, "session {place}");
+        assert!(is_there(spent), "the mark of a used code stays: {place}");
+        for row in unused {
+            assert_eq!(is_there(row), stays, "unused code {place}");
+        }
+    }
+}
+
+#[test]
+fn a_device_code_lives_ten_minutes_and_is_asked_for_every_five_seconds() {
+    let w = World::new();
+    let client = w.client();
+    let request = DeviceAuthorizationRequest {
+        client_id: client.client_id().clone(),
+        scope: Some("openid".to_string()),
+        resource: None,
+    };
+    let device = w
+        .engine
+        .device_authorize(&w.realm, &request)
+        .expect("device authorize");
+    assert_eq!((device.expires_in, device.interval), (600, 5));
+    let poll = |after: i64| {
+        w.clock.advance(after);
+        let code = &device.device_code;
+        w.engine
+            .poll_device_token(&w.realm, code, client.client_id(), None, None)
+            .expect_err("nobody approved")
+    };
+    for (after, answer) in [
+        (0, "AuthorizationPending"),
+        (5 * SECOND - 1, "SlowDown"),
+        (1, "AuthorizationPending"),
+        (595 * SECOND - 1, "AuthorizationPending"),
+        (1, "DeviceCodeExpired"),
+    ] {
+        let refused = poll(after);
+        assert_eq!(format!("{refused:?}"), answer, "after {after} microseconds");
+    }
+}
+
+#[test]
+fn the_record_of_a_revoked_token_names_it_without_showing_it() {
+    let w = World::new();
+    for with_id in [true, false] {
+        let session = w.sign_in();
+        let pair = w
+            .engine
+            .issue_tokens(&w.realm, w.user.id(), session.id())
+            .expect("tokens");
+        let mut claims = decoded(pair.access_token());
+        claims.jti = with_id.then(|| "the-id".to_string());
+        let token = w
+            .engine
+            .issuing_key(&w.realm)
+            .expect("key")
+            .issue_token(&claims)
+            .expect("token");
+        let request = crate::identity::oidc::TokenRevocationRequest {
+            token: token.clone(),
+            token_type_hint: None,
+            revoking_client_id: None,
+        };
+        w.engine.revoke_token(&w.realm, &request).expect("revoke");
+        let hash = EmbeddedIdentityEngine::sha256_hex(token.as_bytes());
+        let name = if with_id {
+            "jti:the-id".to_string()
+        } else {
+            format!("sha256:{}", &hash[..16])
+        };
+        let recorded = w.events(AuditAction::SessionRevoked);
+        assert!(
+            recorded.iter().any(|event| event.resource_id == name),
+            "{name}: {recorded:?}"
+        );
+    }
+}
+
+#[test]
+fn userinfo_shows_the_rights_that_the_token_still_has() {
+    let w = World::new();
+    w.role("editor", &["tool.mail.invoke", "tool.post.invoke"]);
+    let scope_gives = |permissions: &[&str]| {
+        let scope = crate::rbac::ScopeSpec {
+            name: "app".to_string(),
+            permissions: Some(permissions.iter().map(ToString::to_string).collect()),
+        };
+        w.engine
+            .rbac
+            .reconcile_scopes(&w.realm, &[scope])
+            .expect("scope");
+    };
+    scope_gives(&["tool.mail.invoke"]);
+    w.configure(|config| {
+        config.claim_profile = Some(ClaimProfile {
+            mappings: [
+                ("held", ClaimSource::RolesFromAssignments),
+                ("rights", ClaimSource::EffectivePermissions),
+            ]
+            .map(|(claim, source)| ClaimMapping {
+                include_in_userinfo: true,
+                ..mapping(claim, source)
+            })
+            .to_vec(),
+            updated_at: None,
+        });
+    });
+    let request = RegisterClientRequest {
+        client_name: "Exchanger".to_string(),
+        trust_level: ClientTrustLevel::FirstParty,
+        redirect_uris: vec!["https://app.example.com/callback".to_string()],
+        client_secret: Some("an exchanger secret 1!".to_string()),
+        grant_types: vec!["urn:ietf:params:oauth:grant-type:token-exchange".to_string()],
+        access_token_authorization: AccessTokenAuthorization::Embedded,
+        ..Default::default()
+    };
+    let app = w
+        .engine
+        .register_client(&w.realm, &request)
+        .expect("client")
+        .client_id()
+        .clone();
+    let session = w.sign_in();
+    let context = TokenIssuanceContext {
+        client_id: Some(app.clone()),
+        granted_scopes: BTreeSet::from(["openid".to_string(), "app".to_string()]),
+        ..TokenIssuanceContext::default()
+    };
+    let own = w
+        .engine
+        .issue_tokens_with_context(&w.realm, w.user.id(), session.id(), &context)
+        .expect("tokens")
+        .access_token()
+        .to_string();
+    let exchange = crate::identity::Rfc8693Request {
+        client_id: app,
+        subject_token: own.clone(),
+        subject_token_type: "urn:ietf:params:oauth:token-type:access_token".to_string(),
+        actor_token: None,
+        actor_token_type: None,
+        requested_token_type: None,
+        scope: Some("openid app".to_string()),
+        resource: None,
+        audience: None,
+        dpop_jti: None,
+        dpop_jkt: None,
+    };
+    let delegated = w
+        .engine
+        .rfc8693_token_exchange(&w.realm, &exchange)
+        .expect("exchange")
+        .access_token;
+    scope_gives(&["tool.mail.invoke", "tool.post.invoke"]);
+    let shown = |token: &str| {
+        let answer = w.engine.userinfo(&w.realm, token).expect("userinfo");
+        ["held", "rights"].map(|claim| {
+            let value = serde_json::to_value(answer.custom.get(claim)).expect("value");
+            let names = value.as_array().cloned().unwrap_or_default();
+            let names = names.iter().filter_map(|name| name.as_str());
+            names.map(str::to_string).collect::<Vec<_>>()
+        })
+    };
+    let [roles, rights] = shown(&own);
+    assert_eq!(roles, ["editor"]);
+    assert_eq!(rights, ["tool.mail.invoke", "tool.post.invoke"]);
+    let [roles, rights] = shown(&delegated);
+    assert!(roles.is_empty(), "{roles:?}");
+    assert_eq!(rights, ["tool.mail.invoke"]);
+}
+
+#[test]
+fn a_realm_names_its_registration_address_only_when_apps_may_register() {
+    use crate::identity::DcrPolicy;
+
+    let w = World::new();
+    for (policy, named) in [
+        (DcrPolicy::Disabled, false),
+        (DcrPolicy::Open, true),
+        (DcrPolicy::Authenticated, true),
+    ] {
+        w.configure(|config| config.dcr_policy = Some(policy));
+        let found = w.engine.realm_oidc_discovery(&w.realm).expect("discovery");
+        assert_eq!(found.registration_endpoint.is_some(), named);
+    }
+}
+
+#[test]
+fn key_rows_of_an_old_version_are_removed_and_no_others() {
+    let w = World::new();
+    let system = keys::system_realm_id();
+    let mut old = keys::legacy_oidc_rsa_scan_prefix();
+    old.extend_from_slice(b"active");
+    for key in [old.as_slice(), b"sys:oidc:other"] {
+        w.engine.storage.put(&system, key, b"row").expect("write");
+    }
+    w.engine.purge_legacy_oidc_rsa_keys();
+    let row = |key: &[u8]| w.engine.storage.get(&system, key).expect("read");
+    assert_eq!(row(&old), None);
+    assert!(row(b"sys:oidc:other").is_some());
+}
+
+#[test]
+fn a_delegation_is_listed_until_the_moment_it_ends() {
+    let w = World::new();
+    let ends = w.clock.now().as_micros() + 60 * SECOND;
+    let grant = crate::identity::types::StoredDelegationGrant {
+        delegation_id: "d1".to_string(),
+        actor_sub: "client_a".to_string(),
+        user_sub: w.user.id().to_string(),
+        granted_scope: "openid".to_string(),
+        created_at: w.clock.now(),
+        expires_at: Timestamp::from_micros(ends),
+        revoked: false,
+        token_jti: "jti".to_string(),
+        parent_token_jti: None,
+        parent_token_expires_at: None,
+    };
+    w.engine
+        .store_delegation_grant_inner(&w.realm, &grant)
+        .expect("store");
+    let listed = || {
+        let of_user = w.user.id().to_string();
+        let grants = w.engine.list_delegation_grants(&w.realm, &of_user);
+        grants.expect("list").len()
+    };
+    w.clock.advance(60 * SECOND - 1);
+    assert_eq!(listed(), 1);
+    w.clock.advance(1);
+    assert_eq!(listed(), 0);
+}

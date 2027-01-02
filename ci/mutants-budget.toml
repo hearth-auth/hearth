@@ -30,8 +30,12 @@
 # (tests, unreachable code removed, more integration binaries), the run of
 # 2026-11-11 (run 42988291937, main d801de75) lowered token-issuance to 103
 # and sessions to 25; rbac-resolver had 131 and permission-check 96. Issue #824
-# tracks the survivors that remain. The scopes of the first three have grown
-# since, so their first complete run gives a new count.
+# tracks the survivors that remain. The scopes of the first three grew
+# in December 2026. The first complete runs for these scopes (run 52972294622
+# of 2026-12-31 and run 53147747788 of 2027-01-01) tested 2,950 mutants and
+# lowered token-issuance to 107, sessions to 23, and rbac-resolver and
+# permission-check to 14 each. Tests for most of these survivors came in after
+# the runs, so the next runs give lower counts.
 #
 # Shards: in the first run, the mean time of one mutant was 77 s to 121 s
 # on a GitHub-hosted runner (about 80 % of it is the build). With 6 shards,
@@ -327,7 +331,7 @@ tests = [
     "embedded_scope_narrowing",
 ]
 shards = 22
-survivors = 214
+survivors = 107
 
 [modules.sessions]
 night = "weekday-b"
@@ -358,9 +362,12 @@ tests = [
     "search_users",
     "sign_out_ends_apps",
     "session_lifetimes",
+    "abuse_quotas",
+    "federated_email_verification",
+    "oauth_both_addresses",
 ]
 shards = 7
-survivors = 98
+survivors = 23
 
 [modules.rbac-resolver]
 night = "weekday-b"
@@ -402,7 +409,7 @@ tests = [
     "ga3_demotion_ceiling",
 ]
 shards = 10
-survivors = 97
+survivors = 14
 
 [modules.permission-check]
 night = "weekday-b"
@@ -427,9 +434,10 @@ tests = [
     "hea_2031_dpop_userinfo_bypass",
     "account_endpoints_first_party",
     "ga3_demotion_ceiling",
+    "oauth_answers_keep_their_word",
 ]
 shards = 5
-survivors = 25
+survivors = 14
 
 [modules.storage-log]
 night = "sunday-a"

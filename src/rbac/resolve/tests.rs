@@ -1330,6 +1330,69 @@ fn reissue_refuses_a_scope_the_registry_no_longer_knows() {
 }
 
 #[test]
+fn only_a_new_request_is_refused_for_a_permission_that_nobody_knows() {
+    let (f, realm, alice) = scope_fixture();
+    let resolve = |mode| {
+        let scopes = ["docs.read", "ghost.read"];
+        resolve_scopes(
+            &f,
+            &realm,
+            Some(&alice),
+            &scopes,
+            FirstParty,
+            mode,
+            &[],
+            None,
+        )
+    };
+    match resolve(Request) {
+        Err(RbacError::InvalidScope { reason }) => {
+            assert_eq!(reason, "unknown scope 'ghost.read'");
+        }
+        other => panic!("a new request must be refused, got {other:?}"),
+    }
+    let again = resolve(Reissue).expect("a refresh drops the scope");
+    assert_eq!(again.granted_scopes, strings(&["docs.read"]));
+}
+
+#[test]
+fn a_permission_that_nobody_knows_is_refused_before_the_user_is_known() {
+    let (f, realm, _) = scope_fixture();
+    let resolve = |scope: &str, user_follows| {
+        resolve_with_scopes(
+            &f,
+            &realm,
+            &ScopeRequest {
+                user_id: None,
+                org_id: None,
+                requested: &strings(&[scope]),
+                trust_level: FirstParty,
+                declared: &[],
+                resource: None,
+                mode: Request,
+                narrowed: false,
+                user_follows,
+                tool_groups: &ToolGroupMap::default(),
+            },
+        )
+        .map(|r| r.granted_scopes)
+    };
+    let refused = resolve("ghost.read", true);
+    assert!(
+        matches!(refused, Err(RbacError::InvalidScope { .. })),
+        "{refused:?}"
+    );
+    for (scope, user_follows) in [
+        ("docs.read", true),
+        ("read:docs", true),
+        ("ghost.read", false),
+    ] {
+        let granted = resolve(scope, user_follows).expect("granted");
+        assert_eq!(granted, strings(&[scope]), "user_follows={user_follows}");
+    }
+}
+
+#[test]
 fn without_a_user_legal_scopes_are_granted_with_no_permissions() {
     let (f, realm, _) = scope_fixture();
     let r = resolve_scopes(

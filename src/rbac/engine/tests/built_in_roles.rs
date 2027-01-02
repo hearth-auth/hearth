@@ -125,6 +125,17 @@ fn a_built_in_role_takes_a_new_description_and_more_permissions() {
 
     assert_eq!(changed.description.as_deref(), Some("Runs this realm"));
     assert_eq!(changed.permissions.len(), admin.permissions.len() + 1);
+
+    let owner = seeded_role(&engine, &realm, "org.owner");
+    assert_eq!(owner.parent_roles.len(), 1);
+    let described = UpdateRoleRequest {
+        description: Some(Some("Owns this organization".to_string())),
+        ..Default::default()
+    };
+    let changed = engine
+        .update_role(&realm, &owner.id, &described)
+        .expect("the parents stay");
+    assert_eq!(changed.parent_roles, owner.parent_roles);
 }
 
 #[test]

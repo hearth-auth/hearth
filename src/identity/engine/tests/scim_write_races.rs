@@ -70,6 +70,42 @@ fn users_in(f: &Fixture) -> usize {
 }
 
 #[test]
+fn an_address_given_to_a_new_user_no_longer_leads_to_its_former_owner() {
+    const ADDRESS: &str = "first@example.com";
+    let f = Fixture::new();
+    let owner = user(&f, ADDRESS);
+    f.engine
+        .update_user(
+            &f.realm,
+            &owner,
+            &UpdateUserRequest {
+                email: Some("second@example.com".to_string()),
+                ..UpdateUserRequest::default()
+            },
+        )
+        .expect("new address");
+    let former_owner = || {
+        f.engine
+            .get_user_by_former_email(&f.realm, ADDRESS)
+            .expect("lookup by former address")
+            .map(|user| user.id().clone())
+    };
+    assert_eq!(former_owner(), Some(owner));
+
+    let mut request = new_scim_user(ADDRESS, None);
+    let refused = f.engine.create_scim_user(&f.realm, &request);
+    assert!(
+        matches!(refused, Err(IdentityError::EmailReserved)),
+        "{refused:?}"
+    );
+    request.reuse_reserved_email = true;
+    f.engine
+        .create_scim_user(&f.realm, &request)
+        .expect("the directory may use the address again");
+    assert_eq!(former_owner(), None);
+}
+
+#[test]
 fn one_directory_id_sent_twice_at_once_makes_one_user() {
     let f = Fixture::new();
     f.after_reading(

@@ -264,3 +264,22 @@ fn an_assertion_counts_from_its_not_before_time() {
         "{refused:?}"
     );
 }
+
+#[test]
+fn an_assertion_lives_five_minutes_at_most() {
+    let (_dir, engine, clock) = setup_engine();
+    clock.advance(1_800_000_000 * ONE_SEC_MICROS);
+    let realm = create_test_realm(&engine);
+    let (client_id, key) = register_pkjwt(&engine, &realm);
+    let accepted = |jti: &str, ttl_secs: i64| {
+        let (jwt, _) = sign(&engine, &clock, &realm, &client_id, &key, jti, ttl_secs);
+        engine.verify_client_assertion(&realm, &client_id, &jwt)
+    };
+    accepted("five-minutes", 300).expect("five minutes");
+    match accepted("longer", 301) {
+        Err(IdentityError::InvalidClientAssertion { reason }) => {
+            assert!(reason.contains("lifetime"), "{reason}");
+        }
+        other => panic!("a longer life must be refused: {other:?}"),
+    }
+}

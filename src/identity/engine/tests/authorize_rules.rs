@@ -154,7 +154,7 @@ fn a_pushed_request_keeps_what_was_sent_and_drops_empty_values() {
         let request = PushedAuthorizationRequest {
             prompt: Some(value.to_string()),
             id_token_hint: Some(value.to_string()),
-            login_hint: None,
+            login_hint: Some(value.to_string()),
             organization: Some(value.to_string()),
             ..pushed(&client)
         };
@@ -165,10 +165,15 @@ fn a_pushed_request_keeps_what_was_sent_and_drops_empty_values() {
         let stored = engine
             .consume_par(&realm, &answer.request_uri)
             .expect("a pushed request is valid for 90 seconds");
-        [stored.prompt, stored.id_token_hint, stored.organization]
+        [
+            stored.prompt,
+            stored.id_token_hint,
+            stored.login_hint,
+            stored.organization,
+        ]
     };
-    assert_eq!(kept("login"), [(); 3].map(|()| Some("login".to_string())));
-    assert_eq!(kept(""), [None, None, None]);
+    assert_eq!(kept("login"), [(); 4].map(|()| Some("login".to_string())));
+    assert_eq!(kept(""), [None, None, None, None]);
 }
 
 #[test]
