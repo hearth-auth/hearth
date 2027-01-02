@@ -181,6 +181,7 @@ status=0
   VUS="$VUS" RUN_ID=steady CHAIN_REFRESHES=20 PRESENT=chain \
   SUMMARY_OUT="$out/k6-summary.json" "$K6" run -q stress.js) > "$out/k6.txt" 2>&1 || status=$?
 log "k6 ended with status $status"
+[ "$status" = 0 ] || tail -n 5 "$out/k6.txt" >&2
 [ -s "$out/k6-summary.json" ] || die "k6 wrote no summary (see k6.txt)"
 
 cleanup
