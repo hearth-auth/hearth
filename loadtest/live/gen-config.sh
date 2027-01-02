@@ -202,11 +202,13 @@ EOF
   $(realm_name "$k"):
     auth:
       mfa_required: false
+      passkey_prompt: "off"
     applications:
       # Public client: authorization code + PKCE, then refresh tokens. This is
       # how a browser or mobile app signs users in.
       app:
         name: "Stress app"
+        trust_level: first_party
         redirect_uris: ["$redirect_uri"]
         grant_types: [authorization_code, refresh_token]
         require_consent: false
