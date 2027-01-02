@@ -138,7 +138,7 @@ render "$STACK" >/dev/null 2>&1
 if python3 -I - "${TMP}/out/basic.json" <<'PY'
 import json, sys
 doc = json.load(open(sys.argv[1]))
-steps = doc["override"]["oidcc-response-type-missing"]["browser"][0]["tasks"]
+steps = doc["override"]["oidcc-ensure-registered-redirect-uri"]["browser"][0]["tasks"]
 assert steps[0]["task"] == "Login", steps[0]
 assert steps[1]["task"] == "Expect the error page", steps[1]
 assert "${OIDF_" not in json.dumps(doc["override"]), "a placeholder is left in the overrides"

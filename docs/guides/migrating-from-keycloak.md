@@ -530,7 +530,7 @@ userInfo, _ := client.GetRawUserInfo(ctx, token, realm)
 **After (Hearth Go SDK):**
 
 ```go
-import "github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+import "github.com/hearth-auth/hearth/sdks/go/v7/hearth"
 
 client := hearth.NewClient("https://hearth.example.com", "<realm-slug>",
     hearth.WithClientCredentials("<client_id>", ""),

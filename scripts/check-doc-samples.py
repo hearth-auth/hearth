@@ -78,7 +78,7 @@ GO_NAMES = """package sample
 import (
 	"context"
 
-	"github.com/hearth-auth/hearth/sdks/go/v6/hearth"
+	"github.com/hearth-auth/hearth/sdks/go/v7/hearth"
 )
 
 var (
@@ -125,7 +125,7 @@ def go_file(code, modules):
 def check_go():
     module = ROOT / "sdks/go"
     required = re.findall(r"^\s*(?:require )?(\S+\.\S+/\S+) v", (module / "go.mod").read_text(), re.M)
-    modules = ("github.com/hearth-auth/hearth/sdks/go/v6", *required)
+    modules = ("github.com/hearth-auth/hearth/sdks/go/v7", *required)
     with tempfile.TemporaryDirectory() as tmp:
         overlay, origin = {}, {}
         for number, (page, line, code) in enumerate(samples("go")):

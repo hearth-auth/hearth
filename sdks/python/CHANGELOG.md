@@ -13,6 +13,8 @@ All notable changes to `hearth-python` are documented here.
   the newest. The test suite passes on Python 3.11 resolved against these minimums.
 
 ### Changed
+- **Breaking: introspection mode without a client ID and a client secret fails** when you construct
+  the middleware (from 7.0.0). Before, such an app answered `403` to every request.
 - **The realm is given by its name, and every call goes under the issuer.** `base_url` may be the
   realm issuer Hearth advertises (e.g. `https://hearth.example.com/realms/acme`) or the server
   root with the realm name in `realm_id`; the realm discovery, the expected `iss` and every realm

@@ -70,6 +70,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ### Changed
 
+- **Breaking:** a cluster cannot be upgraded from 6.x one node at a time. Stop all nodes, then start them all on this version: [the steps](docs/guides/upgrading.md#upgrading-a-cluster-from-v6-to-v7). A server with one node is not affected.
+- **Go SDK, breaking:** the module path is `github.com/hearth-auth/hearth/sdks/go/v7`. Change `/v6` to `/v7` in `go.mod` and in every import.
 - **Breaking:** the sign-in page shows only what `allowed_auth_methods` allows. A realm without `password` shows no password form and no "Forgot password?", and its forgot-password pages answer `403` with an explanation. A realm without `passkey` shows no passkey button. (#1275)
 - **Breaking:** a password change that Hearth demands (the `UPDATE_PASSWORD` action or `password_policy.max_age_days`) refuses the current password, also without `history_depth`. The page of a password-reset mail refuses it too. (#1275)
 - **Breaking:** the server does not start when `email.templates_dir` is not a directory, or when a mail template in it has a syntax error, an unknown variable, or only one of its two files (`.html` and `.txt`). The error names the file and the reason. Other files in the directory are left alone. Before, Hearth sent its own text and said nothing. Run `hearth config validate` before you upgrade. (#1275)
@@ -130,7 +132,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 - The registration limit counts the last hour. Before, a steady trickle of registrations below the limit was refused after the tenth, until one hour without any. (#1275)
 - Text on buttons is dark or white, whichever has the higher contrast with `web.primary_color`. (#1275)
 - Pages of a signed-in person show the colors of the realm that the person is signed in to. (#1275)
-- In a cluster, upgrade every node before users sign in through a provider again: an older node cannot read a session that holds the provider's sign-in time. The same holds after a downgrade. (#1275)
 - The Claim Profile page of a realm lists the built-in claim mappings, marked as built-in, beside those of `hearth.yaml`. (#1275)
 - The registration page answers `429`, not `400`, when an address registers too often. (#1286)
 - The cookie `hearth_ra_session` lives for a day instead of 15 minutes. The step that it belongs to still ends after 15 minutes. (#1286)

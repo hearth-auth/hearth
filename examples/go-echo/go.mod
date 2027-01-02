@@ -3,7 +3,7 @@ module github.com/hearth-auth/hearth/examples/go-echo
 go 1.26.3
 
 require (
-	github.com/hearth-auth/hearth/sdks/go/v6 v6.0.0
+	github.com/hearth-auth/hearth/sdks/go/v7 v7.0.0
 	github.com/labstack/echo/v5 v5.5.0
 )
 
@@ -14,4 +14,4 @@ require (
 	github.com/oapi-codegen/runtime v1.10.1 // indirect
 )
 
-replace github.com/hearth-auth/hearth/sdks/go/v6 => ../../sdks/go
+replace github.com/hearth-auth/hearth/sdks/go/v7 => ../../sdks/go
