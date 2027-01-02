@@ -8,23 +8,23 @@ use crate::cluster::peer_identity::test_pki::TestCa;
 use crate::cluster::{serve_with_shutdown, PeerConfig};
 use crate::storage::StorageEngine;
 
-struct Running {
-    engine: Arc<ClusterEngine>,
+pub(super) struct Running {
+    pub(super) engine: Arc<ClusterEngine>,
     stop: tokio::sync::oneshot::Sender<()>,
     server: tokio::task::JoinHandle<()>,
 }
 
 impl Running {
-    async fn stop(self) {
+    pub(super) async fn stop(self) {
         let _ = self.stop.send(());
         self.server.await.unwrap();
         self.engine.shutdown().await;
     }
 }
 
-type Rows<'a> = &'a [(&'a [u8], &'a [u8])];
+pub(super) type Rows<'a> = &'a [(&'a [u8], &'a [u8])];
 
-async fn start(ca: &TestCa, node_id: u64, ports: [u16; 2], rows: Rows<'_>) -> Running {
+pub(super) async fn start(ca: &TestCa, node_id: u64, ports: [u16; 2], rows: Rows<'_>) -> Running {
     start_with_users(ca, node_id, ports, rows, &[]).await
 }
 

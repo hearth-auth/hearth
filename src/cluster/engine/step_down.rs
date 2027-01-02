@@ -17,6 +17,8 @@ const FIRST_CANDIDATE_TRIES: u32 = 2;
 
 const HAND_OVER_CALL: Duration = Duration::from_secs(1);
 
+const LAST_PROPOSALS: Duration = Duration::from_secs(2);
+
 const FIRST_HEARTBEATS: u32 = 5;
 
 const FIRST_HEARTBEAT_EVERY: Duration = Duration::from_millis(50);
@@ -91,6 +93,7 @@ impl ClusterEngine {
         raft: &openraft::Raft<HearthRaftConfig>,
         elections: &Elections,
     ) -> Result<u64, ClusterError> {
+        self.last_proposals_end().await;
         let mut reports = raft.metrics();
         let mut waits = false;
         let mut asked = BTreeSet::new();
@@ -105,9 +108,11 @@ impl ClusterEngine {
             }
             let led = report.state == ServerState::Leader;
             let needed = helpers_needed(&report);
+            let mut committed = None;
             if led {
+                committed = committed_index(raft).await?;
                 let others = other_voters(&report, &elections.acks().latest(&report.vote));
-                let able = caught_up(&report, &others);
+                let able = caught_up(&report, &others, committed);
                 waits = able.len() < needed;
                 if !waits {
                     let released = release_leases(elections, &able, needed, &mut asked).await;
@@ -144,7 +149,7 @@ impl ClusterEngine {
                     let deposed = led && report.state != ServerState::Leader;
                     let now_enough = || {
                         let others = other_voters(&report, &BTreeMap::new());
-                        caught_up(&report, &others).len() >= needed
+                        caught_up(&report, &others, committed).len() >= needed
                     };
                     if replaced || deposed || (waits && now_enough()) {
                         return Ok(());
@@ -154,6 +159,15 @@ impl ClusterEngine {
             match tokio::time::timeout(round, can_go_on).await {
                 Ok(ended) => ended?,
                 Err(_) => round *= 2,
+            }
+        }
+    }
+
+    async fn last_proposals_end(&self) {
+        if let Some(forwarding) = self.forwarding.as_ref() {
+            let all = forwarding.proposals.acquire_many(forwarding.all_proposals);
+            if tokio::time::timeout(LAST_PROPOSALS, all).await.is_err() {
+                debug!("writes from before the step-down are still under way");
             }
         }
     }
@@ -227,6 +241,14 @@ async fn ask_to_take_over(elections: &Elections, voter: u64, addr: &str) -> bool
         .is_ok()
 }
 
+async fn committed_index(
+    raft: &openraft::Raft<HearthRaftConfig>,
+) -> Result<Option<u64>, ClusterError> {
+    raft.with_raft_state(|state| state.committed.map(|log| log.index))
+        .await
+        .map_err(|e| ClusterError::Raft(e.to_string()))
+}
+
 fn helpers_needed(report: &RaftMetrics<u64, HearthNode>) -> usize {
     report.membership_config.membership().voter_ids().count() / 2
 }
@@ -245,16 +267,18 @@ fn other_voters(
     others
 }
 
-fn caught_up(
+pub(super) fn caught_up(
     report: &RaftMetrics<u64, HearthNode>,
     voters: &[(u64, String)],
+    committed: Option<u64>,
 ) -> Vec<(u64, String)> {
     let Some(replicated) = report.replication.as_ref() else {
         return Vec::new();
     };
+    let last_log = report.last_log_index.max(committed);
     let holds_all = |voter: &u64| {
         let matched = replicated.get(voter).copied().flatten();
-        matched.map(|log| log.index) == report.last_log_index
+        matched.map(|log| log.index) >= last_log
     };
     let able = voters.iter().filter(|(voter, _)| holds_all(voter));
     able.cloned().collect()

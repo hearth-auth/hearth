@@ -178,6 +178,7 @@ struct Forwarding {
     permits: tokio::sync::Semaphore,
     chain_writer: OnceLock<Weak<dyn AuditChainWriter>>,
     proposals: tokio::sync::Semaphore,
+    all_proposals: u32,
     stamps: LeaderStamps,
     log_cuts: Arc<std::sync::atomic::AtomicU64>,
 }
@@ -1287,11 +1288,13 @@ fn new_forwarding(
     log_store: &HearthLogStore,
     threshold: u64,
 ) -> Forwarding {
+    let places = lag_monitor::writes_below_the_gate(threshold);
     Forwarding {
         client: network.leader_forwarder(),
         permits: tokio::sync::Semaphore::new(MAX_CONCURRENT_FORWARDED_WRITES),
         chain_writer: OnceLock::new(),
-        proposals: tokio::sync::Semaphore::new(lag_monitor::writes_below_the_gate(threshold)),
+        proposals: tokio::sync::Semaphore::new(places),
+        all_proposals: u32::try_from(places).unwrap_or(u32::MAX),
         stamps: LeaderStamps::default(),
         log_cuts: log_store.cuts(),
     }
