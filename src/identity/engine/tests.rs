@@ -36,6 +36,7 @@ mod refresh_races;
 mod aat_chain_links;
 mod aat_derive_expiry;
 mod act_chain_ceiling;
+mod app_approvals;
 mod approval_expiry;
 mod approval_rules;
 mod delegated_checks;

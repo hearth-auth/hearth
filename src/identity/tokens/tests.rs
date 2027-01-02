@@ -1111,3 +1111,63 @@ fn the_groups_of_an_organization_carry_its_slug() {
     );
     assert_eq!(groups_of_org("team", &[]), [""; 0]);
 }
+
+#[test]
+fn a_der_length_has_one_to_four_bytes_that_are_there() {
+    for (input, read) in [
+        (&[][..], None),
+        (&[0x7F, 9], Some((0x7F, &[9][..]))),
+        (&[0x80, 9], None),
+        (&[0x81, 0xC8], Some((200, &[]))),
+        (&[0x82, 1, 2, 9], Some((258, &[9]))),
+        (&[0x82, 1], None),
+        (&[0x84, 1, 2, 3, 4, 9], Some((0x0102_0304, &[9]))),
+        (&[0x85, 0, 0, 0, 0, 1], None),
+    ] {
+        assert_eq!(der_take_length(input), read, "{input:?}");
+    }
+}
+
+#[test]
+fn a_sign_byte_is_taken_off_when_something_follows_it() {
+    for (input, left) in [
+        (&[0, 0x80][..], &[0x80][..]),
+        (&[1, 0], &[1, 0]),
+        (&[0], &[0]),
+        (&[], &[]),
+    ] {
+        assert_eq!(strip_asn1_sign_byte(input), left);
+    }
+}
+
+#[test]
+fn a_new_certificate_counts_from_the_day_before() {
+    let now = Timestamp::from_micros(1_800_000_000 * 1_000_000);
+    let key = RsaSigningKey::generate("hearth-test", 30, now).expect("generate");
+    let (_, certificate) =
+        x509_parser::parse_x509_certificate(key.cert_der()).expect("certificate");
+    let validity = certificate.validity();
+    let day = 24 * 60 * 60;
+    assert_eq!(validity.not_before.timestamp(), 1_800_000_000 - day);
+    assert_eq!(validity.not_after.timestamp(), 1_800_000_000 + 30 * day);
+}
+
+#[test]
+fn an_rsa_key_signs_the_logout_token_it_was_given() {
+    let key = RsaIdTokenSigningKey::generate().expect("generate");
+    let claims = LogoutTokenClaims::new(
+        "https://issuer".to_string(),
+        "user".to_string(),
+        Audience::Single("client".to_string()),
+        "sid".to_string(),
+        "jti".to_string(),
+        7,
+    );
+    let token = key.issue_logout_token(&claims).expect("sign");
+    let header = jws_header(&token);
+    assert_eq!(header["alg"], "RS256");
+    assert_eq!(header["typ"], LOGOUT_TOKEN_TYPE);
+    let body = token.split('.').nth(1).expect("claims");
+    let body = URL_SAFE_NO_PAD.decode(body).expect("base64");
+    assert_eq!(body, serde_json::to_vec(&claims).expect("claims"));
+}
