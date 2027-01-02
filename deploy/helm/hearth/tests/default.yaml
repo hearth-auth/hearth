@@ -5,10 +5,10 @@ kind: ServiceAccount
 metadata:
   name: hearth
   labels:
-    helm.sh/chart: hearth-6.0.0
+    helm.sh/chart: hearth-7.0.0
     app.kubernetes.io/name: hearth
     app.kubernetes.io/instance: hearth
-    app.kubernetes.io/version: "6.0.0"
+    app.kubernetes.io/version: "7.0.0"
     app.kubernetes.io/managed-by: Helm
 ---
 # Source: hearth/templates/configmap.yaml
@@ -17,10 +17,10 @@ kind: ConfigMap
 metadata:
   name: hearth
   labels:
-    helm.sh/chart: hearth-6.0.0
+    helm.sh/chart: hearth-7.0.0
     app.kubernetes.io/name: hearth
     app.kubernetes.io/instance: hearth
-    app.kubernetes.io/version: "6.0.0"
+    app.kubernetes.io/version: "7.0.0"
     app.kubernetes.io/managed-by: Helm
 data:
   hearth.yaml: |
@@ -51,10 +51,10 @@ kind: PersistentVolumeClaim
 metadata:
   name: hearth
   labels:
-    helm.sh/chart: hearth-6.0.0
+    helm.sh/chart: hearth-7.0.0
     app.kubernetes.io/name: hearth
     app.kubernetes.io/instance: hearth
-    app.kubernetes.io/version: "6.0.0"
+    app.kubernetes.io/version: "7.0.0"
     app.kubernetes.io/managed-by: Helm
   annotations:
     helm.sh/resource-policy: keep
@@ -71,10 +71,10 @@ kind: Service
 metadata:
   name: hearth
   labels:
-    helm.sh/chart: hearth-6.0.0
+    helm.sh/chart: hearth-7.0.0
     app.kubernetes.io/name: hearth
     app.kubernetes.io/instance: hearth
-    app.kubernetes.io/version: "6.0.0"
+    app.kubernetes.io/version: "7.0.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   type: ClusterIP
@@ -93,10 +93,10 @@ kind: Deployment
 metadata:
   name: hearth
   labels:
-    helm.sh/chart: hearth-6.0.0
+    helm.sh/chart: hearth-7.0.0
     app.kubernetes.io/name: hearth
     app.kubernetes.io/instance: hearth
-    app.kubernetes.io/version: "6.0.0"
+    app.kubernetes.io/version: "7.0.0"
     app.kubernetes.io/managed-by: Helm
 spec:
   replicas: 1
@@ -134,7 +134,7 @@ spec:
             runAsGroup: 10001
             runAsNonRoot: true
             runAsUser: 10001
-          image: "ghcr.io/hearth-auth/hearth:v6.0.0"
+          image: "ghcr.io/hearth-auth/hearth:v7.0.0"
           imagePullPolicy: IfNotPresent
           command: ["/usr/local/bin/hearth", "serve", "-c", "/etc/hearth/hearth.yaml"]
           ports:
