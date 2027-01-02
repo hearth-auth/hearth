@@ -6,6 +6,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). See
 
 ## [Unreleased]
 
+## [7.0.0] — 2027-01-01
+
 ### Added
 
 - **Admin console:** an administrator can turn off e-mail codes for one user who no longer gets them. Hearth then asks this user for no code and no new set-up, and the audit log names the administrator. The action `ENROLL_EMAIL_OTP` brings the codes back. See [Turn off email codes for one user](docs/guides/required-actions.md#turn-off-email-codes-for-one-user).
